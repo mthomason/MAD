@@ -6,6 +6,7 @@
 //
 
 #import "MADStore.h"
+#import "../../MADQL/MADQLDocumentPersistence.h"
 #import <sqlite3.h>
 #import <string.h>
 
@@ -57,6 +58,7 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 /// which columns a schema carries, so a revision-2 store never reads a column
 /// that only the composition migration adds.
 @property (nonatomic, assign) NSInteger storeVersion;
+@property (nonatomic, assign, getter=isMADQLStore) BOOL madqlStore;
 @end
 
 @implementation MADStore
@@ -117,6 +119,20 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 					@"(store revision %ld). Upgrade MAD Designer to open it.",
 					(long)storedVersion]);
 		}
+		[self close];
+		return NO;
+	}
+	// Validate the revision-5 marker, or refuse contradictory legacy rows that
+	// carry revision-5 extension tables, before any journal-mode or schema write.
+	if (storedVersion >= MADStoreMADQLVersion) {
+		if (![MADQLDocumentStoreAccess validateMarkerInDatabase: self.database
+												  storeVersion: self.storeVersion
+														 error: error]) {
+			[self close];
+			return NO;
+		}
+		self.madqlStore = YES;
+	} else if (![MADQLDocumentStoreAccess validateLegacyStoreInDatabase: self.database error: error]) {
 		[self close];
 		return NO;
 	}
@@ -246,24 +262,96 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 	return YES;
 }
 
-/// Applies the composition step (2→3): the schema columns a composed document
-/// needs, then PRAGMA user_version = 3, in one transaction so a failed step
-/// leaves the store at revision 2.  Called only when a graph is first saved, and
-/// Applies the composition step's columns and advances user_version to the
-/// maximum readable revision, inside a transaction the caller already opened.
+/// Applies the composition step's columns and advances user_version to
+/// MADStoreCompositionVersion, inside a transaction the caller already opened.
 /// A composed save folds this into the same transaction as the graph write, so
-/// a failed write cannot leave a revision-3 schema behind.  It does not update
-/// -storeVersion: the caller does that only after the commit succeeds, so a
-/// rollback leaves the in-memory revision matching the on-disk one.
+/// a failed write cannot leave the composition schema behind.  It does not
+/// update -storeVersion: the caller does that only after the commit succeeds,
+/// so a rollback leaves the in-memory revision matching the on-disk one.
 - (BOOL)applyCompositionMigrationWithError:(NSError * __autoreleasing *)error {
-	if (self.storeVersion >= MADStoreMaximumReadableVersion) return YES;
+	// A revision-5 MADQL document already carries the composition columns; an
+	// ordinary composed save must never lower its revision to 4.
+	if (self.storeVersion >= MADStoreCompositionVersion) return YES;
 	for (MADStoreMigration *migration in self.schema.compositionMigrations) {
+		if (migration.toVersion <= self.storeVersion) continue;
 		if (![self applyMigration:migration error:error]) return NO;
 	}
-	if (![self execute:[[NSString alloc] initWithFormat:@"PRAGMA user_version = %ld;", (long)MADStoreMaximumReadableVersion] error:error]) {
+	if (![self execute:[[NSString alloc] initWithFormat:@"PRAGMA user_version = %ld;", (long)MADStoreCompositionVersion] error:error]) {
 		return NO;
 	}
 	return YES;
+}
+
+#pragma mark - MADQL extension
+
+- (BOOL)applyMADQLMigrationWithError:(NSError * __autoreleasing *)error {
+	if (!self.open) {
+		if (error) *error = MADStoreError(MADStoreErrorNotOpen, @"The store is not open");
+		return NO;
+	}
+	if (self.madqlStore && self.storeVersion >= MADStoreMADQLVersion) return YES;
+	// Advancing a legacy store to revision 5 requires the program marker.
+	// Writing extension tables without a definition would produce a store that
+	// fails every later open-time validation; use the persistence writer, which
+	// stores the definition in the same transaction as the version stamp.
+	if (error) *error = MADStoreError(MADStoreErrorInvalidMADQLDefinition,
+		@"A revision-5 store requires a MADQL program definition; write it through MADQLDocumentPersistence.");
+	return NO;
+}
+
+- (BOOL)performMADQLTransaction:(MADStoreExtensionBlock)block error:(NSError * __autoreleasing *)error {
+	if (!self.open) {
+		if (error) *error = MADStoreError(MADStoreErrorNotOpen, @"The store is not open");
+		return NO;
+	}
+	if (block == nil) {
+		if (self.madqlStore && self.storeVersion >= MADStoreMADQLVersion) return YES;
+		if (error) *error = MADStoreError(MADStoreErrorInvalidMADQLDefinition,
+			@"A revision-5 transaction requires a definition block; write the program through MADQLDocumentPersistence.");
+		return NO;
+	}
+	if (![self beginTransactionWithError:error]) return NO;
+	NSInteger startingVersion = self.storeVersion;
+	// A revision-5 write from a legacy or composed working store needs the
+	// composition columns before the extension rows can reference the bridge
+	// query/field rows.  The migration step is column-presence guarded.
+	for (MADStoreMigration *migration in self.schema.compositionMigrations) {
+		if (![self applyMigration:migration error:error]) {
+			[self rollbackTransaction];
+			return NO;
+		}
+	}
+	if (![MADQLDocumentStoreAccess createSchemaIfNeededInDatabase: self.database error: error]) {
+		[self rollbackTransaction];
+		return NO;
+	}
+	MADStoreExtensionBlock effective = block;
+	if (effective != nil) {
+		if (!effective((void *)self.database, error)) {
+			[self rollbackTransaction];
+			return NO;
+		}
+	}
+	if (![self execute:[[NSString alloc] initWithFormat:@"PRAGMA user_version = %ld;", (long)MADStoreMADQLVersion] error:error]) {
+		[self rollbackTransaction];
+		return NO;
+	}
+	if (![self commitTransactionWithError:error]) {
+		self.storeVersion = startingVersion;
+		return NO;
+	}
+	self.storeVersion = MADStoreMADQLVersion;
+	self.madqlStore = YES;
+	return YES;
+}
+
+- (BOOL)performMADQLRead:(MADStoreExtensionBlock)block error:(NSError * __autoreleasing *)error {
+	if (!self.open) {
+		if (error) *error = MADStoreError(MADStoreErrorNotOpen, @"The store is not open");
+		return NO;
+	}
+	if (block == nil) return YES;
+	return block((void *)self.database, error);
 }
 
 #pragma mark - Columns
@@ -707,14 +795,30 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 
 	NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:columns.count];
 	NSMutableArray<NSString *> *placeholders = [NSMutableArray arrayWithCapacity:columns.count];
+	NSMutableArray<NSString *> *assignments = [NSMutableArray arrayWithCapacity:columns.count];
 	for (MADStoreColumn *column in columns) {
-		[names addObject:[[NSString alloc] initWithFormat:@"\"%@\"", column.name]];
+		NSString *quoted = [[NSString alloc] initWithFormat:@"\"%@\"", column.name];
+		[names addObject:quoted];
 		[placeholders addObject:@"?"];
+		if (![column.name isEqualToString:@"identifier"]) {
+			[assignments addObject:[[NSString alloc] initWithFormat:@"%@ = excluded.%@", quoted, quoted]];
+		}
 	}
-	NSString *sql = [[NSString alloc] initWithFormat:@"INSERT OR REPLACE INTO \"%@\" (%@) VALUES (%@);",
-					 entity.table,
-					 [names componentsJoinedByString:@", "],
-					 [placeholders componentsJoinedByString:@", "]];
+	// Incremental saves write only the dirty row, leaving the ordered-relationship
+	// `position` column alone; INSERT OR REPLACE omitted it and reset it to NULL.
+	NSString *sql = nil;
+	if (assignments.count == 0) {
+		sql = [[NSString alloc] initWithFormat:@"INSERT INTO \"%@\" (%@) VALUES (%@) ON CONFLICT(\"identifier\") DO NOTHING;",
+						 entity.table,
+						 [names componentsJoinedByString:@", "],
+						 [placeholders componentsJoinedByString:@", "]];
+	} else {
+		sql = [[NSString alloc] initWithFormat:@"INSERT INTO \"%@\" (%@) VALUES (%@) ON CONFLICT(\"identifier\") DO UPDATE SET %@;",
+						 entity.table,
+						 [names componentsJoinedByString:@", "],
+						 [placeholders componentsJoinedByString:@", "],
+						 [assignments componentsJoinedByString:@", "]];
+	}
 
 	sqlite3_stmt *statement = NULL;
 	if (sqlite3_prepare_v2(self.database, sql.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
@@ -897,7 +1001,7 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 		[self rollbackTransaction];
 		return NO;
 	}
-	if (composed) self.storeVersion = MADStoreMaximumReadableVersion;
+	if (composed && self.storeVersion < MADStoreCompositionVersion) self.storeVersion = MADStoreCompositionVersion;
 	return YES;
 }
 
@@ -1054,7 +1158,7 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 		[self rollbackTransaction];
 		return NO;
 	}
-	if (composed) self.storeVersion = MADStoreMaximumReadableVersion;
+	if (composed && self.storeVersion < MADStoreCompositionVersion) self.storeVersion = MADStoreCompositionVersion;
 	return YES;
 }
 

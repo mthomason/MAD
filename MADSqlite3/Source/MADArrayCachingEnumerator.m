@@ -30,11 +30,12 @@
 		MADDatabaseConnection *databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:url];
 		MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
 		[database setDatabaseConnection:databaseConnection];
-		[database openDatabase];
-		int prepare_result = sqlite3_prepare_v2(database->_database, sql.UTF8String, -1,
-												&_statementEnumer, NULL);
-		NSAssert(prepare_result == SQLITE_OK,
-				 @"sqlite3_prepare_v2 failed (%s).", (char *)sqlite3_errmsg(database->_database));
+		if ([database openDatabaseReadOnlyWithError: NULL]) {
+			int prepare_result = sqlite3_prepare_v2(database->_database, sql.UTF8String, -1,
+													&_statementEnumer, NULL);
+			NSAssert(prepare_result == SQLITE_OK,
+					 @"sqlite3_prepare_v2 failed (%s).", (char *)sqlite3_errmsg(database->_database));
+		}
 	}
 	return self;
 }

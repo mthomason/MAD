@@ -1003,30 +1003,31 @@ else
 	fail check-live-bad-field-code "$(head -4 "${WORK}/check-live-bad-field.out" "${WORK}/check-live-bad-field.err" | tr '\n' ' ')"
 fi
 
-# ------------------------------------------------------- offline authoring ---
+# ---------------------------------------------- modern document authoring ---
+# Modern MADQL persists as a revision-5 document: live --for-save certifies
+# saveability, save records the definition, and emit/apply/refresh round-trip.
 rm -f "${TRACE}"
-run_cmd save-for-save-refusal 6 check "${WORK}/nested.madql" --bindings "${WORK}/sources.json" \
+run_cmd save-for-save-check 0 check "${WORK}/nested.madql" --bindings "${WORK}/sources.json" \
 	--live --for-save --json
-grep -qF '"code":"E_UNREPRESENTABLE"' "${WORK}/save-for-save-refusal.out" \
-	&& grep -qF '"reason":"document_capability"' "${WORK}/save-for-save-refusal.out" \
-	&& pass save-for-save-code || fail save-for-save-code "$(cat "${WORK}/save-for-save-refusal.out")"
+grep -qF '"saveable":true' "${WORK}/save-for-save-check.out" \
+	&& pass save-for-save-saveable || fail save-for-save-saveable "$(cat "${WORK}/save-for-save-check.out")"
 if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then
-	fail save-for-save-offline "trace recorded: $(head -2 "${TRACE}" | tr '\n' ' ')"
+	pass save-for-save-live-trace
 else
-	pass save-for-save-offline
+	fail save-for-save-live-trace "live check did not open sources"
 fi
-run_cmd save-refusal 6 madql save "${WORK}/nested.madql" --bindings "${WORK}/sources.json" \
+run_cmd save-document 0 madql save "${WORK}/nested.madql" --bindings "${WORK}/sources.json" \
 	--live --out "${WORK}/Attempt.mad" --json
-if [[ -e "${WORK}/Attempt.mad" ]]; then
-	fail save-refusal-no-output "Attempt.mad exists"
-else
+if [[ -s "${WORK}/Attempt.mad" ]]; then
 	pass save-refusal-no-output
-fi
-if [[ -e "${TRACE}" ]] && [[ -s "${TRACE}" ]]; then
-	fail save-refusal-offline "trace recorded: $(head -2 "${TRACE}" | tr '\n' ' ')"
 else
-	pass save-refusal-offline
+	fail save-refusal-no-output "Attempt.mad missing"
 fi
+run_cmd save-emit 0 madql emit "${WORK}/Attempt.mad" --out "${WORK}/attempt.emitted.madql" --json
+run_cmd save-refresh 0 refresh "${WORK}/Attempt.mad" --json
+run_cmd save-result 0 result "${WORK}/Attempt.mad" --json
+run_cmd save-apply-noop 0 madql apply "${WORK}/attempt.emitted.madql" \
+	--against "${WORK}/Attempt.mad" --out "${WORK}/Attempt-applied.mad" --json
 
 # ------------------------------------------------- composition regressions ---
 cat >"${WORK}/comp-shared-with.madql" <<'EOF'

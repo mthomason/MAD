@@ -38,8 +38,10 @@ A engine já tem as peças de que uma direção mais ampla precisa:
 * **Composição** no mesmo documento: um documento `.mad` pode conter um grafo de
   relatórios — um **Resultado** mais suas **fontes** — em que cada nó mantém sua
   própria consulta, conexão, layout e tabela materializada. O documento
-  declara a capacidade `query-composition`, e o MAD Designer para macOS
-  e Windows cria e visualiza cada relatório do grafo.
+  declara a capacidade `query-composition`, e um documento que contém uma
+  definição MADQL moderna de revisão 5 também declara `madql-definition`;
+  o MAD Designer para macOS e Windows cria e visualiza cada relatório do
+  grafo.
 * Aplicativos nativos para iOS e macOS, um aplicativo nativo para Windows e a
   mesma engine rodando de forma headless no Linux e no Windows por meio do
   `mad serve` e da CLI `mad`.

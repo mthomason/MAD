@@ -448,12 +448,8 @@ static void testDataTableFastRoundTrip(void) {
 	removeTempDirectory(tempDirectory);
 }
 
-// The cache plist stores urls.urlFastCache as an absolute URL, so it names the
-// application's data container and not just the file.  A container does not survive a
-// reinstall, and the stored path then points into a directory that is gone.  Opening it
-// fails -- SQLITE_OPEN_CREATE cannot create a file where the directory does not exist --
-// and -openDatabaseWithFlags: asserts, which took the whole app down on the first
-// document tap.  A stale URL has to be discarded and recomputed for the container in use.
+// Loading a retained cache is a read-only open: a missing row database must fail
+// cleanly without SQLITE_OPEN_CREATE creating a 0-byte file or a missing parent.
 static void testLoadWithPlistDiscardsACacheUrlWhoseDirectoryIsGone(void) {
 	NSURL *tempDirectory = makeTempDirectory();
 	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
@@ -463,22 +459,16 @@ static void testLoadWithPlistDiscardsACacheUrlWhoseDirectoryIsGone(void) {
 	table.cacheDelegate = delegate;
 
 	NSMutableDictionary *plist = [[table copyPlist] mutableCopy];
-	// The directory this names is deliberately never created, which is what a container
-	// that has been replaced looks like from the file system's side.
 	NSString *gone = [tempDirectory.path stringByAppendingPathComponent:@"gone/gone.maddb"];
 	plist[@"urlFastCache"] = [[NSURL fileURLWithPath: gone] absoluteString];
 
 	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
 	reloaded.cacheDelegate = delegate;
 	NSError *error = nil;
-	MAD_PASS([reloaded loadWithPlist: plist error: &error], "the load succeeds (error: %s)", [[error description] UTF8String]);
-
-	// -urlFastCache is private to the implementation, so reach it the way any other
-	// reader outside MADDataTableFast would have to.
-	NSURL *resolved = [reloaded valueForKey: @"urlFastCache"];
-	NSURL *expected = [tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
-	MAD_PASS_EQUAL(resolved.path, expected.path,
-				   "the reload kept a cache url whose directory does not exist");
+	MAD_PASS(![reloaded loadWithPlist: plist error: &error], "the read-only load fails cleanly (error: %s)", [[error description] UTF8String]);
+	MAD_PASS(error != nil, "the failed load reports an error");
+	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath: gone], "no row database was created in a missing directory");
+	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath: [tempDirectory.path stringByAppendingPathComponent:@"gone"]], "no parent directory was created");
 	removeTempDirectory(tempDirectory);
 }
 
@@ -487,11 +477,18 @@ static void testLoadWithPlistKeepsACacheUrlWhoseDirectoryIsPresent(void) {
 	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
 	delegate.directory = tempDirectory;
 
+	NSURL *live = [tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	sqlite3 *handle = NULL;
+	MAD_PASS(sqlite3_open(live.path.UTF8String, &handle) == SQLITE_OK, "the fixture row database opens");
+	if (handle != NULL) {
+		MAD_PASS(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL) == SQLITE_OK, "the fixture row table is created");
+		sqlite3_close(handle);
+	}
+
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
 	table.cacheDelegate = delegate;
 
 	NSMutableDictionary *plist = [[table copyPlist] mutableCopy];
-	NSURL *live = [tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
 	plist[@"urlFastCache"] = live.absoluteString;
 
 	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
@@ -501,6 +498,26 @@ static void testLoadWithPlistKeepsACacheUrlWhoseDirectoryIsPresent(void) {
 
 	NSURL *resolved = [reloaded valueForKey: @"urlFastCache"];
 	MAD_PASS_EQUAL(resolved.path, live.path, "the reload keeps a cache url whose directory is present");
+	removeTempDirectory(tempDirectory);
+}
+
+static void testLoadWithPlistFailsWhenTheRowFileIsMissingWithoutCreatingIt(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = tempDirectory;
+
+	NSURL *missing = [tempDirectory URLByAppendingPathComponent:@"missing.maddb" isDirectory:NO];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	table.cacheDelegate = delegate;
+	NSMutableDictionary *plist = [[table copyPlist] mutableCopy];
+	plist[@"urlFastCache"] = missing.absoluteString;
+
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	reloaded.cacheDelegate = delegate;
+	NSError *error = nil;
+	MAD_PASS(![reloaded loadWithPlist: plist error: &error], "the read-only load fails cleanly");
+	MAD_PASS(error != nil, "the failed load reports an error");
+	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath: missing.path], "the read-only cache load created no 0-byte row database");
 	removeTempDirectory(tempDirectory);
 }
 
@@ -541,6 +558,14 @@ static void testLoadWithPlistResolvesAStoredFileNameInTheDirectoryInUseNow(void)
 	NSDictionary *plist = [table copyPlist];
 	MAD_PASS_EQUAL(plist[@"urlFastCache"], @"7.maddb", "the written plist stores the file name alone");
 
+	NSURL *live = [tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	sqlite3 *handle = NULL;
+	MAD_PASS(sqlite3_open(live.path.UTF8String, &handle) == SQLITE_OK, "the fixture row database opens");
+	if (handle != NULL) {
+		MAD_PASS(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL) == SQLITE_OK, "the fixture row table is created");
+		sqlite3_close(handle);
+	}
+
 	MADArrayCachingDirectoryDouble *reading = [[MADArrayCachingDirectoryDouble alloc] init];
 	reading.directory = tempDirectory;
 	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
@@ -552,6 +577,24 @@ static void testLoadWithPlistResolvesAStoredFileNameInTheDirectoryInUseNow(void)
 	NSURL *expected = [tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
 	MAD_PASS_EQUAL(resolved.path, expected.path,
 				   "the file name was not resolved against the cache directory in use");
+	removeTempDirectory(tempDirectory);
+}
+
+static void testLoadWithPlistAllowsEmptyRowFileForZeroRowLegacyCache(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *live = [tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	MAD_PASS([[NSFileManager defaultManager] createFileAtPath:live.path contents:[NSData data] attributes:nil], "empty legacy row file created");
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = tempDirectory;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	table.cacheDelegate = delegate;
+	NSDictionary *plist = [table copyPlist];
+	MAD_PASS_EQUAL(plist[@"urlFastCache"], @"7.maddb", "the plist stores the file name alone");
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	reloaded.cacheDelegate = delegate;
+	NSError *error = nil;
+	MAD_PASS([reloaded loadWithPlist:plist error:&error], "a zero-row legacy cache with an empty row file loads: %s", [[error description] UTF8String]);
+	MAD_PASS(reloaded.numberOfRows == 0, "the zero-row legacy cache reports zero rows");
 	removeTempDirectory(tempDirectory);
 }
 
@@ -1173,6 +1216,110 @@ static void testExecuteSQLWithParametersCancellationStopsTheStatement(void) {
 	removeTempDirectory(tempDirectory);
 }
 
+static void testExecuteSQLIntoFastTablePreservesMixedTypesAndNonFiniteValidation(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *databaseURL = [tempDirectory URLByAppendingPathComponent:@"mixed.sqlite"];
+	sqlite3 *db = NULL;
+	MAD_PASS(sqlite3_open(databaseURL.path.UTF8String, &db) == SQLITE_OK, "mixed fixture opens");
+	const char *ddl =
+		"CREATE TABLE sample (id INTEGER, name TEXT, amount NUMERIC(14,2), ratio REAL, note TEXT);"
+		"INSERT INTO sample VALUES (1, 'alice', 12.50, 1.5, NULL);"
+		"INSERT INTO sample VALUES (2, '', -3.25, NULL, 'NaN');"
+		"INSERT INTO sample VALUES (NULL, 'tail', 0, -2.5, 'Infinity');"
+		"CREATE TABLE nonfinite (v REAL);"
+		"INSERT INTO nonfinite VALUES (1e999);"
+		"CREATE TABLE bad_decimal (amount TEXT MAD_DECIMAL);"
+		"INSERT INTO bad_decimal VALUES ('1.2.3');";
+	MAD_PASS(sqlite3_exec(db, ddl, NULL, NULL, NULL) == SQLITE_OK, "mixed fixture is created");
+	sqlite3_close(db);
+
+	MADDatabaseSqlite3 *database = makeOpenDatabase(databaseURL);
+	MADArrayCachingDirectoryDouble *cacheDouble = [[MADArrayCachingDirectoryDouble alloc] init];
+	cacheDouble.directory = tempDirectory;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:61 fromCache:YES];
+	table.cacheDelegate = cacheDouble;
+
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"SELECT id, name, amount, ratio, note FROM sample ORDER BY rowid"
+							  fieldKeys:@[@"id", @"name", @"amount", @"ratio", @"note"]
+						   onConnection:nil
+						intoResultTable:table
+						 transactionSet:NO
+						 returnsResults:YES
+						 binaryBindings:nil
+							  withError:&error];
+	MAD_PASS(success, "mixed projection failed: %s", [[error description] UTF8String]);
+	MAD_PASS([table numberOfRows] == (NSUInteger)3, "the fast table has all three rows");
+	MAD_PASS([table numberOfColumns] == (NSUInteger)5, "the fast table has all five columns");
+	MAD_PASS(table.columns[table.columnKeys[0]].type == MADDataTypeInteger, "id is Integer");
+	MAD_PASS(table.columns[table.columnKeys[1]].type == MADDataTypeString, "name is String");
+	MAD_PASS(table.columns[table.columnKeys[2]].type == MADDataTypeNumber, "amount is Number");
+	MAD_PASS(table.columns[table.columnKeys[3]].type == MADDataTypeDouble, "ratio is Double");
+	MAD_PASS(table.columns[table.columnKeys[4]].type == MADDataTypeString, "note is String");
+
+	NSDictionary *row0 = [table objectAtRow:0];
+	NSDictionary *row1 = [table objectAtRow:1];
+	NSDictionary *row2 = [table objectAtRow:2];
+	MAD_PASS_EQUAL(row0[@"id"], @1, "first row id");
+	MAD_PASS_EQUAL(row0[@"name"], @"alice", "first row name");
+	MAD_PASS([row0[@"amount"] doubleValue] == 12.5, "first row amount preserves its value");
+	MAD_PASS([row0[@"ratio"] doubleValue] == 1.5, "first row ratio preserves its value");
+	MAD_PASS(row0[@"note"] == [NSNull null], "first row SQL NULL stays NULL");
+	MAD_PASS_EQUAL(row1[@"id"], @2, "second row id");
+	MAD_PASS_EQUAL(row1[@"name"], @"", "second row empty string stays empty, not NULL");
+	MAD_PASS([row1[@"amount"] doubleValue] == -3.25, "second row negative amount");
+	MAD_PASS(row1[@"ratio"] == [NSNull null], "second row NULL ratio");
+	MAD_PASS_EQUAL(row1[@"note"], @"NaN", "non-numeric text keeps its token");
+	MAD_PASS(row2[@"id"] == [NSNull null], "third row NULL id");
+	MAD_PASS_EQUAL(row2[@"name"], @"tail", "third row name");
+	MAD_PASS([row2[@"amount"] doubleValue] == 0.0, "third row zero amount");
+	MAD_PASS([row2[@"ratio"] doubleValue] == -2.5, "third row ratio");
+	MAD_PASS_EQUAL(row2[@"note"], @"Infinity", "non-numeric text keeps its token");
+
+	NSString *detail = nil;
+	BOOL incomplete = NO;
+	BOOL handled = NO;
+	BOOL found = [table containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	MAD_PASS(handled, "the fast table validation handles the mixed result");
+	MAD_PASS(!found, "finite numeric columns pass validation");
+	MAD_PASS(!incomplete, "the mixed result scan completes");
+	MAD_PASS(detail == nil, "no non-finite detail for the mixed result");
+
+	MADDataTableFast *nonfiniteTable = [[MADDataTableFast alloc] initWithId:62 fromCache:YES];
+	nonfiniteTable.cacheDelegate = cacheDouble;
+	error = nil;
+	success = [database executeSQL:@"SELECT v FROM nonfinite"
+						 fieldKeys:@[@"v"]
+					  onConnection:nil
+				   intoResultTable:nonfiniteTable
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						 withError:&error];
+	MAD_PASS(!success, "a non-finite source value is refused before binding, not stored as NULL or infinity");
+	MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+			 error.code == MADDatabaseSqlite3ErrorValueUnrepresentable,
+			 "the non-finite value carries the unrepresentable error");
+	MAD_PASS([nonfiniteTable numberOfRows] == (NSUInteger)0, "the refused row is not staged");
+
+	MADDataTableFast *badDecimal = [[MADDataTableFast alloc] initWithId:63 fromCache:YES];
+	badDecimal.cacheDelegate = cacheDouble;
+	error = nil;
+	success = [database executeSQL:@"SELECT amount FROM bad_decimal"
+						 fieldKeys:@[@"amount"]
+					  onConnection:nil
+				   intoResultTable:badDecimal
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						 withError:&error];
+	MAD_PASS(!success, "a malformed exact decimal is refused during insert");
+	MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+			 error.code == MADDatabaseSqlite3ErrorValueUnrepresentable,
+			 "the malformed decimal carries the unrepresentable error");
+	removeTempDirectory(tempDirectory);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDatabaseHandleNilBeforeOpen),
 	MAD_TEST(testOpenDatabaseCreatesHandleAndFile),
@@ -1193,8 +1340,10 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDataTableFastRoundTrip),
 	MAD_TEST(testLoadWithPlistDiscardsACacheUrlWhoseDirectoryIsGone),
 	MAD_TEST(testLoadWithPlistKeepsACacheUrlWhoseDirectoryIsPresent),
+	MAD_TEST(testLoadWithPlistFailsWhenTheRowFileIsMissingWithoutCreatingIt),
 	MAD_TEST(testCopyPlistStoresTheCacheFileNameNotAnAbsoluteUrl),
 	MAD_TEST(testLoadWithPlistResolvesAStoredFileNameInTheDirectoryInUseNow),
+	MAD_TEST(testLoadWithPlistAllowsEmptyRowFileForZeroRowLegacyCache),
 	MAD_TEST(testDriverFillsAWritePortWithNoDataTableBehindIt),
 	MAD_TEST(testDriverZeroRowSelectCreatesTheResultTable),
 	MAD_TEST(testTypedColumnWithNullFirstValueKeepsItsDeclaredType),
@@ -1209,4 +1358,5 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDecimalCompareScalarIsExactNullSafeAndRejectsMalformedText),
 	MAD_TEST(testExecuteSQLWithParametersBindsExactValues),
 	MAD_TEST(testExecuteSQLWithParametersFiltersRepeatedAndRejectsBadBindings),
-	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement));
+	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement),
+	MAD_TEST(testExecuteSQLIntoFastTablePreservesMixedTypesAndNonFiniteValidation));

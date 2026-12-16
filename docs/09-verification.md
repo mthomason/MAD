@@ -27,6 +27,22 @@ bytes unchanged), and §7.2's checkpoint bit is pinned by the writer that sets i
 write`).  The writer's *reproducible mode* — fixed member time, ownership 0, sorted
 walk — is what makes two platforms' documents equal; it is opt-in, so an ordinary
 archive still records the filesystem's metadata, and it is not a format version (the
-file is v1 either way). §5 is the part with no such fixture today — the companion files are
+file is v1 either way).
+
+Revision-5 and container-1.1 fixtures are pinned by `MAD/MADTests/MADQLDocumentPersistenceTests.m`
+and its identical Linux and Windows copies.  They cover revision 2/3/4 open and save
+preservation (no extension tables, `user_version` unchanged, no archive rewrite);
+transactional revision-5 migration/write and rollback (including read-only refusal);
+missing/duplicate marker, missing extension table, unknown format/language version,
+malformed digest/root and contradictory-version refusals; a revision above the readable
+maximum refused as unsupported; container 1.1 `requirements.plist` capabilities
+(`query-composition` and `madql-definition`), ordinary 1.0 archives without a requirements
+member, and unknown-capability refusal; canonical round-trip, structure-authority and
+digest verification; exact decimals, `WITH`/shared-node reuse, joins and parameters;
+authoring alias/reorder/predicate/layout preservation; and refresh
+publication/parameter-validation failures.  The process-level lifecycle fixtures
+`CLI/Tests/run-madql-document-tests.sh` and `CLI/Tests/run-modern-payroll-tests.py` add
+container/store inspection, canonical emit/apply stability and parameter/redaction checks.
+§5 is the part with no such fixture today — the companion files are
 described here from measurement, and nothing fails if the measurement stops being
 true.

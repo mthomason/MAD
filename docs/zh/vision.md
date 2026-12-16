@@ -19,7 +19,7 @@ lang: zh-CN
 * 查询构建器，把结构化定义编译为 SQL，另有一个用于直接输入的语句的 SQL 解析器。
 * 四个 SQL 驱动——MySQL、SQL Server、PostgreSQL 和 SQLite——各自以表的形式返回架构和数据行。
 * 本地 SQLite 物化（`MADDataTableFast`），使分组、聚合和重复渲染在手机上切实可行。
-* 同一文档内的**组合**：一个 `.mad` 文档可以保存一张报表图——一个**结果**加上它的各个**源**——其中每个节点都保留自己的查询、连接、布局和物化表。文档声明 `query-composition` 能力，适用于 macOS 和 Windows 的 MAD Designer 可以创作并查看图中的每一份报表。
+* 同一文档内的**组合**：一个 `.mad` 文档可以保存一张报表图——一个**结果**加上它的各个**源**——其中每个节点都保留自己的查询、连接、布局和物化表。文档声明 `query-composition` 能力，而带有现代修订版本 5 MADQL 定义的文档还会声明 `madql-definition`；适用于 macOS 和 Windows 的 MAD Designer 可以创作并查看图中的每一份报表。
 * 原生 iOS 和 macOS 应用、原生 Windows 应用，以及通过 `mad serve` 和 `mad` CLI 在 Linux 和 Windows 上以无头方式运行的同一引擎。
 
 有一个后果很容易被忽略：**报表是一个从数据源到表的函数。** 每个驱动都以表的形式返回架构和数据行，而报表的输出*就是*表形式的架构和数据行。引擎已经把两者同等对待。

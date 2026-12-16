@@ -12,6 +12,14 @@ benchmark provenance, streaming export and result memory, financial exact
 decimals, typed database parameters, publication/pruning lifecycle, sample
 acceptance, persistence hardening and live/historical performance.
 
+> **Implemented in Stage 3C (2026-12-16):** the "no store-format migration is
+> introduced" statement in §6 described the Stage 3B.1 state and is now
+> superseded: revision 5, container capability `madql-definition`, modern
+> candidate-2 persistence/authoring, document parameters and strict receipt
+> parameter identity are implemented. The legacy editing-profile hardening below
+> remains in force. See `MADQL_PERSISTENCE.md` and
+> `MADQL_IMPLEMENTATION_MAP.md`.
+
 ## 1. Benchmark provenance correction and enforcement
 
 The Stage 3B record attributed its final clean benchmarks to `96454b81d`, while
@@ -163,7 +171,9 @@ joins/ON reversal, sort order, decimal scale, node identity and layout/field
 references round-trip with a realistic multi-source composition; unsupported
 programs refuse before side effects. `MADQL_PERSISTENCE.md` records revision-5
 schema/versioning/acceptance decisions and the approval list; no store-format
-migration is introduced.
+migration is introduced. **Stage 3C note:** this describes the Stage 3B.1
+milestone; revision 5 was implemented subsequently as recorded in
+`MADQL_PERSISTENCE.md` §7–9.
 
 ## 7. macOS Viewer refresh generation synchronization
 

@@ -79,6 +79,27 @@ Remaining open or refused behavior (not claimed complete by this branch):
   exact-decimal number tokens, legacy publication labelling, and provider width
   metadata choices in §4 remain product/migration decisions.
 
+### 1.2 Stage 3C notes
+
+- `MADQueryResult -machineValueForValue:` canonicalizes exact numeric text through
+  `MADDecimalCanonicalString` before applying a declared scale, so GNUstep's
+  `NSDecimalNumber` scientific spelling (`5.9922426E7`) becomes the exact plain
+  string `59922426` on Linux/Windows just as on Apple. `mad result`, JSON exports
+  and grouped aggregates therefore keep exact integer/decimal strings across
+  platforms.
+- The legacy SQLite declared-type mapping (`DATE`/`DATETIME`/`MONEY`/unknown
+  `NUMERIC`/`DECIMAL` families) is deliberately unchanged; characterization and
+  the decision to require a separate versioned migration for typed temporal/
+  currency semantics are recorded in `MADQL_PERSISTENCE.md` §7.2a/§9.
+- Precise code mapping clarification for the §2 table: only an empty declared
+  type or one containing `BLOB` takes the `MADDataTypeBlob` branch; every other
+  declared type that matches none of the int/char/clob/text/real/floa/doub or
+  `MAD_DECIMAL` markers (including `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`,
+  `MONEY`, `NUMERIC`, `DECIMAL` without the marker, and `NUMERIC(p,s)`) falls
+  through to `MADDataTypeNumber` (with declared scale preserved where parsed).
+  The §2 table's "empty/unknown" row refers to the typeless/empty and heterogeneous
+  `BLOB` cases, not to non-empty date/currency spellings.
+
 ## 2. Legacy mappings that cannot change in place
 
 These mappings are embedded in captured schemas, saved documents, snapshots, published

@@ -12,9 +12,14 @@ MAD 是一个嵌入式关系型报表引擎：一份可移植的 `.mad` 文档�
 **参与贡献？** 阅读
 [`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
 了解前置条件、绿色基线和初始任务领域。**AI 智能体？** 从
-[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md) 和两个仓库技能开始：
-[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)
-和 [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md)。
+[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md) 和
+[`.claude/skills/`](https://github.com/mthomason/MAD/tree/master/.claude/skills)
+下的仓库技能开始：
+[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)、
+[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md)、
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md)、
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md) 和
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md)。
 
 ## 嵌入引擎
 
@@ -82,10 +87,11 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 
 ## 驱动 CLI
 
-[`mad` 命令行工具](cli.html)是带动词的同一引擎。当前 master 交付 Stage 2：发现与
-自动化（`help`、`version`、`capabilities`、`contract`、`completion`、`doctor`、
-`formats`、`locales`）；实验性 MADQL（`run`/`check`/`plan` 与 `madql` 别名，以及具有
-狭窄可表示性限制的现有文档编辑配置 `madql save`/`emit`/`apply` 和 `check --for-save`）；
+[`mad` 命令行工具](cli.html)是带动词的同一引擎。当前 master 交付 Stage 2 和 Stage 3C：
+发现与自动化（`help`、`version`、`capabilities`、`contract`、`completion`、`doctor`、
+`formats`、`locales`）；MADQL（`run`/`check`/`plan` 与 `madql` 别名，通过
+`madql save`/`emit`/`apply` 和 `check --for-save` 实现修订版本 5 的现代候选 2 文档持久化，
+独立和文档 `refresh`/`export` 的类型化参数，以及剩余的旧版 `MADQL 1;` 编辑边界）；
 报表命令（`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、`result`、
 `export`、`write`）；`credentials` 家族；创作命令（`create`、`layout ...`、`labels ...`、
 `sources ...`、`compose ...`、`diff`）；`demo`；以及 `serve` JSON 协议。CLI 在 macOS
@@ -93,7 +99,7 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 [首次运行教程](../tutorials/cli-first-run.html)从 `mad demo` 走过双源联接、报表刷新、
 固定导出和服务映射。
 
-最新稳定版本 `v0.8.0` 早于这些 Stage 1/2 CLI 新增内容和 MADQL；它交付最初的八命令
+最新稳定版本 `v0.8.0` 早于这些 Stage 1/2/3C CLI 新增内容和 MADQL；它交付最初的八命令
 CLI 和 `serve` 组合协议。设计记录、里程碑状态、剩余的 Stage 3 工作（`job`、`shell`、
 `mcp`）以及提议的平台适配器见 [`mad` 命令接口（设计记录）](cli-spec.html)。
 
@@ -142,7 +148,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 无头引擎有自己的构建：
 
 * [在 Linux 上构建引擎](build/linux.html)——`./Linux/build.sh`、Docker
-  镜像、十二个无头框架及其套件（132 个套件，1,414 个测试）。
+  镜像、十二个无头框架及其套件。
 * [在 Windows 上构建引擎](build/windows.html)——锁定版本的 Clang 和
   GNUstep 工具链以及 `Windows/Engine/build.ps1`。
 * [可移植性与原生 macOS 应用](build/macos.html)——框架审计和
@@ -168,7 +174,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
   每个驱动如何读取它，以及凭据来自哪里。
 * [将 SQL 粘贴到查询设计器](sql-entry.html)——支持的子集、
   解析器和应用路径。
-* [MADQL（实验性）](madql-spec.html)——实验性独立查询语言及其语法，外加已实现的现有文档编辑配置（`madql save`/`emit`/`apply`、`check --for-save`）及其狭窄的可表示性限制和往返语料；稳定版本 `v0.8.0` 早于 MADQL。
+* [MADQL](madql-spec.html)——已实现的独立与修订版本 5 文档查询配置：语法、类型化参数、持久化、规范输出、保留布局的 apply，以及剩余的旧版 `MADQL 1;` 边界；稳定版本 `v0.8.0` 早于 MADQL。
 * [MADDataTable 架构](architecture/data-table.html)——横跨各框架的数据表
   类簇。
 * [MADModel 层](architecture/model-layer.html)——基于 `Rptq` 实体的文档读模型。
@@ -191,9 +197,15 @@ MAD 由一位维护者和一个开放的开发流程支撑。适合上手的领�
 ## 面向智能体
 
 AI 智能体应从
-[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md)（仓库地图和批准门槛）开始。它的两个技能是
+[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md)（仓库地图和批准门槛）开始。它的技能是
 [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)，
-把一项改动路由到能够因它而通过或失败的最廉价验证，以及
+它把一项改动路由到能够因它而通过或失败的最廉价验证；
 [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md)，
-把源文件移植进无头引擎。第一批任务与人类领域相同：
+它把源文件移植进无头引擎；
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md)，
+它保护经测量的性能；
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md)，
+它涵盖 PR 生命周期和证据；以及
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md)，
+它维护文档、本地化与登记册。第一批任务与人类领域相同：
 一处文档更正、一个钉住缺陷的测试，或一个小型导出器。

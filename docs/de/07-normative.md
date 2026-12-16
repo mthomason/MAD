@@ -50,7 +50,7 @@ seiner Bytes auf ein WAL, das ein Checkpoint in die Hauptdatei überführen wür
 | Eintrag | Erforderlich | Inhalt |
 |---|---|---|
 | `meta.plist` | ja | `generator`, `version` |
-| `requirements.plist` | für zusammengesetzte Dokumente | `format`, `requiredCapabilities` (z. B. `query-composition`) |
+| `requirements.plist` | für Dokumente, die erforderliche Fähigkeiten angeben (Komposition und/oder moderne MADQL-Definition) | `format`, `requiredCapabilities` (z. B. `query-composition`, `madql-definition`) |
 | `StoreContent/<name>` | ja | die Dokumentdefinition |
 | `StoreContent/<name>-wal` / `-shm` | nein | nur vorhanden, wenn kein Checkpoint ausgeführt wurde (Header-Flag-Bit 0 = 0) |
 | `AdditionalContent/` | nein | `thumbnail@2x.png` |
@@ -61,11 +61,21 @@ seiner Bytes auf ein WAL, das ein Checkpoint in die Hauptdatei überführen wür
   `version` 1. Leser müssen es auf unbestimmte Zeit akzeptieren; beide
   Beispieldokumente sind v0.
 - **v1.0** – Magic-Header, Speicher mit Checkpoint, `version` 1, neue Einträge wie
-  oben. Ein gewöhnlicher Bericht wird als 1.0 geschrieben.
-- **v1.1** – ein zusammengesetztes Dokument: derselbe Header und dieselben
-  Mitglieder wie v1.0, Minor-Version 1, plus `requirements.plist`. Ein Leser, der
+  oben. Ein gewöhnlicher Bericht ohne erforderliche Fähigkeit wird als 1.0 ohne
+  Requirements-Mitglied geschrieben.
+- **v1.1** – ein Dokument, das erforderliche Fähigkeiten angibt: ein
+  zusammengesetztes Dokument (`query-composition`), ein Dokument, dessen Speicher
+  eine moderne MADQL-Definition in Revision 5 trägt (`madql-definition`), oder ein
+  Dokument, das beides erfordert. Es hat denselben Header und dieselben Mitglieder
+  wie v1.0, Minor-Version 1, plus `requirements.plist` mit den erforderlichen
+  Fähigkeiten. Ein Leser prüft jede erforderliche Fähigkeit, bevor er den Speicher
+  öffnet; eine unbekannte Fähigkeit oder ein fehlender bzw. fehlerhafter Datensatz
+  in einem 1.1-Dokument wird mit einem Upgrade-/Lesefehler abgelehnt. Ein Leser, der
   nur 1.0 kennt, verweigert ein 1.1-Dokument mit einem Upgrade-Fehler, statt einen
   Speicher zu öffnen, dessen Schema er nicht lesen kann.
 
-Ein Schreiber erzeugt v1 und ansonsten unverändertes `meta.plist`. Ein Leser
-erkennt v0 am Fehlen der Magic.
+Ein Schreiber erzeugt v1 mit Minor 0 und ohne Requirements-Mitglied, wenn das
+Dokument keine Fähigkeit erfordert, und andernfalls Minor 1 mit
+`requirements.plist` (einer XML-Plist), die genau die erforderlichen Fähigkeiten
+aufführt; er erzeugt nie `requirements.plist` ohne eine erforderliche Fähigkeit.
+`meta.plist` bleibt unverändert. Ein Leser erkennt v0 am Fehlen der Magic.

@@ -187,8 +187,8 @@ lokalen SQLite-Tabellen-Cache (`MADDataTableFast`) und rendert die Seiten:
       (`MADReportExporterText`)
 * **Gerahmte Seitenvorschau & Statusleiste:** Rendert gestochen scharfe, mit
   Schatten versehene Seiten in einem nativen `PDFView` und zeigt in der unteren
-  Statusleiste die Anzahl der gerenderten Seiten, der zwischengespeicherten
-  Zeilen und die Papierabmessungen an.
+  Statusleiste die Anzahl der gerenderten Seiten, der Berichtszeilen
+  und die Papierabmessungen an.
 
 ---
 

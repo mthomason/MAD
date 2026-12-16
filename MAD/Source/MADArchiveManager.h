@@ -66,6 +66,12 @@ typedef NS_ENUM(NSInteger, MADArchiveError) {
 /// before -archive:, the way -checkpointed is.
 @property (nonatomic, assign) BOOL composed;
 
+/// YES when the document carries a revision-5 structured MADQL definition: the
+/// archive is written as container 1.1 and the requirements record declares
+/// `madql-definition` (and `query-composition` when composed).  Set before
+/// -archive:, the way -checkpointed is.
+@property (nonatomic, assign) BOOL madql;
+
 /// Reads the requirements record in the (already-extracted) file wrapper and
 /// checks every required capability against this build.  A missing or malformed
 /// record, or an unknown required capability, fills `error`.  Called by

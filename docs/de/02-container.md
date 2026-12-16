@@ -69,25 +69,15 @@ Additional-Content-Protokolls von `UIManagedDocument`.
 Die Version wird als `double` geschrieben (`MADocument.m:611`) und liest sich in
 den Beispielen als Ganzzahl zurück. Konsumenten sollten beide Formen akzeptieren.
 
-### Der Kompositions-Header `1.1`
+### Der Fähigkeits-Header `1.1`
 
-Ein zusammengesetztes Dokument schreibt Formatversion **1.1** statt 1.0 und fügt
-neben `meta.plist` ein Mitglied `requirements.plist` hinzu. Der Datensatz ist eine
-kleine Plist:
+Ein zusammengesetztes Dokument, ein Dokument mit einer modernen (Revision-5-)MADQL-Definition oder ein Dokument, das beides erfordert, schreibt Formatversion **1.1** statt 1.0 und fügt neben `meta.plist` ein Mitglied `requirements.plist` hinzu. Der Datensatz ist eine kleine XML-Plist:
 
 ```xml
 {
   "format" => 1,
-  "requiredCapabilities" => ["query-composition"]
+  "requiredCapabilities" => ["query-composition", "madql-definition"]
 }
 ```
 
-Ein Leser prüft jede erforderliche Fähigkeit gegen den Build, bevor er den Speicher
-öffnet; eine unbekannte Fähigkeit, ein fehlender Datensatz oder ein fehlerhafter
-Datensatz erzeugt einen umsetzbaren „upgrade MAD Designer“-Fehler statt das Dokument
-falsch zu lesen. Ein gewöhnlicher Bericht bleibt **1.0** ohne Requirements-Mitglied —
-der Datensatz ist eine Ergänzung, sodass der Rest des Containers unverändert bleibt.
-Die Versionskonstanten sind `MADFileFormatMajorVersion`,
-`MADFileFormatMinorVersion` und `MADFileFormatCompositionMinorVersion` in
-`MAD/Source/MADConstants.m`; das Archiv schreibt und prüft den Datensatz in
-`MADArchiveManager.m`.
+Ein Dokument führt nur die Fähigkeiten auf, die es erfordert: `query-composition` für einen Kompositionsgraphen, `madql-definition` für eine strukturierte Revision-5-MADQL-Definition, oder beide, wenn es beide erfordert; eine Komposition ohne MADQL-Definition führt nur `query-composition` auf. Ein Leser prüft jede erforderliche Fähigkeit gegen den Build, bevor er den Speicher öffnet und bevor er das entpackte Dokument installiert: eine unbekannte Fähigkeit, ein fehlender Datensatz in einem 1.1-Archiv oder ein fehlerhafter Datensatz (falsches `format`, eine leere oder nicht-stringliche Fähigkeitsliste oder ungültiges XML) erzeugt einen umsetzbaren „upgrade MAD Designer“-Fehler statt das Dokument falsch zu lesen. Ein Leser, der nur 1.0 kennt, lehnt ein 1.1-Archiv ab, und eine Header-Minor-Version neuer als vom Build unterstützt wird vor dem Entpacken abgelehnt. Ein gewöhnlicher Bericht, der keine Fähigkeit erfordert, bleibt **1.0** ohne Requirements-Mitglied — der Datensatz ist eine Ergänzung, sodass der Rest des Containers unverändert bleibt. Die Versionskonstanten sind `MADFileFormatMajorVersion`, `MADFileFormatMinorVersion` und `MADFileFormatCompositionMinorVersion` (für beide 1.1-Fähigkeiten verwendet), und die Fähigkeitsnamen sind `MADDocumentCapabilityQueryComposition` und `MADDocumentCapabilityMADQL` in `MAD/Source/MADConstants.m`; das Archiv schreibt und prüft den Datensatz in `MADArchiveManager.m`.

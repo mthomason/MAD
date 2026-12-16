@@ -87,6 +87,14 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly, nonatomic) BOOL hasSessionConnectionOverrides;
 @end
 
+/// Publication parameter identity input for direct engine publishers.  The
+/// values are the runtime values used for the staged refresh; they stay in the
+/// caller/document's memory and are only recorded as a keyed fingerprint in a
+/// version-2 generation receipt, never written as plaintext.
+@protocol MADDocumentPublicationParameterConfiguration <NSObject>
+@property (nonatomic, copy, nullable) NSDictionary<NSString *, id> *publicationParameterValues;
+@end
+
 /// Session-only derived-file location.  When set, the refresh stages and
 /// publishes its row cache here instead of the document's shared cache
 /// directory, so a preview of unsaved work cannot replace the publication of

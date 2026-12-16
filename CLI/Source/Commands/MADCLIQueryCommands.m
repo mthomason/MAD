@@ -372,9 +372,13 @@ static MADDatabaseConnection *MADCLIUntracedConnectionForSource(MADQLSourceDescr
 			NSString *typeName = NSStringFromMADDataType(field.fieldType);
 			static NSString * const prefix = @"MADDataType";
 			if ([typeName hasPrefix: prefix]) typeName = [typeName substringFromIndex: prefix.length];
+			MADQueryValueKind kind = MADQueryValueKindForTypeName(typeName);
+			if (kind == MADQueryValueKindNumber && field.decimals > 0) {
+				typeName = [NSString stringWithFormat: @"%@(38,%d)", typeName, (int)field.decimals];
+			}
 			[fieldInfos addObject: [[MADQLFieldInfo alloc] initWithName: field.name
 															   typeName: typeName
-																   kind: MADQueryValueKindForTypeName(typeName)]];
+																   kind: kind]];
 		}
 		[result addObject: [[MADQLTableInfo alloc] initWithName: table.name fields: fieldInfos]];
 	}
@@ -1190,9 +1194,14 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	for (MADCLISnapshotTable *table in snapshot.tables) {
 		NSMutableArray<MADQLFieldInfo *> *fields = [NSMutableArray array];
 		for (MADCLISnapshotField *field in table.fields) {
+			NSString *typeName = field.typeName;
+			MADQueryValueKind kind = MADQueryValueKindForTypeName(typeName);
+			if (kind == MADQueryValueKindNumber && field.scale > 0) {
+				typeName = [NSString stringWithFormat: @"%@(38,%d)", typeName, (int)field.scale];
+			}
 			[fields addObject: [[MADQLFieldInfo alloc] initWithName: field.name
-															 typeName: field.typeName
-																 kind: MADQueryValueKindForTypeName(field.typeName)]];
+															 typeName: typeName
+																 kind: kind]];
 		}
 		[tables addObject: [[MADQLTableInfo alloc] initWithName: table.name.lastObject ?: table.displayName
 														fields: fields]];
@@ -1200,6 +1209,28 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	return tables;
 }
 @end
+
+#pragma mark - Exported helpers
+
+BOOL MADCLIValidateParameterOptionsForStatement(MADCLIContext *context,
+												 MADQLStatement *statement,
+												 BOOL requireAll,
+												 NSDictionary<NSString *, id> * _Nullable * _Nullable outValues,
+												 NSError **error) {
+	return MADCLIValidateParameterOptions(context, statement, requireAll, outValues, error);
+}
+
+id<MADQLSourceCatalog> MADCLICatalogWithSnapshots(NSDictionary *snapshots) {
+	return [[MADCLISnapshotCatalog alloc] initWithSnapshots: snapshots ?: @{}];
+}
+
+id<MADQLSourceConnectionProvider> MADCLIQueryProviderCreate(NSDictionary<NSString *, MADQLSourceDescriptor *> *sources,
+															 NSDictionary<NSString *, MADCredential *> *credentials) {
+	MADCLIQueryProvider *provider = [[MADCLIQueryProvider alloc] init];
+	provider.sources = sources ?: @{};
+	provider.credentials = credentials ?: @{};
+	return provider;
+}
 
 #pragma mark - check
 
@@ -1295,7 +1326,7 @@ static MADCLIOutcome *MADCLICheckLegacyForSaveCommand(MADCLIContext *context,
 													 NSError **error) {
 	if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-										   @"MADQL 1 programs have no parameter declarations; --param and --params apply only to standalone MADQL.",
+										   @"Legacy MADQL 1 programs have no parameter declarations; --param and --params apply to standalone MADQL and revision-5 MADQL document commands.",
 										   @"parse", nil, nil);
 		return nil;
 	}
@@ -1451,28 +1482,6 @@ static MADCLIOutcome *MADCLIStandaloneCheckCommand(MADCLIContext *context,
 		NSDictionary<NSString *, id> *ignored = nil;
 		if (!MADCLIValidateParameterOptions(context, parsed.statement, NO, &ignored, error)) return nil;
 	}
-	if (forSave) {
-		NSDictionary *saved = @{ @"code": @"E_UNREPRESENTABLE",
-								 @"reason": @"document_capability",
-								 @"phase": @"validate",
-								 @"message": @"The shared document store cannot yet preserve MADQL relational definitions exactly; save/apply is unavailable for standalone MADQL programs." };
-		MADCLICommandError *typed = [MADCLICommandError errorWithCode: @"E_UNREPRESENTABLE"
-															 reason: @"document_capability"
-															message: saved[@"message"]
-															  phase: @"validate"];
-		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
-		outcome.body = @{ @"level": @"graph",
-						  @"documentChecks": @"pending",
-						  @"diagnostics": @[],
-						  @"warnings": @[],
-						  @"checksPerformed": @[ @"grammar", @"save-profile" ],
-						  @"checksPending": @[ @"symbols", @"references", @"outputs",
-											   @"physical-field", @"field-types" ],
-						  @"saveable": @NO,
-						  @"saveDiagnostics": @[ saved ] };
-		return outcome;
-	}
-
 	NSDictionary<NSString *, MADQLSourceDescriptor *> *sources = nil;
 	NSString *canonicalPath = nil;
 	MADCLICredentialContextKind kind = MADCLICredentialContextKindSourcesFile;
@@ -1542,6 +1551,41 @@ static MADCLIOutcome *MADCLIStandaloneCheckCommand(MADCLIContext *context,
 		@"checksPending": checked.checksPending,
 	} mutableCopy];
 	if (checked.succeeded) body[@"canonical"] = MADQLCanonicalTextForBoundStatement(checked);
+	if (forSave) {
+		NSMutableArray *performed = [body[@"checksPerformed"] mutableCopy] ?: [NSMutableArray array];
+		[performed addObject: @"save-profile"];
+		body[@"checksPerformed"] = performed;
+		if (checked.succeeded) {
+			BOOL hasPhysicalSource = NO;
+			for (MADQLBoundNode *node in checked.nodesByID.allValues) {
+				if (node.isSynthetic) continue;
+				for (MADQLBoundInput *input in node.inputs) {
+					if (input.withName.length == 0 && input.sourceName.length > 0) { hasPhysicalSource = YES; break; }
+				}
+				if (hasPhysicalSource) break;
+			}
+			if (!hasPhysicalSource) {
+				NSMutableDictionary *saved = [@{ @"code": @"E_UNREPRESENTABLE",
+												 @"reason": @"missing_source",
+												 @"phase": @"validate",
+												 @"message": @"A saved MADQL document requires at least one bound source table." } mutableCopy];
+				body[@"saveable"] = @NO;
+				body[@"saveDiagnostics"] = @[ saved ];
+				MADCLICommandError *typed = [MADCLICommandError errorWithCode: @"E_UNREPRESENTABLE"
+																	   reason: @"missing_source"
+																	  message: saved[@"message"]
+																		phase: @"validate"];
+				MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+				outcome.body = body;
+				return outcome;
+			}
+			body[@"saveable"] = @YES;
+			body[@"saveDiagnostics"] = @[];
+		} else {
+			body[@"saveable"] = @NO;
+			body[@"saveDiagnostics"] = MADCLIDiagnosticJSONObjects(checked.diagnostics, YES);
+		}
+	}
 	if (!checked.succeeded) {
 		MADCLICommandError *typed = MADCLIErrorFromNSError(MADQLErrorWithDiagnostics(checked.diagnostics, @"check"), @"E_SYNTAX");
 		MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
@@ -1589,30 +1633,6 @@ static MADCLIOutcome *MADCLICheckCommand(MADCLIContext *context, NSError **error
 	if (forSave && MADCLITextStartsWithLegacyHeader(text)) {
 		return MADCLICheckLegacyForSaveCommand(context, text, liveRequested, snapshotPaths, error);
 	}
-	if (forSave) {
-		MADCLIEditingDiagnostic *standalone = [MADCLIEditingProfile standaloneProgramDiagnosticForText: text];
-		if (standalone != nil) {
-			NSDictionary *saved = standalone.JSONObject;
-			MADCLICommandError *typed = [MADCLICommandError errorWithCode: @"E_UNREPRESENTABLE"
-																 reason: standalone.reason ?: @"document_capability"
-																message: standalone.message
-																  phase: @"validate"];
-			if (standalone.span != nil) {
-				typed.span = NSMakeRange(standalone.span.startByte, standalone.span.endByte - standalone.span.startByte);
-			}
-			MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
-			outcome.body = @{ @"level": @"graph",
-							  @"documentChecks": @"pending",
-							  @"diagnostics": @[],
-							  @"warnings": @[],
-							  @"checksPerformed": @[ @"grammar", @"save-profile" ],
-							  @"checksPending": @[ @"symbols", @"references", @"outputs",
-												   @"physical-field", @"field-types" ],
-							  @"saveable": @NO,
-							  @"saveDiagnostics": @[ saved ] };
-			return outcome;
-		}
-	}
 	return MADCLIStandaloneCheckCommand(context, text, liveRequested, snapshotPaths, forSave, error);
 }
 
@@ -1623,7 +1643,7 @@ static MADCLIOutcome *MADCLIPlanCommand(MADCLIContext *context, NSError **error)
 	if ([inputPath.pathExtension.lowercaseString isEqualToString: @"mad"]) {
 		if ([context.options hasOptionNamed: @"param"] || [context.options hasOptionNamed: @"params"]) {
 			if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-											   @"--param and --params apply only to standalone MADQL programs, not a document.",
+											   @"Document plan does not bind parameters in this profile; use mad run, mad refresh, mad result or mad export for parameterized execution.",
 											   @"parse", nil, nil);
 			return nil;
 		}

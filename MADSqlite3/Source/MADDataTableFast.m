@@ -13,6 +13,7 @@
 
 #import <MADSqlite3/MADDataTableFast.h>
 #include <math.h>
+#include <limits.h>
 #import <MADFoundation/madlib.h>
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADApplicationProtocol.h>
@@ -60,6 +61,7 @@
 #import <MADSqlite3/MADDataTableSingleColumnEnumerator.h>
 
 #import <Foundation/NSNull.h>
+#import <Foundation/NSDecimalNumber.h>
 #import <Foundation/NSData.h>
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSError.h>
@@ -72,6 +74,7 @@
 #import <MADFoundation/madlog.h>
 #import <dispatch/dispatch.h>
 #import <stdio.h>
+#include <string.h>
 
 static const char * MADQueueBulkAdd = "com.everydayapps.mad.cache.fast";
 static os_log_t mlog;
@@ -103,10 +106,21 @@ static os_log_t mlog;
 
 @property (nonatomic, readwrite, assign) BOOL bulkInsertLoop;
 @property (nonatomic, readwrite, assign) BOOL sortDescriptorsSet;
+// YES once this table has loaded an existing cache/retained generation.  Its
+// row database is opened WITHOUT SQLITE_OPEN_CREATE (read-only) so a missing or
+// pruned row file fails cleanly instead of creating an empty database.
+@property (nonatomic, readwrite, assign) BOOL readOnlyCache;
+// Legacy version-1 receipts may describe a zero-row result whose row file is
+// an empty (never-materialized) SQLite file.  Only loadWithPlist enables this
+// allowance, and only while the plist's row counter is zero.
+@property (nonatomic, assign) BOOL allowEmptyZeroRowRowFile;
 
 // The row insert itself.  -addRow:error: runs this under queueBulkAdd so a running
 // bulk insert cannot race -endBulkInsert's teardown of the prepared statement.
 - (bool)insertRow:(NSArray<id> *)row error:(NSError * __autoreleasing *)error;
+// Column metadata resolved once per bulk insert so the per-row bind loop does not
+// hash a column key and dictionary lookup twice for every cell.
+- (NSArray<MADDataColumn *> *)resolvedBulkColumns;
 // Asks the cache file how many rows it actually holds.  Falls back to the stored
 // counter when the file cannot answer (no table yet, or no connection).
 - (NSUInteger)recountRows;
@@ -122,6 +136,143 @@ static os_log_t mlog;
 
 @end
 
+// Bind a value that is already in the canonical class for its column's declared
+// type.  The full MADDatabaseDataBinding path still owns decimal canonicalisation,
+// date parsing, coercion and violation logging; this only skips constructing a
+// binding object per cell for the common, already-canonical cases.  `handled` is
+// NO when the caller must use that full path.
+static int MADDataTableFastBindCanonicalValue(id value,
+											  MADDataType declaredType,
+											  sqlite3_stmt *statement,
+											  int columnNumber,
+											  BOOL *handled) {
+	if (handled != NULL) *handled = NO;
+	if (value == nil || [value isKindOfClass:[NSNull class]]) {
+		if (handled != NULL) *handled = YES;
+		return sqlite3_bind_null(statement, columnNumber);
+	}
+	if ([value isKindOfClass:[NSNumber class]]) {
+		NSNumber *number = (NSNumber *)value;
+		switch (declaredType) {
+			case MADDataTypeBit:
+			case MADDataTypeInteger:
+			case MADDataTypeShort:
+			case MADDataTypeLong:
+			case MADDataTypeLongLong:
+			case MADDataTypeInt24:
+			case MADDataTypeEnum: {
+				// Exact integral NSNumbers bind directly.  NSDecimalNumber, fractional
+				// or out-of-range values and unknown subclasses fall to the validated
+				// MADDatabaseDataBinding path, which refuses what cannot be represented.
+				const char *type = number.objCType;
+				if (type == NULL) return SQLITE_OK;
+				switch (type[0]) {
+					case 'c': case 's': case 'i': case 'l': case 'q': {
+						if (handled != NULL) *handled = YES;
+						return sqlite3_bind_int64(statement, columnNumber, number.longLongValue);
+					}
+					case 'B': {
+						long long integral = number.longLongValue;
+						if (integral != 0 && integral != 1) return SQLITE_OK;
+						if (handled != NULL) *handled = YES;
+						return sqlite3_bind_int64(statement, columnNumber, integral);
+					}
+					case 'C': case 'S': case 'I': case 'L': case 'Q': {
+						unsigned long long unsignedValue = number.unsignedLongLongValue;
+						if (unsignedValue > (unsigned long long)LLONG_MAX) return SQLITE_OK;
+						if (handled != NULL) *handled = YES;
+						return sqlite3_bind_int64(statement, columnNumber, (sqlite3_int64)unsignedValue);
+					}
+					case 'f': case 'd': {
+						if ([number isKindOfClass:[NSDecimalNumber class]]) return SQLITE_OK;
+						double numeric = number.doubleValue;
+						if (!isfinite(numeric) || trunc(numeric) != numeric ||
+							numeric < -9223372036854775808.0 || numeric >= 9223372036854775808.0) {
+							return SQLITE_OK;
+						}
+						if (handled != NULL) *handled = YES;
+						return sqlite3_bind_int64(statement, columnNumber, (sqlite3_int64)numeric);
+					}
+					default:
+						return SQLITE_OK;
+				}
+			}
+			case MADDataTypeFloat:
+			case MADDataTypeDouble:
+			case MADDataTypeNumber: {
+				double numeric = number.doubleValue;
+				if (!isfinite(numeric) || (numeric == 0.0 && signbit(numeric))) return SQLITE_OK;
+				if (handled != NULL) *handled = YES;
+				return sqlite3_bind_double(statement, columnNumber, numeric);
+			}
+			default:
+				return SQLITE_OK;
+		}
+	}
+	if ([value isKindOfClass:[NSString class]]) {
+		switch (declaredType) {
+			// Date, DateTime, Time and TimeStamp are parsed to an epoch by
+			// MADDatabaseDataBinding; only the plain text types take this path.
+			case MADDataTypeString:
+			case MADDataTypeVarChar:
+			case MADDataTypeGeometry:
+			case MADDataTypeSet:
+			case MADDataTypeYear: {
+				NSString *text = (NSString *)value;
+				NSUInteger units = text.length;
+				if (units == 0) {
+					if (handled != NULL) *handled = YES;
+					return sqlite3_bind_text(statement, columnNumber, "", 0, SQLITE_TRANSIENT);
+				}
+				// Short ASCII text needs one copy and no strlen: its UTF-16 code units are
+				// its exact UTF-8 bytes.  Non-ASCII and long text take the exact encoder
+				// below, which preserves embedded NULs and refuses invalid UTF-8.
+				if (units <= 128) {
+					unichar characters[128];
+					char asciiBytes[128];
+					[text getCharacters:characters range:NSMakeRange(0, units)];
+					BOOL ascii = YES;
+					for (NSUInteger index = 0; index < units; index++) {
+						unichar character = characters[index];
+						if (character >= 0x80) {
+							ascii = NO;
+							break;
+						}
+						asciiBytes[index] = (char)character;
+					}
+					if (ascii) {
+						if (handled != NULL) *handled = YES;
+						return sqlite3_bind_text(statement, columnNumber, asciiBytes,
+												 (int)units, SQLITE_TRANSIENT);
+					}
+				}
+				NSUInteger byteLength = [text lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+				if (byteLength == 0 || byteLength > (NSUInteger)INT_MAX) return SQLITE_OK;
+				const char *utf8 = text.UTF8String;
+				if (utf8 == NULL) return SQLITE_OK;
+				if (handled != NULL) *handled = YES;
+				return sqlite3_bind_text(statement, columnNumber, utf8,
+										 (int)byteLength, SQLITE_TRANSIENT);
+			}
+			default:
+				return SQLITE_OK;
+		}
+	}
+	if ([value isKindOfClass:[NSData class]]) {
+		if (declaredType == MADDataTypeBlob || declaredType == MADDataTypeImage) {
+			NSData *data = (NSData *)value;
+			NSUInteger length = data.length;
+			if (length > (NSUInteger)INT_MAX) return SQLITE_OK;
+			const void *bytes = data.bytes;
+			if (length > 0 && bytes == NULL) return SQLITE_OK;
+			const void *safeBytes = length > 0 ? bytes : (const void *)"";
+			if (handled != NULL) *handled = YES;
+			return sqlite3_bind_blob(statement, columnNumber, safeBytes,
+									 (int)length, SQLITE_TRANSIENT);
+		}
+	}
+	return SQLITE_OK;
+}
 static BOOL MADDataTableFastValueIsUnrepresentable(MADResult *value, MADDataType dataType) {
 	if (value == nil) return YES;
 	if (dataType == MADDataTypeDecimal && [value isKindOfClass:[NSString class]]) return YES;
@@ -182,11 +333,16 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 
 @implementation MADDataTableFast {
 	sqlite3_stmt *_statementInsert;
+	NSArray<MADDataColumn *> *_bulkInsertColumns;
 	// Prepared, parameterized select per column ("SELECT c<name> FROM t<tag> WHERE
 	// rowid = ?"), reused across -dataForRow:column:error: calls so a page draw pays
 	// one prepare per column instead of one per cell.  Finalized on dealloc and
 	// dropped whenever the connection or the table is rebuilt.
 	NSMutableDictionary<NSString *, NSValue *> *_selectStatementsByColumn;
+}
+
+- (void)prepareForReadOnlyCache {
+	self.readOnlyCache = YES;
 }
 
 + (void)initialize {
@@ -385,6 +541,9 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		self.cacheDirectory = directory;
 		self.urlFastCache = nil;	// resolve again, from the directory just adopted
 	}
+	// Loading a retained/pinned generation is a read-only open: never create
+	// the row database or its parent file here.
+	self.readOnlyCache = YES;
 	return [super loadFromCacheWithUrl: url error: outError];
 }
 
@@ -410,8 +569,11 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	// used, and a name that cannot be resolved, are both left nil, which asks
 	// -urlFastCache to build one.  See docs/project/registers/BUGS.md.
 	NSString *storedCache = plist[[MADDataTableFast keyUrlFastCache]];
+	BOOL resolvedStoredCache = NO;
 	if (storedCache.length > 0) {
-		self.urlFastCache = [self cacheUrlForStoredValue: storedCache];
+		NSURL *resolved = [self cacheUrlForStoredValue: storedCache];
+		resolvedStoredCache = (resolved != nil);
+		self.urlFastCache = resolved;
 	} else {
 		os_log_error(mlog, "[MADDataTableFast %p loadWithPlist] urlFastCache string from plist is nil.", self);
 	}
@@ -437,7 +599,15 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		self.groupKeyIndexes = [[NSMutableIndexSet alloc] init];
 	}
 
-	[self reopenDbConnection];
+	self.readOnlyCache = YES;
+	self.allowEmptyZeroRowRowFile = (self.rowCounter == 0 && resolvedStoredCache);
+	NSError *openError = nil;
+	BOOL reopened = [self reopenDbConnectionWithError: &openError];
+	self.allowEmptyZeroRowRowFile = NO;
+	if (!reopened) {
+		if (outError != NULL) *outError = openError;
+		return NO;
+	}
 	// The plist carries the row counter but not the rows -- those live in the cache
 	// file.  Ask the file, so a counter that drifted from it cannot survive a reload.
 	self.rowCounter = [self recountRows];
@@ -560,25 +730,70 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	[self reopenDbConnection];
 }
 
-- (void)reopenDbConnection {
+- (BOOL)reopenDbConnectionWithError:(NSError * __autoreleasing *)outError {
 	// The prepared selects belong to the connection being replaced; drop them
 	// before the swap so they are finalized against a still-open database.
 	[self invalidateSelectStatementCache];
 	NSURL *urlFastCache = self.urlFastCache;
+	if (self.readOnlyCache) {
+		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: urlFastCache.path error: NULL];
+		BOOL missing = attributes == nil || ![attributes[NSFileType] isEqualToString: NSFileTypeRegular];
+		BOOL empty = !missing && [attributes[NSFileSize] unsignedLongLongValue] == 0;
+		if (missing || (empty && !self.allowEmptyZeroRowRowFile)) {
+			if (outError != NULL) {
+				*outError = [NSError errorWithDomain: NSStringFromClass([self class])
+												code: -216
+											userInfo: @{ NSLocalizedDescriptionKey:
+					missing ? NSLocalizedString(@"The row cache file does not exist.", @"Error when a retained row database is missing.")
+							: NSLocalizedString(@"The row cache file is empty.", @"Error when a retained row database is empty."),
+					NSFilePathErrorKey: urlFastCache.path ?: @"" }];
+			}
+			return NO;
+		}
+		if (empty) {
+			self.databaseForInserts = nil;
+			self.databaseForSelects = nil;
+			return YES;
+		}
+	}
 	id <MADCacheProtocol> cacheDelegate = _cacheDelegate;
 	MADDatabaseConnection *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:urlFastCache];
 	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
 	database.delegate = (id <MADDatabaseResultsProtocol>)cacheDelegate;
 	database.databaseConnection = connection;
-	[(MADDatabaseSqlite3 *)database openDatabaseWithFlags: SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX];
-	self.databaseForInserts = database;
-	
+	int insertFlags = self.readOnlyCache
+		? (SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX)
+		: (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX);
+	NSError *insertError = nil;
+	if (![(MADDatabaseSqlite3 *)database openDatabaseWithFlags: insertFlags error: &insertError]) {
+		if (outError != NULL) *outError = insertError;
+		self.databaseForInserts = nil;
+		self.databaseForSelects = nil;
+		return NO;
+	}
+
 	MADDatabaseConnection *connectionSelect = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:urlFastCache];
 	MADDatabaseSqlite3 *databaseSelect = [[MADDatabaseSqlite3 alloc] init];
 	[databaseSelect setDatabaseConnection:connectionSelect];
-	[databaseSelect openDatabase];
+	int selectFlags = self.readOnlyCache
+		? (SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX)
+		: (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_SHAREDCACHE | SQLITE_OPEN_FULLMUTEX);
+	NSError *selectError = nil;
+	if (![databaseSelect openDatabaseWithFlags: selectFlags error: &selectError]) {
+		[database closeDatabaseConnectionIfOpen];
+		if (outError != NULL) *outError = selectError;
+		self.databaseForInserts = nil;
+		self.databaseForSelects = nil;
+		return NO;
+	}
 	databaseSelect.delegate = (id <MADDatabaseResultsProtocol>)cacheDelegate;
+	self.databaseForInserts = database;
 	self.databaseForSelects = databaseSelect;
+	return YES;
+}
+
+- (void)reopenDbConnection {
+	(void)[self reopenDbConnectionWithError: NULL];
 }
 
 - (NSString *)tableName {
@@ -616,13 +831,14 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	BOOL createTable = self.columnKeys.count == 0;
 	char buf[22];
 	buf[0] = 'c';
-	NSAssert(column.identifier == column.fieldName, @"Column identifier and field name should be the same.");
+	NSAssert([column.identifier isEqualToString: column.fieldName], @"Column identifier and field name should be the same.");
 	mad_ultoa(column.identifier.hash, (buf+1));
 	//mad_ultoa(column.fieldName.hash, (buf+1));
 	char *ptr = buf;
 	NSString *columnName = [[NSString alloc] initWithCString:ptr encoding:NSUTF8StringEncoding];
 	[self.columnKeys addObject:columnName];
-	
+	_bulkInsertColumns = nil;
+
 	[self addColumn: column
 			toTable: [self tableName]
 		 columnName: columnName
@@ -720,18 +936,36 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	return result;
 }
 
+- (NSArray<MADDataColumn *> *)resolvedBulkColumns {
+	NSArray<NSString *> *columnKeys = self.columnKeys;
+	NSDictionary<NSString *, MADDataColumn *> *columns = self.columns;
+	NSMutableArray<MADDataColumn *> *resolved = [NSMutableArray arrayWithCapacity:columnKeys.count];
+	for (NSString *columnKey in columnKeys) {
+		MADDataColumn *column = columns[columnKey];
+		if (column == nil) {
+			_bulkInsertColumns = nil;
+			return nil;
+		}
+		[resolved addObject:column];
+	}
+	_bulkInsertColumns = [resolved copy];
+	return _bulkInsertColumns;
+}
+
 - (bool)insertRow:(NSArray<id> *)row error:(NSError * __autoreleasing *)error {
 	bool result = true;
 	_rowDataLastInserted = row;
-	
+
 	if (self.groupKeyIndexes == nil) {
 		[self setupGroupKeyIndexes];
 	}
-	
+
 	sqlite3 *sqlite_database = _databaseForInserts->_database;
-	
+
 	if (_bulkInsertLoop) {
-		[self.bulkInsertQuery update];
+		// The bulk INSERT SQL is built once by -getSql: below.  -update also
+		// rebuilt a fresh array of MADDatabaseDataBinding objects for every row,
+		// but this path binds the row itself and never reads them.
 		BOOL success = YES;
 		if (_statementInsert == NULL) {
 			NSString *sql = [[NSString alloc] initWithString:[_bulkInsertQuery getSql:nil]];
@@ -751,10 +985,33 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 			csql = NULL;
 		}
 		if (result) {
+			NSArray<MADDataColumn *> *columns = _bulkInsertColumns;
+			if (columns == nil || columns.count != self.columnKeys.count) {
+				columns = [self resolvedBulkColumns];
+			}
 			NSUInteger columnCounter = 0;
 			for (id docObject in row) {
 				NSString *fieldName = self.columnKeys[columnCounter];
-				MADDataColumn *column = self.queryColumns[fieldName];
+				MADDataColumn *column = columnCounter < columns.count ? columns[columnCounter] : self.queryColumns[fieldName];
+				BOOL boundByFastPath = NO;
+				int bindResult = MADDataTableFastBindCanonicalValue(docObject, column.type,
+																   _statementInsert,
+																   (int)columnCounter + 1,
+																   &boundByFastPath);
+				if (boundByFastPath) {
+					if (bindResult != SQLITE_OK) {
+						result = false;
+						if (error != NULL) {
+							*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:3239 userInfo:@{
+								NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
+								NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
+							}];
+						}
+						break;
+					}
+					columnCounter++;
+					continue;
+				}
 				MADDatabaseDataBinding *databinding = [[MADDatabaseDataBinding alloc] initWithDataType: column.type
 																							fieldIndex: columnCounter
 																								 value: docObject];
@@ -922,6 +1179,7 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	[self vacuumCacheDb];
 	
 	self.lastDataForCacheId = nil;
+	_bulkInsertColumns = nil;
 	[self.columnKeys removeAllObjects];
 	[self.columns removeAllObjects];
 	self.rowCounter = 0;
@@ -1997,11 +2255,12 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 
 - (void)beginBulkInsert {
 	_bulkInsertLoop = YES;
+	_bulkInsertColumns = nil;
 	[self reopenDbConnection];
 	_sortDescriptorsSet = NO;
 	[self createIndex];
 	[self.databaseForInserts beginBulkInsert];
-	
+
 	MADQueryCacheAddRow *bulkInsertQuery = [[MADQueryCacheAddRow alloc] initWithObject: self];
 	self.bulkInsertQuery = bulkInsertQuery;
 	
@@ -2024,6 +2283,7 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		sqlite3_finalize(myself->_statementInsert);
 		myself->_statementInsert = NULL;
 		internalBulkInsertLoop = NO;
+		myself->_bulkInsertColumns = nil;
 		[(MADDatabaseSqlite3 *)myself.databaseForInserts endBulkInsert];
 	});
 	_bulkInsertLoop = internalBulkInsertLoop;

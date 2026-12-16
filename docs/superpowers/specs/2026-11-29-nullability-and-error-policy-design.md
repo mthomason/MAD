@@ -161,7 +161,7 @@ Every warning resolves to one of these; none is resolved by annotation alone:
 | Surface | Role | Internal? |
 |---|---|---|
 | `docs/project/design/MAD_ERROR_AND_NULLABILITY.md` | Normative policy: the rules above first, then rationale, adoption order, violations | Internal, no translation |
-| `AGENTS.md` (`CLAUDE.md` symlink), Code Style Guidance | ~10-line imperative summary and a link; the discoverability fix | Internal, no translation |
+| `AGENTS.md` (at the time paired with a `CLAUDE.md` symlink; now a regular `@AGENTS.md` import), Code Style Guidance | ~10-line imperative summary and a link; the discoverability fix | Internal, no translation |
 | `docs/project/registers/BUGS.md`, the nullability entry | Re-status to "policy decided; the tree remains non-uniform until `TASKS.md` §20.6"; stays open | Internal |
 | `docs/project/registers/TASKS.md` §20.6 | Pointer to the policy and the warning count in its acceptance | Internal |
 

@@ -7,20 +7,22 @@ lang: ja-JP
 
 # `mad`コマンドインターフェース（ドラフト）
 
-**ステータス（master、2026-12-14）。** 現在のmaster（v0.8.0リリース後）はCLIステージ1とステージ2を実装し、レジストリベースのコマンド表面、認証情報と世代固定、実験的なスタンドアロンMADQL（`run`/`check`/`plan`と`madql`エイリアス）、および狭い表現可能性制限を持つ実験的な既存ドキュメント編集プロファイル（`madql save`/`emit`/`apply`と`check --for-save`）を含みます。ジョブ、シェル、MCPはステージ3のままで、iOSアダプタは提案のままです。最新の公開安定リリース**v0.8.0**（タグ`v0.8.0`、エンジン9.1 r5164）はこれらのステージ1／2の追加とMADQLより前のもので、元の8つのコマンド（`inspect`、`schema`、`query`、`refresh`、`export`、`write`、`serve`、`version`）と`serve`のコンポジションプロトコルを出荷しますが、ステージ1／2のコマンド、MADQL、単発オーサリング、ネイティブmacOS CLIは出荷しません。出荷済みのコマンド表面、オプション、出力は[`cli.md`](cli.html)に、MADQL言語と編集プロファイルの制限は[`madql-spec.md`](madql-spec.html)に文書化されています。以下の表がmasterのマイルストーン状態を記録し、続く提案テキストは設計記録としてインラインの取って代わられた注記付きで保持されます。
+**ステータス（master、2026-12-16）。** 現在のmaster（v0.8.0リリース後）はCLIステージ1、ステージ2、ステージ3Cを実装し、レジストリベースのコマンド表面、認証情報と世代固定、スタンドアロンMADQL（`run`/`check`/`plan`と`madql`エイリアス）、現代のリビジョン5 MADQLドキュメント永続化とオーサリング（`madql save`/`emit`/`apply`と`check --for-save`）、コンテナ機能`madql-definition`、`refresh`/`export`での型付きドキュメントパラメータ、レシートバージョン2のパラメータIDを含みます。レガシー`MADQL 1;`編集プロファイルは狭い既存ドキュメント境界のままです。ジョブ、シェル、MCPはステージ3のままで、iOSアダプタは提案のままです。最新の公開安定リリース**v0.8.0**（タグ`v0.8.0`、エンジン9.1 r5164）はこれらのステージ1／2／3Cの追加とMADQLより前のもので、元の8つのコマンド（`inspect`、`schema`、`query`、`refresh`、`export`、`write`、`serve`、`version`）と`serve`のコンポジションプロトコルを出荷しますが、ステージ1／2のコマンド、MADQL、単発オーサリング、ネイティブmacOS CLIは出荷しません。出荷済みのコマンド表面、オプション、出力は[`cli.md`](cli.html)に、MADQL言語、リビジョン5永続化、レガシー境界は[`madql-spec.md`](madql-spec.html)に文書化されています。以下の表がmasterのマイルストーン状態を記録し、続く提案テキストは設計記録としてインラインの取って代わられた注記付きで保持されます。
 
 | マイルストーン | 状態 | masterで出荷されるもの |
 |---|---|---|
 | M1a ディスカバリと操作 | **出荷済み** | `version`の追加、`inspect`／`describe`／`query`／`refresh`／`result`のJSON、認証情報、`result`と世代固定 |
-| M1b スタンドアロンMADQL | **出荷済み（実験的）** | `run`／`check`／`plan`（`madql`エイリアス）、`sources list/show/test/schema`、`demo` |
-| M1b 既存ドキュメントのクエリテキスト | **出荷済み（実験的）** | `madql emit`、`madql apply`、`madql save`、`check --for-save`。狭い編集プロファイル（[`cli.md`](cli.html) §3.12参照） |
+| M1b スタンドアロンMADQL | **出荷済み** | `run`／`check`／`plan`（`madql`エイリアス）、`sources list/show/test/schema`、`demo`；候補2文法と型付きパラメータ |
+| M1b 既存ドキュメントのクエリテキスト | **出荷済み** | `madql emit`、`madql apply`、`madql save`、`check --for-save`；現代のリビジョン5永続化とレガシーな狭い編集プロファイル（[`cli.md`](cli.html) §3.12参照） |
 | M2 テキストによるオーサリング | **出荷済み** | `create`、`madql save/emit/apply`、`layout emit/init/check/apply/verify/preview/kinds`、`labels extract/check`、`sources capture/compare/check/apply`、`diff`、`compose init/check/build` |
 | M3 ネイティブmacOS CLI | **出荷済み** | `Mac/build.sh --cli`、`--install-cli DIR`、`MAD Designer.app`内のバイナリ |
 | M3 iOSアダプタ | 提案 | App Intent／Shortcutsのドキュメントアクション（ステージ3以降） |
 | 認証情報 | **出荷済み** | プロファイル、バインディング、Keychain、Credential Manager、Secret Service（Linux）、サービスマップ、1回使用入力、エンドポイント固定。平文`--credentials USER:PASS`はmasterで削除 |
-| 世代 | **出荷済み** | `generation.json`レシート、`--generation`、`--cached`、`--max-age-seconds` |
-| 更新のエンドポイント上書き | **出荷済み** | `--source`/`--host`/`--port`/`--database`は1回限りの接続を記述する。保存済みの資格情報はエンドポイント不一致で引き続きフェイルクローズする |
+| 世代 | **出荷済み** | `generation.json`レシートバージョン1/2、`--generation`、`--cached`、`--max-age-seconds`；パラメータ化MADQLドキュメント用のパラメータ宣言ダイジェストとキー付き値フィンガープリント |
+| 更新のエンドポイント上書き | **出荷済み** | `--source`/`--host`/`--port`/`--database`は1回限りの接続を記述する。`--param`/`--params`は現代MADQLドキュメントで宣言されたパラメータをバインドする；保存済みの資格情報はエンドポイント不一致で引き続きフェイルクローズする |
 | レイアウト、コンポジション、ジョブ、シェル、MCP | **一部出荷済み** | `layout`、`compose`、`labels`、`sources`、`diff`を出荷。`job`、`shell`、`mcp`はステージ3 |
+
+**ステージ3C（masterで実装済み）。** 現代の候補2 MADQLプログラムは、正規化された`RptqMADQL*`テーブル、検証済みの正規テキスト/ダイジェスト、安定したブリッジIDを持つストアリビジョン5で永続化されます。それらを含むリポジトリはコンテナ1.1機能`madql-definition`と`query-composition`を宣言します。`madql save|emit|apply`、`check --for-save`、ドキュメントの`refresh`/`export`パラメータ、および`describe`/`query`/`validate`のMADQL分岐が実装されています。レガシー`MADQL 1;`編集プロファイルは変わらず、狭い境界のままです。パラメータ化された世代はレシートバージョン2を使用し、公開および固定/キャッシュ読み取りは平文の実行時値を保存せずに宣言ダイジェストとキー付きHMAC値フィンガープリントを検証します。
 
 §1、§8、§12の測定値はステージ1以前の基準（`a84df882f`、その`CLI/Source`は安定`v0.8.0`タグと同一）を記述しています。ネイティブmacOS CLI、スタンドアロンMADQL実行、JSON出力、単発オーサリングが存在しないと述べている箇所では、上の状態表、インラインの取って代わられた注記、[`cli.md`](cli.html)がそれらに取って代わります。提案テキストは書き換えられていません。
 
@@ -58,7 +60,7 @@ lang: ja-JP
 
 **現在のmaster（ステージ2）：** すべてのコマンドがレジストリ項目で、§5.2のグローバルオプション、JSONエンベロープ、終了語彙を持ちます。`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、`result`、`export`、`write`がすべて`--json`をサポートします。`describe`と`inspect --json`はグラフと出力を公開します。ノード選択は2番目の`NODE`オペランドまたは`--query`/`--root`を使います。`query`は`mode`（`refresh`または`preview`）を報告します。`refresh --json`は`attempt`と`available`を報告します。`result`と`export --cached`/`--generation`は公開済みキャッシュをオフラインで読みます。`version --json`は`appVersion`、`commandContractVersion` 2、`madqlVersions` `[1]`、ステージ1／2のケイパビリティトークンを追加します。`serve`は唯一のオーサリング表面ではなくなり、単発オーサリングコマンドは[`cli.md`](cli.html) §3.10に文書化されています。
 
-**データ順とレンダリング順。** データ結果——`node-result`、CSV、JSON、`mad result`読み取り——はクエリのコンパイル済み列エイリアス順（`MADQuerySelectExpressionActiveFields.m`）に従います。同じ順が生成SQLと行キャッシュスキーマだからです。レンダリングされたレポートは代わりにレイアウトの要素順に従います。2つは独立で一致する必要はありません。Salesフィクスチャのデータ行は`amount, id, label`で、レンダリングされたテーブルは`id, label, amount`です。これは`CLI/Tests/run-sales-first-report-tests.sh`に記録された出荷契約です。スタンドアロン`mad run`は明示的な出力順に従い、`madql save`はその順でデフォルトテーブルレイアウトを生成しますが、保存ドキュメントのコンパイル済み結果順はそれ自身の契約のままです（Salesリーフはデータ結果で`amount, id, label`、生成レイアウトで`id, label, amount`）。保存リーフの公開データ順を書かれた射影に従わせることは将来の作業で、エクスポートのみの並べ替えではありません。
+**データ順とレンダリング順。** データ結果——`node-result`、CSV、JSON、`mad result`読み取り——はクエリのコンパイル済み列エイリアス順（`MADQuerySelectExpressionActiveFields.m`）に従います。同じ順が生成SQLと行キャッシュスキーマだからです。レンダリングされたレポートは代わりにレイアウトの要素順に従います。2つは独立で一致する必要はありません。Salesフィクスチャのデータ行は`amount, id, label`で、レンダリングされたテーブルは`id, label, amount`です。これは`CLI/Tests/run-sales-first-report-tests.sh`に記録された出荷契約です。スタンドアロン`mad run`は明示的な出力順に従い、`madql save`はその順でデフォルトテーブルレイアウトを生成します。**ステージ3Cの更新：** 現代のリビジョン5ドキュメントは明示的な順序付き公開出力を永続化するため、その結果列は書かれた射影順に従います。レガシー`MADQL 1;`の保存リーフは、コンパイル済みアクティブフィールド順として`amount, id, label`のままで、生成レイアウトは`id, label, amount`です。
 
 基準の終了コードは[`MADCLI.h:13-20`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLI.h)でした。0は成功、1は使用法、2はドキュメントを読めない、3はデータベースに到達できない（serveの接続メソッドのみ）、4は単発の更新／クエリ失敗、5はエクスポートまたは書き込みの失敗です。単発の`refresh`は、認証情報の欠落や到達不能なサーバーを含め、*すべての*更新失敗を4として報告しました（`v0.8.0`の`CLI/Source/MADCLIRefresh.m`）。コード3は単発経路では使われませんでした。**masterで取って代わられた：** レジストリディスパッチャは[`CLI/Source/Core/MADCLIKit.h`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Core/MADCLIKit.h)のより広い終了語彙を使います：0〜9、`diff --exit-code`用の10、キャンセル用の130（§5.2）。コード6、7、8は割り当て済みで予約ではありません。`serve`はJSONエラーオブジェクト内で基準の0〜5エラーコードを保ちます。
 
@@ -137,9 +139,9 @@ lang: ja-JP
 
 `commandContractVersion`はこのファイルのコマンドと出力の契約をバージョン管理し、エンジンやドキュメントフォーマットではありません。`madqlVersions`はこのビルドが解析できるプログラムのバージョンを名指しします。`madql-core-1`は、必須のMADQLチェックと編集が`madql-spec.md`§7のコーパスに合格することを広告します。プログラム内のバージョントークンはエンジンのものではなく言語のものです。
 
-**未解決——masterで解決済み。** `version --json`では、既存のケイパビリティ配列が`madqlVersions`と並んで言語トークン（`madql-standalone-1`、`madql-core-1`）を運びます。`grammarProfiles`は`version --json`ではなく`mad capabilities --json`が出力します。別個の`languages`オブジェクトを導入するのではなく、配列を保ってそこへ`madql-core-1`を追加するという基準の推奨が出荷されました。
+**未解決——masterで解決済み。** `version --json`では、既存のケイパビリティ配列が`madqlVersions`と並んで言語トークン（`madql-standalone-1`、`madql-core-1`）を運びます。`grammarProfiles`は`version --json`ではなく`mad capabilities --json`が出力し、`standalone-1`と`document-1`を列挙します。そこでは`parameters`が宣言パラメータのサポートを報告します。別個の`languages`オブジェクトを導入するのではなく、配列を保ってそこへ`madql-core-1`を追加するという基準の推奨が出荷されました。**ステージ3C：** ケイパビリティ配列は、ビルドがリビジョン5ドキュメントを理解する場合、`query-composition`と並んで`madql-definition`も運びます。
 
-**非目標。** このドラフトは、2つ目のクエリ言語（MADQLは対になるファイルにあります）、2つ目のSQLコンパイラ（既存の`MADSQLParser`経路を再利用します）、2つ目のレイアウトモデル（`layout-model`がモデルです）、エンジン内の認証情報ストア、フェデレーションエンジンを追加しません。`.mad`フォーマットやストアリビジョンも変更しません。
+**非目標。** このドラフトは、2つ目のクエリ言語（MADQLは対になるファイルにあります）、2つ目のSQLコンパイラ（既存の`MADSQLParser`経路を再利用します）、2つ目のレイアウトモデル（`layout-model`がモデルです）、エンジン内の認証情報ストア、フェデレーションエンジンを追加しません。`.mad`フォーマットやストアリビジョンも変更しません。**ステージ3Cで取って代わられた：** `.mad`フォーマットとストアリビジョンは現代MADQLドキュメント向けに変更されました——`requirements.plist`機能`madql-definition`（`query-composition`と並ぶ）を持つコンテナ1.1、正規化された`RptqMADQL*`拡張を持つストアリビジョン5、パラメータ化公開用のレシートバージョン2です。元の文はドラフトのスコープ記述として保持されます。
 
 ---
 
@@ -179,9 +181,9 @@ mad version  [--json]                                           # extended
 
 `DOC`と`BASE`はパスです。`PROGRAM`は標準入力の場合は`-`です。`emit`では、`--out -`または`--out`なしが標準出力を選びます。空白を含むパスは1つのargv要素です。ツールはグロブ展開を行いません。
 
-**masterで出荷済み：** M1a/M1b/M2コマンドは[`cli.md`](cli.html) §3.10のオプションセットとエンベロープで実装されています。上の構文は元の提案です。特に、出荷済みの`create`形式は`NEW (--empty | --driver TOKEN [connection])`で、認証情報ファミリーはネイティブプロファイル／サービスマップと1回使用入力を使い（`--credentials-file`や`--credentials USER:PASS`はなし）、`madql save`は`--bindings`に加えてスキーマスナップショットまたはライブカタログを要求します。
+**masterで出荷済み：** M1a/M1b/M2コマンドは[`cli.md`](cli.html) §3.10のオプションセットとエンベロープで実装されています。上の構文は元の提案です。特に、出荷済みの`create`形式は`NEW (--empty | --driver TOKEN [connection])`で、認証情報ファミリーはネイティブプロファイル／サービスマップと1回使用入力を使い（`--credentials-file`や`--credentials USER:PASS`はなし）、`madql save`は`--bindings`に加えてスキーマスナップショットまたはライブカタログを要求します。**ステージ3C：** `madql save|emit|apply`は現代の候補2プログラムを受け付け、リビジョン5ドキュメントを永続化/読み取り/更新します。`check --for-save`は`--bindings`に加えて`--live`または`--snapshot`を要求し、レガシープログラムと同様に現代プログラムも検証します。`refresh`とライブ`export`は現代MADQLドキュメント向けに繰り返し指定可能な`--param NAME=JSON`と`--params FILE`を受け付けます。`result`とキャッシュされたエクスポートは、パラメータ化された生成レシートを呼び出し元の有効なパラメータ値に対して検証します。
 
-`mad madql run`はスタンドアロンワークフローです。呼び出し元がバインドしたソースに対してプログラムを実行し、表形式の結果を返します。`.mad`は必要ありません。`mad madql apply`は既存ドキュメント編集ワークフローです。述語と並べ替えをベースドキュメント内で置き換え、レイアウト、フィールド同一性、周囲の状態を保持し、構造変更（テーブル、エイリアス、結合、出力バインディング）を`E_UNSUPPORTED`で拒否します（不完全なリーフ射影は`E_UNREPRESENTABLE`）。`run`の`--against DOC`は任意で、ドキュメントのソースからソース名を解決します。必須ではありません。**masterで取って代わられた：** `madql save`はスタンドアロンプログラムから新しい`.mad`ドキュメントへの実験的橋渡しとして同じ狭い編集プロファイル内で出荷されます。`--bindings`とスキーマスナップショット（`--snapshot`）またはライブキャプチャを要求し、プロファイル外の形状を書き込み前に`E_UNREPRESENTABLE`で拒否し、既存の出力先を置き換えません（`E_CONFLICT`）。元のドラフトは`save`を将来の橋渡しとして扱っていました。[`cli.md`](cli.html) §3.10–3.12と[`madql-spec.md`](madql-spec.html)を参照してください。
+`mad madql run`はスタンドアロンワークフローです。呼び出し元がバインドしたソースに対してプログラムを実行し、表形式の結果を返します。`.mad`は必要ありません。`mad madql apply`は既存ドキュメント編集ワークフローです。述語と並べ替えをベースドキュメント内で置き換え、レイアウト、フィールド同一性、周囲の状態を保持し、構造変更（テーブル、エイリアス、結合、出力バインディング）を`E_UNSUPPORTED`で拒否します（不完全なリーフ射影は`E_UNREPRESENTABLE`）。`run`の`--against DOC`は任意で、ドキュメントのソースからソース名を解決します。必須ではありません。**masterで取って代わられた：** `madql save`はスタンドアロンプログラムから新しい`.mad`ドキュメントへの橋渡しとして出荷されます。現代の候補2プログラムは明示的な公開出力、式、`WITH`リレーション、結合、グループ化、パラメータを持つリビジョン5ドキュメントとして永続化され、レガシー`MADQL 1;`プログラムは狭い編集プロファイルを保ちます。`--bindings`とスキーマスナップショット（`--snapshot`）またはライブキャプチャを要求し、表現不可能な形状を書き込み前に`E_UNREPRESENTABLE`で拒否し、既存の出力先を置き換えません（`E_CONFLICT`）。元のドラフトは`save`を将来の橋渡しとして扱っていました。[`cli.md`](cli.html) §3.10–3.12と[`madql-spec.md`](madql-spec.html)を参照してください。
 
 ### 3.1 各リリースが何を十分にするか
 
@@ -215,7 +217,7 @@ mad version  [--json]                                           # extended
 | `mad layout` | `serve`の`layout-model`と9つの変更 | 正規JSONエミッタ、ステージングされ競合を検査する適用器 |
 | `mad credentials` | `docs/developers/data-sources.md`§3.3と§3.5 | バインディングファイルとエンドポイント検証器。エンジンストアなし |
 
-**masterで取って代わられた：** 上のマッピングは注記のとおりステージ1／2で実装されています。「新しいエンジン作業」列は提案が期待したものを記録し、残りの作業ではありません。編集プロファイルは`madql save`、`madql emit`、`madql apply`、`check --for-save`で共有され、[`CLI/Source/Authoring/MADCLIEditingProfile.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Authoring/MADCLIEditingProfile.m)にあります。出荷済みプロファイルは意図的に狭いです：リーフは1つのテーブルを読みすべての保存フィールドを射影し（任意の述語と最大1つの並べ替え付き）、コンポジションクエリは保存クエリを等値結合し、名前付き出力キーを射影し、述語と最大1つの並べ替えを持てます。集計、`GROUP BY`、複数の並べ替え、複数テーブルリーフは1バイトも書かれる前に`E_UNREPRESENTABLE`で拒否されます。`madql apply`は述語と並べ替えのみを置き換え、構造変更は`E_UNSUPPORTED`、欠落フィールドバインディングは`E_BINDING`で拒否されます。[`cli.md`](cli.html) §3.12と[`madql-spec.md`](madql-spec.html)を参照してください。クエリテキストとレイアウトテキストの作業だけが実質的な新しいエンジン表面のままで、それ以外はすべて射影です。
+**masterで取って代わられた：** 上のマッピングは注記のとおりステージ1／2で実装されています。「新しいエンジン作業」列は提案が期待したものを記録し、残りの作業ではありません。レガシー編集プロファイルは`madql save`、`madql emit`、`madql apply`、`check --for-save`で共有され、[`CLI/Source/Authoring/MADCLIEditingProfile.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Authoring/MADCLIEditingProfile.m)にあります。レガシープロファイルは意図的に狭いです：リーフは1つのテーブルを読みすべての保存フィールドを射影し（任意の述語と最大1つの並べ替え付き）、コンポジションクエリは保存クエリを等値結合し、名前付き出力キーを射影し、述語と最大1つの並べ替えを持てます。集計、`GROUP BY`、複数の並べ替え、複数テーブルリーフ、リーフ出力別名は1バイトも書かれる前に`E_UNREPRESENTABLE`で拒否されます。レガシー`madql apply`は述語と並べ替えのみを置き換え、構造変更は`E_UNSUPPORTED`、欠落フィールドバインディングは`E_BINDING`で拒否されます。**ステージ3C：** 現代の候補2プログラムは代わりに`MAD/Source/MADQL/MADQLDocumentPersistence`、`MADQLDocumentAuthoring`、`MADQLDocumentRefresh`とリビジョン5ストア拡張を使います。`save`はコンテナ1.1リビジョン5ドキュメントを作成し、`emit`は保存されたダイジェストに対して検証された正規テキストを再生成し、`apply`は互換性のある編集に対してレイアウト/フィールドIDを保持します。[`cli.md`](cli.html) §3.12と[`madql-spec.md`](madql-spec.html)を参照してください。
 
 ---
 
@@ -349,7 +351,7 @@ diff before.layout.json after.layout.json       # must be empty
 
 `mad madql apply --json`は変更を実行するだけでなく報告しなければなりません。追加、削除、編集されたノード、保持されたフィールド同一性、検査されたレイアウトバインディング、手を付けずに残したドキュメント部分です。「コマンドが成功した」ことは、無関係な内容が生き残った証拠ではありません。
 
-**masterで取って代わられた：** `mad inspect --json`、`mad describe`、`mad query`、`mad result`、`mad madql emit`/`apply`、`mad layout emit`はステージ1／2で出荷されました。出荷済みオプションとエンベロープは[`cli.md`](cli.html) §3.3と§3.10にあります。`madql apply --json`は詳細なノード／フィールド変更レポートではなく`path`、`bytes`、`queries`を報告します。保持は`mad diff`、`madql emit`、`layout emit`の比較で証明してください。
+**masterで取って代わられた：** `mad inspect --json`、`mad describe`、`mad query`、`mad result`、`mad madql emit`/`apply`、`mad layout emit`はステージ1／2で出荷されました。出荷済みオプションとエンベロープは[`cli.md`](cli.html) §3.3と§3.10にあります。`madql apply --json`は詳細なノード／フィールド変更レポートではなく`path`、`bytes`、`queries`を報告します。保持は`mad diff`、`madql emit`、`layout emit`の比較で証明してください。**ステージ3C：** 現代のリビジョン5ドキュメントは、フィールド/レイアウトIDを保持する別名および射影順の編集をサポートします。`madql emit`は保存された構造から正規テキストを再生成し、`describe`/`query`/`validate`は公開出力または正規テキストとともに`driver: "madql"`を報告します。
 
 **提案、M2。** `mad layout apply`はレイアウト半分をテキストで編集可能にします。それまではレイアウト半分は`serve`の`layout-model`とその変更です。
 
@@ -398,7 +400,7 @@ diff before.layout.json after.layout.json       # must be empty
 
 **現在のmaster：** 平文argv`--credentials USER:PASS`は削除されました。パスワードは認証情報モード（Keychain／Credential Manager／Secret Service上の`--store user`、`--credential-dir`を伴う`--credential-map`、`--prompt`、`--credentials-stdin`、または`--expect-endpoint`を伴う`--password-stdin`）で供給します。プロファイルは1つの正規化エンドポイントにバインドし、完全一致でのみ秘密を解放します。`refresh --json`は`attempt`、`available`、`published`を報告し、`mad result`と`mad export --cached`/`--generation`は接続せずに公開キャッシュをオフラインで読みます。[`cli.md`](cli.html) §3.3–3.4を参照してください。
 
-§1.2のキャッシュ保証は現実です。失敗した更新は以前の公開済み結果を無傷で残します。基準では`mad export`が常に先に更新したため、単発表面は失敗した更新後に生き残ったキャッシュをレンダリングできませんでした。`serve`の`node-result`だけが更新せずに公開済み結果を読みました。**masterで取って代わられた：** `mad result`と`mad export --cached`（または`--generation`）は公開済み結果をオフラインで読み、`refresh --json`は試行と生き残った`available`世代の両方を報告します。ドキュメントを再度開く場合も同じパスの下で公開済みキャッシュを読みます。新しいパスへのコピーは読みません。
+§1.2のキャッシュ保証は現実です。失敗した更新は以前の公開済み結果を無傷で残します。基準では`mad export`が常に先に更新したため、単発表面は失敗した更新後に生き残ったキャッシュをレンダリングできませんでした。`serve`の`node-result`だけが更新せずに公開済み結果を読みました。**masterで取って代わられた：** `mad result`と`mad export --cached`（または`--generation`）は公開済み結果をオフラインで読み、`refresh --json`は試行と生き残った`available`世代の両方を報告します。ドキュメントを再度開く場合も同じパスの下で公開済みキャッシュを読みます。新しいパスへのコピーは読みません。**ステージ3C：** 現代MADQLドキュメントのライブ更新は`--param NAME=JSON`と`--params FILE`を受け付け、認証情報や接続の前に値を検証します。パラメータ化された更新は、`parameterDeclarationDigest`とキー付き`parameterValueFingerprint`を持つレシートバージョン2を公開します。`result`、`export --cached`、固定読み取りはそれらのIDを呼び出し元の有効な値に対して検証し、不一致またはキー欠落時に`E_GENERATION`でフェイルクローズします。平文の実行時パラメータ値はドキュメント、キャッシュ、レシート、ログに保存されません。
 
 **提案、M1a——masterで異なる認証情報インターフェースとして実装。** 契約の保証（ドキュメント外の認証情報、エンドポイントバインディング、不一致のフェイルクローズ、argvに秘密なし）は出荷されましたが、以下で概説した`--file FILE`認証情報ファイルや`--credentials-file`オプションは実装されませんでした。現在のmasterはネイティブ認証情報プロファイルとサービスマップ（`--store user`、`--credential-dir`を伴う`--credential-map`、1回使用入力）に加え、`mad credentials`ファミリー（`status`、`add`、`list`、`check`、`remove`、`link`、`uses`、`rotate`、`enable`、`disable`、`delete`、`template`）を使います。[`cli.md`](cli.html) §3.4と[`docs/developers/data-sources.md`](data-sources.html)を参照してください。元の提案は保持されています：
 
@@ -472,7 +474,7 @@ mad madql run balance.madql --bindings sources.json \
 
 出荷済みの呼び出しは[`cli.md`](cli.html) §3.2に文書化されています。同じ`--bindings`ファイルに加え、`--credentials-file`ではなく認証情報モード（`--store user`、`--credential-dir`を伴う`--credential-map`、`--prompt`、`--credentials-stdin`、または`--expect-endpoint`を伴う`--password-stdin`）を使います。
 
-バインディングファイルはドライバとエンドポイントのフィールドのみを保持し、認証情報はその外とプログラムの外に留まります。欠落または未検証のバインディングは検証失敗（終了6）です。接続できない、または認証情報を拒否するソースは実行失敗（終了4）です。`--against report.mad`は任意で、ドキュメントのソースから名前を解決します。プログラムテキストは変わりません。**masterで取って代わられた：** `mad madql save`は、編集プロファイル内でプログラムを新しい`.mad`ドキュメントに保存する実験的橋渡しとして出荷されます。`--bindings`に加えてスキーマスナップショットまたはライブキャプチャを要求し、表現不可能なプログラムを`E_UNREPRESENTABLE`、既存の出力先を`E_CONFLICT`で拒否し、テーブルレイアウトを生成します。もはや将来の作業ではありません。[`cli.md`](cli.html) §3.10–3.12と[`madql-spec.md`](madql-spec.html)を参照してください。
+バインディングファイルはドライバとエンドポイントのフィールドのみを保持し、認証情報はその外とプログラムの外に留まります。欠落または未検証のバインディングは検証失敗（終了6）です。接続できない、または認証情報を拒否するソースは実行失敗（終了4）です。`--against report.mad`は任意で、ドキュメントのソースから名前を解決します。プログラムテキストは変わりません。**masterで取って代わられた：** `mad madql save`は、プログラムを新しい`.mad`ドキュメントに保存する橋渡しとして出荷されます。現代の候補2プログラムは検証済みの正規テキスト/ダイジェストとブリッジIDを持つリビジョン5ドキュメントとして永続化され、レガシー`MADQL 1;`プログラムは編集プロファイルを保ちます。`--bindings`に加えてスキーマスナップショットまたはライブキャプチャを要求し、表現不可能なプログラムを`E_UNREPRESENTABLE`、既存の出力先を`E_CONFLICT`で拒否し、テーブルレイアウトを生成します。もはや将来の作業ではありません。[`cli.md`](cli.html) §3.10–3.12と[`madql-spec.md`](madql-spec.html)を参照してください。**ステージ3C：** スタンドアロンおよびドキュメントの`refresh`/`export`は、接続前に検証される宣言された型付きパラメータ（`--param NAME=JSON`、`--params FILE`）を受け付けます。パラメータ化されたドキュメントは宣言ダイジェストとキー付きHMAC値フィンガープリントを持つ生成レシートバージョン2を使用します。
 
 **期待される結果。** 呼び出し元は、レンダリングされたレポートではなく、プログラムの順序付き列、型付き行、行数を受け取ります。
 
@@ -490,7 +492,7 @@ mad madql run balance.madql --bindings sources.json \
 
 `--format csv`と`--format text`は同じテーブルを書き、`--out`はそれをファイルへ書きます。結果は`.mad`ではなくテーブルです。`apply`は別個の編集ワークフローで、`--against BASE --out NEW`を取り、ベースのレイアウト、グループ、ソース、メタデータを保持します。
 
-**状態。** このワークフローと既存ドキュメント編集プロファイルはどちらもmaster（ステージ1／2）で実験的表面として出荷されました。スタンドアロンプログラムはレイアウト非依存の射影とドキュメントなしの実行器を持ち、既存ドキュメントプロファイルは[`cli.md`](cli.html) §3.12と[`madql-spec.md`](madql-spec.html)で説明された狭い表現可能性サブセットです。依存関係の段落は元の計画記録として保持され、§10のマイルストーン順序はそれ以外は変わりません。
+**状態。** このワークフローとドキュメントプロファイルはmasterで出荷されました：スタンドアロンプログラムはレイアウト非依存の射影とドキュメントなしの実行器を持ち、現代の候補2プログラムは正規化された定義行、正規テキスト/ダイジェスト、安定したブリッジID、型付きパラメータを持つリビジョン5ドキュメントとして永続化されます。レガシー`MADQL 1;`編集プロファイルは[`cli.md`](cli.html) §3.12と[`madql-spec.md`](madql-spec.html)で説明された狭い表現可能性サブセットのままです。依存関係の段落は元の計画記録として保持され、§10のマイルストーン順序はそれ以外は変わりません。
 
 ---
 
@@ -533,11 +535,11 @@ mad madql run balance.madql --bindings sources.json \
 
 ### 5.3 JSON出力
 
-**masterで出荷済み。** `--json`では、コマンドは正確に1つのUTF-8 JSONオブジェクトとそれに続く単一のLFをstdoutへ書き、それ以外は書きません。診断はstderrに残ります。成功エンベロープはコマンドの本文フィールドをマージします：`{"ok":true,"command":"...","commandContractVersion":2,"..."}`。失敗は型付きエラーを追加します：`{"ok":false,"command":"...","commandContractVersion":2,"error":{"code":"E_...","message":"...","..."}}`。パーサーは`--json`が任意の`--`より前にある場合、解析失敗にもその失敗エンベロープを出力します。人間向けstderr行だけが並んで書かれます。`help`はテキストを書き、`completion`はスクリプトを書き、`serve`はセッションプロトコルのためにstdoutを所有します。これら3つは`--json`を`E_USAGE`で拒否します。エラーオブジェクトは`code`、`reason`、`phase`、`message`、`messageId`、`arguments`、`retryable`、`queryId`、`source`、`field`、`publication`、および0起点・終端排他のUTF-8 span（`startByte`/`endByte`）を含められます。秘密はどの出力にも現れません。元の提案はコマンド前の失敗がstderrのみを書くことを許しましたが、`--json`が要求された場合は常に出荷済みパーサーがJSON失敗エンベロープを提供します。
+**masterで出荷済み。** `--json`では、コマンドは正確に1つのUTF-8 JSONオブジェクトとそれに続く単一のLFをstdoutへ書き、それ以外は書きません。診断はstderrに残ります。成功エンベロープはコマンドの本文フィールドをマージします：`{"ok":true,"command":"...","commandContractVersion":2,"..."}`。失敗は型付きエラーを追加します：`{"ok":false,"command":"...","commandContractVersion":2,"error":{"code":"E_...","message":"...","..."}}`。パーサーは`--json`が任意の`--`より前にある場合、解析失敗にもその失敗エンベロープを出力します。人間向けstderr行だけが並んで書かれます。`help`はテキストを書き、`completion`はスクリプトを書き、`serve`はセッションプロトコルのためにstdoutを所有します。これら3つは`--json`を`E_USAGE`で拒否します。エラーオブジェクトは`code`、`reason`、`phase`、`message`、`messageId`、`arguments`、`retryable`、`queryId`、`source`、`field`、`element`（単一の数式または要素の依存関係が該当する場合の、影響を受ける数値の要素ID）、`publication`、および0起点・終端排他のUTF-8 span（`startByte`/`endByte`）を含められます。秘密はどの出力にも現れません。元の提案はコマンド前の失敗がstderrのみを書くことを許しましたが、`--json`が要求された場合は常に出荷済みパーサーがJSON失敗エンベロープを提供します。
 
 `version --json`はJSONが`ok`エンベロープでない唯一のコマンドです：出荷済みの識別オブジェクトを保ち、`appVersion`、`commandContractVersion` 2、`madqlVersions` `[1]`、`capabilities`、ステージ1／2トークンを追加します。
 
-**`check --json`（masterで実装）。** `check`は`level`、`documentChecks`、`diagnostics`、`warnings`、`checksPerformed`、`checksPending`を持つエンベロープを書きます。`--for-save`（`--snapshot FILE`または`--live`、および明示的な`--bindings FILE`を要求）では`saveable`、`saveDiagnostics`、`checksPerformed`への`save-profile`を追加します。保存プロファイルの表現可能性チェックは`--snapshot`（または繰り返しのスナップショット取得）がある場合にのみ評価されます。`--live`でスナップショットがなければ`--for-save`はそれを実行せず、部分射影のプログラムは`saveable: true`を報告します。チェックが実行される場合、表現不可能なプログラムは終了6、`E_UNREPRESENTABLE`、`saveable: false`で終了します。元の提案の例は次のとおりでした。
+**`check --json`（masterで実装）。** `check`は`level`、`documentChecks`、`diagnostics`、`warnings`、`checksPerformed`、`checksPending`を持つエンベロープを書きます。`--for-save`（`--snapshot FILE`または`--live`、および明示的な`--bindings FILE`を要求）では`saveable`、`saveDiagnostics`、`checksPerformed`への`save-profile`を追加します。現代の候補2プログラムでは、共有チェッカー/バインダーが提供されたスナップショット（オフライン。AUTH/`--live`/TLSオプションを拒否）またはライブカタログに対して検証します。バウンドされた物理ソーステーブルを持たないプログラムは`E_UNREPRESENTABLE`（`missing_source`）で拒否され、無効/保存不可能なプログラムは終了6、`saveable: false`で終了します。レガシー`MADQL 1;`プログラムでは、編集プロファイルの表現可能性チェックは取得済みスキーマ（スナップショットまたはライブキャプチャ）を必要とし、以前の狭い規則が適用されます。レガシーの`--param`/`--params`は`E_UNSUPPORTED`で拒否されます。`--live`と`--snapshot`は相互排他的で、スナップショットモードはオフラインです。元の提案の例は次のとおりでした。
 
 ```json
 {"ok":true,"level":"graph","documentChecks":"pending","diagnostics":[]}
@@ -557,22 +559,25 @@ mad madql run balance.madql --bindings sources.json \
 - ドキュメントと交換出力（`madql save`、`madql apply`、`layout init`、`layout apply`、`labels ...`、`sources capture/compare/check/apply`、`compose init/build`、`layout preview`）は出力先が存在しないことを要求します。その場での編集は提供しません。その場での置換を望む呼び出し元は新しいファイルを書き、古いものを自身で置き換えます。`madql apply`と`layout apply`は`--out`が入力と同じであることも拒否します。読み取り専用のテキスト／モデル出力`madql emit`と`layout emit`は、`--out`がファイルを名指す場合、`export`や`write`と同じく既存の出力ファイルを置き換えます。
 - 出力は出力先の隣に`<destination>.tmp-<UUID>`としてステージングされ（`madql apply`の内部ドキュメント書き込みは兄弟の`.mad-apply-<UUID>.mad`ファイルを使います）、フラッシュされ、置換なしで公開されます。POSIXは排他的な`link(2)`を使ってからステージング名をunlinkします。Windowsは`MOVEFILE_REPLACE_EXISTING`なしで`MoveFileExW`を使います。競合するライターが先に出力先を作成した場合、コマンドはコード7で失敗し、競合相手をそのまま残します。ドラフトは`renameatx_np`/`renameat2`/`MOVEFILE_FAIL_IF_EXISTS`を名指しましたが、出荷済みメカニズムは同じ置換なし保証を持ちます。
 - コミットポイント前の失敗または中断では、出力先は無傷で、プロセスがまだクリーンアップを実行できる場合はステージングパスを削除します。`SIGKILL`は出力先の隣に識別可能な`<destination>.tmp-<UUID>`（または`.mad-apply-<UUID>.mad`／`.mad-export-<UUID>.part`。後者は`export`が置換ステップ前に使う）を半分のドキュメントではなく残すことがあります。
-- `mad madql apply`と`mad layout apply`は更新しません。キャッシュは正規パスをキーにするため、新しいドキュメントは`mad refresh`が実行されるまでキャッシュを持ちません。
+- `mad madql apply`と`mad layout apply`は更新しません。キャッシュは正規パスをキーにするため、新しいドキュメントは`mad refresh`が実行されるまでキャッシュを持ちません。現代のリビジョン5ドキュメントでは、applyは新しいアーカイブをステージングし、読み戻し（定義、正規テキスト/ダイジェスト、ブリッジ/レイアウト整合性）を検証し、コンテナ1.1ヘッダーとrequirementsレコードを保持します。レイアウトのみの保存はリビジョン5拡張と定義ダイジェストを保持します。
 
 ### 5.5 診断と安定したコード
 
 **提案——masterでより広い語彙で実装。** ドラフトは`commandContractVersion` 1で中核集合を閉じていました：`E_SYNTAX`、`E_VERSION`、`E_DUPLICATE`、`E_REFERENCE`、`E_FIELD`、`E_TYPE`、`E_CYCLE`、`E_ROOT`、`E_BINDING`、`E_UNREPRESENTABLE`、`E_INPUT`、`E_OUTPUT`。レイアウトは`E_LAYOUT`を追加し、認証情報は`E_CREDENTIAL`と`E_SOURCE`を追加します。現在のmasterは`commandContractVersion` 2を使います。MADQL／チェッカー表面（[`MAD/Source/MADQL/MADQLError.h`](https://github.com/mthomason/MAD/blob/master/MAD/Source/MADQL/MADQLError.h)）は`E_SYNTAX`、`E_VERSION`、`E_DUPLICATE`、`E_REFERENCE`、`E_FIELD`、`E_TYPE`、`E_CYCLE`、`E_ROOT`、`E_BINDING`、`E_SOURCE`、`E_CREDENTIAL`、`E_UNREPRESENTABLE`、`E_UNSUPPORTED`、`E_TIMEOUT`、`E_LIMIT`、`E_INPUT`、`E_OUTPUT`、`E_CANCELLED`、`E_INTERNAL`を定義します。CLIとオーサリングコマンドは`E_USAGE`、`E_CONFLICT`、`E_SNAPSHOT`、`E_LAYOUT`、`E_DENIED`、`E_GENERATION`、`E_STALE`、`E_NO_RESULT`、`E_DELIVERY`、`E_QUERY`も使います。診断コードの追加または再利用は契約バージョンの変更です。コードの意味の変更は破壊的変更です。人間向けメッセージは人間のためのもので、変わる可能性があります。コードはスクリプトのためのもので、変わってはなりません。秘密は出力に現れません。
 
+**ステージ3Cの診断カテゴリ。** リビジョン5ストアの整合性失敗は`MADStoreErrorDomain`で`MADStoreErrorInvalidMADQLDefinition`を発生させ、userInfoに`reason`を持ちます（`missing_program_marker`、`missing_extension_table`、`unsupported_format_version`、`unsupported_language_version`、`invalid_definition_digest`、`invalid_root_node`、`contradictory_store_version`、`secondary_text_mismatch`、`digest_mismatch`、ぶら下がった/循環/ブリッジマッピングのエラー）。将来のストアリビジョンは`MADStoreErrorUnsupportedVersion`を発生させ、コンテナ機能の失敗は`MADFileFormatErrorDomain`を使います（必須機能の欠落/不正/未知）。CLI表面はパラメータ失敗を`E_BINDING`（`missing_parameter`、`unknown_parameter`、`duplicate_parameter`、`invalid_parameter_binding`）、`E_TYPE`（`type_mismatch`、`null_not_allowed`）、または`E_UNREPRESENTABLE`（`numeric_loss`、`integer_overflow`）として報告します。現代のapplyのレイアウト拒否は、依存する要素/グループ/数式IDと、単一の数式依存関係が該当する場合の任意の数値`element`を伴う`E_UNREPRESENTABLE`（`removed_field_referenced`、`incompatible_type_change`、`ambiguous_output_mapping`）です。数式のバインド/構文/書き換えの拒否は、影響を受ける数式の`element`を伴う`E_UNSUPPORTED`（`formula_syntax`、`formula_unresolved_reference`、`formula_scope_unknown`、`formula_rewrite_unrepresentable`、`formula_rewrite_conflict`、`formula_object_missing`）です。構造/ソースの拒否は`E_UNSUPPORTED`（`source_binding_change`、`structural_change`、`not_madql_document`）です。レシート/パラメータIDの失敗は`E_GENERATION`、古い定義/経過時間の失敗は`E_STALE`です。現代の`apply`は、名前が変更された出力への参照を、各数式が属するクエリスコープ内の元のトークンから同時に書き換え、トークンの綴り、リテラル、コメント、キャプション、影響を受けないメタデータを保持します。数式要素はemit専用で、このビルドでは評価もレンダリングもされません。SQLiteキャッシュのバインドは正確であるか拒否します：非有限の浮動小数点値、型付き浮動小数点カラムの負のゼロ（`REAL`/`NUMERIC`アフィニティはその符号を正規化します）、符号なしオーバーフローを含む非整数または範囲外の整数、不正または範囲外の正確な小数、エンコードできないテキスト、サイズが上限を超えるBLOBは、バインド前に`E_UNREPRESENTABLE`で失敗します。一方、埋め込みNULを含むテキスト、空のテキスト、0バイトのBLOB、SQL `NULL`は区別されたままです。一部の行の後に失敗した更新は何も公開せず（`published: false`）、前の世代を保持します。これらのカテゴリは既存のコードの意味を変えません。
+
 ---
 
 ## 6. ディスカバリと機械可読出力
 
-**masterで出荷済み（ステージ1／2）。** ディスカバリ表面は次のとおりです。
+**masterで出荷済み（ステージ1／2／3C）。** ディスカバリ表面は次のとおりです。
 
-- `mad inspect [--json]`：コンテナの事実（フォーマット、メンバー、ストア、WAL、サムネイル）、ドキュメント種別（`standard`／`composed`）、ルートid、`isRoot`／`isComposing`／名前／idを持つ各クエリ、ドライバ、非秘密エンドポイント、`endpointSHA256`を持つ各リーフ、各コンポジションクエリの`inputs`と`outputKeys`、セクション／要素数、キャッシュ利用可能性。決して接続しません。レイアウト自体は`describe`/`layout emit`で読みます。
-- `mad describe [NODE] [--query ID|--root] [--json]`：ドライバトークン、`columns`（`key`、`name`、`table`、`type`）、`tables`（名前とフィールド）、`outputKeys`、クエリメタデータ。選択がなければドキュメントのデフォルト／主クエリを記述し、リーフは自身のスキーマテーブルを報告します。`--query`/`--root`形式はノードを明示的に選択します。
-- `mad query [NODE] [--query ID|--root] [--json]`：リーフ用の生成SQL（既定では更新用のアクティブフィールド、`mode: "refresh"`。`--preview`でデザイナの50行プレビュー、`mode: "preview"`）、または`sql`が空のコンポジションノードの`inputs`、`outputKeys`、`graph`。選択したノードは`query`で報告されます。
-- `mad result [NODE] [--query ID|--root] [--json]`：接続なしの公開済み結果（`query`、`name`、`rowCount`、`columns`、`rows`、`generation`）。`--summary`はメタデータと列のみを返します。`--limit`、`--offset`、`--columns`、`--format`、`--out`、`--vertical`、`--width`、`--no-clobber`、`--generation`、`--max-age-seconds`をサポートします。更新されていないノードは`E_NO_RESULT`（終了4）です。
+- `mad inspect [--json]`：コンテナの事実（フォーマット、メンバー、ストア、WAL、サムネイル）、ドキュメント種別（`standard`／`composed`）、ルートid、`isRoot`／`isComposing`／名前／idを持つ各クエリ、ドライバ、非秘密エンドポイント、`endpointSHA256`を持つ各リーフ、各コンポジションクエリの`inputs`と`outputKeys`、セクション／要素数、キャッシュ利用可能性。リビジョン5のMADQLドキュメントでは保存されたクエリブリッジ行を一覧します。決して接続せず、アーカイブも書き換えません。レイアウト自体は`describe`/`layout emit`で読みます。
+- `mad describe [NODE] [--query ID|--root] [--json]`：ドライバトークン、`columns`（`key`、`name`、`table`、`type`）、`tables`（名前とフィールド）、`outputKeys`、クエリメタデータ。選択がなければドキュメントのデフォルト／主クエリを記述し、リーフは自身のスキーマテーブルを報告します。リビジョン5のMADQLドキュメントでは`driver: "madql"`とノードの順序付けられた公開出力を報告し、合成出力テーブルを省略します。`--query`/`--root`形式はノードを明示的に選択します。
+- `mad query [NODE] [--query ID|--root] [--json]`：リーフ用の生成SQL（既定では更新用のアクティブフィールド、`mode: "refresh"`。`--preview`でデザイナの50行プレビュー、`mode: "preview"`）、または`sql`が空のコンポジションノードの`inputs`、`outputKeys`、`graph`。リビジョン5のMADQLドキュメントでは正規MADQLテキストと`driver: "madql"`をブリッジグラフとともに報告します。選択したノードは`query`で報告されます。
+- `mad result [NODE] [--query ID|--root] [--json]`：接続なしの公開済み結果（`query`、`name`、`rowCount`、`columns`、`rows`、`generation`）。`--summary`はメタデータと列のみを返します。`--limit`、`--offset`、`--columns`、`--format`、`--out`、`--vertical`、`--width`、`--no-clobber`、`--generation`、`--max-age-seconds`をサポートします。更新されていないノードは`E_NO_RESULT`（終了4）です。パラメータ化されたドキュメントのキャッシュ読み取りは、生成レシートの宣言ダイジェストとキー付き値フィンガープリントを呼び出し元の有効な値に対して検証し、不一致でフェイルクローズします。
+- `mad validate [DOC] [--live] [--json]`：ドキュメントの整合性をチェックします。リビジョン5のMADQLドキュメントでは保存された定義（マーカー、バージョン、ダイジェスト、ツリー、ブリッジID、正規テキスト）を検証し、`--live`ではカタログに対してバインドします。
 
 これは、エージェントが散文を解析せずに「このドキュメントには何があり、何ができ、最後の実行は何を生成したか？」に答えるのに十分です。出荷済みエンベロープとオプションは[`cli.md`](cli.html) §3.3と§3.5にあります。M1aラベルはマイルストーン名で、コマンドは実装済みです。
 
@@ -582,7 +587,7 @@ mad madql run balance.madql --bindings sources.json \
 
 エクスポートされたデータテーブルは完成したレポートではありません。`mad export --format json`はデータ契約です。`json-report`はレンダリングされた構造（ページ、描画順のセクション、行、種別／フレーム／テキストを持つ線）を追加します。レイアウトは、ページウォークが意図したセクション、行、解決済みテキストを生成する場合にのみ正しいです。
 
-**masterの状態。** `serve`のレイアウトグループは残ります。単発レイアウト交換はステージ1／2で`mad layout emit|init|check|apply|verify|preview|kinds`として出荷されました。編集プロファイルとレイアウトモデルは正確で、詳細とオプションは[`cli.md`](cli.html) §3.10にあり、レイアウトモデルは[`CLI/Source/Authoring/MADCLILayoutInterchange.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Authoring/MADCLILayoutInterchange.m)に実装されています。
+**masterの状態。** `serve`のレイアウトグループは残ります。単発レイアウト交換はステージ1／2で`mad layout emit|init|check|apply|verify|preview|kinds`として出荷されました。レイアウトモデルは正確で、詳細とオプションは[`cli.md`](cli.html) §3.10にあり、レイアウトモデルは[`CLI/Source/Authoring/MADCLILayoutInterchange.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Authoring/MADCLILayoutInterchange.m)に実装されています。
 
 **出荷済み。** `serve`のレイアウトグループがオーサリング表面です。クエリの`{paperSize, sections[], elements[], fields[]}`を読み、次のもので変更します。
 
@@ -606,7 +611,7 @@ mad madql run balance.madql --bindings sources.json \
 - 構造セクションは`type`で照合され（idは安定）、グループセクションは再作成されます。要素は全体として置き換えられます：`layout apply`は新しいストア要素idを割り当て、非ゼロ要素idがベースに存在することを要求せず、割り当てたidを返しません（`--json`は`path`、`bytes`、`query`を返す）。要素のフィールド参照はストアidではなく安定したフィールドキー（`alias.field`または出力キー）を使います。
 - モデルにない要素やグループは削除され、グループバンドとグループはモデルから置き換えられます。
 - 選択したクエリに対して解決しないフィールドキーは`E_LAYOUT`で診断`unknown-field`（終了6）となり、`E_BINDING`ではありません。編集全体が拒否され、出力先は書かれません（`E_BINDING`は`madql apply`がプログラムバインディングに使います）。未宣言のセクションやグループを参照するセクションや要素も同様に`E_LAYOUT`です。モデルは要素の`row`番号を記録しますが、`layout apply`は要素をセクションの最初の行に付け、行配列を公開しないため、バンドへの行追加は依然としてサポートされません。
-- 編集は新しいドキュメントへステージングされ、再度開かれ、置換なしで公開されます。`--if-match`はベースSHA-256を固定し、不整合は`E_CONFLICT`（終了7）です。無関係なクエリ、ドキュメントメタデータ、取り込み済みスキーマ、接続、選択したクエリ外のドキュメントレイアウトは変更されません。`layout apply`は更新しません。新しいドキュメントは更新されるまでキャッシュを持ちません。
+- 編集は新しいドキュメントへステージングされ、再度開かれ、置換なしで公開されます。`--if-match`はベースSHA-256を固定し、不整合は`E_CONFLICT`（終了7）です。無関係なクエリ、ドキュメントメタデータ、取り込み済みスキーマ、接続、選択したクエリ外のドキュメントレイアウトは変更されません。`layout apply`は更新しません。新しいドキュメントは更新されるまでキャッシュを持ちません。リビジョン5のMADQLドキュメントでは、レイアウトフィールドはルートの公開出力IDにのみバインドされます。レイアウトのみの保存はリビジョン5拡張、定義ダイジェスト、`madql-definition`機能を保持し、`madql apply`はレイアウトから参照される出力の削除やその種類/スケールの変更を、依存する要素/グループIDとともに拒否します。
 
 これは意図的に1組のコマンドであり、デザイナコントロールごとに1つのコマンドではありません。9つの`serve`変更は対話的で増分的なAPIのままです。`mad layout apply`は宣言的で差分可能な形式です。
 
@@ -655,7 +660,7 @@ mad madql run balance.madql --bindings sources.json \
 
 ### 8.3 適合性
 
-**masterの状態。** `CLI/Tests/contract-conformance.py`がライブJSONエンベロープを生成スキーマとパーサー要件に対して検証し、macOS／Linux／WindowsプロセススイートがCLIテストを実行します。下の完全なクロスプラットフォームマトリックスは依然として将来の適合性目標（ステージ3／iOS）です。§5.2の数値終了コードはmasterですでに固定されています。
+**masterの状態。** `CLI/Tests/contract-conformance.py`がライブJSONエンベロープを生成スキーマとパーサー要件に対して検証し、macOS／Linux／WindowsプロセススイートがCLIテストを実行します。下の完全なクロスプラットフォームマトリックスは依然として将来の適合性目標（ステージ3／iOS）です。ステージ3Cはエンジン永続化カバレッジ（Apple/Linux/Windows上の`MADQLDocumentPersistenceTests`）とCLIの現代ドキュメントライフサイクルフィクスチャ（`run-madql-document-tests.sh`、`run-modern-payroll-tests.py`）を追加します。ライブドライバパリティと物理iOSパフォーマンスは依然として検証待ちです。§5.2の数値終了コードはmasterですでに固定されています。
 
 **提案。** プラットフォームは、参照ビルドと同じエンジンリビジョンを実行し、同じ正規バイト、診断、終了ステータスを生成する場合にのみコマンドを主張できます。
 
@@ -675,13 +680,13 @@ mad madql run balance.madql --bindings sources.json \
 
 保たなければならない既存の意味が1つあります。`serve`の`error.code`はCLIの0〜5の語彙で、コンポジション更新の失敗は`source`オブジェクトを運びます。新しいプロセス終了コードへ振り直さないでください。2つの語彙は設計上異なります（§5.2）。これはmasterでも当てはまります。
 
-**未解決（masterでも未解決）。** `mad serve`が単一行のMADQLプログラムをメソッド（`madql-check`、`madql-apply`）としても受け付け、長時間実行クライアントが単発プロセスを起動せずにテキストを使えるようにすべきか。推奨：はい。ただし単発動詞と共有エンジンエントリポイントが存在した後に限ります。薄い射影であり、2つ目のパーサーではありません。masterはそのようなserveメソッドを公開しません。MADQLテキストは単発コマンドのみで扱われます。
+**未解決（masterでも未解決）。** `mad serve`が単一行のMADQLプログラムをメソッド（`madql-check`、`madql-apply`）としても受け付け、長時間実行クライアントが単発プロセスを起動せずにテキストを使えるようにすべきか。推奨：はい。ただし単発動詞と共有エンジンエントリポイントが存在した後に限ります。薄い射影であり、2つ目のパーサーではありません。masterはそのようなserveメソッドを公開しません。MADQLテキストは単発コマンドのみで扱われます。**ステージ3C：** リビジョン5 MADQL永続化、現代オーサリング、ドキュメントパラメータIDは新しいserveメソッドとして公開されません。serveは既存のプロトコルを通じてドキュメントを開き、単発/ネイティブパスが現代MADQL実行を所有します。
 
 ---
 
 ## 10. マイルストーン
 
-**masterの状態。** M1a、M1b、M2、M3のmacOS半分はステージ1／2で実装されています。スタンドアロンMADQLと既存ドキュメント編集プロファイルは実験的で、編集プロファイルは狭いです（[`cli.md`](cli.html) §3.12参照）。iOSアダプタ（M3）は提案のままです。ジョブ、シェル、MCPはステージ3のままです。安定`v0.8.0`リリースはM1a、M1b、M2、ネイティブmacOS CLIより前です。表は元の計画です。
+**masterの状態。** M1a、M1b、M2、ステージ3C、およびM3のmacOS半分が実装されています。スタンドアロンMADQLと現代のリビジョン5ドキュメント永続化/パラメータはmasterで出荷され、レガシー`MADQL 1;`編集プロファイルは狭い境界のままです（[`cli.md`](cli.html) §3.12参照）。iOSアダプタ（M3）は提案のままです。ジョブ、シェル、MCPはステージ3のままです。安定`v0.8.0`リリースはM1a、M1b、M2、ステージ3C、ネイティブmacOS CLIより前です。表は元の計画です。
 
 | マイルストーン | 成果物 | 解き放つもの |
 | --- | --- | --- |
@@ -692,9 +697,9 @@ mad madql run balance.madql --bindings sources.json \
 
 M1a／M1bは意図的にレイアウトとコンポジションのオーサリングを`serve`に残します。それは作業のギャップではなく、出荷済みのオーサリングエンジンであり、テキスト形式を設計する前に2つ目のレイアウト表面を構築するのを避けます。M1を分割することで、低リスクのディスカバリ／操作作業が、MADQLが必要とするグラフ差分を待たないようにします。
 
-**masterでの計画との相違：** 認証情報ファミリーは`--credentials-file`なしで出荷されました（代わりにネイティブプロファイルとサービスマップ）。`madql save`と`check --for-save`はM2オーサリング表面とともに実験的に出荷されました。`layout init/verify/preview/kinds`、`labels`、`sources`移行、`compose init/check/build`、`diff`も追加されました。
+**masterでの計画との相違：** 認証情報ファミリーは`--credentials-file`なしで出荷されました（代わりにネイティブプロファイルとサービスマップ）。`madql save`と`check --for-save`はM2オーサリング表面とともに出荷され、ステージ3Cでは現代の候補2プログラムをコンテナ機能`madql-definition`を持つリビジョン5ドキュメントとして永続化します。`layout init/verify/preview/kinds`、`labels`、`sources`移行、`compose init/check/build`、`diff`も追加されました。現代のドキュメントの`refresh`/`export`は型付きパラメータを受け付け、厳密なレシートv2 IDを公開します。
 
-**歴史的計画注記（masterで取って代わられた）。** 明確化されたMADQL目標はレイアウト非依存の射影、ソースバインディング／認可契約、ドキュメントなしの実行器を必要としました。これらはステージ1／2で実験的に実装されています：スタンドアロンプログラムは明示的な出力、バインディングファイル、認証情報モード、ドキュメントなしの実行器を使い、既存ドキュメント編集プロファイルは狭い表現可能サブセットのままです。M1a／M1b／M2／M3の順序はそれ以外は変わりません。
+**歴史的計画注記（masterで取って代わられた）。** 明確化されたMADQL目標はレイアウト非依存の射影、ソースバインディング／認可契約、ドキュメントなしの実行器を必要としました。これらは実装されています：スタンドアロンプログラムは明示的な出力、バインディングファイル、認証情報モード、ドキュメントなしの実行器を使い、現代のドキュメントは明示的な公開出力とパラメータをリビジョン5で永続化し、レガシー`MADQL 1;`編集プロファイルは狭い表現可能サブセットのままです。M1a／M1b／M2／M3の順序はそれ以外は変わりません。
 
 ---
 
@@ -703,12 +708,12 @@ M1a／M1bは意図的にレイアウトとコンポジションのオーサリ�
 1. **ネイティブmacOS CLI。** `macosx`ターゲットをビルドするか、CLI同等性をLinux／Windowsのみと宣言するか。推奨：M3で`MADHeadlessDocument`上にビルドし、`serve`のヘッドレス専用操作が動くようにします。**masterで解決済み：** ビルド済みで出荷済み（M3）。安定`v0.8.0`リリースはそれより前です。
 2. **iOSエントリポイント。** App Intent、ショートカットアクション、アプリ内ランナー、またはなし？ビューアはドキュメントを書くか？推奨：オーサリングはDesignerのみ、ビューアは読み取り／実行／エクスポート。**masterでも未解決：** 提案のみで、アダプタは未実装です。
 3. **レイアウト交換。** 交換形式は`layout-model` JSONか、名前を持つ正規化ドキュメントか。推奨：M2ではモデルJSON。名前はクロスドキュメント可搬性のみに。**masterで解決済み：** 安定フィールドキーとソースSHA-256を持つ正規化されたバージョン付きレイアウトモデルv1。クロスドキュメント可搬性は依然として提供されません。
-4. **MADQLによる作成。** プログラムは何もないところからドキュメントを作成できるか、作成はCLI／`serve`操作に留まるか。推奨：作成はMADQLコア1の外。CLIがidを割り当て、MADQLは既存グラフを編集します。`madql-spec.md`§8はこれを未解決のままにしています。**masterの状態：** 言語には依然としてドキュメント作成文がありません。`mad madql save`（ステージ2）は、バインディングとスキーマスナップショットまたはライブカタログが供給されると、編集プロファイル内でスタンドアロンプログラムから新しい`.mad`を構築します。
+4. **MADQLによる作成。** プログラムは何もないところからドキュメントを作成できるか、作成はCLI／`serve`操作に留まるか。推奨：作成はMADQLコア1の外。CLIがidを割り当て、MADQLは既存グラフを編集します。`madql-spec.md`§8はこれを未解決のままにしています。**masterの状態：** 言語には依然としてドキュメント作成文がありません。`mad madql save`は、バインディングとスキーマスナップショットまたはライブカタログが供給されると、スタンドアロンプログラムから新しい`.mad`を構築します。**ステージ3C：** 現代の候補2プログラムは正規化された定義行と生成されたテーブルレイアウトを持つリビジョン5ドキュメントとして永続化されます。レガシー`MADQL 1;`プログラムは狭いレガシープロファイルのままです。
 5. **ノードごとの更新状態。** `refresh --json`はノードごとの件数を報告するか、ルート件数と失敗ソースのみか。推奨：M1aではルート件数と失敗ソース。エンジンが部分成功を報告できるまでは`result --query`からノードごとの件数を得ます。**masterの状態：** `refresh --json`は選択したノードの試行と`available`結果を報告します。ノードごとの試行件数は報告されず、`result --query`は1つのノードをオフラインで読みます。[`cli.md`](cli.html) §3.3を参照してください。
 6. **`--credentials`のargv秘密。** 互換性のために残すか、散文で非推奨にするか、削除するか。推奨：残し、警告し、ファイルを文書化された経路にします。**masterで解決済み：** `--credentials USER:PASS`は削除されました。1回使用のstdin、プロンプト、OSストア、またはサービスマップを使ってください。安定`v0.8.0`リリースは依然としてそれを受け付けました。
 7. **終了コード6と7。** ディスパッチャ一覧（§12）の後に凍結します。将来のコマンドが別個のエラークラスを必要とする場合は、振り直しではなく8を得ます。**masterで解決済み：** コード6、7、8、9、10、130は`MADCLIKit.h`で割り当て済みです（§5.2参照）。新しいクラスを必要とする将来のコマンドは新しいコードを得て、振り直しはしません。
 8. **クエリスコープのエンドポイント上書き。** コンポジション上の`--source`と`--host`／`--port`／`--database`か、上書きなしとするか。推奨：`--source`形式を認証情報のエンドポイント比較前に適用します。**masterで解決済み：** `refresh`/`export`上の`--source`（クエリidまたはリーフ名）と`--host`/`--port`/`--database`は1回限りの接続です。複数リーフのドキュメントはソースを名指さなければならず、保存済み認証情報はエンドポイント不一致でフェイルクローズし、上書きは決して公開しません。[`cli.md`](cli.html) §3.3を参照してください。
-9. **スタンドアロンMADQL実行。** ソースバインディング形式と認可、ドキュメントなしの実行器と結果マテリアライズ、`.mad`への保存は、[`madql-spec.md`](madql-spec.html)§8の決定13〜15における未解決の選択肢です。このドラフトは呼び出し、結果エンベロープ、終了コードを担い、バインディングやストレージの設計は選びません。**masterの状態：** スタンドアロン`run`/`check`/`plan`、バインディングファイル、別個の認証情報モード、ドキュメントなしの実行器、`madql save`は狭い編集プロファイル内で実験的に実装されています。残るバインディング／ストレージ設計の選択は`madql-spec.md` §8で追跡されています。
+9. **スタンドアロンMADQL実行。** ソースバインディング形式と認可、ドキュメントなしの実行器と結果マテリアライズ、`.mad`への保存は、[`madql-spec.md`](madql-spec.html)§8の決定13〜15における未解決の選択肢です。このドラフトは呼び出し、結果エンベロープ、終了コードを担い、バインディングやストレージの設計は選びません。**masterの状態：** スタンドアロン`run`/`check`/`plan`、バインディングファイル、別個の認証情報モード、ドキュメントなしの実行器、`madql save`は実装されています。**ステージ3Cの解決：** 現代の候補は明示的な出力、型付きパラメータ、安定したブリッジIDを持つリビジョン5で永続化されます。レガシー`MADQL 1;`プロファイルは狭い境界のままです。レイアウトフリーのレポートとレガシーの退場は将来の決定のままです。
 
 ---
 
@@ -743,18 +748,26 @@ M1a／M1bは意図的にレイアウトとコンポジションのオーサリ�
 
 ### 参照
 
-- [`docs/developers/cli.md`](cli.html) — 出荷済みCLIガイド（ステージ2）。
+- [`docs/developers/cli.md`](cli.html) — 出荷済みCLIガイド（ステージ2およびステージ3C）。
 - [`docs/developers/data-sources.md`](data-sources.html) — ソース、接続、認証情報の契約。masterの出荷済み認証情報コマンドは[`cli.md`](cli.html) §3.4にあります。
 - [`docs/developers/build/windows.md`](build/windows.html)§6d — `serve`メソッド表とWindowsプロセス境界。
 - [`docs/developers/sql-entry.md`](sql-entry.html) — 既存のSQLパーサー、リゾルバ、コンパイラ、アトミック適用。MADQLのSELECT本体はこれを再利用する。
 - [コンポジションレポート](../composition.html) — ノード単位のモデル。クエリスコープのレイアウト、describe、node-result、エクスポート契約は内部記録`docs/project/design/MAD_COMPOSITION_NODE_VIEW.md`§3.3-3.4bにあります。
 - [`CLI/Source/MADCLIServe.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/MADCLIServe.m) — 出荷済みserveメソッド。[`CLI/serve-protocol.py`](https://github.com/mthomason/MAD/blob/master/CLI/serve-protocol.py) — 端から端までのチェック。
 - [`CLI/Source/Core/MADCLIParser.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Core/MADCLIParser.m)、[`CLI/Source/Commands/MADCLIReportCommands.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Commands/MADCLIReportCommands.m)、[`CLI/Source/Commands/MADCLIAuthoringCommands.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Commands/MADCLIAuthoringCommands.m)、[`CLI/Source/Authoring/MADCLIEditingProfile.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Authoring/MADCLIEditingProfile.m)、[`CLI/Source/Authoring/MADCLILayoutInterchange.m`](https://github.com/mthomason/MAD/blob/master/CLI/Source/Authoring/MADCLILayoutInterchange.m) — 現在のレジストリパーサー、レポートコマンド、オーサリングコマンド、編集プロファイル、レイアウト交換。[`CLI/Tests/run-authoring-tests.sh`](https://github.com/mthomason/MAD/blob/master/CLI/Tests/run-authoring-tests.sh) — オーサリングプロセステスト。
-- [`madql-spec.md`](madql-spec.html) — 実験的なスタンドアロンクエリ言語、その文法、および実装済みの既存ドキュメント編集プロファイルとその狭い表現可能性制限および往復コーパス。
+- [`madql-spec.md`](madql-spec.html) — 実装済みの候補2スタンドアロン言語、その文法、リビジョン5ドキュメント永続化、型付きパラメータ、および往復コーパスを持つレガシー`MADQL 1;`編集境界。
 
 ## Stage 2.1 の修正（master）
 
 これらの修正は現在のmasterの振る舞いを記録します。安定`v0.8.0`リリースはそれらより前です。保存プロモーション、トランスポート最小要件、小数位、リカバリの完全な修正は[`cli.md`](cli.html) §9を参照してください。
 
-完全なプレビューの明示的な保存は、更新後に定義が編集されておらず、プレビューに上限や上書きがなく、「別名で保存」が相対 SQLite ソースの解決先を変えない場合、世代レシート取引を通じてプレビューを昇格します。保存の応答には `"promoted": true|false` が加わり、公開に失敗した場合はプレビューを保持して `promotionError` を報告します。serve の更新は、セッションを開いたときのトランスポートポリシーを繰り返すか強化できますが、弱いモード、異なるサーバー名、異なる CA 内容は接続前に `E_DENIED` で失敗します。宣言された SQLite の小数位は実行と CSV/テキスト出力を通じて保持されます。
+完全なプレビューの明示的な保存は、更新後に定義が編集されておらず、プレビューに上限や上書きがなく、「別名で保存」が相対 SQLite ソースの解決先を変えず、（パラメータ化された MADQL ドキュメントについては）定義ダイジェスト、パラメータ宣言ダイジェスト、キー付き値フィンガープリント、ソースIDが意図した保存済み定義とパラメータに一致する場合、世代レシート取引を通じてプレビューを昇格します。保存の応答には `"promoted": true|false` が加わり、公開に失敗した場合はプレビューを保持して `promotionError` を報告します。serve の更新は、セッションを開いたときのトランスポートポリシーを繰り返すか強化できますが、弱いモード、異なるサーバー名、異なる CA 内容は接続前に `E_DENIED` で失敗します。宣言された SQLite の小数位は実行と CSV/テキスト出力を通じて保持されます。
+
+## Stage 3Cの修正（master）
+
+これらの修正は現在のmasterの振る舞いを記録します。安定`v0.8.0`リリースはそれらより前です。出荷済みインターフェースは[`cli.md`](cli.html)と[`madql-spec.md`](madql-spec.html)を参照してください。
+
+現代の候補2 MADQLドキュメントは、正規化された`RptqMADQL*`テーブル、`sha256:`ダイジェストで検証された正規テキスト、安定したクエリ/フィールドブリッジ行、コンテナ1.1機能`madql-definition`と`query-composition`を持つストアリビジョン5（`MADStoreMADQLVersion = 5`、`MADStoreMaximumReadableVersion = 5`、`MADQLDocumentFormatVersion = 1`、`MADQLDocumentLanguageVersion = 1`）で永続化されます。リビジョン2–4は読み取り可能で不変のままです。リビジョン5の移行/書き込みはトランザクション型でリーダーファーストであり、未知の機能や欠落/不正なrequirementsレコードはストアを開く前に拒否され、破損した定義はフォールバックせずに`MADStoreErrorInvalidMADQLDefinition`で失敗します。`madql save|emit|apply`、`check --for-save`、`describe`/`query`/`validate`はこの構造を使用します。レガシー`MADQL 1;`編集プロファイルは狭い境界のままです。
+
+型付きパラメータは、スタンドアロンの`run`/`check`/`plan`と現代のドキュメントの`refresh`/`export`（`--param NAME=JSON`、`--params FILE`）で受け付けられ、認証情報、接続、公開、成果物作成の前に検証され、`.mad`、キャッシュ、レシート、テレメトリ、ログに決して保存されません。パラメータ化された世代はレシートバージョン2を使用し、`parameterDeclarationDigest`と、ドキュメントとレシートの外に保存される公開キャッシュごとのキーで計算された正確な`parameterValueFingerprint`オブジェクト`{"scheme":"MAD-PARAM-VALUES-V1","algorithm":"hmac-sha256","keyId":"<64 hex>","digest":"<64 hex>"}`を持ちます。キーの欠落/不一致、誤ったレシートバージョン、不正なフィンガープリント、変更されたパラメータ値は`E_GENERATION`でフェイルクローズし、以前の世代を再利用できません。キャッシュ読み取り、固定読み取り、セッションプレビューの昇格は、定義ダイジェスト、宣言ダイジェスト、値フィンガープリント、ソースIDを検証します。SQLiteの宣言された`DATE`/`DATETIME`/`MONEY`とマーカーのない`NUMERIC`/`DECIMAL`はレガシー`MADDataTypeNumber`マッピングを保ちます。型付き時間/通貨セマンティクスには別のバージョン付き移行が必要で、安全でない数値述語は拒否されます。
 

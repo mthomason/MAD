@@ -330,7 +330,13 @@ SELECT * FROM (<user sql>) AS _mad_probe WHERE 1=0
 
 ### 8.2 存储版本化——新增、小型，且现在必需
 
-可移植存储今天没有版本化（`MADStore.m` 不携带 `user_version` pragma）。
+> **历史实装说明（已被取代）。** 下文描述的是迁移落地之前的阶段 A 更改。
+> 可移植存储现在在 `PRAGMA user_version` 中记录其修订版本；当前阶梯是修订版本
+> 1–5（普通 2、组合 4、现代 MADQL 定义 5），在 `MADStoreMaximumReadableVersion`
+> 之上以读取器优先方式拒绝，并且修订版本 5 的表仅由事务式迁移/写入创建。参见
+> [`03-store.html`](../03-store.html) §3.1 和 [MADQL 规范](madql-spec.html) §2.1。
+
+在该阶段之前，可移植存储没有版本化（`MADStore.m` 不携带 `user_version` pragma）。
 该阶段添加该机制，刻意保持最小：
 
 * `MADStoreSchema` 获得一个版本常量和一个有序的迁移步骤列表。今天

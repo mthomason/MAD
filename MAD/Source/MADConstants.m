@@ -29,6 +29,7 @@ NSString * const MADTrademark                                       = @"MAD";
 // Required-capability names, declared by a composed document's requirements
 // record and checked against what this build supports.
 NSString * const MADDocumentCapabilityQueryComposition = @"query-composition";
+NSString * const MADDocumentCapabilityMADQL = @"madql-definition";
 
 const uint8_t MADFileFormatMagic[8] = { 'M', 'A', 'D', 'F', 'I', 'L', 'E', '\0' };
 const uint16_t MADFileFormatMajorVersion = 1;

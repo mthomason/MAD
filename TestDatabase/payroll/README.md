@@ -95,6 +95,18 @@ python3 TestDatabase/payroll/lib/payroll_samples.py verify-distribution \
 See `Samples/Reports/Payroll/README.md` for the report guide, expected totals,
 composition details, MADQL links and provenance.
 
+Stage 3C adds a portable revision-5 document acceptance pass over the same
+distribution sources and `madql/` programs:
+
+```sh
+python3 -I CLI/Tests/run-modern-payroll-tests.py --mad Mac/build/mad-cli/mad
+```
+
+It saves, refreshes, compares against standalone execution, group-renders,
+emits/re-applies and relocates modern documents for all four report families
+and the six-source ledger, and refreshes the distributed legacy samples from a
+relocated folder with spaces and Unicode.
+
 `payroll_samples.py build` writes the lab families through the production
 engine APIs (`Tools/MADPayrollSampleMaker.m`):
 

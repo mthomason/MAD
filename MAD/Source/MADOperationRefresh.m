@@ -13,6 +13,7 @@
 
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADAPI/MADDatabase.h>
+#import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADAPI/MADQuery.h>
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 
@@ -22,6 +23,7 @@
 #import <MADSqlite3/MADDataTableFast.h>
 
 #import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADPublication.h>
 #import <MAD/MADQLError.h>
 #import <MAD/RptqStoreContext.h>
 #import <MAD/MADConstants.h>
@@ -281,6 +283,58 @@ static BOOL MADRefreshStringIsNonFinite(NSString *value) {
 		[lower isEqualToString: @"-infinity"];
 }
 
+static BOOL MADRefreshErrorIsUnrepresentable(NSError *error, NSString **reasonOut) {
+	if (reasonOut != NULL) *reasonOut = nil;
+	NSError *current = error;
+	for (NSUInteger depth = 0; current != nil && depth < 10; depth++) {
+		if ([current.domain isEqualToString: MADDatabaseDataBindingErrorDomain]) {
+			NSString *reason = @"unrepresentable_value";
+			switch (current.code) {
+				case MADDatabaseDataBindingErrorUnrepresentableIntegerValue:
+					reason = @"numeric_loss";
+					break;
+				case MADDatabaseDataBindingErrorUnrepresentableFloatingValue: {
+					NSString *detail = current.localizedFailureReason ?: current.localizedDescription ?: @"";
+					if ([detail rangeOfString: @"finite" options: NSCaseInsensitiveSearch].location != NSNotFound) {
+						reason = @"non_finite";
+					} else {
+						reason = @"numeric_loss";
+					}
+					break;
+				}
+				default:
+					break;
+			}
+			if (reasonOut != NULL) *reasonOut = reason;
+			return YES;
+		}
+		if ([current.domain isEqualToString: MADDatabaseSqlite3ErrorDomain] &&
+			current.code == MADDatabaseSqlite3ErrorValueUnrepresentable) {
+			if (reasonOut != NULL && *reasonOut == nil) *reasonOut = @"numeric_loss";
+		}
+		NSString *coded = current.userInfo[@"code"];
+		if ([coded isKindOfClass: [NSString class]] && [coded isEqualToString: @"E_UNREPRESENTABLE"]) {
+			if (reasonOut != NULL && *reasonOut == nil) {
+				NSString *reason = current.userInfo[@"reason"];
+				*reasonOut = [reason isKindOfClass: [NSString class]] && reason.length > 0 ? reason : @"non_finite";
+			}
+			return YES;
+		}
+		id nested = current.userInfo[NSUnderlyingErrorKey];
+		current = [nested isKindOfClass: [NSError class]] ? nested : nil;
+	}
+	return NO;
+}
+
+static NSError *MADRefreshErrorClassifyingUnrepresentable(NSError *error) {
+	NSString *reason = nil;
+	if (!MADRefreshErrorIsUnrepresentable(error, &reason)) return error;
+	NSMutableDictionary *info = [error.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+	info[@"code"] = @"E_UNREPRESENTABLE";
+	if (reason.length > 0 && info[@"reason"] == nil) info[@"reason"] = reason;
+	return [NSError errorWithDomain: error.domain code: error.code userInfo: info];
+}
+
 static BOOL MADRefreshTableHasNonFiniteValue(MADDataTable *table, NSString **detail, BOOL *incomplete) {
 	if (incomplete != NULL) *incomplete = NO;
 	NSUInteger rows = [table numberOfRows];
@@ -413,7 +467,8 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	if (table == nil) return nil;
 	NSUInteger tag = table.tag;
 	NSURL *rowURL = table.rowDatabaseURL;
-	NSURL *directory = rowURL.URLByDeletingLastPathComponent;
+	NSURL *directory = rowURL.URLByDeletingLastPathComponent ?: columnMapURL.URLByDeletingLastPathComponent;
+	NSString *identifier = table.cacheFileIdentifier ?: rowURL.lastPathComponent.stringByDeletingPathExtension;
 	[table closeConnections];
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSError *removeError = nil;
@@ -433,6 +488,9 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 			![fileManager removeItemAtURL: tagURL error: &removeError] && firstFailure == nil) {
 			firstFailure = removeError;
 		}
+	}
+	if (directory != nil && identifier.length > 0) {
+		MADPublicationEndStaging(directory, identifier);
 	}
 	return firstFailure;
 }
@@ -758,7 +816,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	}
 
 	if (!success) {
-		NSError *error = executeError;
+		NSError *error = MADRefreshErrorClassifyingUnrepresentable(executeError);
 		if (error == nil) {
 			error = [NSError errorWithDomain: MADOperationRefreshErrorDomain
 										code: MADOperationRefreshErrorExecute
@@ -1173,6 +1231,14 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		_lastNodeCancelled = NO;
 		if (plan.composing) {
 			NSString *identifier = NSUUID.UUID.UUIDString;
+			NSError *leaseError = nil;
+			if (!MADPublicationBeginStaging(cacheDirectory, identifier, &leaseError)) {
+				NSArray<NSError *> *cleanup = [self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]];
+				[self completeWithError: leaseError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The composition staging lease could not be written.", @"Composition staging lease failure.") }]
+						   cleanupErrors: cleanup];
+				return;
+			}
 			MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash
 																		cacheFileIdentifier: identifier
 																			cacheDirectory: cacheDirectory];
@@ -1482,6 +1548,11 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	plan.fieldKeys = leafFieldKeys;
 
 	NSString *identifier = NSUUID.UUID.UUIDString;
+	NSError *leaseError = nil;
+	if (!MADPublicationBeginStaging(cacheDirectory, identifier, &leaseError)) {
+		_lastNodeError = leaseError;
+		return nil;
+	}
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash
 																cacheFileIdentifier: identifier
 																	cacheDirectory: cacheDirectory];
@@ -1525,6 +1596,11 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		if (plan.name.length > 0) userInfo[MADOperationRefreshSourceNameKey] = plan.name;
 		if (connectionString.length > 0) userInfo[MADOperationRefreshSourceConnectionStringKey] = connectionString;
 		userInfo[MADOperationRefreshSourceQueryIdentifierKey] = @(plan.identifier);
+		NSString *unrepresentableReason = nil;
+		if (MADRefreshErrorIsUnrepresentable(executeError, &unrepresentableReason)) {
+			userInfo[@"code"] = @"E_UNREPRESENTABLE";
+			if (unrepresentableReason.length > 0) userInfo[@"reason"] = unrepresentableReason;
+		}
 		_lastNodeError = [NSError errorWithDomain: MADOperationRefreshErrorDomain
 											 code: MADOperationRefreshErrorExecute
 										 userInfo: userInfo];
@@ -1695,8 +1771,9 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		return NO;
 	}
 	if (!success) {
-		_lastNodeError = executeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
+		NSError *failureError = executeError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorExecute userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The composition join failed.", @"Composition join failure.") }];
+		_lastNodeError = MADRefreshErrorClassifyingUnrepresentable(failureError);
 		return NO;
 	}
 	// SQLite cannot infer DECIMAL from an attached cache column's TEXT affinity.
@@ -1762,6 +1839,11 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		if (tagURL != nil && [fileManager fileExistsAtPath: tagURL.path]) {
 			NSError *removeError = nil;
 			if (![fileManager removeItemAtURL: tagURL error: &removeError]) [errors addObject: removeError];
+		}
+		NSURL *directory = rowURL.URLByDeletingLastPathComponent ?: columnMapURL.URLByDeletingLastPathComponent;
+		NSString *identifier = result.identifier ?: table.cacheFileIdentifier;
+		if (directory != nil && identifier.length > 0) {
+			MADPublicationEndStaging(directory, identifier);
 		}
 	}
 	return [errors copy];

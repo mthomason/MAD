@@ -27,6 +27,10 @@ typedef NS_ENUM(NSInteger, MADDatabaseDataBindingErrorCode) {
 	MADDatabaseDataBindingErrorEmptyDecimal = 2,
 	MADDatabaseDataBindingErrorDecimalOutOfRange = 3,
 	MADDatabaseDataBindingErrorUnrepresentableDecimalValue = 4,
+	MADDatabaseDataBindingErrorUnrepresentableIntegerValue = 5,
+	MADDatabaseDataBindingErrorUnrepresentableFloatingValue = 6,
+	MADDatabaseDataBindingErrorUnrepresentableTextValue = 7,
+	MADDatabaseDataBindingErrorUnrepresentableBlobValue = 8,
 };
 
 /// userInfo keys describing the failed binding without including the value.

@@ -121,13 +121,23 @@ static NSString *MADQueryISOString(NSDate *date, MADQueryValueKind kind) {
 			return @(integer);
 		}
 		case MADQueryValueKindNumber: {
-			if (self.scale > 0) {
-				if ([value isKindOfClass: [NSString class]]) return MADQueryStringAtScale(value, self.scale);
-				if ([value isKindOfClass: [NSDecimalNumber class]]) return MADQueryStringAtScale([(NSDecimalNumber *)value stringValue], self.scale);
-				if ([value isKindOfClass: [NSNumber class]]) return MADQueryStringAtScale([(NSNumber *)value stringValue], self.scale);
+			NSString *text = nil;
+			BOOL alreadyText = [value isKindOfClass: [NSString class]];
+			if (alreadyText) text = (NSString *)value;
+			else if ([value isKindOfClass: [NSDecimalNumber class]]) text = [(NSDecimalNumber *)value stringValue];
+			else if ([value isKindOfClass: [NSNumber class]]) text = [(NSNumber *)value stringValue];
+			else text = [value description];
+			if (text == nil) return @"";
+			if (!alreadyText) {
+				// GNUstep NSDecimalNumber/NSNumber stringValue may spell large
+				// exact numbers scientifically (5.9922426E7); expand those into
+				// plain digits.  Plain decimal strings keep every written digit
+				// and scale when the column has no declared scale.
+				NSString *canonical = MADDecimalCanonicalString(text);
+				if (canonical != nil) text = canonical;
 			}
-			if ([value isKindOfClass:[NSNumber class]]) return [(NSNumber *)value stringValue];
-			return [value description];
+			if (self.scale > 0) return MADQueryStringAtScale(text, self.scale);
+			return text;
 		}
 		case MADQueryValueKindBoolean:
 			return @([(NSNumber *)value boolValue]);

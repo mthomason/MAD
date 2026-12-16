@@ -68,7 +68,7 @@ MADは1人のメンテナとオープンな開発プロセスによるプロジ�
 * **エクスポーター**——`MADReportExporterRegistry`を通じた新しい出力フォーマット。
 * **ドライバの修正**——既存のMySQL、SQL Server、PostgreSQL、またはSQLiteドライバへの改善。まったく新しいドライバはより大きな作業です。[チュートリアル](../docs/ja/tutorials/driver-authoring.md)が手順を説明します。
 
-[`good first issue`](https://github.com/mthomason/MAD/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)ラベルを探し、[Discussions](https://github.com/mthomason/MAD/discussions)で質問し、最初のプルリクエストの前に[CONTRIBUTING.md](CONTRIBUTING_ja.md)をお読みください。エージェントは[AGENTS.md](../AGENTS.md)と2つのリポジトリスキルから始めます：[`mad-verify`](../.claude/skills/mad-verify/SKILL.md)は変更を、それが原因で合否が決まる最も安価な検証へ振り分け、[`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md)はソースファイルをヘッドレスエンジンへ移植します。
+[`good first issue`](https://github.com/mthomason/MAD/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)ラベルを探し、[Discussions](https://github.com/mthomason/MAD/discussions)で質問し、最初のプルリクエストの前に[CONTRIBUTING.md](CONTRIBUTING_ja.md)をお読みください。エージェントは[AGENTS.md](../AGENTS.md)とリポジトリスキルから始めます：[`mad-verify`](../.claude/skills/mad-verify/SKILL.md)は変更を、それが原因で合否が決まる最も安価な検証へ振り分け、[`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md)はソースファイルをヘッドレスエンジンへ移植します。他のリポジトリスキル：[`mad-performance`](../.claude/skills/mad-performance/SKILL.md)、[`mad-pr-workflow`](../.claude/skills/mad-pr-workflow/SKILL.md)、[`mad-docs`](../.claude/skills/mad-docs/SKILL.md)。
 
 ## サポートとライセンス
 

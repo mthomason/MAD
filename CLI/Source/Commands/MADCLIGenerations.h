@@ -19,12 +19,37 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Holds the durable publication pins acquired for one CLI read/export.  Pins
+/// are acquired while the shared publication lock is held (atomic selection +
+/// pin) and removed when the command completes or the holder is released.
+@interface MADCLIGenerationPins : NSObject
+
+/// Pins `generation` in `cacheDirectory`.  `alreadyLocked` is YES when the
+/// caller already holds the shared lock for that directory.  A non-UUID legacy
+/// token cannot be pruned by generation ownership and is a no-op success.
+- (BOOL)pinGeneration:(NSString *)generation
+	 inCacheDirectory:(NSURL *)cacheDirectory
+		alreadyLocked:(BOOL)alreadyLocked
+				error:(NSError * _Nullable * _Nullable)error;
+
+- (void)releaseAll;
+
+@end
+
 /// Write the receipt for the generation the document currently publishes.
 /// A document with no current result cannot be receipted and fills `error`;
 /// the caller rolls the publication back.  The write is atomic.
 FOUNDATION_EXPORT BOOL MADCLIWriteGenerationManifest(id<MADDocumentDataProtocol> document,
 													 NSString * _Nullable definitionFingerprint,
 													 NSError * _Nullable * _Nullable error);
+
+/// The same, with the effective typed runtime parameter values used for the
+/// publication.  Only their keyed fingerprint is recorded (version-2 receipt).
+FOUNDATION_EXPORT BOOL MADCLIWriteGenerationManifestWithParameters(
+		id<MADDocumentDataProtocol> document,
+		NSString * _Nullable definitionFingerprint,
+		NSDictionary<NSString *, id> * _Nullable parameterValues,
+		NSError * _Nullable * _Nullable error);
 
 /// The column map at `url`, read through NSPropertyListSerialization.  The map
 /// is written in the binary plist format, which GNUstep's
@@ -59,6 +84,16 @@ FOUNDATION_EXPORT MADCLIReceiptState MADCLIReadReceipt(id<MADDocumentDataProtoco
 													   NSDictionary * _Nullable * _Nullable manifest,
 													   NSError * _Nullable * _Nullable error);
 
+/// Reads, validates and verifies the receipt and its keyed parameter-value
+/// fingerprint against the supplied typed values.  A parameterized document
+/// with missing values fails with the validator's missing-parameter error;
+/// mismatched values fail E_GENERATION.
+FOUNDATION_EXPORT MADCLIReceiptState MADCLIReadReceiptWithParameters(
+		id<MADDocumentDataProtocol> document,
+		NSDictionary<NSString *, id> * _Nullable parameterValues,
+		NSDictionary * _Nullable * _Nullable manifest,
+		NSError * _Nullable * _Nullable error);
+
 /// Every generation token the manifest knows: the root first, then nodes.
 FOUNDATION_EXPORT NSArray<NSString *> *MADCLIManifestGenerationTokens(NSDictionary *manifest);
 
@@ -70,6 +105,13 @@ FOUNDATION_EXPORT BOOL MADCLIVerifyGeneration(NSDictionary *manifest,
 											  id<MADDocumentDataProtocol> document,
 											  NSString *generation,
 											  NSError * _Nullable * _Nullable error);
+
+FOUNDATION_EXPORT BOOL MADCLIVerifyGenerationWithParameters(
+		NSDictionary *manifest,
+		id<MADDocumentDataProtocol> document,
+		NSString *generation,
+		NSDictionary<NSString *, id> * _Nullable parameterValues,
+		NSError * _Nullable * _Nullable error);
 
 /// The retained column map for a generation (root or node), or nil.
 FOUNDATION_EXPORT NSURL * _Nullable

@@ -15,6 +15,7 @@
 #import <Foundation/NSLocale.h>
 #import <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <limits.h>
 
 BOOL MADNumberIsBoolean(NSNumber *number) {
@@ -328,7 +329,63 @@ NSDecimalNumber *MADDecimalNumberFromString(NSString *text) {
 	if (text.length == 0) return nil;
 	NSString *canonical = MADDecimalCanonicalString(text);
 	if (canonical == nil) return nil;
-	NSDecimalNumber *number = [NSDecimalNumber decimalNumberWithString:canonical
+	// GNUstep's NSDecimalFromString stores the integer zero and every leading
+	// fractional zero in its 38-digit mantissa before compacting, dropping the
+	// final significant digit for values such as -0.000...001 (38 fractional
+	// places).  Pass the same exact value in digit-exponent form so the mantissa
+	// contains only significant digits on every platform.
+	NSUInteger byteLength = [canonical lengthOfBytesUsingEncoding: NSUTF8StringEncoding];
+	if (byteLength == 0 || byteLength > (NSUInteger)INT_MAX) return nil;
+	const char *raw = canonical.UTF8String;
+	if (raw == NULL) return nil;
+	char *buffer = (char *)malloc(byteLength + 32);
+	if (buffer == NULL) return nil;
+	size_t out = 0;
+	size_t index = 0;
+	if (raw[0] == '-' || raw[0] == '+') {
+		if (raw[0] == '-') buffer[out++] = '-';
+		index = 1;
+	}
+	BOOL sawDigit = NO;
+	BOOL sawPoint = NO;
+	BOOL started = NO;
+	size_t fractionalDigits = 0;
+	for (; index < byteLength; index++) {
+		char c = raw[index];
+		if (c >= '0' && c <= '9') {
+			sawDigit = YES;
+			if (sawPoint) fractionalDigits++;
+			if (c != '0' || started) {
+				started = YES;
+				buffer[out++] = c;
+			}
+		} else if (c == '.' && !sawPoint) {
+			sawPoint = YES;
+		} else {
+			free(buffer);
+			return nil;
+		}
+	}
+	if (!sawDigit) {
+		free(buffer);
+		return nil;
+	}
+	if (!started) buffer[out++] = '0';
+	size_t exactLength = out;
+	if (fractionalDigits > 0) {
+		int written = snprintf(buffer + out, byteLength + 32 - out, "e-%lu", (unsigned long)fractionalDigits);
+		if (written < 0) {
+			free(buffer);
+			return nil;
+		}
+		exactLength += (size_t)written;
+	} else {
+		buffer[out] = '\0';
+	}
+	NSString *exact = [[NSString alloc] initWithBytes: buffer length: exactLength encoding: NSUTF8StringEncoding];
+	free(buffer);
+	if (exact == nil) return nil;
+	NSDecimalNumber *number = [NSDecimalNumber decimalNumberWithString:exact
 																locale:@{ NSLocaleDecimalSeparator: @"." }];
 	if (number == nil || [number isEqualToNumber:[NSDecimalNumber notANumber]]) return nil;
 	return number;

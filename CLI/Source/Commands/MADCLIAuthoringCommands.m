@@ -10,6 +10,7 @@
 //
 
 #import "MADCLIAuthoringCommands.h"
+#import "MADCLIQueryCommands.h"
 #import "MADCLIAuthoringSupport.h"
 #import "MADCLIAuthoringSources.h"
 #import "MADCLISourceSnapshot.h"
@@ -29,7 +30,13 @@
 #import <MAD/MADQLError.h>
 #import <MAD/MADQLProgram.h>
 #import <MAD/MADQLSource.h>
+#import <MAD/MADQLStatement.h>
+#import <MAD/MADQLBinding.h>
+#import <MAD/MADQLDocumentPersistence.h>
+#import <MAD/MADQLDocumentAuthoring.h>
+#import <MAD/MADQLCheck.h>
 #import <MAD/MADHeadlessDocument.h>
+#import <MAD/MADPublication.h>
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADDocumentStore.h>
 #import <MAD/RptqStoreContext.h>
@@ -115,6 +122,7 @@ static MADCLIOutcome *MADCLIAuthoringFailure(NSError *error, NSString *fallback,
 		typed.message = error.localizedDescription ?: typed.message;
 		if ([error.userInfo[@"phase"] isKindOfClass: [NSString class]]) typed.phase = error.userInfo[@"phase"];
 		if ([error.userInfo[@"reason"] isKindOfClass: [NSString class]]) typed.reason = error.userInfo[@"reason"];
+		if ([error.userInfo[@"element"] isKindOfClass: [NSNumber class]]) typed.element = error.userInfo[@"element"];
 		if ([error.userInfo[@"span"] isKindOfClass: [NSDictionary class]]) {
 			NSNumber *start = error.userInfo[@"span"][@"startByte"];
 			NSNumber *end = error.userInfo[@"span"][@"endByte"];
@@ -428,6 +436,118 @@ NSDictionary<NSString *, MADCLISourceSnapshot *> *MADCLIAuthoringSchemasForProgr
 	return schemas;
 }
 
+
+/// Modern-program schema acquisition: the same snapshot/live policy as the
+/// legacy helper, keyed by the used source logical names instead of a declared
+/// SOURCE list.
+NSDictionary<NSString *, MADCLISourceSnapshot *> *MADCLIAuthoringSchemasForSources(MADCLIContext *context,
+																					 NSArray<NSString *> *sourceSymbols,
+																					 NSDictionary<NSString *, MADQLSourceDescriptor *> *sources,
+																					 NSString *canonicalPath,
+																					 BOOL *liveValidation,
+																					 MADCLIOutcome **failure) {
+	NSArray<NSString *> *snapshotPaths = [context.options stringsForOptionNamed: @"snapshot"];
+	NSMutableDictionary<NSString *, MADCLISourceSnapshot *> *schemas = [NSMutableDictionary dictionary];
+	if (snapshotPaths.count > 0) {
+		for (NSString *path in @[ @"store", @"credential-map", @"credential-dir", @"prompt",
+								  @"credentials-stdin", @"password-stdin", @"user", @"expect-endpoint",
+								  @"transport", @"server-name", @"trust", @"ca" ]) {
+			if ([context.options hasOptionNamed: path]) {
+				if (failure) *failure = MADCLIAuthoringUsage(@"A snapshot save is offline; omit AUTH, --live and TLS options.");
+				return nil;
+			}
+		}
+		if ([context.options hasOptionNamed: @"live"]) {
+			if (failure) *failure = MADCLIAuthoringUsage(@"--live and --snapshot are mutually exclusive.");
+			return nil;
+		}
+		for (NSString *path in snapshotPaths) {
+			NSError *error = nil;
+			NSString *resolved = [context resolvePath: path];
+			NSData *data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: resolved] options: 0 error: NULL];
+			MADCLISourceSnapshot *snapshot = data != nil ? MADCLISnapshotFromData(data, &error) : nil;
+			if (snapshot == nil) {
+				if (failure) *failure = MADCLIAuthoringFailure(error ?: MADCLIAuthoringInputError(
+					[NSString stringWithFormat: @"The snapshot '%@' could not be read.", path], @"snapshot"),
+					@"E_INPUT", @"snapshot");
+				return nil;
+			}
+			if (snapshot.logicalName.length == 0 && sourceSymbols.count == 1) {
+				snapshot.logicalName = sourceSymbols.firstObject;
+			}
+			if (snapshot.logicalName.length == 0) {
+				if (failure) *failure = MADCLIAuthoringUsage(
+					@"A snapshot needs a logicalName when the program names several sources.");
+				return nil;
+			}
+			if (![sourceSymbols containsObject: snapshot.logicalName]) {
+				if (failure) *failure = MADCLIAuthoringFailure(MADCLIAuthoringError(@"E_BINDING",
+					[NSString stringWithFormat: @"The snapshot names '%@', which the program does not reference.",
+					 snapshot.logicalName], @"snapshot"), @"E_BINDING", @"snapshot");
+				return nil;
+			}
+			if (schemas[snapshot.logicalName] != nil) {
+				if (failure) *failure = MADCLIAuthoringFailure(MADCLIAuthoringError(@"E_INPUT",
+					[NSString stringWithFormat: @"More than one snapshot names '%@'.", snapshot.logicalName], @"snapshot"),
+					@"E_INPUT", @"snapshot");
+				return nil;
+			}
+			schemas[snapshot.logicalName] = snapshot;
+		}
+		for (NSString *symbol in sourceSymbols) {
+			if (schemas[symbol] == nil) {
+				if (failure) *failure = MADCLIAuthoringFailure(MADCLIAuthoringError(@"E_SNAPSHOT",
+					[NSString stringWithFormat: @"No snapshot was supplied for '%@'.", symbol], @"snapshot"),
+					@"E_SNAPSHOT", @"snapshot");
+				return nil;
+			}
+		}
+		if (liveValidation) *liveValidation = NO;
+		return schemas;
+	}
+
+	MADCLICredentialRequest *request = [[MADCLICredentialRequest alloc] init];
+	request.kind = MADCLICredentialContextKindSourcesFile;
+	request.canonicalPath = canonicalPath ?: [NSProcessInfo processInfo].environment[@"PWD"] ?: @"/";
+	NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *passwordSources = [NSMutableDictionary dictionary];
+	for (NSString *symbol in sourceSymbols) {
+		MADQLSourceDescriptor *descriptor = sources[symbol];
+		if (descriptor != nil && descriptor.requiresCredentials) passwordSources[symbol] = descriptor;
+	}
+	request.sources = passwordSources;
+	NSError *authError = nil;
+	if (!MADCLIApplyAuthOptions(context, request, &authError)) {
+		if (failure) *failure = MADCLIAuthoringFailure(authError, @"E_CREDENTIAL", @"bind");
+		return nil;
+	}
+	NSMutableDictionary<NSString *, MADCredential *> *credentials = nil;
+	if (passwordSources.count > 0) {
+		credentials = [MADCLIResolveSourceCredentials(context, request, &authError) mutableCopy];
+		if (credentials == nil) {
+			if (failure) *failure = MADCLIAuthoringFailure(authError, @"E_CREDENTIAL", @"bind");
+			return nil;
+		}
+	}
+	for (NSString *symbol in sourceSymbols) {
+		MADQLSourceDescriptor *descriptor = sources[symbol];
+		if (descriptor == nil) {
+			if (failure) *failure = MADCLIAuthoringFailure(MADCLIAuthoringError(@"E_BINDING",
+				[NSString stringWithFormat: @"The source '%@' has no binding.", symbol], @"bind"),
+				@"E_BINDING", @"bind");
+			return nil;
+		}
+		NSError *captureError = nil;
+		MADCLISourceSnapshot *snapshot = MADCLICaptureSnapshot(descriptor, credentials[symbol], &captureError);
+		if (snapshot == nil) {
+			if (failure) *failure = MADCLIAuthoringFailure(captureError, @"E_SOURCE", @"capture");
+			return nil;
+		}
+		schemas[symbol] = snapshot;
+	}
+	if (liveValidation) *liveValidation = YES;
+	return schemas;
+}
+
 static NSArray<MADCLIEditingDiagnostic *> *MADCLIAuthoringValidateProgram(MADQLProgram *program,
 																		 NSDictionary<NSString *, MADQLSourceDescriptor *> *sources,
 																		 NSDictionary<NSString *, MADCLISourceSnapshot *> *schemas) {
@@ -558,6 +678,195 @@ static MADCLIOutcome *MADCLICreateCommand(MADCLIContext *context, NSError **erro
 											  @"empty": @(empty) }];
 }
 
+
+#pragma mark - Modern MADQL authoring helpers
+
+static NSArray<MADQLDiagnostic *> *MADQLDiagnosticsForOutcome(NSString *code, NSString *message) {
+	return @[[[MADQLDiagnostic alloc] initWithCode: code message: message ?: @"" messageId: nil span: nil arguments: nil]];
+}
+
+static MADCLIOutcome *MADCLIAuthoringModernDiagnosticsFailure(NSArray<MADQLDiagnostic *> *diagnostics) {
+	if (diagnostics.count == 0) return MADCLIAuthoringUsage(@"The MADQL program is invalid.");
+	MADQLDiagnostic *first = diagnostics.firstObject;
+	MADCLICommandError *typed = [MADCLICommandError errorWithCode: first.code ?: @"E_SYNTAX"
+														   reason: first.reason ?: @"invalid"
+														  message: first.message ?: @"The MADQL program is invalid."
+															phase: @"validate"];
+	if (first.span != nil && first.span.startByte != NSNotFound) {
+		typed.span = NSMakeRange(first.span.startByte, first.span.endByte - first.span.startByte);
+	}
+	MADCLIOutcome *outcome = [MADCLIOutcome failure: typed];
+	NSMutableArray *objects = [NSMutableArray arrayWithCapacity: diagnostics.count];
+	for (MADQLDiagnostic *diagnostic in diagnostics) {
+		NSMutableDictionary *object = [NSMutableDictionary dictionary];
+		object[@"code"] = diagnostic.code ?: @"E_INVALID";
+		object[@"message"] = diagnostic.message ?: @"";
+		if (diagnostic.reason.length > 0) object[@"reason"] = diagnostic.reason;
+		if (diagnostic.identifier.length > 0) object[@"identifier"] = diagnostic.identifier;
+		if (diagnostic.span != nil && diagnostic.span.startByte != NSNotFound) {
+			object[@"span"] = @{ @"startByte": @(diagnostic.span.startByte),
+								 @"endByte": @(diagnostic.span.endByte) };
+		}
+		[objects addObject: object];
+	}
+	outcome.body = @{ @"diagnostics": objects };
+	return outcome;
+}
+
+static MADQLStatement * _Nullable MADCLIAuthoringParseModernStatement(NSString *text, MADCLIOutcome **failure) {
+	MADQLStatementParseResult *parsed = MADQLParseStatement(text);
+	if (!parsed.succeeded) {
+		if (failure) *failure = MADCLIAuthoringModernDiagnosticsFailure(parsed.diagnostics);
+		return nil;
+	}
+	return parsed.statement;
+}
+
+static NSDictionary<NSString *, MADQLSourceSchema *> *MADCLIAuthoringEngineSchemas(NSDictionary<NSString *, MADCLISourceSnapshot *> *snapshots,
+																				   NSArray<NSString *> *sourceNames) {
+	NSMutableDictionary<NSString *, MADQLSourceSchema *> *result = [NSMutableDictionary dictionary];
+	for (NSString *name in sourceNames) {
+		MADCLISourceSnapshot *snapshot = snapshots[name];
+		if (snapshot == nil) continue;
+		MADQLSourceSchema *schema = [[MADQLSourceSchema alloc] init];
+		NSMutableArray<MADQLSourceSchemaTable *> *tables = [NSMutableArray array];
+		for (MADCLISnapshotTable *snapshotTable in snapshot.tables) {
+			MADQLSourceSchemaTable *table = [[MADQLSourceSchemaTable alloc] init];
+			table.nameComponents = snapshotTable.name ?: @[];
+			NSMutableArray<MADQLSourceSchemaField *> *fields = [NSMutableArray array];
+			for (MADCLISnapshotField *snapshotField in snapshotTable.fields) {
+				MADQLSourceSchemaField *field = [[MADQLSourceSchemaField alloc] init];
+				field.name = snapshotField.name;
+				field.typeName = snapshotField.typeName;
+				field.nativeType = snapshotField.nativeType;
+				field.width = snapshotField.width;
+				field.scale = snapshotField.scale;
+				field.primaryKey = snapshotField.primaryKey;
+				[fields addObject: field];
+			}
+			table.fields = fields;
+			[tables addObject: table];
+		}
+		schema.tables = tables;
+		result[name] = schema;
+	}
+	return result;
+}
+
+static BOOL MADCLIAuthoringTextIsModernMADQL(NSString *text) {
+	return [MADCLIEditingProfile standaloneProgramDiagnosticForText: text] != nil;
+}
+
+/// Collects the physical source logical names the structure program uses, in
+/// deterministic node/input order, from a structural bind over `sources`.
+static NSArray<NSString *> *MADCLIAuthoringUsedSourcesForStatement(MADQLStatement *statement,
+																   NSDictionary<NSString *, MADQLSourceDescriptor *> *sources,
+																   NSError **error,
+																   MADCLIOutcome **failure) {
+	MADQLStatementParseResult *reparse = MADQLParseStatement([MADQLCanonicalTextForStatement(statement) stringByAppendingString: @""]);
+	MADQLStatement *probe = reparse.succeeded ? reparse.statement : statement;
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: probe bindings: sources catalog: nil];
+	NSMutableArray<MADQLDiagnostic *> *blocking = [NSMutableArray array];
+	for (MADQLDiagnostic *diagnostic in bound.diagnostics) {
+		if ([diagnostic.code isEqualToString: @"E_UNSUPPORTED"] &&
+			[diagnostic.reason isEqualToString: @"feature_unavailable"]) continue;
+		if ([diagnostic.code isEqualToString: @"E_SOURCE"] &&
+			[diagnostic.reason isEqualToString: @"catalog_unavailable"]) continue;
+		[blocking addObject: diagnostic];
+	}
+	NSMutableArray<NSString *> *used = [NSMutableArray array];
+	NSMutableSet<NSString *> *seen = [NSMutableSet set];
+	NSArray<NSString *> *nodeIDs = [bound.nodesByID.allKeys sortedArrayUsingComparator: ^NSComparisonResult(NSString *a, NSString *b) {
+		return [a compare: b options: NSNumericSearch];
+	}];
+	for (NSString *nodeID in nodeIDs) {
+		MADQLBoundNode *node = bound.nodesByID[nodeID];
+		if (node.isSynthetic) continue;
+		for (MADQLBoundInput *input in node.inputs) {
+			if (input.withName.length > 0 || input.sourceName.length == 0) continue;
+			if (![seen containsObject: input.sourceName]) {
+				[seen addObject: input.sourceName];
+				[used addObject: input.sourceName];
+			}
+		}
+	}
+	if (blocking.count > 0) {
+		if (failure) *failure = MADCLIAuthoringModernDiagnosticsFailure(blocking);
+		return nil;
+	}
+	if (used.count == 0) {
+		if (failure) *failure = MADCLIAuthoringModernDiagnosticsFailure(MADQLDiagnosticsForOutcome(@"E_BINDING",
+			@"The MADQL program does not reference a bound source table."));
+		return nil;
+	}
+	for (NSString *name in used) {
+		if (sources[name] == nil) {
+			if (failure) *failure = MADCLIAuthoringModernDiagnosticsFailure(MADQLDiagnosticsForOutcome(@"E_BINDING",
+				[NSString stringWithFormat: @"The source '%@' has no binding.", name]));
+			return nil;
+		}
+	}
+	return used;
+}
+
+static NSDictionary<NSString *, MADQLSourceSchema *> * _Nullable MADCLIAuthoringEngineSchemasForOutcome(NSDictionary<NSString *, MADCLISourceSnapshot *> *snapshots,
+																									NSArray<NSString *> *used) {
+	return MADCLIAuthoringEngineSchemas(snapshots, used);
+}
+
+static MADCLIOutcome *MADCLIMadQLSaveModernCommand(MADCLIContext *context, NSString *text, NSString *out, NSURL *outURL, NSError **error) {
+	MADCLIOutcome *failure = nil;
+	MADQLStatement *structure = MADCLIAuthoringParseModernStatement(text, &failure);
+	if (structure == nil) return failure;
+	NSString *bindingsOption = [context.options stringForOptionNamed: @"bindings"];
+	NSError *bindingsError = nil;
+	MADCLIBindingsSet *bindings = [MADCLIBindingsSet bindingsWithPath: bindingsOption document: nil error: &bindingsError];
+	if (bindings == nil) return MADCLIAuthoringFailure(bindingsError, @"E_BINDING", @"bind");
+	NSArray<NSString *> *used = MADCLIAuthoringUsedSourcesForStatement(structure, bindings.sources, error, &failure);
+	if (used == nil) return failure;
+	BOOL liveValidation = NO;
+	NSDictionary<NSString *, MADCLISourceSnapshot *> *snapshots =
+		MADCLIAuthoringSchemasForSources(context, used, bindings.sources, bindings.path, &liveValidation, &failure);
+	if (snapshots == nil) return failure;
+	id<MADQLSourceCatalog> catalog = MADCLICatalogWithSnapshots(snapshots);
+	MADQLStatementParseResult *bindingParse = MADQLParseStatement(text);
+	if (!bindingParse.succeeded) return MADCLIAuthoringModernDiagnosticsFailure(bindingParse.diagnostics);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: bindingParse.statement
+												   bindings: bindings.sources
+													catalog: catalog];
+	if (!bound.succeeded) return MADCLIAuthoringModernDiagnosticsFailure(bound.diagnostics);
+	NSDictionary<NSString *, MADQLSourceSchema *> *engineSchemas = MADCLIAuthoringEngineSchemasForOutcome(snapshots, used);
+	if (engineSchemas == nil) return MADCLIAuthoringModernDiagnosticsFailure(MADQLDiagnosticsForOutcome(@"E_SNAPSHOT", @"A captured source schema is unreadable."));
+	NSError *buildError = nil;
+	MADHeadlessDocument *document = [MADQLDocumentAuthoring createDocumentAtURL: outURL
+																		program: structure
+																 boundStatement: bound
+																	descriptors: bindings.sources
+																		schemas: engineSchemas
+																		  error: &buildError];
+	if (document == nil) return MADCLIAuthoringFailure(buildError, @"E_UNREPRESENTABLE", @"save");
+	NSData *bytes = [NSData dataWithContentsOfURL: outURL options: 0 error: NULL];
+	NSMutableArray<NSString *> *outputs = [NSMutableArray array];
+	MADQLBoundNode *rootNode = bound.nodesByID[bound.rootNodeID];
+	for (MADQLBoundOutput *output in rootNode.outputs) [outputs addObject: output.key];
+	NSUInteger queryCount = 0;
+	for (MADQLBoundNode *node in bound.nodesByID.allValues) if (!node.isSynthetic) queryCount++;
+	if (!context.jsonRequested) {
+		[context writeLine: [NSString stringWithFormat: @"saved %@ (%lu bytes, %lu output%@)",
+							 out, (unsigned long)bytes.length, (unsigned long)outputs.count,
+							 outputs.count == 1 ? @"" : @"s"]];
+	}
+	return [MADCLIOutcome successWithBody: @{
+		@"path": out,
+		@"bytes": @(bytes.length),
+		@"queries": @(queryCount),
+		@"outputs": outputs,
+		@"layout": @YES,
+		@"liveValidation": liveValidation ? @"passed" : @"pending",
+		@"madql": @YES,
+	}];
+}
+
 #pragma mark - madql save
 
 static MADCLIOutcome *MADCLIMadQLSaveCommand(MADCLIContext *context, NSError **error) {
@@ -574,9 +883,26 @@ static MADCLIOutcome *MADCLIMadQLSaveCommand(MADCLIContext *context, NSError **e
 		return MADCLIOutcomeForAuthoringError(MADCLIAuthoringError(@"E_CONFLICT",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", out], @"output"), @"E_CONFLICT", @"output");
 	}
+	NSError *readError = nil;
+	NSString *text = MADCLIAuthoringReadPath(context.operands.firstObject, &readError);
+	if (text == nil) return MADCLIAuthoringFailure(readError, @"E_INPUT", @"read");
+	if (MADCLIAuthoringTextIsModernMADQL(text)) {
+		return MADCLIMadQLSaveModernCommand(context, text, out, outURL, error);
+	}
 	MADCLIOutcome *failure = nil;
-	MADQLProgram *program = MADCLIAuthoringParseProgram(context.operands.firstObject, context, &failure);
-	if (program == nil) return failure;
+	MADQLParseResult *parsed = MADQLParseProgram(text);
+	if (!parsed.succeeded) {
+		MADQLDiagnostic *diagnostic = parsed.diagnostics.firstObject;
+		MADCLICommandError *parseError = [MADCLICommandError errorWithCode: @"E_SYNTAX"
+																  reason: @"grammar"
+																 message: diagnostic.message ?: @"The program could not be parsed."
+																   phase: @"parse"];
+		if (diagnostic.span != nil) {
+			parseError.span = NSMakeRange(diagnostic.span.startByte, diagnostic.span.endByte - diagnostic.span.startByte);
+		}
+		return [MADCLIOutcome failure: parseError];
+	}
+	MADQLProgram *program = parsed.program;
 	NSArray<MADCLIEditingDiagnostic *> *structuralDiagnostics =
 		[MADCLIEditingProfile schemaIndependentDiagnosticsForProgram: program];
 	if (structuralDiagnostics.count > 0) return MADCLIAuthoringDiagnosticsFailure(structuralDiagnostics);
@@ -640,7 +966,6 @@ static MADCLIOutcome *MADCLIMadQLSaveCommand(MADCLIContext *context, NSError **e
 	}];
 }
 
-#pragma mark - madql emit
 
 static MADCLIOutcome *MADCLIMadQLEmitCommand(MADCLIContext *context, NSError **error) {
 	if (context.operands.count != 1) return MADCLIAuthoringUsage(@"madql emit needs DOC.");
@@ -649,7 +974,12 @@ static MADCLIOutcome *MADCLIMadQLEmitCommand(MADCLIContext *context, NSError **e
 	MADHeadlessDocument *document = MADCLIAuthoringOpenDocument(context, url, &failure);
 	if (document == nil) return failure;
 	NSError *emitError = nil;
-	NSString *text = [MADCLIEditingProfile emitProgramTextFromDocument: document error: &emitError];
+	NSString *text = nil;
+	if (document.storeContext.store.isMADQLStore) {
+		text = [MADQLDocumentAuthoring canonicalTextForStore: document.storeContext.store error: &emitError];
+	} else {
+		text = [MADCLIEditingProfile emitProgramTextFromDocument: document error: &emitError];
+	}
 	if (text == nil) return MADCLIAuthoringFailure(emitError, @"E_UNREPRESENTABLE", @"emit");
 	MADCLIOutcome *written = MADCLIAuthoringWriteText(context, text, url.lastPathComponent, &failure);
 	if (written == nil) return failure;
@@ -661,7 +991,6 @@ static MADCLIOutcome *MADCLIMadQLEmitCommand(MADCLIContext *context, NSError **e
 	return written;
 }
 
-#pragma mark - madql apply
 
 static MADCLIOutcome *MADCLIMadQLApplyCommand(MADCLIContext *context, NSError **error) {
 	if (context.operands.count != 1) return MADCLIAuthoringUsage(@"madql apply needs PROGRAM.");
@@ -675,9 +1004,61 @@ static MADCLIOutcome *MADCLIMadQLApplyCommand(MADCLIContext *context, NSError **
 	if ([documentPath isEqualToString: out]) {
 		return MADCLIAuthoringUsage(@"madql apply writes a new document; --out cannot be --against.");
 	}
+	NSError *readError = nil;
+	NSString *text = MADCLIAuthoringReadPath(context.operands.firstObject, &readError);
+	if (text == nil) return MADCLIAuthoringFailure(readError, @"E_INPUT", @"read");
 	MADCLIOutcome *failure = nil;
-	MADQLProgram *program = MADCLIAuthoringParseProgram(context.operands.firstObject, context, &failure);
-	if (program == nil) return failure;
+	NSString *ifMatch = [context.options stringForOptionNamed: @"if-match"];
+	if (MADCLIAuthoringTextIsModernMADQL(text)) {
+		MADQLStatement *program = MADCLIAuthoringParseModernStatement(text, &failure);
+		if (program == nil) return failure;
+		MADHeadlessDocument *document = MADCLIAuthoringOpenDocument(context, [NSURL fileURLWithPath: documentPath], &failure);
+		if (document == nil) return failure;
+		if (!document.storeContext.store.isMADQLStore) {
+			return MADCLIAuthoringFailure(MADCLIAuthoringError(@"E_UNSUPPORTED",
+				@"The program is modern MADQL, but the document has no revision-5 MADQL definition.", @"apply"),
+				@"E_UNSUPPORTED", @"apply");
+		}
+		if ([[NSFileManager defaultManager] fileExistsAtPath: out]) {
+			return MADCLIOutcomeForAuthoringError(MADCLIAuthoringError(@"E_CONFLICT",
+				[NSString stringWithFormat: @"The destination '%@' already exists.", out], @"output"), @"E_CONFLICT", @"output");
+		}
+		NSError *applyError = nil;
+		if (![MADQLDocumentAuthoring applyProgram: program
+									   toDocument: document
+											outURL: [NSURL fileURLWithPath: out]
+										  ifMatch: ifMatch
+											error: &applyError]) {
+			return MADCLIAuthoringFailure(applyError, @"E_OUTPUT", @"apply");
+		}
+		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: out error: NULL];
+		NSNumber *bytes = attributes[NSFileSize] ?: @0;
+		NSUInteger queryCount = 0;
+		NSError *reopenError = nil;
+		MADHeadlessDocument *reopened = [MADHeadlessDocument documentWithContentsOfURL: [NSURL fileURLWithPath: out] error: &reopenError];
+		if (reopened != nil) {
+			MADQLDocumentStoredProgram *stored = [MADQLDocumentPersistence readProgramFromStore: reopened.storeContext.store error: NULL];
+			queryCount = stored.queryIDByNodeID.count;
+		}
+		if (!context.jsonRequested) {
+			[context writeLine: [NSString stringWithFormat: @"applied %@ (%@ bytes)", out, bytes]];
+		}
+		return [MADCLIOutcome successWithBody: @{ @"path": out, @"bytes": bytes,
+												  @"queries": @(queryCount), @"madql": @YES }];
+	}
+	MADQLParseResult *parsed = MADQLParseProgram(text);
+	if (!parsed.succeeded) {
+		MADQLDiagnostic *diagnostic = parsed.diagnostics.firstObject;
+		MADCLICommandError *parseError = [MADCLICommandError errorWithCode: @"E_SYNTAX"
+																  reason: @"grammar"
+																 message: diagnostic.message ?: @"The program could not be parsed."
+																   phase: @"parse"];
+		if (diagnostic.span != nil) {
+			parseError.span = NSMakeRange(diagnostic.span.startByte, diagnostic.span.endByte - diagnostic.span.startByte);
+		}
+		return [MADCLIOutcome failure: parseError];
+	}
+	MADQLProgram *program = parsed.program;
 	NSArray<MADCLIEditingDiagnostic *> *structuralDiagnostics =
 		[MADCLIEditingProfile schemaIndependentDiagnosticsForProgram: program];
 	if (structuralDiagnostics.count > 0) return MADCLIAuthoringDiagnosticsFailure(structuralDiagnostics);
@@ -720,7 +1101,6 @@ static MADCLIOutcome *MADCLIMadQLApplyCommand(MADCLIContext *context, NSError **
 	NSArray<MADCLIEditingDiagnostic *> *diagnostics =
 		MADCLIAuthoringValidateProgram(program, matchedSources, schemas);
 	if (diagnostics.count > 0) return MADCLIAuthoringDiagnosticsFailure(diagnostics);
-	NSString *ifMatch = [context.options stringForOptionNamed: @"if-match"];
 	NSError *applyError = nil;
 	if (![MADCLIEditingProfile applyProgram: program
 						   toDocumentAtURL: [NSURL fileURLWithPath: documentPath]
@@ -738,6 +1118,7 @@ static MADCLIOutcome *MADCLIMadQLApplyCommand(MADCLIContext *context, NSError **
 	return [MADCLIOutcome successWithBody: @{ @"path": out, @"bytes": bytes,
 											  @"queries": @(program.queries.count) }];
 }
+
 
 #pragma mark - layout
 
@@ -888,16 +1269,68 @@ static MADCLIOutcome *MADCLILayoutVerifyCommand(MADCLIContext *context, NSError 
 	if (document == nil) return failure;
 	RptqQuery *query = MADCLIAuthoringSelectQuery(context, document, &failure);
 	if (query == nil) return failure;
-	NSString *generation = [context.options stringForOptionNamed: @"generation"];
-	if (generation.length > 0) {
-		NSDictionary *manifest = nil;
-		NSError *generationError = nil;
-		MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, &generationError);
-		if (state != MADCLIReceiptStateValid ||
-			!MADCLIVerifyGeneration(manifest, document, generation, &generationError) ||
-			!MADCLIInstallGeneration(document, manifest, generation, &generationError)) {
-			return MADCLIAuthoringFailure(generationError, @"E_GENERATION", @"read");
+	BOOL hasGenerationOption = [context.options hasOptionNamed: @"generation"];
+	NSString *generation = hasGenerationOption ? [context.options stringForOptionNamed: @"generation"] : nil;
+	if (hasGenerationOption && generation.length == 0) {
+		return MADCLIAuthoringUsage(@"--generation needs a token.");
+	}
+	NSDictionary<NSString *, id> *parameterValues = nil;
+	if (document.storeContext.store.isMADQLStore) {
+		NSError *parameterError = nil;
+		MADQLDocumentStoredProgram *program = [MADQLDocumentPersistence readProgramFromStore:
+			document.storeContext.store error: &parameterError];
+		if (program == nil) {
+			return MADCLIAuthoringFailure(parameterError, @"E_INPUT", @"read");
 		}
+		if (!MADCLIValidateParameterOptionsForStatement(context, program.statement, YES,
+													   &parameterValues, &parameterError)) {
+			return MADCLIAuthoringFailure(parameterError, @"E_BINDING", @"bind");
+		}
+	}
+	MADCLIGenerationPins *generationPins = [[MADCLIGenerationPins alloc] init];
+	if (hasGenerationOption) {
+		NSError *generationError = nil;
+		NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
+		BOOL selected = MADPublicationWithLock(cacheDirectory, -1, &generationError, ^BOOL(NSError **lockError) {
+			NSDictionary *manifest = nil;
+			MADCLIReceiptState state = MADCLIReadReceiptWithParameters(document, parameterValues, &manifest, lockError);
+			if (state == MADCLIReceiptStateInvalid) return NO;
+			if (state != MADCLIReceiptStateValid) {
+				if (lockError) *lockError = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+					@"The document has no generation receipt; refresh it once under this build.",
+					@"layout", nil, nil);
+				return NO;
+			}
+			if (!MADCLIVerifyGenerationWithParameters(manifest, document, generation, parameterValues, lockError) ||
+				![generationPins pinGeneration: generation inCacheDirectory: cacheDirectory
+								  alreadyLocked: YES error: lockError] ||
+				!MADCLIInstallGeneration(document, manifest, generation, lockError)) {
+				return NO;
+			}
+			return YES;
+		});
+		if (!selected) return MADCLIAuthoringFailure(generationError, @"E_GENERATION", @"read");
+	} else if (MADCLIDocumentSupportsGenerationReceipts(document)) {
+		NSError *loadError = nil;
+		NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
+		BOOL loaded = MADPublicationWithLock(cacheDirectory, -1, &loadError, ^BOOL(NSError **lockError) {
+			NSDictionary *manifest = nil;
+			MADCLIReceiptState state = MADCLIReadReceiptWithParameters(document, parameterValues, &manifest, lockError);
+			if (state == MADCLIReceiptStateInvalid) return NO;
+			if (state == MADCLIReceiptStateValid) {
+				NSString *rootGeneration = manifest[@"generation"];
+				if (![rootGeneration isKindOfClass: [NSString class]] ||
+					![generationPins pinGeneration: rootGeneration inCacheDirectory: cacheDirectory
+										alreadyLocked: YES error: lockError] ||
+					!MADCLIInstallGeneration(document, manifest, rootGeneration, lockError)) {
+					return NO;
+				}
+				return YES;
+			}
+			[document resetCache];
+			return YES;
+		});
+		if (!loaded) return MADCLIAuthoringFailure(loadError, @"E_GENERATION", @"read");
 	}
 	NSString *labelsPath = [context.options stringForOptionNamed: @"labels"];
 	NSString *reportLocale = [context.options stringForOptionNamed: @"report-locale"];
@@ -1252,7 +1685,7 @@ void MADCLIRegisterAuthoringCommands(MADCLICommandRegistry *registry) {
 	[saveOptions addObjectsFromArray: MADCLIAuthoringLiveOptions()];
 	[saveOptions addObjectsFromArray: MADCLIAuthoringTransportOptions()];
 	MADCLIRegisterAuthoringCommand(registry, @"madql save", @"Author",
-		@"Save a MADQL program as an editable report with a table layout",
+		@"Save a MADQL program as a portable document with a table layout",
 		@"PROGRAM --bindings FILE --out NEW [options]",
 		@[ @"PROGRAM" ], 1, 1, saveOptions, @[ @"bindings", @"out" ],
 		@"conditional", MADCLIMadQLSaveCommand,
@@ -1260,18 +1693,20 @@ void MADCLIRegisterAuthoringCommands(MADCLICommandRegistry *registry) {
 		   @"mad madql save orders.madql --bindings sources.json --store user --out orders.mad" ]);
 
 	MADCLIRegisterAuthoringCommand(registry, @"madql emit", @"Author",
-		@"Write the document's canonical editing-profile MADQL", @"DOC [--out PATH]",
+		@"Write the document's canonical MADQL", @"DOC [--out PATH]",
 		@[ @"DOC" ], 1, 1,
 		@[ [MADCLIOptionSpec value: @"out" summary: @"Write the program to this file"] ],
 		@[], @"offline", MADCLIMadQLEmitCommand,
 		@[ @"mad madql emit orders.mad --out orders.madql" ]);
 
 	NSMutableArray<MADCLIOptionSpec *> *applyOptions = [NSMutableArray array];
-	[applyOptions addObject: [MADCLIOptionSpec value: @"against" summary: @"The document whose query graph is replaced"]];
+	MADCLIOptionSpec *applyAgainst = [MADCLIOptionSpec value: @"against" summary: @"The revision-5 MADQL document to update"];
+	applyAgainst.summaryId = @"cli.option.againstTarget";
+	[applyOptions addObject: applyAgainst];
 	[applyOptions addObject: [MADCLIOptionSpec value: @"out" summary: @"The new .mad document"]];
 	[applyOptions addObject: [MADCLIOptionSpec value: @"if-match" summary: @"Expected SHA-256 of the document bytes"]];
 	MADCLIRegisterAuthoringCommand(registry, @"madql apply", @"Author",
-		@"Replace a document's query graph while preserving layout", @"PROGRAM --against DOC --out NEW [options]",
+		@"Apply a MADQL program while preserving the document layout", @"PROGRAM --against DOC --out NEW [options]",
 		@[ @"PROGRAM" ], 1, 1, applyOptions, @[ @"against", @"out" ],
 		@"create", MADCLIMadQLApplyCommand,
 		@[ @"mad madql apply orders.madql --against orders.mad --out orders-v2.mad --if-match $HASH" ]);
@@ -1315,6 +1750,8 @@ void MADCLIRegisterAuthoringCommands(MADCLICommandRegistry *registry) {
 		@[ @"DOC" ], 1, 1,
 		[layoutOptions arrayByAddingObjectsFromArray: @[
 			[MADCLIOptionSpec value: @"generation" summary: @"Verify one retained generation by token"],
+			[MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared parameter NAME=JSON"],
+			[MADCLIOptionSpec value: @"params" summary: @"JSON file of declared parameters"],
 			[MADCLIOptionSpec value: @"report-locale" summary: @"The report language for an approved label catalog"],
 			[MADCLIOptionSpec value: @"labels" summary: @"A checked label catalog applied at render time"],
 			[MADCLIOptionSpec value: @"time-zone" summary: @"The presentation time zone (UTC only in this build)"] ]],

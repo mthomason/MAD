@@ -25,6 +25,12 @@ extern NSString * const MADTrademark;
 /// record the archive manager writes for container 1.1).
 extern NSString * const MADDocumentCapabilityQueryComposition;
 
+/// The required capability a document carrying the revision-5 structured MADQL
+/// definition declares.  A build that does not know this capability refuses the
+/// document before opening the store, so an older reader can never ignore or
+/// strip the extension.
+extern NSString * const MADDocumentCapabilityMADQL;
+
 // The `.mad` v1 header, per docs/project/MAD_FORMAT.md section 7.1: a fixed 16 bytes ahead of the
 // bzip2 stream, so a document is identified by content rather than by its extension.
 extern const uint8_t MADFileFormatMagic[8];		// "MADFILE\0"

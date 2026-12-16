@@ -280,15 +280,41 @@ assert ids(json.load(open(os.path.join(work, "roundtrip-before.layout.json")))) 
 PYROUNDTRIP
 then pass roundtrip-save-emit-apply-refresh-exact; else fail roundtrip-save-emit-apply-refresh-exact "sales semantic round trip mismatch"; fi
 
-# A candidate-2 program is refused before any document artifact is created.
-cat >"${WORK}/candidate2.madql" <<'EOF'
-SELECT s.id FROM sales.sales AS s;
+# A modern (candidate-2) program persists as a revision-5 MADQL document:
+# save, canonical emit, re-apply and refresh preserve columns, rows and ordering.
+cat >"${WORK}/modern-sales.madql" <<'EOF'
+SELECT s.id AS sale_id, s.label, s.amount
+FROM sales.sales AS s
+WHERE s.id <= 3
+ORDER BY s.id DESC;
 EOF
-expect_exit candidate2-save 6 "${MAD}" madql save candidate2.madql --bindings sales-bindings.json \
-	--out Candidate2.mad --json
-expect_contains candidate2-code '"code":"E_UNREPRESENTABLE"' candidate2-save.out
-expect_contains candidate2-reason '"reason":"document_capability"' candidate2-save.out
-if [[ -e Candidate2.mad ]]; then fail candidate2-no-output "output exists"; else pass candidate2-no-output; fi
+expect_exit modern-sales-check 0 "${MAD}" check modern-sales.madql --bindings sales-bindings.json \
+	--snapshot sales.schema.json --for-save --json
+expect_contains modern-sales-saveable '"saveable":true' modern-sales-check.out
+expect_exit modern-sales-save 0 "${MAD}" madql save modern-sales.madql --bindings sales-bindings.json \
+	--snapshot sales.schema.json --out ModernSales.mad --json
+expect_contains modern-sales-saved '"madql":true' modern-sales-save.out
+expect_exit modern-sales-emit 0 "${MAD}" madql emit ModernSales.mad \
+	--out modern-sales.emitted.madql --json
+expect_contains modern-sales-emit-as 'AS sale_id' modern-sales.emitted.madql
+expect_contains modern-sales-emit-source 'FROM sales.sales AS s' modern-sales.emitted.madql
+expect_contains modern-sales-emit-where 'WHERE s.id <= 3' modern-sales.emitted.madql
+expect_contains modern-sales-emit-order 's.id DESC' modern-sales.emitted.madql
+expect_exit modern-sales-apply 0 "${MAD}" madql apply modern-sales.emitted.madql \
+	--against ModernSales.mad --out ModernSales-applied.mad --json
+expect_exit modern-sales-refresh 0 "${MAD}" refresh ModernSales-applied.mad --json
+expect_exit modern-sales-result 0 "${MAD}" result ModernSales-applied.mad --json
+if python3 -I - "${WORK}/modern-sales-result.out" <<'PYMODERN'
+import json, sys
+result = json.load(open(sys.argv[1]))
+assert [c["name"] for c in result["columns"]] == ["sale_id", "label", "amount"], result["columns"]
+rows = [tuple(row) for row in result["rows"]]
+assert rows == [(3, "日本", "1234.50"), (2, None, "60.00"), (1, "Café", "40.00")], rows
+PYMODERN
+then pass modern-sales-save-emit-apply-refresh; else fail modern-sales-save-emit-apply-refresh "modern document round trip mismatch"; fi
+expect_exit modern-sales-validate 0 "${MAD}" validate ModernSales-applied.mad --json
+expect_exit modern-sales-describe 0 "${MAD}" describe ModernSales-applied.mad --json
+expect_contains modern-sales-describe-driver '"driver":"madql"' modern-sales-describe.out
 
 # -------------------------------------------------------- archive checks ---
 python3 -I - "${WORK}" <<'PY'

@@ -4,6 +4,13 @@
 **Later change:** Stage 3B (`MADQL_STAGE3B.md`) implemented typed runtime
 parameter binding, streaming source execution/compact results and per-node
 budgets; the Stage 3A statements below describe the state at this milestone.
+**Implemented in Stage 3C (2026-12-16):** the remaining persistence gate and
+public-document reconciliation are now implemented — modern candidate-2
+programs persist at store revision 5 with container capability
+`madql-definition`, and `madql save|emit|apply` and `check --for-save` use the
+revision-5 structure; legacy `MADQL 1;` remains the temporary boundary. See
+`MADQL_PERSISTENCE.md` and `MADQL_IMPLEMENTATION_MAP.md`. The historical text
+below is retained as the milestone record.
 **Baseline:** `master` at `acf9464bf49200eb2f12f4982f76dbd64d7a3e62` (PR #112 merged).
 **Scope authority:** the external MADQL Stage 3A intake package
 (`START-HERE.md` and `MADQL-Specification.md`, candidate 2; not checked in).
@@ -234,6 +241,14 @@ MySQL result-key handling is build-verified here but not live-server verified in
 this environment.
 
 ## 6. Remaining milestones
+
+> **Stage 3C status note (2026-12-16):** milestones 1, 2 and 4 below are
+> implemented: typed runtime parameters were added in Stage 3B; revision-5
+> document persistence, modern `madql save|emit|apply`/`check --for-save` and
+> canonical candidate-2 emission were implemented in Stage 3C; and the public
+> MADQL/CLI documentation and all five translations were reconciled. Milestone 3
+> remains open (live cross-driver evidence, offset-aware TIMESTAMPTZ and
+> large-scale/ATTACH checks). Historical text retained.
 
 1. Execution-time typed parameter binding through CLI `--param`/`--params` and
    local/source substitution (example 03 remains a future target).

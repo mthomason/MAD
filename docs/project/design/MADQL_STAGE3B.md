@@ -10,6 +10,16 @@ This record summarizes the Stage 3B changes implemented in the working tree.
 Evidence, raw measurements, logs and review archives live outside the repository
 in the Stage 3B evidence directory outside the repository.
 
+> **Implemented in Stage 3C (2026-12-16):** candidate-2 persistence is no
+> longer refused. Revision-5 store tables, container capability
+> `madql-definition`, modern `madql save|emit|apply`/`check --for-save`,
+> document `refresh`/`export` typed parameters and strict receipt parameter
+> identity are implemented as recorded in `MADQL_PERSISTENCE.md` §7–9 and
+> `MADQL_IMPLEMENTATION_MAP.md`. The candidate-2 refusal statements below are
+> historical Stage 3B behavior; the legacy `MADQL 1;` boundary remains for
+> legacy documents/programs. The Windows WPF wording sentence in §8 is
+> corrected below as historical scope.
+
 > **Stage 3B.1 provenance correction.** The "final clean `96454b81d`" claims in
 > this record describe a retrospective attribution of measurements that were
 > not actually taken on a clean checkout. The recorded binary (SHA-256
@@ -224,6 +234,10 @@ Candidate-2 `SELECT`/`WITH`/`PARAMETER` programs remain refused with
 writes. `MADQL_PERSISTENCE.md` records the representable subset, the gap
 analysis and a proposed revision-5 lossless persistence design (reader-first,
 version-gated, no manufactured equivalence and no irreversible migration).
+**Superseded in Stage 3C:** modern candidate-2 programs now persist as revision
+5 through `MADQLDocumentPersistence`/`MADQLDocumentAuthoring`; the legacy
+editing profile still refuses its narrow out-of-profile shapes. This paragraph
+records the Stage 3B boundary.
 
 ## 6. Distributable payroll sample reports
 
@@ -377,9 +391,13 @@ chain (`MADReportPageViewProtocol` → `MADDocumentPageController` →
 `MADPrintingProtocol`) and viewer surface alerts/status, deduplicating repeated
 refresh/render failures and avoiding a persistent warning with no document.
 `MADLabelStatus` carries a sticky red error state with accessible detail.
-Windows WPF status wording distinguishes report rows from live source rows and
-distinct live data sources, formats counts with `CultureInfo.CurrentCulture`
-`N0`, and keeps localized strings in all six dictionaries.
+Windows WPF status wording distinguishes report rows and rendered pages, formats
+counts with `CultureInfo.CurrentCulture` `N0`, and keeps localized strings in
+all six dictionaries. **Correction (Stage 3C):** the Windows viewer does not
+currently display a live source-row count or a distinct live data-source count
+in its status/summary strings; those counts exist in the shared refresh
+telemetry (and macOS Refresh Details), not in the Windows WPF UI. The earlier
+claim that Windows displayed source-row and unique-source counts was inaccurate.
 
 ## 9. Verification and evidence
 

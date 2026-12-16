@@ -84,7 +84,7 @@ Linuxスイートは既知のプラットフォーム差異を黙ってスキッ
 
 ## エージェントの場合
 
-[`AGENTS.md`](../AGENTS.md)から始めてください。変更が完了したと主張する前に、[`mad-verify`](../.claude/skills/mad-verify/SKILL.md)スキルを使い、実際に失敗しうる最も安価な検証へ振り分けてください。12個のヘッドレスフレームワークのいずれかでソースファイルを追加、移動、削除する場合は、[`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md)を使ってください。
+[`AGENTS.md`](../AGENTS.md)から始めてください。変更が完了したと主張する前に、[`mad-verify`](../.claude/skills/mad-verify/SKILL.md)スキルを使い、実際に失敗しうる最も安価な検証へ振り分けてください。12個のヘッドレスフレームワークのいずれかでソースファイルを追加、移動、削除する場合は、[`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md)を使ってください。 パフォーマンスに敏感な作業には[`mad-performance`](../.claude/skills/mad-performance/SKILL.md)、コミットとPRには[`mad-pr-workflow`](../.claude/skills/mad-pr-workflow/SKILL.md)、ドキュメントとレジスタには[`mad-docs`](../.claude/skills/mad-docs/SKILL.md)を使ってください。
 
 承認ゲートが適用されます：設計やアーキテクチャの変更、公開API、ドキュメントやストアのフォーマット、機能や依存関係の追加・削除、および書き換え・名前変更・削除は、ブランチをプッシュする前にメンテナに説明し、チャットで承認を得る必要があります。リポジトリは公開されており、プッシュされたブランチは誰でも見られます。
 

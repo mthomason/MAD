@@ -15,9 +15,13 @@ organised by what you want to do.
 [`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
 for the prerequisites, the green baseline, and the first-task lanes. **An AI
 agent?** Start with
-[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md) and the two
-repository skills, [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)
-and [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md).
+[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md) and the
+repository skills under [`.claude/skills/`](https://github.com/mthomason/MAD/tree/master/.claude/skills):
+[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md),
+[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md),
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md),
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md), and
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md).
 
 ## Embed the engine
 
@@ -91,19 +95,19 @@ is the test.
 ## Drive the CLI
 
 [The `mad` command-line tool](cli.html) is the same engine with verbs. Current master
-ships Stage 2: discovery and automation (`help`, `version`, `capabilities`, `contract`,
-`completion`, `doctor`, `formats`, `locales`); experimental MADQL (`run`/`check`/`plan`
-and the `madql` aliases, plus the `madql save`/`emit`/`apply` existing-document editing
-profile and `check --for-save`, with its narrow representability limits); report commands
-(`inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`, `export`,
-`write`); the `credentials` family; authoring (`create`, `layout ...`, `labels ...`,
-`sources ...`, `compose ...`, `diff`); `demo`; and the `serve` JSON protocol. The CLI
-builds natively on macOS (`./Mac/build.sh --cli`), Linux (the runtime image) and Windows
-(`mad.exe`). [The first-run tutorial](../tutorials/cli-first-run.html) walks from
-`mad demo` through a two-source join, a report refresh, a pinned export and a
-service map.
+ships Stage 2 and Stage 3C: discovery and automation (`help`, `version`, `capabilities`,
+`contract`, `completion`, `doctor`, `formats`, `locales`); MADQL (`run`/`check`/`plan`
+and the `madql` aliases, modern candidate-2 document persistence at revision 5 through
+`madql save`/`emit`/`apply` and `check --for-save`, typed parameters on standalone and
+document `refresh`/`export`, and the remaining legacy `MADQL 1;` editing boundary); report
+commands (`inspect`, `schema`, `describe`, `query`, `validate`, `refresh`, `result`,
+`export`, `write`); the `credentials` family; authoring (`create`, `layout ...`,
+`labels ...`, `sources ...`, `compose ...`, `diff`); `demo`; and the `serve` JSON protocol.
+The CLI builds natively on macOS (`./Mac/build.sh --cli`), Linux (the runtime image) and
+Windows (`mad.exe`). [The first-run tutorial](../tutorials/cli-first-run.html) walks from
+`mad demo` through a two-source join, a report refresh, a pinned export and a service map.
 
-The latest stable release, `v0.8.0`, predates these Stage 1/2 CLI additions and MADQL;
+The latest stable release, `v0.8.0`, predates these Stage 1/2/3C CLI additions and MADQL;
 it ships the original eight-command CLI and the `serve` composition protocol. The design
 record, milestone status, remaining Stage 3 work (`job`, `shell`, `mcp`) and proposed
 platform adapters are in [the `mad` command interface (design record)](cli-spec.html).
@@ -155,7 +159,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 The headless engine has its own builds:
 
 * [Building the engine on Linux](build/linux.html) — `./Linux/build.sh`, the Docker
-  image, the twelve headless frameworks, and their suites (132 suites, 1,414 tests).
+  image, the twelve headless frameworks, and their suites.
 * [Building the engine on Windows](build/windows.html) — the pinned Clang and
   GNUstep toolchain and `Windows/Engine/build.ps1`.
 * [Portability and the native macOS application](build/macos.html) — the
@@ -184,10 +188,10 @@ The headless engine has its own builds:
   stores, how each driver reads it, and where credentials come from.
 * [Pasting SQL into the query designer](sql-entry.html) — the supported subset,
   the parser, and the apply path.
-* [MADQL (experimental)](madql-spec.html) — the experimental standalone query language
-  and its grammar, plus the implemented existing-document editing profile (`madql
-  save`/`emit`/`apply`, `check --for-save`) with its narrow representability limits and
-  round-trip corpus; the stable `v0.8.0` release predates MADQL.
+* [MADQL](madql-spec.html) — the implemented standalone and revision-5 document query
+  profiles: grammar, typed parameters, persistence, canonical emission, layout-preserving
+  apply, and the remaining legacy `MADQL 1;` boundary; the stable `v0.8.0` release predates
+  MADQL.
 * [The MADDataTable architecture](architecture/data-table.html) — the data-table
   class cluster across the frameworks.
 * [The MADModel layer](architecture/model-layer.html) — the document read-model
@@ -214,11 +218,17 @@ container image are published from this repository.
 
 An AI agent should begin with
 [`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md), the
-repository map and the approval gate. Its two skills are
+repository map and the approval gate. Its skills are
 [`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md),
 which routes a change to the cheapest verification that can pass or fail because
-of it, and
+of it;
 [`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md),
-which ports a source file into the headless engine. The first tasks are the same
+which ports a source file into the headless engine;
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md),
+which protects measured performance;
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md),
+which covers the PR lifecycle and evidence; and
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md),
+which maintains documentation, localization and registers. The first tasks are the same
 as the human lanes: a docs correction, a test that pins a bug, or a small
 exporter.

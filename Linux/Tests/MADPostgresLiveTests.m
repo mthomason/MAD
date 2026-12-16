@@ -933,6 +933,268 @@ static void testExecuteSQLWithParametersCancellationStopsTheStatement(void) {
 	[db closeConnection:session];
 }
 
+static void testExecuteSQLStreamsLargeResult(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	NSString *sql =
+		@"SELECT g::int8 AS n, "
+		 "(g::numeric * 0.5)::numeric(10,2) AS half, "
+		 "('row-' || g::text) AS label, "
+		 "decode(lpad(to_hex(g), 8, '0'), 'hex') AS blob "
+		 "FROM generate_series(1, 500) AS g ORDER BY g";
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:sql
+				   fieldKeys:@[@"r.n", @"r.half", @"r.label", @"r.blob"]
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	MAD_PASS(ok, "streamed large query succeeds");
+	MAD_PASS(error == nil, "streamed large query has no error");
+	MAD_PASS([table numberOfRows] == 500u, "streamed large query returns 500 rows");
+	MAD_PASS([table numberOfColumns] == 4u, "streamed large query returns 4 columns");
+	MAD_PASS_EQUAL(table.columnKeys[0], @"r.n", "fieldKeys name column 0");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:0], @(1LL), "first n is 1");
+	MAD_PASS_EQUAL([table objectAtRow:499 column:0], @(500LL), "last n is 500");
+	id firstHalf = [table objectAtRow:0 column:1];
+	id lastHalf = [table objectAtRow:499 column:1];
+	MAD_PASS([firstHalf isKindOfClass:[NSDecimalNumber class]], "first half is NSDecimalNumber");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)firstHalf stringValue]), @"0.5", "first half is 0.5");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)lastHalf stringValue]), @"250", "last half is 250");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:2], @"row-1", "first label");
+	MAD_PASS_EQUAL([table objectAtRow:499 column:2], @"row-500", "last label");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:3], [NSData dataWithBytes:"\0\0\0\1" length:4], "first blob");
+	MAD_PASS_EQUAL([table objectAtRow:499 column:3], [NSData dataWithBytes:"\0\0\1\xf4" length:4], "last blob");
+
+	[db closeConnection:session];
+}
+
+static void testExecuteSQLStreamsZeroRowResultWithColumnMetadata(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:@"SELECT 1::int4 AS a, CAST('x' AS text) AS b WHERE false"
+				   fieldKeys:@[@"z.a", @"z.b"]
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	MAD_PASS(ok, "zero-row query succeeds");
+	MAD_PASS(error == nil, "zero-row query has no error");
+	MAD_PASS([table numberOfRows] == 0u, "zero-row query returns no rows");
+	MAD_PASS([table numberOfColumns] == 2u, "zero-row query still reports two columns");
+	MAD_PASS_EQUAL(table.columnKeys, (@[@"z.a", @"z.b"]), "zero-row query keeps fieldKeys");
+	MADDataColumn *colA = table.columns[table.columnKeys[0]];
+	MADDataColumn *colB = table.columns[table.columnKeys[1]];
+	MAD_PASS(colA.type == MADDataTypeInteger, "zero-row column 0 is integer");
+	MAD_PASS(colB.type == MADDataTypeString, "zero-row column 1 is string");
+
+	[db closeConnection:session];
+}
+
+static void testExecuteSQLMultipleStatementsReturnLastResult(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:@"SELECT 1 AS a, 'first' AS b; SELECT 2 AS c"
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	MAD_PASS(ok, "multi-statement query succeeds");
+	MAD_PASS(error == nil, "multi-statement query has no error");
+	MAD_PASS([table numberOfRows] == 1u, "multi-statement query returns the last result row");
+	MAD_PASS([table numberOfColumns] == 1u, "multi-statement query returns the last result column");
+	MAD_PASS_EQUAL(table.columnKeys, (@[@"c"]), "multi-statement query returns the last column name");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:0], @(2LL), "multi-statement query returns the last value");
+
+	[db closeConnection:session];
+}
+
+static void testExecuteSQLErrorAfterPartialDeliveryFailsAndKeepsSessionHealthy(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	NSString *sql =
+		@"SELECT CASE WHEN g = 400 THEN CAST(1 / (g - 400) AS text) "
+		 "ELSE repeat('x', 2048) END AS payload "
+		 "FROM generate_series(1, 4000) AS g";
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:sql
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	MAD_PASS(!ok, "mid-stream error fails the execution");
+	MAD_PASS(error != nil, "mid-stream error carries an error");
+	MAD_PASS_EQUAL(error.domain, @"MADDatabasePostgres", "mid-stream error domain");
+	MAD_PASS(error.code == 4534, "mid-stream error code is 4534");
+	MAD_PASS_EQUAL(error.userInfo[@"PostgresSQLStateKey"], @"22012", "mid-stream error keeps SQLSTATE 22012");
+	MAD_PASS([table numberOfRows] > 0u, "rows were streamed before the error");
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:2];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 42 AS answer"
+						 fieldKeys:nil
+					  onConnection:session
+				   intoResultTable:health
+						 withError:&healthError];
+	MAD_PASS(healthy, "session survives a mid-stream error");
+	MAD_PASS(healthError == nil, "session health query has no error");
+	MAD_PASS_EQUAL([health objectAtRow:0 column:0], @42, "session health query returns 42");
+
+	[db closeConnection:session];
+}
+
+static void testExecuteSQLCancellationDuringStreamingKeepsSessionHealthy(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + 0.5;
+	[db setQueryCancellationCheck:^BOOL {
+		return [NSDate timeIntervalSinceReferenceDate] > deadline;
+	}];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [db executeSQL:@"SELECT g, repeat('x', 1024) AS payload FROM generate_series(1, 1000000) AS g"
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	MAD_PASS(!ok, "streaming cancellation fails the execution");
+	MAD_PASS(error != nil, "streaming cancellation carries an error");
+	MAD_PASS(error.code == 4534, "streaming cancellation error code");
+	MAD_PASS_EQUAL(error.userInfo[@"PostgresSQLStateKey"], @"57014", "streaming cancellation SQLSTATE");
+	MAD_PASS(elapsed < 3.0, "streaming cancellation returns promptly");
+	MAD_PASS([table numberOfRows] > 0u, "rows were streamed before cancellation");
+
+	[db setQueryCancellationCheck:nil];
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:2];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 7 AS answer"
+						 fieldKeys:nil
+					  onConnection:session
+				   intoResultTable:health
+						 withError:&healthError];
+	MAD_PASS(healthy, "session survives streaming cancellation");
+	MAD_PASS(healthError == nil, "post-cancel health query has no error");
+	MAD_PASS_EQUAL([health objectAtRow:0 column:0], @7, "post-cancel health query returns 7");
+
+	[db closeConnection:session];
+}
+
+static void testExecuteSQLWithParametersStreamsMultipleRows(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	NSArray<MADDatabaseParameter *> *parameters = @[
+		[MADDatabaseParameter textParameterWithValue:@"bound"],
+		[MADDatabaseParameter integerParameterWithValue:100],
+	];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:
+		@"SELECT g::int8 AS n, $1::text AS label, ($2::int8 + g)::int8 AS total "
+		 "FROM generate_series(1, 300) AS g ORDER BY g"
+			  withParameters:parameters
+				   fieldKeys:@[@"n", @"label", @"total"]
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	MAD_PASS(ok, "parameterized streamed query succeeds");
+	MAD_PASS(error == nil, "parameterized streamed query has no error");
+	MAD_PASS([table numberOfRows] == 300u, "parameterized streamed query returns 300 rows");
+	MAD_PASS([table numberOfColumns] == 3u, "parameterized streamed query returns 3 columns");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:0], @(1LL), "parameterized stream first n");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:1], @"bound", "parameterized stream label");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:2], @(101LL), "parameterized stream first total");
+	MAD_PASS_EQUAL([table objectAtRow:299 column:2], @(400LL), "parameterized stream last total");
+
+	[db closeConnection:session];
+}
+
+static void testExecuteSQLWithParametersErrorAfterPartialDeliveryFailsAndKeepsSessionHealthy(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	NSArray<MADDatabaseParameter *> *parameters = @[[MADDatabaseParameter integerParameterWithValue:1]];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:
+		@"SELECT CASE WHEN g = 400 THEN CAST(1 / (g - 400) AS text) "
+		 "ELSE repeat('y', 2048) END AS payload "
+		 "FROM generate_series(1, 4000) AS g WHERE $1::int8 = 1"
+			  withParameters:parameters
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	MAD_PASS(!ok, "parameterized mid-stream error fails");
+	MAD_PASS(error != nil, "parameterized mid-stream error carries an error");
+	MAD_PASS(error.code == 4534, "parameterized mid-stream error code");
+	MAD_PASS_EQUAL(error.userInfo[@"PostgresSQLStateKey"], @"22012", "parameterized mid-stream SQLSTATE");
+	MAD_PASS([table numberOfRows] > 0u, "parameterized rows were streamed before error");
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *answerParameters = @[[MADDatabaseParameter integerParameterWithValue:9]];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT $1::int8 AS n"
+				  withParameters:answerParameters
+					   fieldKeys:@[@"n"]
+					onConnection:session
+				 intoResultTable:health
+					   withError:&healthError];
+	MAD_PASS(healthy, "session survives parameterized mid-stream error");
+	MAD_PASS(healthError == nil, "parameterized health query has no error");
+	MAD_PASS_EQUAL([health objectAtRow:0 column:0], @9, "parameterized health query returns 9");
+
+	[db closeConnection:session];
+}
+
+static void testExecuteSQLUnsupportedCOPYResultFailsAndKeepsSessionHealthy(void) {
+	REQUIRE_SERVER();
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = openSessionWithDatabase(&db);
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:@"COPY (SELECT 1) TO STDOUT"
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	MAD_PASS(!ok, "COPY TO STDOUT is refused");
+	MAD_PASS(error != nil, "COPY refusal carries an error");
+	MAD_PASS(error.code == 4534, "COPY refusal error code");
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:2];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 12 AS answer"
+						 fieldKeys:nil
+					  onConnection:session
+				   intoResultTable:health
+						 withError:&healthError];
+	MAD_PASS(healthy, "session survives COPY cleanup");
+	MAD_PASS(healthError == nil, "COPY cleanup health query has no error");
+	MAD_PASS_EQUAL([health objectAtRow:0 column:0], @12, "COPY cleanup health query returns 12");
+
+	[db closeConnection:session];
+}
+
 MAD_TEST_MAIN("MADPostgresLiveTests",
 	MAD_TEST(testConnectToLocalServerSucceeds),
 	MAD_TEST(testConnectionDescriptionMentionsHostAndConnectedState),
@@ -954,4 +1216,12 @@ MAD_TEST_MAIN("MADPostgresLiveTests",
 	MAD_TEST(testQueryCancellationBeforeStartFailsWithoutTouchingTheSession),
 	MAD_TEST(testExecuteSQLWithParametersBindsTypedValues),
 	MAD_TEST(testExecuteSQLWithParametersInjectionErrorsAndCleanup),
-	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement));
+	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement),
+	MAD_TEST(testExecuteSQLStreamsLargeResult),
+	MAD_TEST(testExecuteSQLStreamsZeroRowResultWithColumnMetadata),
+	MAD_TEST(testExecuteSQLMultipleStatementsReturnLastResult),
+	MAD_TEST(testExecuteSQLErrorAfterPartialDeliveryFailsAndKeepsSessionHealthy),
+	MAD_TEST(testExecuteSQLCancellationDuringStreamingKeepsSessionHealthy),
+	MAD_TEST(testExecuteSQLWithParametersStreamsMultipleRows),
+	MAD_TEST(testExecuteSQLWithParametersErrorAfterPartialDeliveryFailsAndKeepsSessionHealthy),
+	MAD_TEST(testExecuteSQLUnsupportedCOPYResultFailsAndKeepsSessionHealthy));

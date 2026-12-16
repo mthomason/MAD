@@ -8,6 +8,15 @@
 #import "MADMacDocument.h"
 #import <os/log.h>
 #import <MAD/MADDocumentRecoveryStore.h>
+#import <MAD/MADQLDocumentPersistence.h>
+#import <MAD/MADQLDocumentAuthoring.h>
+#import <MAD/MADQLDocumentRefresh.h>
+#import <MAD/MADStore.h>
+#import <MAD/RptqDocument+Extras.h>
+#import <MAD/RptqQuery.h>
+#import <MAD/RptqQuery+Extras.h>
+#import <MAD/RptqDatabase.h>
+#import <MAD/RptqDatabaseCredentals.h>
 #import <MADFoundation/MADSHA256.h>
 #import "MADMacWindowController.h"
 
@@ -1247,6 +1256,130 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	});
 }
 
+
+- (void)refreshMADQLDataWithDocument:(MADHeadlessDocument *)doc
+						  generation:(NSUInteger)generation
+					  priorRefreshed:(BOOL)priorRefreshed
+					 hadPriorResult:(BOOL)hadPriorResult
+						   completion:(void (^)(BOOL success, NSError * _Nullable error))completion {
+	NSError *prepError = nil;
+	MADQLDocumentStoredProgram *program = [MADQLDocumentPersistence readProgramFromStore: doc.storeContext.store error: &prepError];
+	if (program == nil) {
+		[self completeEarlyRefreshFailureForDocument: doc
+										  generation: generation
+									  priorRefreshed: priorRefreshed
+									   hadPriorResult: hadPriorResult
+											   error: prepError
+										  completion: completion];
+		return;
+	}
+	RptqDocument *model = doc.activeDocumentModel;
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *descriptors =
+		[MADQLDocumentAuthoring sourceDescriptorsForModel: model
+												 sources: program.sources
+											 documentURL: self.fileURL
+												   error: &prepError];
+	if (descriptors == nil) {
+		[self completeEarlyRefreshFailureForDocument: doc
+										  generation: generation
+									  priorRefreshed: priorRefreshed
+									   hadPriorResult: hadPriorResult
+											   error: prepError
+										  completion: completion];
+		return;
+	}
+	NSMutableDictionary<NSString *, MADCredential *> *credentials = [NSMutableDictionary dictionary];
+	for (MADQLDocumentSource *source in program.sources) {
+		RptqQuery *representative = nil;
+		for (NSString *nodeID in program.queryIDByNodeID) {
+			NSNumber *queryID = program.queryIDByNodeID[nodeID];
+			RptqQuery *query = (RptqQuery *)[doc.storeContext objectForEntity: @"RptqQuery"
+																	identifier: queryID.longLongValue];
+			if (query != nil && query.inDatabase != nil &&
+				query.inDatabase.identifier == source.databaseIdentifier) {
+				representative = query;
+				break;
+			}
+		}
+		MADQLSourceDescriptor *descriptor = descriptors[source.logicalName];
+		if (descriptor.requiresCredentials) {
+			MADCredential *credential = representative != nil ? [self resolvedCredentialsForQuery: representative] : nil;
+			if (credential == nil || credential.username.length == 0 || credential.password.length == 0) {
+				NSString *connectionString = representative.inDatabase.ownedByUser != nil
+					? [MADDatabaseConnection newDatabaseConnection: representative.inDatabase.ownedByUser
+													  documentURL: self.fileURL].connectionString : nil;
+				NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+				userInfo[NSLocalizedDescriptionKey] = NSLocalizedString(@"Credentials required", @"Credentials required");
+				userInfo[NSLocalizedFailureReasonErrorKey] = [[NSString alloc] initWithFormat:
+					NSLocalizedString(@"Enter the password for the '%@' source.", @"Composition prompt reason naming the source that needs a password."), source.logicalName];
+				userInfo[MADOperationRefreshSourceNameKey] = source.logicalName ?: @"";
+				if (connectionString.length > 0) {
+					userInfo[MADOperationRefreshSourceConnectionStringKey] = connectionString;
+				}
+				NSError *error = [NSError errorWithDomain: @"com.everydayapps.operation.refresh"
+													 code: 3 userInfo: userInfo];
+				[self completeEarlyRefreshFailureForDocument: doc
+												  generation: generation
+											  priorRefreshed: priorRefreshed
+											   hadPriorResult: hadPriorResult
+													   error: error
+												  completion: completion];
+				return;
+			}
+			credentials[source.logicalName] = credential;
+		}
+	}
+	NSUInteger refreshQueryRevision = doc.storeContext != nil ? doc.storeContext.queryChangeRevision : 0;
+	NSString *refreshDigest = self.fileURL != nil ? MADMacDocumentDigest(self.fileURL) : nil;
+	NSDictionary<NSString *, id> *parameterValues = self.parameterValues;
+	if (parameterValues == nil &&
+		[doc conformsToProtocol: @protocol(MADDocumentPublicationParameterConfiguration)]) {
+		parameterValues = ((id <MADDocumentPublicationParameterConfiguration>)doc).publicationParameterValues;
+	}
+	__weak typeof(self) weakSelf = self;
+	NSBlockOperation *operation = [NSBlockOperation blockOperationWithBlock:^{
+		MADQLDocumentProvider *provider = [[MADQLDocumentProvider alloc] initWithSources: descriptors
+																			   credentials: credentials];
+		NSError *refreshError = nil;
+		BOOL ok = [MADQLDocumentRefresh refreshDocument: doc
+										  documentURL: weakSelf.fileURL
+										  descriptors: descriptors
+											 provider: provider
+									  parameterValues: parameterValues
+									   executionOptions: nil
+											 traceOut: NULL
+												error: &refreshError];
+		[provider closeAll];
+		dispatch_async(dispatch_get_main_queue(), ^{
+			typeof(self) strongSelf = weakSelf;
+			if (strongSelf == nil) return;
+			if (strongSelf.headlessDocument != doc || strongSelf.refreshGeneration != generation) {
+				if (strongSelf.headlessDocument == doc && strongSelf.activeRefreshGeneration != 0) {
+					doc.refreshed = NO;
+				}
+				if (completion) completion(NO, [strongSelf staleRefreshError]);
+				return;
+			}
+			strongSelf.activeRefreshGeneration = 0;
+			if (ok) {
+				doc.refreshed = YES;
+				if (doc.storeContext != nil) {
+					strongSelf.refreshQueryChangeRevision = refreshQueryRevision;
+					strongSelf.refreshSourceDigest = refreshDigest;
+					strongSelf.hasRefreshSnapshot = YES;
+				}
+			} else {
+				doc.refreshed = hadPriorResult ? priorRefreshed : NO;
+			}
+			NSError *finalError = ok ? nil : refreshError ?: [NSError errorWithDomain: @"MADMacDocument" code: 3 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Could not refresh report data. Check the query and database connection settings.", @"Error: the report refresh failed with no more specific reason.") }];
+			[strongSelf postRefreshNotificationForGeneration: generation error: finalError];
+			if (completion) completion(ok, finalError);
+		});
+	}];
+	[self.refreshQueue addOperation: operation];
+}
+
 - (void)refreshDataWithPassword:(nullable NSString *)passwordOverride
 					 completion:(void (^)(BOOL success, NSError * _Nullable error))completion {
 	MADHeadlessDocument *doc = _headlessDocument;
@@ -1280,6 +1413,15 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	doc.refreshed = NO;
 	NSUInteger refreshQueryRevision = doc.storeContext != nil ? doc.storeContext.queryChangeRevision : 0;
 	NSString *refreshDigest = self.fileURL != nil ? MADMacDocumentDigest(self.fileURL) : nil;
+
+	if (doc.storeContext != nil && doc.storeContext.store.isMADQLStore) {
+		[self refreshMADQLDataWithDocument: doc
+								generation: generation
+							priorRefreshed: priorRefreshed
+						   hadPriorResult: hadPriorResult
+							  completion: completion];
+		return;
+	}
 
 	// A composed document (one with an explicit root) refreshes through the engine's
 	// multi-source coordinator, and only after every credential-taking source has a

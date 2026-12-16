@@ -84,7 +84,7 @@ Arbeiten Sie auf einem Branch von `master` und öffnen Sie den Pull Request gege
 
 ## Wenn Sie ein Agent sind
 
-Beginnen Sie mit [`AGENTS.md`](../AGENTS.md). Bevor Sie eine Änderung für abgeschlossen erklären, nutzen Sie den [`mad-verify`](../.claude/skills/mad-verify/SKILL.md)-Skill, um sie zur günstigsten Verifikation zu leiten, die tatsächlich fehlschlagen kann; wenn Sie in einem der zwölf headless Frameworks eine Quelldatei hinzufügen, verschieben oder löschen, nutzen Sie [`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md).
+Beginnen Sie mit [`AGENTS.md`](../AGENTS.md). Bevor Sie eine Änderung für abgeschlossen erklären, nutzen Sie den [`mad-verify`](../.claude/skills/mad-verify/SKILL.md)-Skill, um sie zur günstigsten Verifikation zu leiten, die tatsächlich fehlschlagen kann; wenn Sie in einem der zwölf headless Frameworks eine Quelldatei hinzufügen, verschieben oder löschen, nutzen Sie [`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md). Für leistungsempfindliche Arbeit nutzen Sie [`mad-performance`](../.claude/skills/mad-performance/SKILL.md), für Commits und PRs [`mad-pr-workflow`](../.claude/skills/mad-pr-workflow/SKILL.md) und für Dokumentation und Register [`mad-docs`](../.claude/skills/mad-docs/SKILL.md).
 
 Das Genehmigungsgate gilt: Design- oder Architekturänderungen, die öffentliche API, die Dokument- oder Speicherformate, neue oder entfernte Funktionen und Abhängigkeiten sowie Umschreibungen, Umbenennungen und Löschungen werden dem Maintainer beschrieben und im Chat genehmigt, bevor ein Branch gepusht wird. Das Repository ist öffentlich; ein gepushter Branch ist für alle sichtbar.
 

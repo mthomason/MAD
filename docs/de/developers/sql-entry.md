@@ -176,7 +176,9 @@ Das Attribut landet auf beiden Seiten der Schema-Kreuzprüfung: im kompilierten 
 
 ### 8.2 Speicherversionierung — neu, klein und jetzt erforderlich
 
-Der portable Speicher hat heute keine Versionierung (`MADStore.m` trägt kein `user_version`-Pragma). Diese Phase fügt den Mechanismus hinzu, bewusst minimal:
+> **Historische Ist-Zustand-Notiz (überholt).** Der folgende Absatz beschreibt die Änderung in Phase A, bevor die Migration landete. Der portable Speicher führt seine Revision jetzt in `PRAGMA user_version`; die aktuelle Leiter sind die Revisionen 1–5 (gewöhnlich 2, zusammengesetzt 4, moderne MADQL-Definition 5) mit Leser-zuerst-Ablehnung oberhalb von `MADStoreMaximumReadableVersion` und ausschließlich transaktionaler Migrations-/Schreib-Erstellung von Revision-5-Tabellen. Siehe [`03-store.html`](../03-store.html) §3.1 und die [MADQL-Spezifikation](madql-spec.html) §2.1.
+
+Der portable Speicher hatte vor dieser Phase keine Versionierung (`MADStore.m` trug kein `user_version`-Pragma). Diese Phase fügt den Mechanismus hinzu, bewusst minimal:
 
 * `MADStoreSchema` erhält eine Versionskonstante und eine geordnete Liste von Migrationsschritten. Heute hat diese Liste einen Eintrag: Version 1 (das Schema in freier Wildbahn — `user_version` fehlt oder ist 0) → Version 2 (`ALTER TABLE` fügt `sqlSourceText` hinzu).
 * Beim Öffnen liest `MADStore` `PRAGMA user_version`, wendet die fehlenden Schritte in einer Transaktion an und schreibt die neue Version. Frische Speicher werden in der aktuellen Version erzeugt (`createSchemaSQL` erzeugt bereits das ganze Schema).

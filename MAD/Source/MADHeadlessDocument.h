@@ -41,7 +41,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@interface MADHeadlessDocument : NSObject <MADDocumentDataProtocol, MADDocumentRenderProtocol, MADDataProtocol, MADCacheProtocol, MADDatabaseResultsProtocol, MADSQLQueryDocument, MADDocumentTransportConfiguration, MADDocumentSessionConnectionConfiguration, MADDocumentSessionCacheConfiguration>
+@interface MADHeadlessDocument : NSObject <MADDocumentDataProtocol, MADDocumentRenderProtocol, MADDataProtocol, MADCacheProtocol, MADDatabaseResultsProtocol, MADSQLQueryDocument, MADDocumentTransportConfiguration, MADDocumentSessionConnectionConfiguration, MADDocumentSessionCacheConfiguration, MADDocumentPublicationParameterConfiguration>
 
 /// Opens `url`: unarchives the container, opens the portable store inside it
 /// (converting a legacy store when that is all the document has) and leaves the
@@ -67,6 +67,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (readonly, nonatomic, copy) NSURL *fileURL;
 @property (readonly, nonatomic, copy) NSString *filename;
+
+/// Runtime parameter values used by the publication currently being committed
+/// (optional; set by the MADQL refresh, never persisted as plaintext).
+@property (nonatomic, copy, nullable) NSDictionary<NSString *, id> *publicationParameterValues;
 
 /// Unarchive and open.  YES when the document's store is readable.
 - (BOOL)readFromURL:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error;

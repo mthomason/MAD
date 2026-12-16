@@ -36,8 +36,10 @@ The engine already has the pieces a broader direction needs:
 * Same-document **composition**: a `.mad` document can hold a graph of
   reports — a **Result** plus its **sources** — where every node keeps its
   own query, connection, layout, and materialized table. The document
-  declares the `query-composition` capability, and MAD Designer for macOS
-  and Windows author and view every report in the graph.
+  declares the `query-composition` capability, and a document carrying a
+  modern revision-5 MADQL definition also declares `madql-definition`;
+  MAD Designer for macOS and Windows author and view every report in the
+  graph.
 * Native iOS and macOS applications, a native Windows application, and the
   same engine running headlessly on Linux and Windows through `mad serve`
   and the `mad` CLI.

@@ -172,4 +172,81 @@
 	XCTAssertNil(dateOnInteger);
 }
 
+
+#pragma mark - Exact text and blob boundaries
+
+- (void)testUntypedAndCastFactoriesPreserveEmbeddedNulTextEmptyBlobAndZeroBytes {
+	sqlite3 *database = NULL;
+	sqlite3_stmt *statement = NULL;
+	XCTAssertEqual(sqlite3_open(":memory:", &database), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(database,
+		"CREATE TABLE v (s TEXT, e BLOB, b BLOB, n TEXT);", NULL, NULL, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_prepare_v2(database,
+		"INSERT INTO v VALUES (?, ?, ?, ?);", -1, &statement, NULL), SQLITE_OK);
+	const char textBytes[] = {'A', '\0', 'B'};
+	XCTAssertEqual(sqlite3_bind_text(statement, 1, textBytes, 3, SQLITE_TRANSIENT), SQLITE_OK);
+	XCTAssertEqual(sqlite3_bind_blob(statement, 2, "", 0, SQLITE_TRANSIENT), SQLITE_OK);
+	const unsigned char blobBytes[] = {0x00, 0x01, 0x00, 0xFF, 0x00};
+	XCTAssertEqual(sqlite3_bind_blob(statement, 3, blobBytes, 5, SQLITE_TRANSIENT), SQLITE_OK);
+	XCTAssertEqual(sqlite3_bind_text(statement, 4, "", 0, SQLITE_TRANSIENT), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_DONE);
+	sqlite3_finalize(statement);
+	statement = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(database, "SELECT s, e, b, n FROM v;", -1, &statement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+
+	NSString *embedded = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0];
+	XCTAssertTrue([embedded isKindOfClass:[NSString class]]);
+	XCTAssertEqualObjects(embedded, @"A\0B");
+	XCTAssertEqual(embedded.length, (NSUInteger)3);
+
+	NSData *empty = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1];
+	XCTAssertTrue([empty isKindOfClass:[NSData class]], @"a zero-length blob is not SQL NULL");
+	XCTAssertEqual(empty.length, (NSUInteger)0);
+
+	NSData *zeroBytes = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:2];
+	XCTAssertTrue([zeroBytes isKindOfClass:[NSData class]]);
+	XCTAssertEqualObjects(zeroBytes, [NSData dataWithBytes:blobBytes length:sizeof(blobBytes)]);
+
+	NSString *emptyText = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:3];
+	XCTAssertTrue([emptyText isKindOfClass:[NSString class]]);
+	XCTAssertEqualObjects(emptyText, @"");
+
+	NSString *castText = (NSString *)[MADDatabaseSqlite3 databaseResultValueCast:statement
+																		  forColumnNumber:0
+																				 withType:MADDataTypeString];
+	XCTAssertEqualObjects(castText, embedded);
+	NSData *castEmpty = (NSData *)[MADDatabaseSqlite3 databaseResultValueCast:statement
+																		forColumnNumber:1
+																			 withType:MADDataTypeBlob];
+	XCTAssertTrue([castEmpty isKindOfClass:[NSData class]]);
+	XCTAssertEqual(castEmpty.length, (NSUInteger)0);
+	NSData *castZero = (NSData *)[MADDatabaseSqlite3 databaseResultValueCast:statement
+																	 forColumnNumber:2
+																		 withType:MADDataTypeBlob];
+	XCTAssertEqualObjects(castZero, zeroBytes);
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
+}
+
+- (void)testUntypedFactoryKeepsNullDistinctFromEmptyTextAndBlob {
+	sqlite3 *database = NULL;
+	sqlite3_stmt *statement = NULL;
+	XCTAssertEqual(sqlite3_open(":memory:", &database), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(database,
+		"CREATE TABLE v (t TEXT, b BLOB); INSERT INTO v VALUES (NULL, NULL), ('', x'');",
+		NULL, NULL, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_prepare_v2(database, "SELECT t, b FROM v ORDER BY rowid;", -1, &statement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertEqualObjects([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0], [NSNull null]);
+	XCTAssertEqualObjects([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1], [NSNull null]);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertEqualObjects([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0], @"");
+	NSData *emptyBlob = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1];
+	XCTAssertTrue([emptyBlob isKindOfClass:[NSData class]]);
+	XCTAssertEqual(emptyBlob.length, (NSUInteger)0);
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
+}
+
 @end

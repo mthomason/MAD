@@ -2377,8 +2377,8 @@ static void testGenerationPruneSkipsCliOwnedCacheAndForeignFiles(void) {
 		NSString *guardPath = [directoryPath stringByAppendingPathComponent: guard];
 		[fileManager createFileAtPath: guardPath contents: [NSData data] attributes: nil];
 		MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
-		MAD_PASS([fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
-			[oldID stringByAppendingString: @".maddb"]]], "a CLI-owned cache is not pruned in place");
+		MAD_PASS(![fileManager fileExistsAtPath: [directoryPath stringByAppendingPathComponent:
+			[oldID stringByAppendingString: @".maddb"]]], "marker files no longer disable pruning of unreferenced generations");
 		[fileManager removeItemAtPath: guardPath error: NULL];
 	}
 	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);

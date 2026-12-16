@@ -27,6 +27,8 @@
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADAliases.h>
 #import <MAD/MADParameters+QueryCacheAggregate.h>
+#import <MAD/MADPublication.h>
+#import <MAD/MADRefreshTelemetry.h>
 
 // The key range a group level covers: levels 0...n.  MADocument's file-static helper,
 // moved with the reads that use it.
@@ -103,6 +105,8 @@ static NSError *MADRenderAggregateError(NSInteger code,
 // format that follows an export leaves the export's generation in place rather than
 // re-pinning to whatever the live current result is by then.
 @property (nonatomic, readwrite) BOOL resultPinnedExplicitly;
+@property (nonatomic, strong, nullable) MADPublicationPin *resultPublicationPin;
+@property (nonatomic, copy, nullable) NSString *legacyProtectedIdentifier;
 @end
 
 @implementation MADDocumentRenderDataSource
@@ -114,7 +118,62 @@ static NSError *MADRenderAggregateError(NSInteger code,
 	return self;
 }
 
+- (void)releaseResultProtection {
+	if (self.resultPublicationPin != nil) {
+		[self.resultPublicationPin releasePin];
+		self.resultPublicationPin = nil;
+	}
+	if (self.legacyProtectedIdentifier.length > 0) {
+		MADRefreshReleaseProtectedGeneration(self.legacyProtectedIdentifier);
+		self.legacyProtectedIdentifier = nil;
+	}
+}
+
+- (void)dealloc {
+	[self releaseResultProtection];
+}
+
 - (void)pinResult:(MADDataResult *)result explicitly:(BOOL)explicitly {
+	[self releaseResultProtection];
+	self.result = nil;
+	self.resultPinnedExplicitly = explicitly;
+	if (result == nil) return;
+	NSString *identifier = result.identifier;
+	if (identifier.length == 0) {
+		self.result = result;
+		return;
+	}
+	NSURL *rowURL = result.rowDatabaseURL;
+	NSURL *mapURL = result.columnMapURL;
+	NSURL *cacheDirectory = rowURL.URLByDeletingLastPathComponent ?: mapURL.URLByDeletingLastPathComponent;
+	if (!MADPublicationTokenIsUUID(identifier) || cacheDirectory == nil) {
+		self.legacyProtectedIdentifier = identifier;
+		MADRefreshRetainProtectedGeneration(identifier);
+		self.result = result;
+		return;
+	}
+	MADPublicationPin *pin = [MADPublicationPin pinGeneration: identifier
+											 inCacheDirectory: cacheDirectory
+												alreadyLocked: NO
+														error: NULL];
+	if (pin == nil) {
+		// Fail closed: never render from an unpinned generation when the pin
+		// marker cannot be created.  Marking the pin explicit prevents the
+		// data source from falling back to the live document table.
+		self.resultPinnedExplicitly = YES;
+		return;
+	}
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	for (NSURL *url in @[ rowURL ?: [NSNull null], mapURL ?: [NSNull null] ]) {
+		if (![url isKindOfClass: [NSURL class]]) continue;
+		BOOL isDirectory = NO;
+		if (![fileManager fileExistsAtPath: ((NSURL *)url).path isDirectory: &isDirectory] || isDirectory) {
+			[pin releasePin];
+			self.resultPinnedExplicitly = YES;
+			return;
+		}
+	}
+	self.resultPublicationPin = pin;
 	self.result = result;
 	self.resultPinnedExplicitly = explicitly;
 }
@@ -125,6 +184,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 
 - (void)clearImplicitPin {
 	if (!self.resultPinnedExplicitly) {
+		[self releaseResultProtection];
 		self.result = nil;
 	}
 }

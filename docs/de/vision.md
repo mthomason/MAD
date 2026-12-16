@@ -42,8 +42,10 @@ benötigt:
   von Berichten halten — ein **Ergebnis** plus seine **Quellen** —, wobei
   jeder Knoten seine eigene Abfrage, Verbindung, sein Layout und seine
   materialisierte Tabelle behält. Das Dokument deklariert die Fähigkeit
-  `query-composition`, und MAD Designer für macOS und Windows erstellt und
-  betrachtet jeden Bericht im Graphen.
+  `query-composition`, und ein Dokument mit einer modernen
+  Revision-5-MADQL-Definition deklariert außerdem `madql-definition`;
+  MAD Designer für macOS und Windows erstellt und betrachtet jeden Bericht
+  im Graphen.
 * Native iOS- und macOS-Anwendungen, eine native Windows-Anwendung und
   dieselbe Engine, die unter Linux und Windows über `mad serve` und die
   `mad`-CLI headless läuft.

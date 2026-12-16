@@ -275,7 +275,7 @@ Construida bajo `Mac/` (`Mac/Source/`, `Mac/Resources/`, `Mac/Tests/`, `Mac/buil
        `rect.origin` y `dropPoint`, más bordes, relleno y margen).
 6. **Espacio de trabajo MAD Viewer (`MADMacViewerViewController`):**
    - **Barra de herramientas superior del visor (altura `40pt`):** Popup **Page Size** (tipos de papel estándar `MTPaper`: `US Letter`, `US Legal`, `US Tabloid`, `A3`, `A4`, `A5`, `B4`, `B5`, `JIS B4`, `JIS B5`), **Refresh** (`Cmd+R`), controles de **Zoom** (`-`, `100%`, `+`), **Page Navigation** (`Previous`, `Page N of M`, `Next`), **Print…** (`Cmd+P` vía `NSPrintOperation`), y **Export…** (`Cmd+E`).
-   - **Vista previa paginada enmarcada (`PDFView`):** Renderiza páginas PDF paginadas al tamaño de papel seleccionado desde la caché de tabla SQLite local (`MADDataTableFast`) con sombras de página y una barra de estado inferior (`statusBarView`) que muestra el recuento de páginas renderizadas, el recuento de filas en caché y las dimensiones del papel.
+   - **Vista previa paginada enmarcada (`PDFView`):** Renderiza páginas PDF paginadas al tamaño de papel seleccionado desde la caché de tabla SQLite local (`MADDataTableFast`) con sombras de página y una barra de estado inferior (`statusBarView`) que muestra el recuento de páginas renderizadas, el recuento de filas del informe y las dimensiones del papel.
    - **Exportación multiformato (`NSSavePanel`):** Configura un popup de formato accesorio que admite los 7 exportadores registrados (`PDF`, `HTML`, `HTML Flow`, `CSV`, `JSON`, `JSON Report`, `Plain Text`) y actualiza dinámicamente la extensión de archivo permitida del panel de guardado.
 
 ### Fase 4: Compilación, verificación de humo y empaquetado de versión de GitHub (completada)

@@ -1763,17 +1763,19 @@ static NSArray *PSRunConfiguredExports(PSRun *run, PSOpState *state, id<MADDocum
 			[results addObject:entry];
 			continue;
 		}
-		id<MADReportExporting> exporter = [[exporterClass alloc] init];
 		NSError *exportError = nil;
 		BOOL ok = NO;
-		@try {
-			if ([exporter respondsToSelector:@selector(exportDocument:query:toURL:options:error:)]) {
-				ok = [exporter exportDocument:document query:query
-										 toURL:[NSURL fileURLWithPath:path]
-									   options:MADReportExportOptionsNone error:&exportError];
+		@autoreleasepool {
+			id<MADReportExporting> exporter = [[exporterClass alloc] init];
+			@try {
+				if ([exporter respondsToSelector:@selector(exportDocument:query:toURL:options:error:)]) {
+					ok = [exporter exportDocument:document query:query
+											 toURL:[NSURL fileURLWithPath:path]
+										   options:MADReportExportOptionsNone error:&exportError];
+				}
+			} @catch (NSException *exception) {
+				exportError = PSHarnessError(exception.reason ?: @"export exception");
 			}
-		} @catch (NSException *exception) {
-			exportError = PSHarnessError(exception.reason ?: @"export exception");
 		}
 		entry[@"success"] = @(ok);
 		if (exportError != nil) entry[@"error"] = exportError.localizedDescription ?: @"export failed";
@@ -1888,10 +1890,13 @@ static void PSFinishOperation(PSRun *run, PSOpState *state) {
 	NSMutableDictionary *stats = nil;
 	if (state.statsEnabled && state.success && document != nil) {
 		@try {
-			NSError *sourceError = nil;
-			MADReportExportSource *source = [MADReportExportSource sourceWithDocument:document error:&sourceError];
-			if (source != nil) {
-				@autoreleasepool {
+			// Drain the transient export source before finalizing this operation:
+			// its durable generation pin is released when the source deallocates,
+			// so later observer snapshots see only settled publication files.
+			@autoreleasepool {
+				NSError *sourceError = nil;
+				MADReportExportSource *source = [MADReportExportSource sourceWithDocument:document error:&sourceError];
+				if (source != nil) {
 					if (state.rowsPath.length > 0) {
 						PSDumpResultRows(source, state.rowsPath);
 						fields[@"rowsPath"] = state.rowsPath;
@@ -1900,10 +1905,10 @@ static void PSFinishOperation(PSRun *run, PSOpState *state) {
 					stats = [rootStats mutableCopy];
 					state.rootStats = stats;
 					fields[@"rootStats"] = stats;
+				} else if (sourceError != nil) {
+					state.statsError = sourceError.localizedDescription ?: @"source unavailable";
+					fields[@"statsError"] = state.statsError;
 				}
-			} else if (sourceError != nil) {
-				state.statsError = sourceError.localizedDescription ?: @"source unavailable";
-				fields[@"statsError"] = state.statsError;
 			}
 		} @catch (NSException *exception) {
 			state.statsError = exception.reason ?: @"stats exception";
@@ -1922,20 +1927,21 @@ static void PSFinishOperation(PSRun *run, PSOpState *state) {
 				for (RptqQuery *query in database.hasQueries) {
 					if (state.dumpNodeNames != nil &&
 						![state.dumpNodeNames containsObject:query.name ?: @""]) continue;
-					NSError *nodeError = nil;
-					MADReportExportSource *nodeSource = [MADReportExportSource
-						sourceWithDocument:document query:query error:&nodeError];
-					if (nodeSource == nil) continue;
-					NSString *file = [NSString stringWithFormat:@"%@-%lld.json",
-						PSSafeFilename(query.name ?: @"node"), (long long)query.identifier];
-					NSString *path = [state.nodeRowsDir stringByAppendingPathComponent:file];
 					@autoreleasepool {
-						PSDumpResultRows(nodeSource, path);
+						NSError *nodeError = nil;
+						MADReportExportSource *nodeSource = [MADReportExportSource
+							sourceWithDocument:document query:query error:&nodeError];
+						if (nodeSource != nil) {
+							NSString *file = [NSString stringWithFormat:@"%@-%lld.json",
+								PSSafeFilename(query.name ?: @"node"), (long long)query.identifier];
+							NSString *path = [state.nodeRowsDir stringByAppendingPathComponent:file];
+							PSDumpResultRows(nodeSource, path);
+							nodeRows[query.name ?: file] = @{ @"id": @(query.identifier),
+														 @"path": path,
+														 @"rows": @(nodeSource.numberOfRows),
+														 @"generation": nodeSource.result.identifier ?: @"" };
+						}
 					}
-					nodeRows[query.name ?: file] = @{ @"id": @(query.identifier),
-												 @"path": path,
-												 @"rows": @(nodeSource.numberOfRows),
-												 @"generation": nodeSource.result.identifier ?: @"" };
 				}
 			}
 			state.nodeRowsSnapshot = nodeRows;
@@ -1969,29 +1975,31 @@ static void PSFinishOperation(PSRun *run, PSOpState *state) {
 				streamed[queryName ?: @"?"] = record;
 				continue;
 			}
-			NSError *sourceError = nil;
-			MADReportExportSource *source = nil;
-			if (query == document.activeDocumentModel.rootQuery) {
-				source = [MADReportExportSource sourceWithDocument:document error:&sourceError];
-			} else {
-				source = [MADReportExportSource sourceWithDocument:document query:query error:&sourceError];
+			@autoreleasepool {
+				NSError *sourceError = nil;
+				MADReportExportSource *source = nil;
+				if (query == document.activeDocumentModel.rootQuery) {
+					source = [MADReportExportSource sourceWithDocument:document error:&sourceError];
+				} else {
+					source = [MADReportExportSource sourceWithDocument:document query:query error:&sourceError];
+				}
+				if (source == nil) {
+					record[@"success"] = @NO;
+					record[@"error"] = sourceError.localizedDescription ?: @"node source unavailable";
+					streamed[queryName ?: @"?"] = record;
+				} else {
+					NSString *streamError = nil;
+					NSUInteger rows = 0;
+					unsigned long long bytes = 0;
+					BOOL ok = PSWriteStreamingRows(source, columns, path, &streamError, &rows, &bytes);
+					record[@"success"] = @(ok);
+					record[@"rows"] = @(rows);
+					record[@"bytes"] = @(bytes);
+					record[@"generation"] = source.result.identifier ?: @"";
+					if (!ok && streamError.length > 0) record[@"error"] = streamError;
+					streamed[queryName ?: @"?"] = record;
+				}
 			}
-			if (source == nil) {
-				record[@"success"] = @NO;
-				record[@"error"] = sourceError.localizedDescription ?: @"node source unavailable";
-				streamed[queryName ?: @"?"] = record;
-				continue;
-			}
-			NSString *streamError = nil;
-			NSUInteger rows = 0;
-			unsigned long long bytes = 0;
-			BOOL ok = PSWriteStreamingRows(source, columns, path, &streamError, &rows, &bytes);
-			record[@"success"] = @(ok);
-			record[@"rows"] = @(rows);
-			record[@"bytes"] = @(bytes);
-			record[@"generation"] = source.result.identifier ?: @"";
-			if (!ok && streamError.length > 0) record[@"error"] = streamError;
-			streamed[queryName ?: @"?"] = record;
 		}
 		state.streamedNodeRows = streamed;
 		fields[@"streamNodeRows"] = streamed;

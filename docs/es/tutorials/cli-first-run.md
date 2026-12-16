@@ -300,11 +300,16 @@ comportamiento previsto para un artefacto versionado.
 - [El borrador de la interfaz de la CLI](../developers/cli-spec.html) es el contrato futuro para la
   superficie diferida de la Etapa 3: trabajos, el shell y MCP.
 
-La rama actual `master` implementa la Etapa 1 y la autoría acotada de la Etapa 2 — `madql
-save`, `emit` y `apply`, `layout`, migración de `sources`, `labels`, `compose` y `diff` —
-pero ninguna versión etiquetada las incluye: la última versión estable, v0.8.0, es anterior a
-ambas etapas. Los trabajos, el shell interactivo y MCP siguen en la Etapa 3. Los parámetros
-(`--param`) se rechazan en los comandos del perfil de edición; los comandos MADQL independientes los aceptan mediante `--param` y `--params`. Las fuentes de red gestionadas usan `verify-full` de forma
-predeterminada, y cada actualización y exportación usa la misma política gestionada. Una
-actualización de trabajo sin guardar o anulado temporalmente es una vista previa de sesión: no
-guarda el documento ni reemplaza su resultado publicado.
+La rama actual `master` implementa la Etapa 1, la Etapa 2 y la autoría de la Etapa 3C — `madql
+save`, `emit` y `apply` (persistencia moderna de documentos MADQL de revisión 5 y el límite
+`MADQL 1;` heredado), `check --for-save`, `layout`, migración de `sources`, `labels`,
+`compose` y `diff` — pero ninguna versión etiquetada las incluye: la última versión estable,
+v0.8.0, es anterior a estas etapas. Los trabajos, el shell interactivo y MCP siguen en la
+Etapa 3. Los comandos MADQL independientes y `mad refresh`/`mad export` para documentos MADQL
+modernos de revisión 5 aceptan parámetros de tiempo de ejecución tipados mediante
+`--param NAME=JSON` y `--params FILE`; los valores se validan antes de conectar y nunca se
+almacenan en el documento, la caché ni los registros, mientras que los comandos de edición
+de `MADQL 1;` heredados siguen rechazándolos. Las fuentes de red gestionadas usan
+`verify-full` de forma predeterminada, y cada actualización y exportación usa la misma
+política gestionada. Una actualización de trabajo sin guardar o anulado temporalmente es una
+vista previa de sesión: no guarda el documento ni reemplaza su resultado publicado.

@@ -20,6 +20,7 @@
 
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADRefreshTelemetry.h>
+#import <MAD/MADPublication.h>
 #import <Foundation/NSFileManager.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/RptqDocument.h>
@@ -106,21 +107,69 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 @property (readwrite, nonatomic, strong, nullable) MADDataTableFast *fallbackTable;
 @property (readwrite, nonatomic, assign) NSUInteger fallbackRowCount;
 @property (nonatomic, copy, nullable) NSString *protectedGenerationIdentifier;
+@property (nonatomic, strong, nullable) MADPublicationPin *publicationPin;
 @end
 
 @implementation MADReportExportSource
 
 - (void)dealloc {
+	if (_publicationPin != nil) {
+		[_publicationPin releasePin];
+	}
 	if (_protectedGenerationIdentifier.length > 0) {
 		MADRefreshReleaseProtectedGeneration(_protectedGenerationIdentifier);
 	}
 }
 
-- (void)registerProtectedResult {
-	if (self.result.identifier.length > 0) {
-		self.protectedGenerationIdentifier = self.result.identifier;
-		MADRefreshRetainProtectedGeneration(self.result.identifier);
+/// Pins the selected result before an exporter or row reader can touch it.  A
+/// shared-cache UUID generation gets a durable pin marker, written under the
+/// shared publication lock; the files are then checked under that pin so a
+/// generation pruned during selection is never read as if it were live.  A
+/// session/unpublished cache and a legacy numeric token retain the result
+/// in-process only.
+- (BOOL)registerProtectedResultWithError:(NSError * _Nullable __autoreleasing *)error {
+	NSString *identifier = self.result.identifier;
+	if (identifier.length == 0) return YES;
+	NSURL *rowURL = self.result.rowDatabaseURL;
+	NSURL *mapURL = self.result.columnMapURL;
+	NSURL *cacheDirectory = rowURL.URLByDeletingLastPathComponent ?: mapURL.URLByDeletingLastPathComponent;
+	BOOL durable = MADPublicationTokenIsUUID(identifier) && cacheDirectory != nil &&
+		!MADPublicationDirectoryIsUnpublished(cacheDirectory);
+	if (!durable) {
+		self.protectedGenerationIdentifier = identifier;
+		MADRefreshRetainProtectedGeneration(identifier);
+		return YES;
 	}
+	NSError *pinError = nil;
+	MADPublicationPin *pin = [MADPublicationPin pinGeneration: identifier
+											 inCacheDirectory: cacheDirectory
+												alreadyLocked: NO
+														error: &pinError];
+	if (pin == nil) {
+		if (error != NULL) *error = pinError ?: [NSError errorWithDomain: @"MADReportExport" code: 4
+			userInfo: @{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The report generation could not be pinned for reading.", @"Error when a generation pin cannot be written before export.") }];
+		return NO;
+	}
+	self.publicationPin = pin;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	for (NSURL *url in @[ rowURL ?: [NSNull null], mapURL ?: [NSNull null] ]) {
+		if (![url isKindOfClass: [NSURL class]]) continue;
+		BOOL isDirectory = NO;
+		if (![fileManager fileExistsAtPath: ((NSURL *)url).path isDirectory: &isDirectory] || isDirectory) {
+			[pin releasePin];
+			self.publicationPin = nil;
+			if (error != NULL) *error = [NSError errorWithDomain: @"MADReportExport" code: 5
+				userInfo: @{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The pinned report generation is no longer available.", @"Error when a pinned generation's row database disappeared before it could be read.") }];
+			return NO;
+		}
+	}
+	return YES;
+}
+
+- (void)registerProtectedResult {
+	[self registerProtectedResultWithError: NULL];
 }
 
 + (instancetype)sourceWithDocument:(id <MADDocumentDataProtocol>)document error:(NSError * _Nullable __autoreleasing *)error {
@@ -158,7 +207,7 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	// Pin the published generation now: a refresh that publishes while an exporter
 	// is running must not change the rows or the column map under it.
 	source.result = document.currentResult;
-	[source registerProtectedResult];
+	if (![source registerProtectedResultWithError: error]) return nil;
 	if (source.result == nil) {
 		source.fallbackTable = document.dataTable;
 		source.fallbackRowCount = document.numberOfResults;
@@ -229,7 +278,7 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	MADReportExportSource *source = [[MADReportExportSource alloc] init];
 	source.document = document;
 	source.result = result;
-	[source registerProtectedResult];
+	if (![source registerProtectedResultWithError: error]) return nil;
 	source.sql = @"<node>";
 
 	// The node's committed columns, keyed by their logical identifier (the same
@@ -287,7 +336,7 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 	MADReportExportSource *source = [[MADReportExportSource alloc] init];
 	source.document = document;
 	source.result = document.currentResult;
-	[source registerProtectedResult];
+	if (![source registerProtectedResultWithError: error]) return nil;
 	if (source.result == nil) {
 		source.fallbackTable = document.dataTable;
 		source.fallbackRowCount = document.numberOfResults;

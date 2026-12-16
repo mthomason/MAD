@@ -80,6 +80,17 @@ FOUNDATION_EXPORT BOOL MADQLValidateParameterValues(MADQLStatement *statement,
 													BOOL requireAllDeclared,
 													NSError * _Nullable * _Nullable error);
 
+/// Validate and normalize runtime parameter values into canonical typed
+/// Foundation values keyed by declaration name: integers as NSNumber,
+/// decimals at the declared scale, booleans as NSNumber, text as NSString,
+/// temporals as canonical date/time/UTC-or-offset text, and NULL as NSNull.
+/// No value is echoed in an error; diagnostics name the parameter only.
+FOUNDATION_EXPORT BOOL MADQLNormalizeParameterValues(MADQLStatement *statement,
+													 NSDictionary<NSString *, id> * _Nullable values,
+													 BOOL requireAllDeclared,
+													 NSDictionary<NSString *, id> * _Nullable * _Nullable outNormalized,
+													 NSError * _Nullable * _Nullable error);
+
 /// Build the plan without executing a data query.  `catalog` may be nil.
 - (MADQLPlan *)planWithCatalog:(nullable id<MADQLSourceCatalog>)catalog
 						 error:(NSError * _Nullable * _Nullable)error;

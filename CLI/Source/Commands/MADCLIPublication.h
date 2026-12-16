@@ -65,6 +65,16 @@ FOUNDATION_EXPORT BOOL MADCLIPublishExistingResultWithReceipt(id<MADDocumentData
 															 NSString * _Nullable definitionFingerprint,
 															 NSError * _Nullable * _Nullable error);
 
+/// The same promotion with the effective runtime parameter values used for the
+/// complete preview; only their keyed fingerprint is written to a version-2
+/// receipt.  Promotion verifies the supplied definition fingerprint matches
+/// the saved document before any shared-cache file is committed.
+FOUNDATION_EXPORT BOOL MADCLIPublishExistingResultWithReceiptWithParameters(
+		id<MADDocumentDataProtocol> document,
+		NSString * _Nullable definitionFingerprint,
+		NSDictionary<NSString *, id> * _Nullable parameterValues,
+		NSError * _Nullable * _Nullable error);
+
 /// Creates a private session cache directory and installs it on `document`.
 /// The caller owns the returned directory and removes it when the session ends.
 FOUNDATION_EXPORT NSURL * _Nullable MADCLICreateSessionCache(id<MADDocumentDataProtocol> document,

@@ -28,6 +28,24 @@ bytes sin cambios), y el bit de checkpoint de la §7.2 está fijado por el escri
 write`). El *modo reproducible* del escritor —hora fija de los miembros, propietario 0, recorrido ordenado—
 es lo que hace iguales los documentos de dos plataformas; es opcional, así que un archivo
 ordinario todavía registra los metadatos del sistema de archivos, y no es una versión del formato (el
-archivo es v1 en ambos casos). La §5 es la parte que hoy no tiene esa fixture: los archivos complementarios se
+archivo es v1 en ambos casos).
+
+Las fixtures de revisión 5 y contenedor 1.1 están fijadas por `MAD/MADTests/MADQLDocumentPersistenceTests.m`
+y sus copias idénticas de Linux y Windows. Cubren la apertura y preservación al guardar de
+las revisiones 2/3/4 (sin tablas de extensión, `user_version` sin cambios, sin reescritura
+del archivo); la migración/escritura transaccional de revisión 5 y su reversión (incluido el
+rechazo en solo lectura); los rechazos por marcador ausente/duplicado, tabla de extensión
+ausente, versión de formato/lenguaje desconocida, resumen/raíz mal formado y versión
+contradictoria; el rechazo como no admitida de una revisión superior al máximo legible; las
+capacidades `requirements.plist` del contenedor 1.1 (`query-composition` y
+`madql-definition`), los archivos ordinarios 1.0 sin miembro de requisitos y el rechazo de
+capacidades desconocidas; la verificación de ida y vuelta canónica, la autoridad de la
+estructura y el resumen; los decimales exactos, la reutilización `WITH`/de nodo compartido,
+los joins y los parámetros; la preservación de alias/reordenamiento/predicados/diseño al
+autorizar; y los fallos de publicación/validación de parámetros en la actualización. Las
+fixtures de ciclo de vida a nivel de proceso `CLI/Tests/run-madql-document-tests.sh` y
+`CLI/Tests/run-modern-payroll-tests.py` añaden inspección del contenedor/almacén,
+estabilidad de emisión/aplicación canónica y comprobaciones de parámetros/redacción.
+La §5 es la parte que hoy no tiene esa fixture: los archivos complementarios se
 describen aquí a partir de mediciones, y nada falla si la medición deja de ser
 cierta.

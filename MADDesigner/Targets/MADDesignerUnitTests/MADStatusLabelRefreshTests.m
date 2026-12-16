@@ -484,10 +484,10 @@
 						 @"no didFormatPage: reached the viewer stand-in");
 	XCTAssertTrue([self history:label.displayHistory containsSubstring:@"Formatting page"],
 				  @"the label never displayed a formatting message");
-	XCTAssertTrue([self history:label.displayHistory containsSubstring:@"Read 1,234 records."],
+	XCTAssertTrue([self history:label.displayHistory containsSubstring:@"1,234 report rows."],
 				  @"the label never displayed the records count");
 	// The first line is the label's initial placeholder, never given a time string here.
-	XCTAssertEqualObjects(label.displayHistory.lastObject, @" \nRead 1,234 records.\nPage 1 of 40 pages.",
+	XCTAssertEqualObjects(label.displayHistory.lastObject, @" \n1,234 report rows.\nPage 1 of 40 pages.",
 						  @"the label's final state is not the records count over the page position");
 	XCTAssertTrue(viewer.finishedReload, @"finishReload: was never delivered");
 }
@@ -553,7 +553,7 @@
 
 	// The page position is still the label's last word, and the formatting deliveries
 	// never land after it.
-	XCTAssertEqualObjects(label.displayHistory.lastObject, @" \nRead 1,234 records.\nPage 1 of 9,212 pages.",
+	XCTAssertEqualObjects(label.displayHistory.lastObject, @" \n1,234 report rows.\nPage 1 of 9,212 pages.",
 						  @"the label's final state is not the records count over the page position");
 }
 

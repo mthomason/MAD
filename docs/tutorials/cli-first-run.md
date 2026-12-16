@@ -302,12 +302,15 @@ intended behaviour for a checked artifact.
 - [The CLI interface draft](../developers/cli-spec.html) is the forward contract for the
   deferred Stage 3 surface: jobs, the shell and MCP.
 
-The current `master` branch implements Stage 1 and narrow Stage 2 authoring — `madql
-save`, `emit` and `apply`, `layout`, `sources` migration, `labels`, `compose` and
-`diff` — but no tagged release includes them: the latest stable release, v0.8.0,
-predates both stages. Jobs, the interactive shell and MCP remain Stage 3. Standalone MADQL commands accept
-typed runtime parameters through `--param` and `--params`; editing-profile commands
-still reject them. Managed network sources default to `verify-full`, and every
-refresh and export uses the same managed policy. A refresh of unsaved or temporarily
-overridden work is a session preview: it does not save the document or replace its
-published result.
+The current `master` branch implements Stage 1, Stage 2 and Stage 3C authoring — `madql
+save`, `emit` and `apply` (modern revision-5 MADQL document persistence and the legacy
+`MADQL 1;` boundary), `check --for-save`, `layout`, `sources` migration, `labels`,
+`compose` and `diff` — but no tagged release includes them: the latest stable release,
+v0.8.0, predates these stages. Jobs, the interactive shell and MCP remain Stage 3.
+Standalone MADQL commands and `mad refresh`/`mad export` for modern revision-5 MADQL
+documents accept typed runtime parameters through `--param NAME=JSON` and
+`--params FILE`; values are validated before connections and never stored in the
+document, cache or logs, while legacy `MADQL 1;` editing commands still reject them.
+Managed network sources default to `verify-full`, and every refresh and export uses the
+same managed policy. A refresh of unsaved or temporarily overridden work is a session
+preview: it does not save the document or replace its published result.

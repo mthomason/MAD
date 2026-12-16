@@ -224,10 +224,101 @@ static void testCastFactoryDateFamilyOnANonTextColumnAnswersNothing(void) {
 	MADResultValueFixtureClose(&fixture);
 }
 
+
+#pragma mark - Exact text and blob boundaries
+
+static void testUntypedAndCastFactoriesPreserveEmbeddedNulTextEmptyBlobAndZeroBytes(void) {
+	sqlite3 *database = NULL;
+	sqlite3_stmt *statement = NULL;
+	MAD_PASS(sqlite3_open(":memory:", &database) == SQLITE_OK, "in-memory database opens");
+	MAD_PASS(sqlite3_exec(database,
+		"CREATE TABLE v (s TEXT, e BLOB, b BLOB, n TEXT);", NULL, NULL, NULL) == SQLITE_OK,
+		"exact-value table is created");
+	MAD_PASS(sqlite3_prepare_v2(database,
+		"INSERT INTO v VALUES (?, ?, ?, ?);", -1, &statement, NULL) == SQLITE_OK,
+		"insert prepares");
+	const char textBytes[] = {'A', '\0', 'B'};
+	MAD_PASS(sqlite3_bind_text(statement, 1, textBytes, 3, SQLITE_TRANSIENT) == SQLITE_OK,
+		"embedded NUL text binds");
+	MAD_PASS(sqlite3_bind_blob(statement, 2, "", 0, SQLITE_TRANSIENT) == SQLITE_OK,
+		"empty blob binds");
+	const unsigned char blobBytes[] = {0x00, 0x01, 0x00, 0xFF, 0x00};
+	MAD_PASS(sqlite3_bind_blob(statement, 3, blobBytes, 5, SQLITE_TRANSIENT) == SQLITE_OK,
+		"zero-byte blob binds");
+	MAD_PASS(sqlite3_bind_text(statement, 4, "", 0, SQLITE_TRANSIENT) == SQLITE_OK,
+		"empty text binds");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_DONE, "exact-value row is inserted");
+	sqlite3_finalize(statement);
+	statement = NULL;
+	MAD_PASS(sqlite3_prepare_v2(database, "SELECT s, e, b, n FROM v;", -1, &statement, NULL) == SQLITE_OK,
+		"select prepares");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "exact-value row is read");
+
+	NSString *embedded = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0];
+	MAD_PASS([embedded isKindOfClass:[NSString class]], "embedded-NUL value is text");
+	MAD_PASS_EQUAL(embedded, @"A\0B", "embedded-NUL value keeps all three characters");
+	MAD_PASS(embedded.length == (NSUInteger)3, "embedded-NUL text has length three");
+
+	NSData *empty = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1];
+	MAD_PASS([empty isKindOfClass:[NSData class]], "a zero-length blob is not SQL NULL");
+	MAD_PASS(empty.length == (NSUInteger)0, "empty blob has length zero");
+
+	NSData *zeroBytes = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:2];
+	MAD_PASS([zeroBytes isKindOfClass:[NSData class]], "zero-byte blob is data");
+	MAD_PASS_EQUAL(zeroBytes, [NSData dataWithBytes:blobBytes length:sizeof(blobBytes)],
+		"zero-byte blob keeps its exact bytes");
+
+	NSString *emptyText = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:3];
+	MAD_PASS([emptyText isKindOfClass:[NSString class]], "empty text is a string");
+	MAD_PASS_EQUAL(emptyText, @"", "empty text stays empty");
+
+	NSString *castText = (NSString *)[MADDatabaseSqlite3 databaseResultValueCast:statement
+																  forColumnNumber:0
+																		 withType:MADDataTypeString];
+	MAD_PASS_EQUAL(castText, embedded, "cast text keeps embedded NUL");
+	NSData *castEmpty = (NSData *)[MADDatabaseSqlite3 databaseResultValueCast:statement
+																forColumnNumber:1
+																	 withType:MADDataTypeBlob];
+	MAD_PASS([castEmpty isKindOfClass:[NSData class]], "cast empty blob is data");
+	MAD_PASS(castEmpty.length == (NSUInteger)0, "cast empty blob has length zero");
+	NSData *castZero = (NSData *)[MADDatabaseSqlite3 databaseResultValueCast:statement
+															   forColumnNumber:2
+																	withType:MADDataTypeBlob];
+	MAD_PASS_EQUAL(castZero, zeroBytes, "cast zero-byte blob keeps exact bytes");
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
+}
+
+static void testUntypedFactoryKeepsNullDistinctFromEmptyTextAndBlob(void) {
+	sqlite3 *database = NULL;
+	sqlite3_stmt *statement = NULL;
+	MAD_PASS(sqlite3_open(":memory:", &database) == SQLITE_OK, "in-memory database opens");
+	MAD_PASS(sqlite3_exec(database,
+		"CREATE TABLE v (t TEXT, b BLOB); INSERT INTO v VALUES (NULL, NULL), ('', x'');",
+		NULL, NULL, NULL) == SQLITE_OK, "NULL and empty fixture is created");
+	MAD_PASS(sqlite3_prepare_v2(database, "SELECT t, b FROM v ORDER BY rowid;", -1, &statement, NULL) == SQLITE_OK,
+		"select prepares");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "NULL row is ready");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0], [NSNull null],
+		"NULL text stays NSNull");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1], [NSNull null],
+		"NULL blob stays NSNull");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "empty row is ready");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0], @"",
+		"empty text is not NULL");
+	NSData *emptyBlob = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1];
+	MAD_PASS([emptyBlob isKindOfClass:[NSData class]], "empty blob is not NULL");
+	MAD_PASS(emptyBlob.length == (NSUInteger)0, "empty blob has zero length");
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3ResultValueTests",
 	MAD_TEST(testUntypedFactoryMapsEverySqliteColumnType),
 	MAD_TEST(testCastFactoryMapsTheNumericFamily),
 	MAD_TEST(testCastFactoryReadsBlobs),
 	MAD_TEST(testCastFactoryAnswersNullForUnknownAndNullTypes),
 	MAD_TEST(testCastFactoryReadsExactDecimalTextWithoutDoubleRounding),
-	MAD_TEST(testCastFactoryDateFamilyOnANonTextColumnAnswersNothing));
+	MAD_TEST(testCastFactoryDateFamilyOnANonTextColumnAnswersNothing),
+	MAD_TEST(testUntypedAndCastFactoriesPreserveEmbeddedNulTextEmptyBlobAndZeroBytes),
+	MAD_TEST(testUntypedFactoryKeepsNullDistinctFromEmptyTextAndBlob));

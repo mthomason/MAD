@@ -335,6 +335,17 @@ it means `--credentials user:pass` may take a plaintext argument.
 > [CLI Stage 1 architecture](../design/MAD_CLI_STAGE1.md),
 > [Stage 1.2 record](../design/MAD_CLI_STAGE1_2.md), and
 > [Stage 2 acceptance ledger](CLI_STAGE2_ACCEPTANCE.md).
+>
+> **Update (2026-12-16) — Stage 3C status.** Modern candidate-2 MADQL documents
+> now persist at store revision 5 with container capability `madql-definition`
+> alongside `query-composition`; `madql save|emit|apply` and `check --for-save`
+> use the revision-5 structure, document `refresh`/`export` accept declared typed
+> parameters and publish strict parameter-identity receipts, and the legacy
+> `MADQL 1;` editing profile remains the narrow boundary. Covered by
+> `MADQLDocumentPersistenceTests` (Apple/Linux/Windows), `run-madql-document-tests.sh`
+> and `run-modern-payroll-tests.py`; implemented on branch `feat/madql-stage3c`
+> and still unreleased relative to v0.8.0. Details in `MADQL_PERSISTENCE.md` §7–9
+> and `MADQL_IMPLEMENTATION_MAP.md`.
 
 **Why it is the next thing.** It is the only way to read the document with the app out of the
 way. `mad inspect` reads the container and the store as raw SQLite — no Core Data, no UI — which

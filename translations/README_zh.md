@@ -68,7 +68,7 @@ MAD 由一位维护者和一个开放的开发流程支撑；任何规模的贡�
 * **一个导出器**——通过 `MADReportExporterRegistry` 添加一种新的输出格式。
 * **一处驱动修复**——对现有 MySQL、SQL Server、PostgreSQL 或 SQLite 驱动的改进。全新驱动是一项更大的任务；[教程](../docs/zh/tutorials/driver-authoring.md)会带你完成。
 
-寻找 [`good first issue`](https://github.com/mthomason/MAD/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) 标签，在 [Discussions](https://github.com/mthomason/MAD/discussions) 中提问，并在第一个拉取请求之前阅读 [CONTRIBUTING.md](CONTRIBUTING_zh.md)。智能体请从 [AGENTS.md](../AGENTS.md) 和两个仓库技能开始：[`mad-verify`](../.claude/skills/mad-verify/SKILL.md) 把一项改动路由到能够因它而通过或失败的最廉价验证，而 [`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md) 把源文件移植进无头引擎。
+寻找 [`good first issue`](https://github.com/mthomason/MAD/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) 标签，在 [Discussions](https://github.com/mthomason/MAD/discussions) 中提问，并在第一个拉取请求之前阅读 [CONTRIBUTING.md](CONTRIBUTING_zh.md)。智能体请从 [AGENTS.md](../AGENTS.md) 和仓库技能开始：[`mad-verify`](../.claude/skills/mad-verify/SKILL.md) 把一项改动路由到能够因它而通过或失败的最廉价验证，而 [`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md) 把源文件移植进无头引擎。其他仓库技能：[`mad-performance`](../.claude/skills/mad-performance/SKILL.md)、[`mad-pr-workflow`](../.claude/skills/mad-pr-workflow/SKILL.md) 和 [`mad-docs`](../.claude/skills/mad-docs/SKILL.md)。
 
 ## 支持与许可证
 

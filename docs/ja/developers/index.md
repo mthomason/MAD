@@ -12,9 +12,13 @@ MADは組み込み型のリレーショナルレポーティングエンジン�
 **コントリビュートしますか？** 前提条件、グリーンなベースライン、最初のタスク分野については
 [`CONTRIBUTING.md`](https://github.com/mthomason/MAD/blob/master/CONTRIBUTING.md)
 をお読みください。**AIエージェントですか？**
-[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md)と2つの
-リポジトリスキル、[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)
-と[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md)から始めてください。
+[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md)と
+[`.claude/skills/`](https://github.com/mthomason/MAD/tree/master/.claude/skills)にあるリポジトリのスキル——
+[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)、
+[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md)、
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md)、
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md)、
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md)——から始めてください。
 
 ## エンジンを組み込む
 
@@ -88,11 +92,12 @@ id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 ## CLIを操作する
 
 [`mad`コマンドラインツール](cli.html)は、動詞を備えた同じエンジンです。現在の
-masterはステージ2を出荷しています：ディスカバリと自動化（`help`、`version`、
+masterはステージ2とステージ3Cを出荷しています：ディスカバリと自動化（`help`、`version`、
 `capabilities`、`contract`、`completion`、`doctor`、`formats`、`locales`）、
-実験的なMADQL（`run`/`check`/`plan`と`madql`エイリアス、および狭い表現可能性の制限を
-持つ既存ドキュメント編集プロファイル`madql save`/`emit`/`apply`と`check --for-save`）、
-レポートコマンド（`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、
+MADQL（`run`/`check`/`plan`と`madql`エイリアス、`madql save`/`emit`/`apply`と
+`check --for-save`によるリビジョン5の現代候補2ドキュメント永続化、スタンドアロンおよび
+ドキュメントの`refresh`/`export`における型付きパラメータ、ならびに残るレガシー`MADQL 1;`
+編集境界）、レポートコマンド（`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、
 `result`、`export`、`write`）、`credentials`ファミリ、オーサリング（`create`、
 `layout ...`、`labels ...`、`sources ...`、`compose ...`、`diff`）、`demo`、および
 `serve` JSONプロトコル。CLIはmacOS（`./Mac/build.sh --cli`）、Linux（ランタイム
@@ -100,7 +105,7 @@ masterはステージ2を出荷しています：ディスカバリと自動化�
 `mad demo`から2ソースの結合、レポートの更新、固定エクスポート、サービスマップまで
 案内します。
 
-最新の安定リリース`v0.8.0`は、これらのステージ1/2のCLI追加とMADQLより前のものです。
+最新の安定リリース`v0.8.0`は、これらのステージ1/2/3CのCLI追加とMADQLより前のものです。
 同リリースは元の8コマンドのCLIと`serve`のコンポジションプロトコルを出荷しています。
 設計記録、マイルストーンの状態、残りのステージ3作業（`job`、`shell`、`mcp`）、および
 提案中のプラットフォームアダプタは[`mad`コマンドインターフェース（設計記録）](cli-spec.html)にあります。
@@ -150,7 +155,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
 ヘッドレスエンジンには独自のビルドがあります：
 
 * [Linuxでのエンジンビルド](build/linux.html)——`./Linux/build.sh`、Docker
-  イメージ、12のヘッドレスフレームワーク、およびそれらのスイート（132スイート、1,414テスト）。
+  イメージ、12のヘッドレスフレームワーク、およびそれらのスイート。
 * [Windowsでのエンジンビルド](build/windows.html)——固定されたClangと
   GNUstepのツールチェーン、および`Windows/Engine/build.ps1`。
 * [ポータビリティとネイティブmacOSアプリケーション](build/macos.html)——フレームワーク監査と
@@ -176,7 +181,7 @@ xcodebuild test -workspace Reports.xcworkspace -scheme MADFoundation \
   各ドライバーがそれをどう読み、認証情報がどこから来るか。
 * [クエリデザイナへのSQL貼り付け](sql-entry.html)——サポートされるサブセット、
   パーサ、適用パス。
-* [MADQL（実験的）](madql-spec.html)——実験的なスタンドアロンクエリ言語とその文法、ならびに実装済みの既存ドキュメント編集プロファイル（`madql save`/`emit`/`apply`、`check --for-save`）とその狭い表現可能性の制限およびラウンドトリップコーパス。安定リリース`v0.8.0`はMADQLより前です。
+* [MADQL](madql-spec.html)——実装済みのスタンドアロンおよびリビジョン5ドキュメントのクエリプロファイル：文法、型付きパラメータ、永続化、正規出力、レイアウトを保持するapply、および残るレガシー`MADQL 1;`境界。安定リリース`v0.8.0`はMADQLより前です。
 * [MADDataTableアーキテクチャ](architecture/data-table.html)——フレームワーク横断の
   データテーブルクラスクラスタ。
 * [MADModelレイヤー](architecture/model-layer.html)——`Rptq`エンティティ上の
@@ -202,10 +207,16 @@ MADは1人のメンテナとオープンな開発プロセスによるプロジ�
 ## エージェント向け
 
 AIエージェントは
-[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md)（リポジトリの地図と承認ゲート）から始めるべきです。その2つのスキルは、
+[`AGENTS.md`](https://github.com/mthomason/MAD/blob/master/AGENTS.md)（リポジトリの地図と承認ゲート）から始めるべきです。そのスキルは、
 変更を、それが原因で合否が決まる最も安価な検証へ振り分ける
-[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)と、
+[`mad-verify`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-verify/SKILL.md)、
 ソースファイルをヘッドレスエンジンへ移植する
-[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md)です。
+[`mad-headless-port`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-headless-port/SKILL.md)、
+計測されたパフォーマンスを保護する
+[`mad-performance`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-performance/SKILL.md)、
+PRライフサイクルとエビデンスを扱う
+[`mad-pr-workflow`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-pr-workflow/SKILL.md)、
+およびドキュメント、ローカライズ、レジスタを維持する
+[`mad-docs`](https://github.com/mthomason/MAD/blob/master/.claude/skills/mad-docs/SKILL.md)です。
 最初のタスクは人間向け分野と同じです：ドキュメントの修正、
 バグを固定するテスト、または小さなエクスポーター。

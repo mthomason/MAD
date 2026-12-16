@@ -1533,50 +1533,67 @@ if [[ $? -eq 0 ]]; then pass compose-leaf-parent-projection-join-child-layouts; 
 	fail compose-leaf-parent-projection-join-child-layouts "composed migration mismatch"
 fi
 
-# ------------------------------------------- editing-profile safety (3A) ---
-# New standalone MADQL text must be refused as a document capability before a
-# bindings file, credential, input document or destination is touched.
+# --------------------------------- modern MADQL document capabilty (3C) ---
+# Standalone MADQL text persists as a revision-5 document and round-trips
+# through save, canonical emit, re-apply, refresh and validation.
 cat >"${WORK}/standalone-select.madql" <<'EOF'
 -- a comment before the query
 /* and a block comment */
   SELECT
-    i.id
-  FROM invoices.invoices AS i;
+    i.id,
+    i.label,
+    i.total
+  FROM invoices.invoices AS i
+  ORDER BY i.id ASC;
 EOF
-expect_exit standalone-save 6 "${MAD}" madql save standalone-select.madql \
-	--bindings does-not-exist.json --snapshot invoices.schema.json --out Standalone.mad --json
-expect_contains standalone-save-code '"code":"E_UNREPRESENTABLE"' standalone-save.out
-expect_contains standalone-save-reason '"reason":"document_capability"' standalone-save.out
-if [[ -e Standalone.mad ]]; then fail standalone-save-no-output "Standalone.mad exists"; else pass standalone-save-no-output; fi
+expect_exit standalone-check 0 "${MAD}" check standalone-select.madql \
+	--bindings invoices-bindings.json --snapshot invoices.schema.json --for-save --json
+expect_contains standalone-check-saveable '"saveable":true' standalone-check.out
+expect_exit standalone-save 0 "${MAD}" madql save standalone-select.madql \
+	--bindings invoices-bindings.json --snapshot invoices.schema.json --out Standalone.mad --json
+expect_contains standalone-save-madql '"madql":true' standalone-save.out
+expect_exit standalone-emit 0 "${MAD}" madql emit Standalone.mad --out standalone.emitted.madql --json
+expect_contains standalone-emit-source 'FROM invoices.invoices AS i' standalone.emitted.madql
+expect_contains standalone-emit-order 'i.id ASC' standalone.emitted.madql
+expect_exit standalone-apply-noop 0 "${MAD}" madql apply standalone.emitted.madql \
+	--against Standalone.mad --out Standalone-noop.mad --json
 cat >"${WORK}/standalone-with.madql" <<'EOF'
-/* leading block */ with q as (select 1 as n) select q.n from q;
+WITH inv AS (
+  SELECT i.id, i.total FROM invoices.invoices AS i
+)
+SELECT inv.id, inv.total FROM inv ORDER BY inv.id ASC;
 EOF
-expect_exit standalone-with-save 6 "${MAD}" madql save standalone-with.madql \
-	--bindings does-not-exist.json --out StandaloneWith.mad --json
-expect_contains standalone-with-reason '"reason":"document_capability"' standalone-with-save.out
-cp invoices.mad safe-input.mad
+expect_exit standalone-with-save 0 "${MAD}" madql save standalone-with.madql \
+	--bindings invoices-bindings.json --snapshot invoices.schema.json --out StandaloneWith.mad --json
+expect_exit standalone-with-emit 0 "${MAD}" madql emit StandaloneWith.mad \
+	--out standalone-with.emitted.madql --json
+expect_contains standalone-with-emit-with 'WITH inv AS' standalone-with.emitted.madql
+expect_exit standalone-with-refresh 0 "${MAD}" refresh StandaloneWith.mad --json
+cp Standalone.mad safe-input.mad
 SAFE_DIGEST="$(python3 -I - "${WORK}/safe-input.mad" <<'PYHASH'
 import hashlib, sys
 print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
 PYHASH
 )"
-expect_exit standalone-apply 6 "${MAD}" madql apply standalone-select.madql \
+expect_exit standalone-apply 0 "${MAD}" madql apply standalone-select.madql \
 	--against safe-input.mad --out Standalone-Applied.mad --json
-expect_contains standalone-apply-code '"code":"E_UNREPRESENTABLE"' standalone-apply.out
-expect_contains standalone-apply-reason '"reason":"document_capability"' standalone-apply.out
-if [[ -e Standalone-Applied.mad ]]; then fail standalone-apply-no-output "Standalone-Applied.mad exists"; else pass standalone-apply-no-output; fi
+expect_exit standalone-apply-output 7 "${MAD}" madql apply standalone-select.madql \
+	--against safe-input.mad --out Standalone-Applied.mad --json
+expect_exit standalone-refresh 0 "${MAD}" refresh Standalone-Applied.mad --json
+expect_exit standalone-result 0 "${MAD}" result Standalone-Applied.mad --json
+expect_contains standalone-row-count '"rowCount":2' standalone-result.out
+expect_contains standalone-row-decimal '"60.00"' standalone-result.out
 SAFE_AFTER="$(python3 -I - "${WORK}/safe-input.mad" <<'PYHASH'
 import hashlib, sys
 print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
 PYHASH
 )"
-if [[ "${SAFE_DIGEST}" == "${SAFE_AFTER}" ]]; then pass standalone-apply-input-unchanged; else fail standalone-apply-input-unchanged "refused apply changed its input"; fi
+if [[ "${SAFE_DIGEST}" == "${SAFE_AFTER}" ]]; then pass standalone-apply-input-unchanged; else fail standalone-apply-input-unchanged "apply changed its input"; fi
 
-# A live save check runs the editing profile, never certifying saveable.
-expect_exit live-save-profile-refused 6 "${MAD}" check bad.madql --bindings invoices-bindings.json \
-	--live --for-save --json
-expect_contains live-save-profile-code '"code":"E_UNREPRESENTABLE"' live-save-profile-refused.out
-expect_contains live-save-profile-saveable '"saveable":false' live-save-profile-refused.out
+# A live save check certifies saveable for a representable modern program.
+expect_exit live-save-profile-check 0 "${MAD}" check standalone-select.madql \
+	--bindings invoices-bindings.json --live --for-save --json
+expect_contains live-save-profile-saveable '"saveable":true' live-save-profile-check.out
 
 # A leaf cannot persist a renamed output key; refusing beats dropping the alias.
 cat >"${WORK}/leaf-alias.madql" <<'EOF'
@@ -2812,30 +2829,25 @@ if [[ "$(p2_digest "${WORK}/P2Lits-conflict.mad")" == "${P2_CONFLICT_DIGEST}" &&
 	pass p2-apply-conflict-unchanged
 else fail p2-apply-conflict-unchanged "conflict changed a document"; fi
 
-# Candidate-2 text beginning PARAMETER is refused before bindings/artifacts.
+# Modern MADQL with a typed parameter is persisted, emitted and refreshed.
 cat >"${WORK}/P2Candidate.madql" <<'EOF'
 -- leading comment before standalone syntax
 /* block comment */
 PARAMETER p INTEGER;
-SELECT p;
+SELECT i.id, i.price
+FROM lits.items AS i
+WHERE i.id >= :p
+ORDER BY i.id ASC;
 EOF
-expect_exit p2-candidate-check 6 "${MAD}" check P2Candidate.madql \
+expect_exit p2-candidate-check 0 "${MAD}" check P2Candidate.madql \
 	--bindings p2-lits-bindings.json --snapshot p2-lits.schema.json --for-save --json
-expect_contains p2-candidate-check-code '"code":"E_UNREPRESENTABLE"' p2-candidate-check.out
-expect_contains p2-candidate-check-reason '"reason":"document_capability"' p2-candidate-check.out
-expect_contains p2-candidate-check-saveable '"saveable":false' p2-candidate-check.out
-expect_exit p2-candidate-save 6 "${MAD}" madql save P2Candidate.madql \
+expect_contains p2-candidate-check-saveable '"saveable":true' p2-candidate-check.out
+expect_exit p2-candidate-save 0 "${MAD}" madql save P2Candidate.madql \
 	--bindings p2-lits-bindings.json --snapshot p2-lits.schema.json \
 	--out P2Candidate.mad --json
-expect_contains p2-candidate-save-reason '"reason":"document_capability"' p2-candidate-save.out
-if [[ -e "${WORK}/P2Candidate.mad" ]]; then fail p2-candidate-save-no-output "candidate output exists"; else pass p2-candidate-save-no-output; fi
-expect_exit p2-candidate-apply 6 "${MAD}" madql apply P2Candidate.madql \
-	--against P2Lits.mad --out P2Candidate-applied.mad --json
-expect_contains p2-candidate-apply-reason '"reason":"document_capability"' p2-candidate-apply.out
-if [[ -e "${WORK}/P2Candidate-applied.mad" ]]; then fail p2-candidate-apply-no-output "candidate apply output exists"; else pass p2-candidate-apply-no-output; fi
-if [[ "$(p2_digest "${WORK}/P2Lits.mad")" == "${P2_LITS_DIGEST}" ]]; then
-	pass p2-candidate-input-unchanged
-else fail p2-candidate-input-unchanged "candidate refusal changed input"; fi
+expect_exit p2-candidate-emit 0 "${MAD}" madql emit P2Candidate.mad --out p2-candidate.emitted.madql --json
+expect_contains p2-candidate-emit-param 'PARAMETER p INTEGER' p2-candidate.emitted.madql
+expect_contains p2-candidate-emit-bind 'WHERE i.id >= :p' p2-candidate.emitted.madql
 
 no_temp_artifacts p2-no-temp-artifacts
 

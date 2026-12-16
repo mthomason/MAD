@@ -966,4 +966,269 @@
 	[db closeConnection:session];
 }
 
+- (void)testExecuteSQLStreamsLargeResult {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	NSString *sql =
+		@"SELECT g::int8 AS n, "
+		 "(g::numeric * 0.5)::numeric(10,2) AS half, "
+		 "('row-' || g::text) AS label, "
+		 "decode(lpad(to_hex(g), 8, '0'), 'hex') AS blob "
+		 "FROM generate_series(1, 500) AS g ORDER BY g";
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:sql
+				   fieldKeys:@[@"r.n", @"r.half", @"r.label", @"r.blob"]
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	XCTAssertTrue(ok, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual([table numberOfRows], 500u);
+	XCTAssertEqual([table numberOfColumns], 4u);
+	XCTAssertEqualObjects(table.columnKeys[0], @"r.n");
+	XCTAssertEqualObjects([table objectAtRow:0 column:0], @(1LL));
+	XCTAssertEqualObjects([table objectAtRow:499 column:0], @(500LL));
+	id firstHalf = [table objectAtRow:0 column:1];
+	id lastHalf = [table objectAtRow:499 column:1];
+	XCTAssertTrue([firstHalf isKindOfClass:[NSDecimalNumber class]]);
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)firstHalf stringValue]), @"0.5");
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)lastHalf stringValue]), @"250");
+	XCTAssertEqualObjects([table objectAtRow:0 column:2], @"row-1");
+	XCTAssertEqualObjects([table objectAtRow:499 column:2], @"row-500");
+	XCTAssertEqualObjects([table objectAtRow:0 column:3], [NSData dataWithBytes:"\0\0\0\1" length:4]);
+	XCTAssertEqualObjects([table objectAtRow:499 column:3], [NSData dataWithBytes:"\0\0\1\xf4" length:4]);
+
+	[db closeConnection:session];
+}
+
+- (void)testExecuteSQLStreamsZeroRowResultWithColumnMetadata {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:@"SELECT 1::int4 AS a, CAST('x' AS text) AS b WHERE false"
+				   fieldKeys:@[@"z.a", @"z.b"]
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	XCTAssertTrue(ok, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual([table numberOfRows], 0u);
+	XCTAssertEqual([table numberOfColumns], 2u);
+	XCTAssertEqualObjects(table.columnKeys, (@[@"z.a", @"z.b"]));
+	MADDataColumn *colA = table.columns[table.columnKeys[0]];
+	MADDataColumn *colB = table.columns[table.columnKeys[1]];
+	XCTAssertEqual(colA.type, MADDataTypeInteger);
+	XCTAssertEqual(colB.type, MADDataTypeString);
+
+	[db closeConnection:session];
+}
+
+- (void)testExecuteSQLMultipleStatementsReturnLastResult {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:@"SELECT 1 AS a, 'first' AS b; SELECT 2 AS c"
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	XCTAssertTrue(ok, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual([table numberOfRows], 1u);
+	XCTAssertEqual([table numberOfColumns], 1u);
+	XCTAssertEqualObjects(table.columnKeys, (@[@"c"]));
+	XCTAssertEqualObjects([table objectAtRow:0 column:0], @(2LL));
+
+	[db closeConnection:session];
+}
+
+- (void)testExecuteSQLErrorAfterPartialDeliveryFailsAndKeepsSessionHealthy {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	NSString *sql =
+		@"SELECT CASE WHEN g = 400 THEN CAST(1 / (g - 400) AS text) "
+		 "ELSE repeat('x', 2048) END AS payload "
+		 "FROM generate_series(1, 4000) AS g";
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:sql
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	XCTAssertFalse(ok);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, @"MADDatabasePostgres");
+	XCTAssertEqual(error.code, 4534);
+	XCTAssertEqualObjects(error.userInfo[@"PostgresSQLStateKey"], @"22012");
+	// The server streamed rows before the expression failed; the call still
+	// fails, so the partial staged rows are not published by the caller.
+	XCTAssertGreaterThan([table numberOfRows], 0u);
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:2];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 42 AS answer"
+						 fieldKeys:nil
+					  onConnection:session
+				   intoResultTable:health
+						 withError:&healthError];
+	XCTAssertTrue(healthy, @"%@", healthError);
+	XCTAssertNil(healthError);
+	XCTAssertEqualObjects([health objectAtRow:0 column:0], @42);
+
+	[db closeConnection:session];
+}
+
+- (void)testExecuteSQLCancellationDuringStreamingKeepsSessionHealthy {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + 0.5;
+	[db setQueryCancellationCheck:^BOOL {
+		return [NSDate timeIntervalSinceReferenceDate] > deadline;
+	}];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	NSDate *start = [NSDate date];
+	BOOL ok = [db executeSQL:@"SELECT g, repeat('x', 1024) AS payload FROM generate_series(1, 1000000) AS g"
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	NSTimeInterval elapsed = -[start timeIntervalSinceNow];
+	XCTAssertFalse(ok);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, 4534);
+	XCTAssertEqualObjects(error.userInfo[@"PostgresSQLStateKey"], @"57014");
+	XCTAssertLessThan(elapsed, 3.0);
+	XCTAssertGreaterThan([table numberOfRows], 0u);
+
+	[db setQueryCancellationCheck:nil];
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:2];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 7 AS answer"
+						 fieldKeys:nil
+					  onConnection:session
+				   intoResultTable:health
+						 withError:&healthError];
+	XCTAssertTrue(healthy, @"%@", healthError);
+	XCTAssertNil(healthError);
+	XCTAssertEqualObjects([health objectAtRow:0 column:0], @7);
+
+	[db closeConnection:session];
+}
+
+- (void)testExecuteSQLWithParametersStreamsMultipleRows {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	NSArray<MADDatabaseParameter *> *parameters = @[
+		[MADDatabaseParameter textParameterWithValue:@"bound"],
+		[MADDatabaseParameter integerParameterWithValue:100],
+	];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:
+		@"SELECT g::int8 AS n, $1::text AS label, ($2::int8 + g)::int8 AS total "
+		 "FROM generate_series(1, 300) AS g ORDER BY g"
+			  withParameters:parameters
+				   fieldKeys:@[@"n", @"label", @"total"]
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	XCTAssertTrue(ok, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual([table numberOfRows], 300u);
+	XCTAssertEqual([table numberOfColumns], 3u);
+	XCTAssertEqualObjects([table objectAtRow:0 column:0], @(1LL));
+	XCTAssertEqualObjects([table objectAtRow:0 column:1], @"bound");
+	XCTAssertEqualObjects([table objectAtRow:0 column:2], @(101LL));
+	XCTAssertEqualObjects([table objectAtRow:299 column:2], @(400LL));
+
+	[db closeConnection:session];
+}
+
+- (void)testExecuteSQLWithParametersErrorAfterPartialDeliveryFailsAndKeepsSessionHealthy {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	NSArray<MADDatabaseParameter *> *parameters = @[[MADDatabaseParameter integerParameterWithValue:1]];
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:
+		@"SELECT CASE WHEN g = 400 THEN CAST(1 / (g - 400) AS text) "
+		 "ELSE repeat('y', 2048) END AS payload "
+		 "FROM generate_series(1, 4000) AS g WHERE $1::int8 = 1"
+			  withParameters:parameters
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	XCTAssertFalse(ok);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, 4534);
+	XCTAssertEqualObjects(error.userInfo[@"PostgresSQLStateKey"], @"22012");
+	XCTAssertGreaterThan([table numberOfRows], 0u);
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:2];
+	NSArray<MADDatabaseParameter *> *answerParameters = @[[MADDatabaseParameter integerParameterWithValue:9]];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT $1::int8 AS n"
+				  withParameters:answerParameters
+					   fieldKeys:@[@"n"]
+					onConnection:session
+				 intoResultTable:health
+					   withError:&healthError];
+	XCTAssertTrue(healthy, @"%@", healthError);
+	XCTAssertNil(healthError);
+	XCTAssertEqualObjects([health objectAtRow:0 column:0], @9);
+
+	[db closeConnection:session];
+}
+
+- (void)testExecuteSQLUnsupportedCOPYResultFailsAndKeepsSessionHealthy {
+	[self requireServer];
+	MADDatabasePostgres *db = nil;
+	MADPostgresConnection *session = [self openSessionWithDatabase:&db];
+
+	MADDataTable *table = [[MADDataTableVirtual alloc] initWithId:1];
+	NSError *error = nil;
+	BOOL ok = [db executeSQL:@"COPY (SELECT 1) TO STDOUT"
+				   fieldKeys:nil
+				onConnection:session
+			 intoResultTable:table
+				   withError:&error];
+	XCTAssertFalse(ok);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, 4534);
+
+	MADDataTable *health = [[MADDataTableVirtual alloc] initWithId:2];
+	NSError *healthError = nil;
+	BOOL healthy = [db executeSQL:@"SELECT 12 AS answer"
+						 fieldKeys:nil
+					  onConnection:session
+				   intoResultTable:health
+						 withError:&healthError];
+	XCTAssertTrue(healthy, @"%@", healthError);
+	XCTAssertNil(healthError);
+	XCTAssertEqualObjects([health objectAtRow:0 column:0], @12);
+
+	[db closeConnection:session];
+}
+
+
 @end

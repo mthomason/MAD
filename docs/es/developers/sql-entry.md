@@ -331,7 +331,15 @@ tiene una entidad de código de barras; BUGS.md).
 
 ### 8.2 Versionado del almacén — nuevo, pequeño y ahora obligatorio
 
-El almacén portable no tiene versionado hoy (`MADStore.m` no lleva ningún pragma `user_version`).
+> **Nota histórica de implementación (sustituida).** El párrafo siguiente describe el cambio
+> de la fase A antes de que llegara la migración. El almacén portátil ahora registra su revisión
+> en `PRAGMA user_version`; la escala actual son las revisiones 1–5 (ordinaria 2, compuesta 4,
+> definición MADQL moderna 5) con rechazo previo a la lectura por encima de
+> `MADStoreMaximumReadableVersion` y tablas de revisión 5 creadas solo por migración/escritura
+> transaccional. Véase [`03-store.html`](../03-store.html) §3.1 y la [especificación de
+> MADQL](madql-spec.html) §2.1.
+
+El almacén portable no tenía versionado antes de esa fase (`MADStore.m` no llevaba ningún pragma `user_version`).
 Esta fase añade el mecanismo, deliberadamente mínimo:
 
 * `MADStoreSchema` gana una constante de versión y una lista ordenada de pasos de migración. Hoy

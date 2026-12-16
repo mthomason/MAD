@@ -91,7 +91,7 @@ lang: zh-CN
     * **JSON 数据（`.json`）**——架构契约 + 明细行（`MADReportExporterJSON`）
     * **JSON 完整报表（`.json`）**——层级化的节区、分组和求值后的元素（`MADReportExporterJSONReport`）
     * **纯文本（`.txt`）**——等宽文本表格（`MADReportExporterText`）
-* **带框页面预览与状态栏：** 在原生 `PDFView` 中渲染清晰、带投影的页面，并在底部状态栏中报告已渲染页数、缓存行数和纸张尺寸。
+* **带框页面预览与状态栏：** 在原生 `PDFView` 中渲染清晰、带投影的页面，并在底部状态栏中报告已渲染页数、报表行数和纸张尺寸。
 
 ---
 

@@ -108,6 +108,20 @@ static NSURL *MADSqliteDefaultApplicationSupportBaseDirectory(void) {
 		return [NSURL fileURLWithPath:credentals.database isDirectory:NO];
 	}
 
+	// 1b. A relative stored path keeps its directory components next to the
+	// document before the bare-basename sibling fallback can shadow it.
+	if (documentURL.isFileURL) {
+		NSArray<NSString *> *storedCandidates = @[
+			credentals.host.length > 0 ? credentals.host : @"",
+			credentals.database.length > 0 ? credentals.database : @"",
+		];
+		for (NSString *stored in storedCandidates) {
+			if (stored.length == 0 || stored.isAbsolutePath) continue;
+			NSURL *candidate = [[documentURL URLByDeletingLastPathComponent] URLByAppendingPathComponent: stored];
+			if (MADSqliteFileIsValidNonEmptyAtPath(candidate.path)) return candidate;
+		}
+	}
+
 	NSString *dbName = credentals.database.lastPathComponent;
 	if (dbName.length == 0 && credentals.host.length > 0) {
 		dbName = credentals.host.lastPathComponent;

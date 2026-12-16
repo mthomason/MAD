@@ -1802,6 +1802,133 @@ BOOL MADQLValidateParameterValues(MADQLStatement *statement,
 	return MADQLResolveParameterValues(statement, values, requireAllDeclared, NULL, error);
 }
 
+static long long MADQLDaysFromCivil(long long year, unsigned month, unsigned day) {
+	year -= month <= 2;
+	const long long era = (year >= 0 ? year : year - 399) / 400;
+	const unsigned yoe = (unsigned)(year - era * 400);
+	const unsigned doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+	const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return era * 146097 + (long long)doe - 719468;
+}
+
+static void MADQLCivilFromDays(long long z, long long *outYear, unsigned *outMonth, unsigned *outDay) {
+	z += 719468;
+	const long long era = (z >= 0 ? z : z - 146096) / 146097;
+	const unsigned doe = (unsigned)(z - era * 146097);
+	const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	long long year = (long long)yoe + era * 400;
+	const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	const unsigned mp = (5 * doy + 2) / 153;
+	const unsigned day = doy - (153 * mp + 2) / 5 + 1;
+	const unsigned month = mp + (mp < 10 ? 3 : -9);
+	year += (month <= 2);
+	if (outYear) *outYear = year;
+	if (outMonth) *outMonth = month;
+	if (outDay) *outDay = day;
+}
+
+static unsigned MADQLTwoDigit(NSString *text, NSUInteger offset) {
+	return (unsigned)(([text characterAtIndex: offset] - '0') * 10 +
+					  ([text characterAtIndex: offset + 1] - '0'));
+}
+
+static NSString *MADQLCanonicalTimeText(NSString *text) {
+	if (text.length <= 8) return [text copy];
+	NSString *base = [text substringToIndex: 8];
+	NSString *fraction = [text substringFromIndex: 9];
+	NSUInteger end = fraction.length;
+	while (end > 0 && [fraction characterAtIndex: end - 1] == '0') end--;
+	if (end == 0) return base;
+	return [NSString stringWithFormat: @"%@.%@", base, [fraction substringToIndex: end]];
+}
+
+static NSString *MADQLCanonicalTemporalText(MADQLParameterTypeKind typeKind, NSString *text) {
+	if (typeKind == MADQLParameterTypeKindDate) return [text copy];
+	if (typeKind == MADQLParameterTypeKindTime) return MADQLCanonicalTimeText(text);
+	if (typeKind == MADQLParameterTypeKindTimestamp) {
+		NSString *datePart = [text substringToIndex: 10];
+		NSString *timePart = MADQLCanonicalTimeText([text substringFromIndex: 11]);
+		return [NSString stringWithFormat: @"%@T%@", datePart, timePart];
+	}
+	// TIMESTAMPTZ: canonically spell the instant in UTC.
+	NSString *datePart = [text substringToIndex: 10];
+	NSString *timeAndOffset = [text substringFromIndex: 11];
+	long long year = 0;
+	unsigned month = 0, day = 0;
+	{
+		const char *bytes = datePart.UTF8String;
+		year = (long long)((bytes[0] - '0') * 1000 + (bytes[1] - '0') * 100 +
+						   (bytes[2] - '0') * 10 + (bytes[3] - '0'));
+		month = MADQLTwoDigit(datePart, 5);
+		day = MADQLTwoDigit(datePart, 8);
+	}
+	NSString *timePart = nil;
+	NSInteger offsetSeconds = 0;
+	if ([timeAndOffset hasSuffix: @"Z"]) {
+		timePart = [timeAndOffset substringToIndex: timeAndOffset.length - 1];
+	} else {
+		NSRange plus = [timeAndOffset rangeOfString: @"+" options: NSLiteralSearch];
+		NSRange minus = [timeAndOffset rangeOfString: @"-" options: NSLiteralSearch];
+		NSRange sign = plus.location != NSNotFound ? plus : minus;
+		timePart = [timeAndOffset substringToIndex: sign.location];
+		NSInteger hours = (NSInteger)MADQLTwoDigit(timeAndOffset, sign.location + 1);
+		NSInteger minutes = (NSInteger)MADQLTwoDigit(timeAndOffset, sign.location + 4);
+		offsetSeconds = hours * 3600 + minutes * 60;
+		if ([timeAndOffset characterAtIndex: sign.location] == '-') offsetSeconds = -offsetSeconds;
+	}
+	NSString *canonicalTime = MADQLCanonicalTimeText(timePart);
+	unsigned hour = MADQLTwoDigit(canonicalTime, 0);
+	unsigned minute = MADQLTwoDigit(canonicalTime, 3);
+	unsigned second = MADQLTwoDigit(canonicalTime, 6);
+	NSString *fraction = canonicalTime.length > 8 ? [canonicalTime substringFromIndex: 8] : @"";
+	long long days = MADQLDaysFromCivil(year, month, day);
+	long long total = days * 86400 + (long long)hour * 3600 + (long long)minute * 60 + (long long)second;
+	total -= offsetSeconds;
+	long long normalizedDays = total / 86400;
+	long long remainder = total % 86400;
+	if (remainder < 0) {
+		remainder += 86400;
+		normalizedDays -= 1;
+	}
+	long long outYear = 0;
+	unsigned outMonth = 0, outDay = 0;
+	MADQLCivilFromDays(normalizedDays, &outYear, &outMonth, &outDay);
+	unsigned outHour = (unsigned)(remainder / 3600);
+	unsigned outMinute = (unsigned)((remainder % 3600) / 60);
+	unsigned outSecond = (unsigned)(remainder % 60);
+	return [NSString stringWithFormat: @"%04lld-%02u-%02uT%02u:%02u:%02u%@Z",
+		outYear, outMonth, outDay, outHour, outMinute, outSecond, fraction];
+}
+
+BOOL MADQLNormalizeParameterValues(MADQLStatement *statement,
+								   NSDictionary<NSString *, id> *values,
+								   BOOL requireAllDeclared,
+								   NSDictionary<NSString *, id> * _Nullable * _Nullable outNormalized,
+								   NSError **error) {
+	NSDictionary<NSString *, MADQLResolvedParameter *> *resolved = nil;
+	if (!MADQLResolveParameterValues(statement, values, requireAllDeclared, &resolved, error)) {
+		return NO;
+	}
+	NSMutableDictionary<NSString *, id> *normalized = [NSMutableDictionary dictionary];
+	for (MADQLParameterDeclaration *declaration in statement.parameters) {
+		NSString *name = declaration.name.text ?: @"";
+		MADQLResolvedParameter *parameter = resolved[MADQLParameterFold(name)];
+		if (parameter == nil) continue;
+		id value = parameter.value ?: [NSNull null];
+		if ([value isKindOfClass: [NSString class]] &&
+			(declaration.typeKind == MADQLParameterTypeKindDate ||
+			 declaration.typeKind == MADQLParameterTypeKindTime ||
+			 declaration.typeKind == MADQLParameterTypeKindTimestamp ||
+			 declaration.typeKind == MADQLParameterTypeKindTimestamptz)) {
+			value = MADQLCanonicalTemporalText(declaration.typeKind, value);
+		}
+		normalized[name] = value;
+	}
+	if (outNormalized != NULL) *outNormalized = [normalized copy];
+	if (error != NULL) *error = nil;
+	return YES;
+}
+
 #pragma mark - Disk-backed result rows
 
 static BOOL MADQLIndexesAreIdentity(NSArray<NSNumber *> *indexes, NSUInteger count) {

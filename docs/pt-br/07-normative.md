@@ -46,7 +46,7 @@ que um checkpoint incorporaria diretamente ao arquivo principal.
 | Membro | Obrigatório | Conteúdo |
 |---|---|---|
 | `meta.plist` | sim | `generator`, `version` |
-| `requirements.plist` | para documentos compostos | `format`, `requiredCapabilities` (por exemplo, `query-composition`) |
+| `requirements.plist` | para documentos que declaram capacidades exigidas (composição e/ou definição MADQL moderna) | `format`, `requiredCapabilities` (por exemplo, `query-composition`, `madql-definition`) |
 | `StoreContent/<name>` | sim | a definição do documento |
 | `StoreContent/<name>-wal` / `-shm` | não | presentes apenas quando não houve checkpoint (bit 0 da flag do cabeçalho = 0) |
 | `AdditionalContent/` | não | `thumbnail@2x.png` |
@@ -56,10 +56,17 @@ que um checkpoint incorporaria diretamente ao arquivo principal.
 - **v0** — formato inicial distribuído: sem cabeçalho magic, possivelmente com WAL, `version` 1. Os leitores devem
   aceitá-lo indefinidamente; ambos os documentos de exemplo originais são v0.
 - **v1.0** — cabeçalho magic, store com checkpoint concluído, `version` 1, novos membros conforme descrito acima.
-  Um relatório comum é gravado como 1.0.
-- **v1.1** — um documento composto: o mesmo cabeçalho e membros que a v1.0, versão menor
-  1, mais `requirements.plist`. Um leitor que conhece apenas 1.0 recusa um documento 1.1
-  com um erro de atualização em vez de abrir um store cujo esquema ele não consegue ler.
+  Um relatório comum sem capacidade exigida é gravado como 1.0, sem membro de requisitos.
+- **v1.1** — um documento que declara capacidades exigidas: um documento composto
+  (`query-composition`), um documento cujo store carrega uma definição MADQL moderna de
+  revisão 5 (`madql-definition`), ou um documento que exige ambas. Tem o mesmo cabeçalho
+  e membros que a v1.0, versão menor 1, mais `requirements.plist` listando as capacidades
+  exigidas. Um leitor verifica cada capacidade exigida antes de abrir o store; uma
+  capacidade desconhecida, ou um registro ausente ou malformado em um documento 1.1, é recusado com
+  um erro de atualização/leitura. Um leitor que conhece apenas 1.0 recusa um documento 1.1 com um
+  erro de atualização em vez de abrir um store cujo esquema ele não consegue ler.
 
-Um gravador emite v1 mantendo `meta.plist` inalterado no restante. Um leitor detecta v0 pela
-ausência dos magic bytes.
+Um gravador emite v1 com versão menor 0 e nenhum membro de requisitos quando o documento não exige nenhuma
+capacidade, e versão menor 1 com `requirements.plist` (um plist XML) listando exatamente as
+capacidades exigidas caso contrário; ele nunca emite `requirements.plist` sem uma capacidade
+exigida. `meta.plist` permanece inalterado. Um leitor detecta v0 pela ausência dos magic bytes.

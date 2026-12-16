@@ -30,6 +30,9 @@
 #import <Foundation/NSUUID.h>
 #import <Foundation/NSError.h>
 #import <Foundation/NSBundle.h>
+#import <Foundation/NSPropertyList.h>
+#import <Foundation/NSDictionary.h>
+#import <Foundation/NSArray.h>
 
 #import "MADConstants.h"
 #import "madtar.h"
@@ -41,7 +44,8 @@ static NSString * const MADRequirementsRecordName = @"requirements.plist";
 /// Whether this build supports a required capability, keyed to the requirements
 /// record names and consistent with `engine-info`.
 static BOOL MADEngineSupportsCapability(NSString *capability) {
-	return [capability isEqualToString: MADDocumentCapabilityQueryComposition];
+	return [capability isEqualToString: MADDocumentCapabilityQueryComposition] ||
+		[capability isEqualToString: MADDocumentCapabilityMADQL];
 }
 
 static void MADArchiveAssignError(NSError * __autoreleasing *error, NSInteger code,
@@ -800,13 +804,21 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 			@"The document working directory has no readable path.", nil);
 		return NO;
 	}
+	NSMutableArray *requiredCapabilities = [NSMutableArray array];
+	if (self.composed) [requiredCapabilities addObject: MADDocumentCapabilityQueryComposition];
+	if (self.madql) [requiredCapabilities addObject: MADDocumentCapabilityMADQL];
 	NSDictionary *record = @{ @"format": @1,
-							  @"requiredCapabilities": @[ MADDocumentCapabilityQueryComposition ] };
+							  @"requiredCapabilities": [requiredCapabilities copy] };
 	NSURL *url = [NSURL fileURLWithPath:
 		[wrapperPath stringByAppendingPathComponent: MADRequirementsRecordName] isDirectory: NO];
-	if (![record writeToURL: url atomically: YES]) {
+	NSError *serializationError = nil;
+	NSData *plist = [NSPropertyListSerialization dataWithPropertyList: record
+															   format: NSPropertyListXMLFormat_v1_0
+															  options: 0
+																error: &serializationError];
+	if (plist == nil || ![plist writeToURL: url options: NSDataWritingAtomic error: &serializationError]) {
 		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
-			@"The document's requirements record could not be written.", nil);
+			@"The document's requirements record could not be written.", serializationError);
 		return NO;
 	}
 	return YES;
@@ -866,7 +878,7 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	// ordinary one is 1.0 and must not carry a stale record left from an earlier
 	// composed save.
 	NSString *requirementsPath = [wrapperPath stringByAppendingPathComponent: MADRequirementsRecordName];
-	if (self.composed) {
+	if (self.composed || self.madql) {
 		NSError *requirementsError = nil;
 		if (![self writeRequirementsRecordWithError: &requirementsError]) {
 			if (error != NULL) *error = requirementsError;
@@ -900,7 +912,7 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 		return NO;
 	}
 
-	uint16_t minorVersion = self.composed
+	uint16_t minorVersion = (self.composed || self.madql)
 		? MADFileFormatCompositionMinorVersion : MADFileFormatMinorVersion;
 	NSData *header = MADFileFormatHeader(self.checkpointed, minorVersion);
 	char *archiveC = MADCopySourcePath(archivePath);

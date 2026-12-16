@@ -7,7 +7,7 @@ lang: zh-CN
 
 # `mad`——MAD Designer 命令行界面
 
-本页介绍当前 `master` 分支上的 Stage 2 `mad` 命令行工具（尚未进入带标签的发布版本；最新发布版本 v0.8.0 早于它）：引擎的嵌入接口，也是无需应用即可查询数据库、编写或编辑 `.mad` 文档或试用报表的最快方式。如果你对容器和存储还不熟悉，请先阅读格式规范。
+本页介绍当前 `master` 分支上的 Stage 2 和 Stage 3C `mad` 命令行工具（尚未进入带标签的发布版本；最新发布版本 v0.8.0 早于它）：引擎的嵌入接口，也是无需应用即可查询数据库、编写或编辑 `.mad` 文档或试用报表的最快方式。Stage 3C 增加了存储修订版本 5 的现代 MADQL 文档持久化、容器能力 `madql-definition`、文档 `refresh`/`export` 的类型化参数，以及严格的代收据参数身份；旧版 `MADQL 1;` 编辑边界仍然保留。如果你对容器和存储还不熟悉，请先阅读格式规范。
 
 同一个 `CLI/Source` 源码树构建原生 macOS 二进制（`./Mac/build.sh --cli`）、Linux 运行时镜像和 Windows `mad.exe`。数据路径——打开文档、运行查询、填充缓存、渲染报表——几乎完全摆脱了 UIKit，这正是 CLI 具备可移植性的原因。该二进制也捆绑在 `MAD Designer.app/Contents/MacOS/mad` 中。
 
@@ -15,13 +15,15 @@ lang: zh-CN
 
 ## 1. 范围
 
-**`master` 上的 Stage 2。** 一个二进制文件 `mad`，带有一个由注册表支持的命令接口：
+**`master` 上的 Stage 2 和 Stage 3C。** 一个二进制文件 `mad`，带有一个由注册表支持的命令接口：
 
 - 发现与自动化：`help`、`version`、`capabilities`、`contract`、`completion`、`doctor`、`formats list|show`、`locales list`；
-- 独立 MADQL：`run`（`madql run`）、`check`（`madql check`）、`plan`（`madql plan`）、`sources list|show|test|schema`，以及离线 `demo`；
-- 现有报表：`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、`result`、`export`、`write`；
-- 编写：`create`、`madql save|emit|apply`、`layout emit|init|check|apply|verify|preview|kinds`、`labels extract|check`、`sources capture|compare|check|apply`、`diff`、`compose init|check|build`；
+- 独立 MADQL：`run`（`madql run`）、`check`（`madql check`）、`plan`（`madql plan`）、`sources list|show|test|schema`，以及离线 `demo`；带类型化参数的现代候选 2 语法；
+- 现有报表：`inspect`、`schema`、`describe`、`query`、`validate`、`refresh`、`result`、`export`、`write`；修订版本 5 MADQL 文档通过其存储的定义执行，并在 `describe`/`query` 中报告驱动 `madql`；
+- 编写：`create`、`madql save|emit|apply`（现代修订版本 5 持久化和旧版 `MADQL 1;`）、`layout emit|init|check|apply|verify|preview|kinds`、`labels extract|check`、`sources capture|compare|check|apply`、`diff`、`compose init|check|build`；
 - 凭据：`credentials status|add|list|check|remove|link|uses|rotate|enable|disable|delete|template`。
+
+现代候选 2 程序保存为修订版本 5 文档，带有容器能力 `madql-definition`（以及 `query-composition`）、规范化定义表、经过验证的规范文本/摘要和稳定的查询/字段桥接身份。`madql emit` 打印重新生成的规范文本；`madql apply` 写出新的修订版本 5 文档，对兼容编辑保留布局和字段身份，并在写入之前拒绝结构性、源绑定或使布局孤立的更改。旧版 `MADQL 1;` 程序继续使用狭窄的现有文档编辑配置。
 
 这些命令是一个注册表（`MADCLICommandRegistry`）中的条目，`help`、`capabilities`、`contract` 和 `completion` 都从它生成。不在注册表中的命令无法运行。
 
@@ -87,7 +89,7 @@ $ mad demo --out trial
 ```
 
 - `help [TOPIC...]` 打印一般帮助或某个命令的用法、选项和示例。
-- `version` 打印应用标识、引擎版本与修订、提交和命令契约行；`--json` 打印 `protocolVersion`、`engineVersion`、`engineRevision`、`sourceCommit`、`sourceCommitShort`、`sourceDirty`、`appVersion`、`commandContractVersion`、`madqlVersions` 和 `capabilities`。
+- `version` 打印应用标识、引擎版本与修订、提交和命令契约行；`--json` 打印 `protocolVersion`、`engineVersion`、`engineRevision`、`sourceCommit`、`sourceCommitShort`、`sourceDirty`、`appVersion`、`commandContractVersion`、`madqlVersions` 和 `capabilities`（包括容器能力 `query-composition` 和 `madql-definition`，以及 `madql-standalone-1`、`madql-core-1`、`inspect-json`、`result` 和 `generation-pin` 等特性记号）。
 - `capabilities` 列出命令、驱动记号（及其存储标识符）、文档导出器、行格式、限制、MADQL 版本、语法配置、区域设置和别名；`--json` 是机器形式。
 - `contract [COMMAND...]` 为每个命令的输入、成功封装和失败封装打印一个 JSON Schema。
 - `completion bash|zsh|fish|powershell` 打印从注册表生成的补全脚本。
@@ -122,11 +124,11 @@ $ mad run balance.madql --format csv --out balance.csv
 
 `check PROGRAM` 执行语法、符号、引用和输出检查，以及在提供绑定或 `--against` 时的绑定检查。`plan PROGRAM` 打印执行阶段和生成的源 SQL，不读取行。两者都接受 `--live`，它会读取已授权的目录元数据以检查物理字段和类型；除非给出 `--live`，否则两者都不连接。
 
-`check` 还接受 `--for-save` 和可重复的 `--snapshot FILE`（用于离线检查的已捕获目录快照）；两者都需要显式的 `--bindings FILE`，并且 `--snapshot` 与 `--live` 互斥。使用快照时，`--for-save` 会报告 `saveable` 和 `saveDiagnostics`，当程序无法被精确保存时以 `E_UNREPRESENTABLE`（退出状态 6）失败。独立 MADQL 命令通过可重复的 `--param NAME=JSON` 和 `--params FILE` 接受类型化运行时参数；值会在连接任何源之前验证。编辑配置命令仍因 MADQL 1 没有声明的参数槽位而以 `E_UNSUPPORTED` 拒绝 `--param` 和 `--params`。
+`check` 还接受 `--for-save` 和可重复的 `--snapshot FILE`（用于离线检查的已捕获目录快照）；保存检查或快照检查需要显式的 `--bindings FILE`，并且 `--snapshot` 与 `--live` 互斥。现代候选 2 程序使用共享解析器、绑定器和执行器：`check --for-save` 会根据提供的快照（离线模式拒绝 AUTH、`--live` 和 TLS 选项）或实时目录进行验证，把 `save-profile` 加入 `checksPerformed`，并报告 `saveable` 和 `saveDiagnostics`；没有绑定物理源表的程序会以 `E_UNREPRESENTABLE`（`missing_source`）被拒绝，保存配置检查失败时退出 6。旧版 `MADQL 1;` 程序保留现有文档编辑配置行为，并以 `E_UNSUPPORTED` 拒绝 `--param` 和 `--params`。独立 MADQL 命令通过可重复的 `--param NAME=JSON` 和 `--params FILE` 接受类型化运行时参数，值会在连接任何源之前验证；`mad refresh` 和 `mad export` 对现代 MADQL 文档接受同样的选项。
 
 资源限制是 `--timeout-ms`、`--max-rows`、`--max-bytes` 和 `--max-temp-bytes`；越过其中一项会取消读取并失败，不返回成功记录。`capabilities` 报告构建的默认值。`--limit` 和 `--offset` 对返回的行分页，`--columns` 选择输出键并排序。对于 CSV、JSON 和 NDJSON 数据格式，偏移量需要根查询中有显式的 `ORDER BY`；要在每种格式中获得稳定的分页，请使用它。
 
-执行器只读取每个叶查询一次。普通叶的投影、联接、谓词和排序会下推到其源；聚合叶读取其引用的字段并在本地聚合。组合查询、分组和聚合在一个隔离的临时 SQLite 数据库上运行（目录模式 0700，数据库模式 0600），每条退出路径都会删除它。不会向报表缓存写入任何内容，且各源是独立的读取，而不是一个事务：结果不是跨源的一致快照。
+执行器只读取每个叶查询一次。普通叶的投影、联接、谓词和排序会下推到其源；聚合叶读取其引用的字段并在本地聚合。组合查询、分组和聚合在一个隔离的临时 SQLite 数据库上运行（目录模式 0700，数据库模式 0600），每条退出路径都会删除它。SQLite 数值查询会降为本地路径，使声明刻度与旧版 Number 比较匹配本地语义。不会向报表缓存写入任何内容，且各源是独立的读取，而不是一个事务：结果不是跨源的一致快照。修订版本 5 MADQL 文档刷新会通过同一执行器运行存储的定义，在凭据或连接之前验证声明的参数，并通过文档的分阶段结果契约发布。
 
 ### 3.3 处理报表
 
@@ -144,13 +146,13 @@ $ mad export report.mad --format csv --cached --out rows.csv
 $ mad write report.mad --out copy.mad --reproducible
 ```
 
-- `inspect --json` 读取容器并报告组合图、源和缓存状态；它从不连接。`mad inspect DOC` 以文本写出同一份报告。
+- `inspect --json` 读取容器并报告组合图、源和缓存状态；修订版本 5 MADQL 文档会列出其存储的查询桥接行。它从不连接，也从不重写归档。`mad inspect DOC` 以文本写出同一份报告。
 - `schema` 离线打印文档中每个源捕获的架构。
-- `describe` 列出捕获的表、字段和查询的输出键。带 `--query ID` 或 `--root` 的 `query` 打印该节点生成的 SQL，或组合节点的上游图；未作选择时，它打印主查询的 SQL。
-- `validate` 检查文档完整性；`--live` 还会把引用的表和字段与实时目录比较。
+- `describe` 列出捕获的表、字段和查询的输出键；对于修订版本 5 MADQL 文档，它报告 `driver: "madql"` 和该节点有序的公共输出，省略合成的输出表。带 `--query ID` 或 `--root` 的 `query` 打印节点生成的 SQL、组合节点的上游图，或对于修订版本 5 文档打印其规范 MADQL 文本并带上 `driver: "madql"`；未作选择时，它打印主查询/根查询。
+- `validate` 检查文档完整性；对于修订版本 5 MADQL 文档，它验证标记、版本、摘要、结构、桥接身份和规范文本，带 `--live` 时还会把存储的定义与实时目录绑定。
 - 节点通过第二个 `NODE` 操作数、`--query ID`（十进制查询标识符）或 `--root` 选择；这些形式互斥。未选择时，使用文档的主查询或默认查询。
 
-`refresh` 连接到源，运行刷新并发布一个新结果。`--json` 同时报告尝试和当前可用的结果：
+`refresh` 连接到源，运行刷新并发布一个新结果。对于现代 MADQL 文档，`--param NAME=JSON`（可重复）和 `--params FILE` 提供声明的类型化参数；值会在凭据或连接之前按声明的名称/类型/精度/刻度/可空性/顺序验证，缺失、未知、重复、不匹配或越界的值会以可操作的方式失败。参数值绝不会写入文档、缓存、收据、遥测或日志。`--json` 同时报告尝试和当前可用的结果：
 
 ```
 {"ok":true,"command":"refresh","commandContractVersion":2,"attempt":{"status":"ok","rowCount":275,"elapsed":0.06},"available":{"generation":"G2","rowCount":275,"publishedAt":"2026-12-12T21:53:28Z"},"published":true}
@@ -168,9 +170,13 @@ $ mad write report.mad --out copy.mad --reproducible
 
 零行的成功会发布一个零行的新代并以 0 退出。失败的刷新不改动上一代，并在 `available` 下报告它。
 
-`result` 读取已发布的缓存而不连接。`--summary` 返回元数据和列，但不返回行；`--limit`、`--offset`、`--columns`、`--format`、`--out` 和 `--vertical` 的用法与运行时相同。未刷新的文档是 `E_NO_RESULT`，退出码为 4。
+`result` 读取已发布的缓存而不连接。`--summary` 返回元数据和列，但不返回行；`--limit`、`--offset`、`--columns`、`--format`、`--out` 和 `--vertical` 的用法与运行时相同。未刷新的文档是 `E_NO_RESULT`，退出码为 4。对于带参数的 MADQL 文档，`result`（以及 `export --cached`/`--generation`）接受 `--param NAME=JSON` 和 `--params FILE`，验证声明的参数，并在返回行之前验证收据版本 2 的参数身份；省略、无效或不匹配的值会失败，而不会复用为另一组参数发布的结果。
 
-**代。** 刷新会在行缓存旁写一个收据 `generation.json`。该收据命名根节点和每个非根节点的代、其发布时间、文档定义指纹和保留的列映射。存在但格式错误、不受支持、不完整或不一致的回执会以 `E_GENERATION` 失败。完全没有回执的缓存只有在它是真正的旧发行版缓存时才可读取：没有 `publication-format.json` 标记，也没有保留的代映射。现代发布会在其提交点写入持久的格式标记。缺少必需回执的现代缓存、被中断的首次发布，以及稳定映射已变化但没有已提交回执的缓存，都会以 `E_GENERATION` 失败关闭；指向未发生变化的旧版稳定映射的待定标记，是唯一仍可回退到旧版仅最新形式的过渡情形。发布提交后，当前回执或紧邻的上一回执未引用的代行、映射和遥测文件会被清理，因此缓存最多保留两次发布；对已清理代的固定读取会以 `E_GENERATION` 失败关闭。 `--generation TOKEN` 读取那次确切的发布，并以 `E_GENERATION` 失败，而不是替换为更新的一次；该令牌必须属于所选节点，而定义在发布之后发生变化的文档是 `E_STALE`。`--cached` 读取最新的兼容代，不连接任何东西。`--cached` 和 `--generation` 互斥。
+**代。** 一次刷新是一个发布事务。它持有每文档锁，对先前的稳定映射和收据做快照，刷新到暂存文件，复制每个保留的映射，写入并验证 `generation.json`，刷新它，然后才报告成功。收据命名根节点和每个非根节点的代、其发布时间、文档定义指纹、保留的列映射和行文件，以及列和源表。无参数文档发出并读取收据**版本 1**；声明了参数的文档使用收据**版本 2**，在方案 `MAD-PARAM-VALUES-V1` 下增加 `parameterDeclarationDigest` 和 `parameterValueFingerprint`（对规范类型化值和声明做 HMAC-SHA256，密钥为每发布缓存秘密，并记录其 SHA-256 `keyId`；任何地方都不写入明文运行时值）。更改参数值会改变指纹，且无法重用或发布更早的代；缓存读取和导出会根据调用方的有效值验证声明摘要和带密钥指纹，并在不匹配时失败关闭。在定义摘要、声明摘要、值指纹和源身份都与预期的已保存定义和参数匹配之前，带参数的会话预览不是已保存文档的已验证发布。存在但格式错误、不受支持、不完整或不一致的回执会以 `E_GENERATION` 失败。完全没有回执的缓存只有在它是真正的旧发行版缓存时才可读取：没有 `publication-format.json` 标记，也没有保留的代映射。现代发布会在其提交点写入持久的格式标记。缺少必需回执的现代缓存、被中断的首次发布，以及稳定映射已变化但没有已提交回执的缓存，都会以 `E_GENERATION` 失败关闭；指向未发生变化的旧版稳定映射的待定标记，是唯一仍可回退到旧版仅最新形式的过渡情形。发布提交后，当前回执或紧邻的上一回执未引用的代行、映射和遥测文件会被清理，因此缓存最多保留两次发布；对已清理代的固定读取会以 `E_GENERATION` 失败关闭。
+
+如果引擎已写入行后收据仍无法提交，则恢复先前的稳定映射和收据，并删除未被引用的代文件。如果回滚本身失败，错误会报告可能已提交的代以及回滚是否失败，而不是声称刷新没有发生。并发发布者在锁上串行化。读取器安装收据中不可变的保留映射，因此读取之后开始的发布无法把其元数据与读取器的行混合。
+
+`--generation TOKEN` 读取那次确切的发布，并以 `E_GENERATION` 失败，而不是替换为更新的一次；该令牌必须属于所选节点，而定义在发布之后发生变化的文档是 `E_STALE`。代离开当前收据后的保留是可选的：其代不再可用的固定读取会失败关闭。`--cached` 读取最新的兼容代，不连接任何东西。`--cached` 和 `--generation` 互斥。
 
 `--max-age-seconds N` 只把当前时间与收据的发布时间比较——不与行获取时间或文件修改时间比较——当发布早于 N 秒时以 `E_STALE` 失败。缺少收据，或发布时间比当前时间超前五分钟以上，也会失败。在收据存在之前写出的缓存可作为最新代读取；对它进行固定读取会失败，并要求在此构建下刷新。
 
@@ -267,7 +273,7 @@ CSV、JSON 和 NDJSON 是数据格式：它们携带结果页中的每一行，�
 
 ### 3.7 导出格式与 `write`
 
-`mad export` 刷新文档，除非 `--cached` 或 `--generation` 选择已发布的结果。在刷新之前，它会解析格式、检查可用性和必需选项、拒绝以文档本身、目录或指向文档的硬链接作为目标、创建父目录并验证其可以接受文件。因此，目标失败不会改动先前的代。然后它通过导出器注册表写出（§5.3）：每种格式都是一个向 `MADReportExporterRegistry` 注册的类，用法文本会列出构建中已有的格式。
+`mad export` 刷新文档，除非 `--cached` 或 `--generation` 选择已发布的结果。对于现代 MADQL 文档，实时刷新路径接受 `--param NAME=JSON` 和 `--params FILE`；`--cached`/`--generation` 读取会验证收据的参数身份，并拒绝不匹配，而不是重用另一组参数。在刷新之前，它会解析格式、检查可用性和必需选项、拒绝以文档本身、目录或指向文档的硬链接作为目标、创建父目录并验证其可以接受文件。因此，目标失败不会改动先前的代。然后它通过导出器注册表写出（§5.3）：每种格式都是一个向 `MADReportExporterRegistry` 注册的类，用法文本会列出构建中已有的格式。
 
 | 格式 | 写出内容 | 运行位置 |
 |---|---|---|
@@ -344,14 +350,14 @@ $ mad diff before.mad after.mad --scope all --exit-code
 ```
 
 - `create` 写入空文档，或从实时数据源捕获架构的文档；`--empty` 跳过快照捕获。
-- `madql save` 将已检查的 MADQL 程序降为带查询图、架构、分区和表格布局的文档。`madql emit` 为可编辑文档写出规范程序；`madql apply` 将已检查程序应用到现有查询图，并写出保留布局、字段身份和无关编辑的新文档：它替换筛选谓词和排序。编辑配置之外的程序会以 `E_UNREPRESENTABLE` 拒绝，结构性更改（叶子的表、别名、连接、字段或输出键，或组合查询的输入、连接或输出绑定）会以 `E_UNSUPPORTED` 拒绝，未知的查询或字段引用会以 `E_BINDING` 拒绝，均在写出任何输出之前。
-- `layout emit|init` 写出带版本的布局模型；`layout check` 根据文档验证模型；`layout apply` 替换布局；`layout verify` 遍历一次发布并报告越界或空元素；`layout kinds` 列出元素类型以及编写可编辑的类型；`layout preview` 将类型化合成行渲染为带标记的 HTML 预览，不连接数据源。
+- `madql save` 将已检查的 MADQL 程序写入带源、架构、生成的表格布局和存储定义的新文档。现代候选 2 程序持久化为修订版本 5 文档（容器 1.1，声明 `madql-definition` 和 `query-composition`），带有规范化关系树、规范文本/摘要和稳定的查询/字段桥接行；`madql emit` 从该结构重新生成并打印规范文本；`madql apply` 将兼容程序应用到现有修订版本 5 文档，按语义身份匹配输出，使别名和投影重排保留字段/布局绑定，应用谓词/联接/排序编辑，并在写入之前拒绝源符号、结构性、匹配歧义、删除被引用输出或不兼容的类型/刻度更改。公式元素保留其标题、元数据和记号拼写：对已重命名输出的引用依据公式所属的查询或布局作用域从原始公式记号解析，并同时替换，包括重复、限定以及带引号/转义的方括号、花括号和美元花括号引用；字面量和注释保持原样。公式语法或无法安全绑定的引用会在发布前以 `E_UNSUPPORTED` 和受影响的公式元素 ID 拒绝，而无法在引用的记号形式中表示的重新命名会以 `formula_rewrite_unrepresentable` 拒绝。公式元素仍为仅 emit，且本构建不对其求值。旧版 `MADQL 1;` 程序保留现有文档编辑配置行为：它替换谓词和一个排序，同时保留身份；对不可表示形状以 `E_UNREPRESENTABLE`、对结构性更改以 `E_UNSUPPORTED`、对未知引用以 `E_BINDING` 拒绝，均在写出任何输出之前。
+- `layout emit|init` 写出带版本的布局模型；`layout check` 根据文档验证模型；`layout apply` 替换布局；`layout verify` 遍历一次发布并报告越界或空元素；对于带参数的修订版本 5 文档，它接受 `--param NAME=JSON` 和 `--params FILE`，并在发布锁下验证收据的参数身份；`layout kinds` 列出元素类型以及编写可编辑的类型；`layout preview` 将类型化合成行渲染为带标记的 HTML 预览，不连接数据源。
 - `sources capture` 将实时目录记录为带版本的快照；`sources compare` 写出可审核的更改计划；`sources check` 离线验证该计划；`sources apply` 在新文档中重新绑定已重命名的表和字段。
 - `labels extract` 以稳定的元素身份收集可翻译的静态标签文本和标签链接文本；`labels check` 验证翻译目录；`--strict` 将缺失翻译视为错误。
 - `compose init` 为每个输入写出带候选连接键的清单；`compose check` 验证导入、连接、类型和输出；`compose build` 离线导入已保存文档并写出一个组合文档。
 - `diff` 按语义比较两个文档，忽略标识符和时间戳；`--scope` 将比较限制为 `query`、`layout` 或 `sources`；`--exit-code` 在存在差异时以 10 退出。
 
-**编辑配置是精确的。** 编写只接受能够无近似表示的构造。当每个叶节点读取一张表、包含全部字段且最多一个排序时，查询图可编辑。当叶节点是这样的查询，且根以等值谓词连接它们、其输入具有命名输出时，组合可编辑。聚合、`GROUP BY`、多重排序、多表叶节点及其他构造在任何输出写入之前以 `E_UNREPRESENTABLE`、位置和原因拒绝。被拒绝的命令不写出部分文件，无操作的 `emit`/`apply` 不改变任何内容。
+**现代持久化要么无损，要么拒绝。** 对于现代候选 2 程序，`madql save` 将支持的定义持久化为修订版本 5，`madql apply` 保留输出身份和布局；修订版本 5 架构无法精确表示的程序形状会以带代码的诊断（`E_UNREPRESENTABLE`/`E_UNSUPPORTED`）拒绝，且不写出任何输出。旧版 `MADQL 1;` 程序使用更窄的编辑配置：叶读取一张表并恰好一次投影每个捕获字段，组合查询在相等条件上联接存储的查询，拒绝聚合/`GROUP BY`/多重排序/多表叶节点/叶输出别名，拒绝存储的 `NATURAL`/`CROSS` 链接，`apply` 替换谓词和一个排序同时保留身份。被拒绝的命令不写出部分文件，无操作的 `emit`/`apply` 不改变任何内容。
 
 **输入文档绝不会被就地编辑。** 每个更改文档的编写命令都写出新文件；`--if-match` 固定预期的输入摘要，过期的计划或并发更改的输入在输出之前以 `E_CONFLICT` 失败。交换文件是严格的带版本 JSON：重复键、尾随数据、BOM 和未知字段都会被拒绝。
 
@@ -363,16 +369,18 @@ macOS 应用和 `serve` 进程将未保存的工作保存在由编辑会话而�
 
 ### 3.12 当前限制
 
-- 编写在声明的编辑配置内工作：聚合、`GROUP BY`、多重排序和多表叶节点会被拒绝而不是近似处理。`layout apply` 编辑分区、元素、样式和分组；公式、图表和标签链接会发出并检查，但尚不可编辑。`sources apply` 重新绑定架构字段、连接、谓词、分组、聚合、标签、条码、组合投影，以及按类型化查询字段标识可无歧义解析的公式源令牌；标签链接没有类型化字段绑定，因此原样保留并给出限制警告。过期计划、不支持的表达式、有歧义或悬空的引用，以及对被引用字段的弃用，都会在产生任何输出前被拒绝。
+- 现代修订版本 5 文档编写覆盖支持的候选 2 形状（包括 `WITH`/嵌套查询、表达式、联接、分组、聚合、报表分组键、排序和类型化参数），并拒绝不支持的形状，而不是近似处理。旧版 `MADQL 1;` 编写仍限于狭窄的编辑配置：聚合、`GROUP BY`、多重排序、多表叶节点和叶输出别名会被拒绝。`madql apply` 不能增加、删除、重排或重新绑定源符号、查询块、`WITH` 定义或派生关系；它会拒绝删除被布局引用的输出或更改其种类/刻度，并给出依赖的元素/分组/公式标识符，同时从原始记号在其所属查询作用域中更新公式源引用。`layout apply` 编辑分区、元素、样式和分组；公式、图表和标签链接元素会发出并检查（其结构不会被编辑；公式源引用跟随输出别名），且公式仍为仅 emit，不求值也不渲染。`sources apply` 重新绑定架构字段、连接、谓词、分组、聚合、标签、条码、组合投影，以及按类型化查询字段标识可无歧义解析的公式源令牌；标签链接没有类型化字段绑定，因此原样保留并给出限制警告。过期计划、不支持的表达式、有歧义或悬空的引用，以及对被引用字段的弃用，都会在产生任何输出前被拒绝。
+- SQLite 缓存物化要么精确，要么失败：非有限浮点值、类型化浮点列中的负零（SQLite `REAL`/`NUMERIC` 亲和性不保留其符号）、非整数或超出范围的整数（包括无符号溢出）、格式错误或超出范围的精确小数、无法编码为 UTF-8 的文本和超过 SQLite 字节限制的 BLOB，都会在绑定前以 `E_UNREPRESENTABLE` 拒绝。空文本、嵌入 NUL 的文本、零字节 BLOB 和 SQL `NULL` 保持区别。在部分行之后失败的刷新报告 `published: false`，并使先前的发布及其收据保持完好。
 - 无作业、交互式 shell 或智能体宿主：`job check|run|status|retry`、`shell` 和 `mcp` 未实现。
-- 运行时参数：独立 `mad run|check|plan` 通过 `--param NAME=JSON` 和 `--params FILE` 绑定已声明的类型化参数；`madql save|emit|apply` 和 `--for-save` 仍不受支持（`E_UNSUPPORTED`）。
+- 运行时参数：独立 `mad run|check|plan` 以及针对现代修订版本 5 MADQL 文档的 `mad result`/`mad refresh`/`mad export` 通过 `--param NAME=JSON` 和 `--params FILE` 绑定已声明的类型化参数；值会在凭据、连接、发布或产物创建之前验证，并且绝不存储在 `.mad`、缓存、收据或日志中。带参数的代使用收据版本 2，带有声明摘要和带密钥的值指纹；更改值需要新的刷新，缓存读取/导出在身份不匹配时失败关闭。旧版 `MADQL 1;` 文档没有参数声明，旧版 `check --for-save` 会以 `E_UNSUPPORTED` 拒绝 `--param`/`--params`；参数选项仅适用于现代修订版本 5 的 MADQL 文档。
+- SQLite 声明类型：旧版架构导入会把 `DATE`、`DATETIME`、`TIME`、`TIMESTAMP`、`MONEY`，以及没有 `MAD_DECIMAL` 标记的 `NUMERIC`/`DECIMAL` 映射为 `MADDataTypeNumber`（存在声明刻度时保留它）；此类 Number 列上类似日期的字面量会被拒绝，而不是按算术求值。显式的类型化时间/货币语义需要单独的带版本迁移。
 - iOS 模拟器开发者构建（`CLI/build.sh`）使用 `MADocument`，无法安装传输策略或隔离的会话缓存；其中的网络文档刷新返回 `E_UNSUPPORTED`，且 `serve` 无法保存带未保存更改的内存应用文档。原生 macOS CLI 和 Linux/Windows 无头引擎使用 `MADHeadlessDocument` 并强制该策略。
 - SQL Server 无法通过 FreeTDS 要求加密或验证证书链或服务器名称；托管的 `require`、`verify-full` 和 `verify-ca` 返回 `E_UNSUPPORTED`。MySQL 的 `verify-full` 也会拒绝回环主机名，因为捆绑客户端在那里跳过主机名验证；请使用带可信证书的非回环名称。
 - 非根节点结果需要本构建写出的代收据；没有它，只有根的最新缓存可读。
 - 报表呈现（`--report-locale`、`--labels`、`--time-zone`）在导出时应用；呈现时区目前仅接受 UTC，标签目录必须是针对该文档检查过的目录。
 - CLI 帮助标题和命令摘要已翻译；个别选项说明和未编目的诊断回退为英文，等待母语者审校。
 - 当某个叶查询与另一个叶查询共享同一个数据库定义时，刷新端点覆盖会被拒绝，因为重定向该行也会重定向兄弟连接，而其绑定仍固定旧端点。MySQL 没有 `FULL JOIN`；该连接会被拒绝，而不是模拟。
-- 当所有身份都能证明相等时，显式存储会把完整预览提升为发布（见 §9）；有上限、被覆盖或在刷新后被编辑的预览不会被提升，下一次按已保存定义进行的刷新会发布它。
+- 当所有身份都能证明相等时（定义摘要、参数声明摘要、带密钥的值指纹和源身份；见 §9），显式存储会把完整预览提升为发布；有上限、被覆盖或在刷新后被编辑的预览不会被提升，下一次按已保存定义进行的刷新会发布它。
 
 ---
 
@@ -568,7 +576,12 @@ Application Support 目录解析其存储的数据库名，在镜像中该目录
 `run-output-tests.sh` 固定表格和行写出器；`run-localization-tests.sh` 固定区域设置选择
 和消息注册表；`run-authoring-tests.sh` 驱动 create、MADQL save/emit/apply、layout
 init/check/apply/verify/preview、labels、sources 迁移、compose 和 diff，包括无输出失败
-和 `--if-match` 冲突路径。`run-secret-service-tests.sh` 在私有 D-Bus 会话上练习 Linux
+和 `--if-match` 冲突路径。`run-madql-document-tests.sh` 和
+`run-modern-payroll-tests.py` 驱动现代修订版本 5 文档生命周期：容器 1.1/存储修订版本 5
+检查、规范 emit/apply 往返、保留布局的谓词/别名/重排编辑、拒绝、报表分组、
+共享 `WITH`、类型化参数和脱敏扫描。引擎级持久化由
+`MAD/MADTests/MADQLDocumentPersistenceTests.m` 及其 Linux/Windows 副本覆盖。
+`run-secret-service-tests.sh` 在私有 D-Bus 会话上练习 Linux
 凭据提供程序，包括元数据脱敏、锁定集合、歧义和稳定失败原因；`run-credential-offline-tests.sh`
 覆盖有和无 libsecret 构建在没有总线时的 SQLite、服务映射和一次性路径。`CLI/serve-protocol.py` 固定 serve 协议，包括恢复生命周期。在 macOS 上，
 进程套件针对 `Mac/build/mad-cli/mad` 运行；在 Linux 镜像中，它们在
@@ -621,11 +634,15 @@ Phase 4-6 按依赖排序，而非按难度：`inspect` 只需要
 
 ## 9. Stage 2.1 更正
 
-当所有身份都能证明相等时，显式存储可以提升完整预览：刷新后没有再次编辑工作定义，没有行数上限、端点覆盖或传输覆盖，并且“存储为”不会把相对 SQLite 源移到另一个目录。行和列映射通过同一收据事务复制到共享缓存，不会再次读取源；存储结果报告 `"promoted": true`。否则存储成功但 `"promoted"` 为 false，预览仍是会话结果，必须刷新才能发布。有上限或被覆盖的预览绝不会被提升。
+当所有身份都能证明相等时，显式存储可以提升完整预览：刷新后没有再次编辑工作定义，没有行数上限、端点覆盖或传输覆盖，“存储为”不会把相对 SQLite 源移到另一个目录，并且对于带参数的 MADQL 文档，定义摘要、参数声明摘要、带密钥的值指纹和源身份都与预期的已保存定义和参数匹配。行和列映射通过同一收据事务复制到共享缓存，不会再次读取源；存储结果报告 `"promoted": true`。否则存储成功但 `"promoted"` 为 false，预览仍是会话结果，必须刷新才能发布。有上限或被覆盖的预览绝不会被提升。
 
 打开 serve 会话时接受的传输策略是可信最低值。后续刷新可以重复或加强它；较弱的模式、不同的服务器名称或不同的 CA 内容会在任何连接或凭据释放之前以 `E_DENIED` 拒绝。请求省略策略时，使用会话策略。
 
 SQLite 列声明的十进制小数位是值的一部分。无论 SQLite 将值存为整数还是实数，`NUMERIC(12,2)` 列都返回 `"40.00"` 和 `"1234.50"`，`run`、结果 JSON 以及 CSV/文本导出都保留这些精确字符串。非有限值仍以 `E_UNREPRESENTABLE` 拒绝。
+
+**Stage 3C 更正。** 现代候选 2 文档以修订版本 5 持久化，带有容器 1.1 `madql-definition`（组合时还有 `query-composition`）；`madql save|emit|apply` 和 `check --for-save` 使用该结构，旧版 `MADQL 1;` 仍是狭窄的编辑配置。声明参数的文档使用代收据版本 2：`parameterDeclarationDigest` 是规范声明行的全小写 SHA-256，`parameterValueFingerprint` 是一个确切的 `{"scheme":"MAD-PARAM-VALUES-V1","algorithm":"hmac-sha256","keyId":"<64 hex>","digest":"<64 hex>"}` 对象，使用每发布缓存密钥对声明身份和规范类型化值计算；密钥位于文档和收据之外，且不存储任何明文值。缺失/不匹配的密钥、格式错误或版本错误的收据，以及参数值不匹配，都会以 `E_GENERATION` 失败关闭。SQLite 声明的 `DATE`/`DATETIME`/`MONEY` 和未标记的 `NUMERIC`/`DECIMAL` 仍保持旧版 `MADDataTypeNumber` 映射；显式的类型化时间/货币语义需要单独的带版本迁移，不安全数值谓词会被拒绝。
+
+恢复检查点在提交前会验证为可重新打开的 MAD 归档。活动进程只要存在就一直是所有者，无论其租约多旧或机器休眠多久；只有已终止的进程才会被视为已放弃。恢复和采用会独占认领会话，损坏的会话元数据会从最新的有效检查点重建，较旧的有效检查点在最新的检查点损坏后仍会保留。macOS 应用的空闲计时器独立于已清空的 `hasChanges` 状态跟踪工作修订，因此普通编辑现在会创建检查点；应用在休眠和停用时也会创建。自动存储到原文件默认仍关闭，是“文件”菜单中的单独偏好设置，仅限有名称且可写的文稿，并在外部更改或存储失败时暂停。
 
 恢复检查点在提交前会验证为可重新打开的 MAD 归档。活动进程只要存在就一直是所有者，无论其租约多旧或机器休眠多久；只有已终止的进程才会被视为已放弃。恢复和采用会独占认领会话，损坏的会话元数据会从最新的有效检查点重建，较旧的有效检查点在最新的检查点损坏后仍会保留。macOS 应用的空闲计时器独立于已清空的 `hasChanges` 状态跟踪工作修订，因此普通编辑现在会创建检查点；应用在休眠和停用时也会创建。自动存储到原文件默认仍关闭，是“文件”菜单中的单独偏好设置，仅限有名称且可写的文稿，并在外部更改或存储失败时暂停。
 

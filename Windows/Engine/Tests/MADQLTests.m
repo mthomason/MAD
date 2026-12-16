@@ -1142,6 +1142,22 @@ static void testCanonicalPrinter(void) {
 				   "the abbreviated bound canonical text matches the explicit canonical text");
 }
 
+static void testCanonicalUnaliasedSourceQualifiedReferencesBind(void) {
+	NSString *text = @"SELECT alpha.Orders.OrderCode FROM alpha.Orders "
+		@"ORDER BY alpha.Orders.OrderCode ASC;";
+	MADQLStatement *statement = MADQLParseExpectSuccess(text);
+	NSString *canonical = MADQLCanonicalTextForStatement(statement);
+	MAD_PASS(canonical != nil, "canonical text exists");
+	MAD_PASS([canonical rangeOfString: @"Orders AS Orders"].location == NSNotFound,
+			 "canonical text does not invent an explicit alias for an unaliased table");
+	MADQLStatement *reparsed = MADQLParseExpectSuccess(canonical);
+	MAD_PASS_EQUAL(MADQLCanonicalTextForStatement(reparsed), canonical,
+				   "the canonical text reparses and reprints identically");
+	MADQLBoundStatement *bound = MADQLBindExpectSuccess(canonical, MADQLDummyBindings(), nil);
+	MAD_PASS_EQUAL(MADQLCanonicalTextForBoundStatement(bound), canonical,
+				   "the canonical text binds and preserves its canonical form");
+}
+
 #pragma mark - Binder
 
 static void testBinderFixtureOrderAndIdentity(void) {
@@ -3148,6 +3164,7 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testParserDiagnostics),
 	MAD_TEST(testParserSpansAndQuotedNames),
 	MAD_TEST(testCanonicalPrinter),
+	MAD_TEST(testCanonicalUnaliasedSourceQualifiedReferencesBind),
 	MAD_TEST(testBinderFixtureOrderAndIdentity),
 	MAD_TEST(testBinderScopeAndConditions),
 	MAD_TEST(testBinderWithAndParameterErrors),

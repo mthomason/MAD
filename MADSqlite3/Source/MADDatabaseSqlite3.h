@@ -46,6 +46,11 @@ typedef NS_ENUM(NSInteger, MADDatabaseSqlite3ErrorCode) {
 
 - (void)openDatabase;
 - (void)openDatabaseWithFlags:(int)flags;
+/// Opens with explicit flags and reports failure.  Cache readers use
+/// SQLITE_OPEN_READONLY (never SQLITE_OPEN_CREATE) so a missing row file fails
+/// cleanly without creating a 0-byte database.
+- (BOOL)openDatabaseWithFlags:(int)flags error:(NSError * _Nullable __autoreleasing *)outError;
+- (BOOL)openDatabaseReadOnlyWithError:(NSError * _Nullable __autoreleasing *)outError;
 
 /// Finalize the bulk statement and close the underlying handle, if either is open.
 /// Idempotent.  A staged table that will be discarded calls this before its files

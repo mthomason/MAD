@@ -91,7 +91,7 @@ O workspace **MAD Viewer** (`MADMacViewerViewController`) atualiza a consulta co
     * **JSON Data (`.json`)** — contrato de esquema + linhas de detalhe (`MADReportExporterJSON`)
     * **JSON Full Report (`.json`)** — seções hierárquicas, grupos e elementos avaliados (`MADReportExporterJSONReport`)
     * **Plain Text (`.txt`)** — tabela de texto monoespaçado (`MADReportExporterText`)
-* **Pré-visualização de Página Emoldurada e Barra de Status:** Renderiza páginas nítidas com sombra projetada dentro de um `PDFView` nativo e informa o total de páginas renderizadas, a quantidade de linhas em cache e as dimensões do papel na barra de status inferior.
+* **Pré-visualização de Página Emoldurada e Barra de Status:** Renderiza páginas nítidas com sombra projetada dentro de um `PDFView` nativo e informa o total de páginas renderizadas, a quantidade de linhas do relatório e as dimensões do papel na barra de status inferior.
 
 ---
 

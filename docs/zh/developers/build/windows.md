@@ -297,18 +297,21 @@ Phase 3a 构建其余无头框架、`.mad` 容器的 C
   文档格式常量，使只链接 Sqlite3 的进程仍能把存储的 `driverID`
   映射为类型。（Phase 3b 移除了该守卫——见 §6c。）
 
-### 6b.3 基于注册表的 CLI（Stage 1 与 Stage 2）
+### 6b.3 基于注册表的 CLI（Stage 1、Stage 2 与 Stage 3C）
 
 `build.ps1` 递归遍历 `CLI/Source`（`Core/`、`Commands/`、`Credentials/`、
 `Output/`、`Authoring/`），把每个 `.m` 编译进 `mad.exe`，因此该二进制携带整个
 基于注册表的接口面：独立 MADQL（`run`/`check`/`plan` 和 `madql` 别名）、
-`sources list|show|test|schema`、`demo`、报表操作、Stage 2 编写（`create`、
-`madql save|emit|apply`、`layout`、`labels`、`sources capture|compare|check|apply`、
-`diff`、`compose init|check|build`）、`credentials` 家族，以及发现命令。这是当前 `master`
-接口面（`v0.8.0` 之后）；最新稳定版本 `v0.8.0` 早于 Stage 1 和 Stage 2。构建会把
-`CLI/Resources/Messages.json` 复制到 `mad.exe` 旁的 `Resources/Messages.json`；
-CLI 的默认搜索会在那里找到它，因此 `--locale`、`locales list` 和翻译后的帮助无需
-环境变量即可工作。
+`sources list|show|test|schema`、`demo`、报表操作、Stage 2 和 Stage 3C 编写
+（`create`、`madql save|emit|apply`、`check --for-save`、`layout`、`labels`、
+`sources capture|compare|check|apply`、`diff`、`compose init|check|build`）、
+`credentials` 家族，以及发现命令。现代候选 2 程序以存储修订版本 5 持久化，
+容器能力为 `madql-definition`；文档 `refresh`/`export` 接受声明的类型化参数并
+发布严格的参数身份收据，而旧版 `MADQL 1;` 程序保持狭窄的编辑配置。这是当前
+`master` 接口面（`v0.8.0` 之后）；最新稳定版本 `v0.8.0` 早于 Stage 1、Stage 2
+和 Stage 3C。构建会把 `CLI/Resources/Messages.json` 复制到 `mad.exe` 旁的
+`Resources/Messages.json`；CLI 的默认搜索会在那里找到它，因此 `--locale`、
+`locales list` 和翻译后的帮助无需环境变量即可工作。
 
 凭据提供者是 `MADWindowsCredentialProvider`，构建于 Win32
 Credential Manager（`CredReadW`/`CredWriteW`/`CredDeleteW`）：每个配置版本
@@ -320,8 +323,9 @@ Credential Manager（`CredReadW`/`CredWriteW`/`CredDeleteW`）：每个配置版
 
 **验证交接。** 源码修订的原生 Windows 验证是工作站构建：
 `Windows/Engine/build.ps1` 构建框架和 `mad.exe` 并运行移植的套件和
-冒烟测试，CLI 进程套件（`CLI/Tests/run-cli-tests.sh` 和
-`CLI/Tests/run-authoring-tests.sh`）作为同一交接的一部分针对该二进制运行。托管的
+冒烟测试，CLI 进程套件（`CLI/Tests/run-cli-tests.sh`、`run-authoring-tests.sh`、
+`run-madql-document-tests.sh` 和 `run-modern-payroll-tests.py`）以及
+`MADQLDocumentPersistenceTests` 引擎套件，作为同一交接的一部分针对该二进制运行。托管的
 `.github/workflows/windows.yml` 不构建引擎：它从仅限 CI 的预发布
 `ci-windows-engine-c24a3114` 下载预构建的 `mad-windows-x64.zip`，该预发布由
 干净的合并提交 `c24a3114e08192dd17fe9800e45f9c5584ab4607` 构建（引擎 9.1 r5487，
@@ -550,7 +554,7 @@ HTML 摹本，而 PDF 本身由引擎自己的导出器在
   `Loaded` 时创建，而非 XAML 中，因此工作区可为其测试无头组合。
 * **`ViewerViewModel`** 拥有页面尺寸选择及其渲染锁（默认 US Letter、
   US Legal、A4）、缩放步进（0.25–4.0、1.25×、100% 复位）、上一/下一页
-  导航、导出格式目录和状态行。状态行是 Mac 的：`Rendered N pages from M cached rows.`，带其单复数文法，成功时绿色、
+  导航、导出格式目录和状态行。状态行是 Mac 的：`Rendered N pages from M report rows.`，带其单复数文法，成功时绿色、
   失败时红色。选择纸张尺寸在下一次刷新前不改变渲染后的报表
   （Mac 的 `selectedPaperType`/`renderedPaperType` 分离）；选择
   在刷新后保留，且导出使用渲染纸张。
@@ -580,7 +584,7 @@ Viewer 取代 Phase 5 的占位行网格：渲染后的报表就是工作区，
 **测试。** `ViewerViewModelTests`（状态文法、格式目录、页数、缩放、
 导航、打印请求）、`ViewerSurfaceTests`（在 STA 线程上物化的工作区——
 工具栏、七种格式、页面尺寸选择器、状态颜色和
-页面标签），以及针对引擎的 `ViewerAcceptanceTests`（London → 5 页 / 76 缓存
+页面标签），以及针对引擎的 `ViewerAcceptanceTests`（London → 5 页 / 76 报表
 行、页面尺寸锁和跨 A4 的持久化，导出页面框为 595 × 842、
 每种导出格式及其扩展名，PDF 由其 `%PDF-` 签名检查，一次
 带空格和非 ASCII 字符的路径导出、写 PDF 时设置并在之后清除的

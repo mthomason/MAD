@@ -84,7 +84,7 @@ Linux 套件把已知的平台差异记录为 `NEED` 行，而不是静默跳过
 
 ## 如果你是智能体
 
-从 [`AGENTS.md`](../AGENTS.md) 开始。在声称一项改动完成之前，使用 [`mad-verify`](../.claude/skills/mad-verify/SKILL.md) 技能把它路由到实际可能失败的最廉价验证；当在十二个无头框架之一中添加、移动或删除源文件时，使用 [`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md)。
+从 [`AGENTS.md`](../AGENTS.md) 开始。在声称一项改动完成之前，使用 [`mad-verify`](../.claude/skills/mad-verify/SKILL.md) 技能把它路由到实际可能失败的最廉价验证；当在十二个无头框架之一中添加、移动或删除源文件时，使用 [`mad-headless-port`](../.claude/skills/mad-headless-port/SKILL.md)。 对性能敏感的工作使用 [`mad-performance`](../.claude/skills/mad-performance/SKILL.md)，提交和 PR 使用 [`mad-pr-workflow`](../.claude/skills/mad-pr-workflow/SKILL.md)，文档和登记册使用 [`mad-docs`](../.claude/skills/mad-docs/SKILL.md)。
 
 批准门槛适用：设计或架构变更、公共 API、文档或存储格式、新增或移除的功能和依赖，以及重写、重命名和删除，都要在分支推送之前向维护者说明并在聊天中获得批准。仓库是公开的；推送的分支对所有人可见。
 

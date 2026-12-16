@@ -452,12 +452,8 @@
 	XCTAssertNotNil([table columnKeyForColumnName:@"name"]);
 }
 
-// The cache plist stores urls.urlFastCache as an absolute URL, so it names the
-// application's data container and not just the file.  A container does not survive a
-// reinstall, and the stored path then points into a directory that is gone.  Opening it
-// fails -- SQLITE_OPEN_CREATE cannot create a file where the directory does not exist --
-// and -openDatabaseWithFlags: asserts, which took the whole app down on the first
-// document tap.  A stale URL has to be discarded and recomputed for the container in use.
+// Loading a retained cache is a read-only open: a missing row database must fail
+// cleanly without SQLITE_OPEN_CREATE creating a 0-byte file or a missing parent.
 - (void)testLoadWithPlistDiscardsACacheUrlWhoseDirectoryIsGone {
 	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
 	delegate.directory = self.tempDirectory;
@@ -466,33 +462,34 @@
 	table.cacheDelegate = delegate;
 
 	NSMutableDictionary *plist = [[table copyPlist] mutableCopy];
-	// The directory this names is deliberately never created, which is what a container
-	// that has been replaced looks like from the file system's side.
 	NSString *gone = [self.tempDirectory.path stringByAppendingPathComponent:@"gone/gone.maddb"];
 	plist[@"urlFastCache"] = [[NSURL fileURLWithPath: gone] absoluteString];
 
 	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
 	reloaded.cacheDelegate = delegate;
 	NSError *error = nil;
-	XCTAssertTrue([reloaded loadWithPlist: plist error: &error], @"load failed: %@", error);
-
-	// -urlFastCache is private to the implementation, so reach it the way any other
-	// reader outside MADDataTableFast would have to.
-	NSURL *resolved = [reloaded valueForKey: @"urlFastCache"];
-	NSURL *expected = [self.tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
-	XCTAssertEqualObjects(resolved.path, expected.path,
-						  @"the reload kept a cache url whose directory does not exist");
+	XCTAssertFalse([reloaded loadWithPlist: plist error: &error]);
+	XCTAssertNotNil(error);
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath: gone],
+				   @"the read-only load created a row database in a missing directory");
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:
+		[self.tempDirectory.path stringByAppendingPathComponent:@"gone"]],
+		@"the read-only load created the missing parent directory");
 }
 
 - (void)testLoadWithPlistKeepsACacheUrlWhoseDirectoryIsPresent {
 	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
 	delegate.directory = self.tempDirectory;
 
+	NSURL *live = [self.tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	sqlite3 *handle = NULL;
+	XCTAssertEqual(sqlite3_open(live.path.UTF8String, &handle), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(handle);
+
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
 	table.cacheDelegate = delegate;
-
 	NSMutableDictionary *plist = [[table copyPlist] mutableCopy];
-	NSURL *live = [self.tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
 	plist[@"urlFastCache"] = live.absoluteString;
 
 	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
@@ -502,6 +499,25 @@
 
 	NSURL *resolved = [reloaded valueForKey: @"urlFastCache"];
 	XCTAssertEqualObjects(resolved.path, live.path);
+}
+
+- (void)testLoadWithPlistFailsWhenTheRowFileIsMissingWithoutCreatingIt {
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = self.tempDirectory;
+
+	NSURL *missing = [self.tempDirectory URLByAppendingPathComponent:@"missing.maddb" isDirectory:NO];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	table.cacheDelegate = delegate;
+	NSMutableDictionary *plist = [[table copyPlist] mutableCopy];
+	plist[@"urlFastCache"] = missing.absoluteString;
+
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	reloaded.cacheDelegate = delegate;
+	NSError *error = nil;
+	XCTAssertFalse([reloaded loadWithPlist: plist error: &error]);
+	XCTAssertNotNil(error);
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath: missing.path],
+				   @"the read-only cache load created a 0-byte row database");
 }
 
 // Reading a stale absolute URL is safe now, but writing one is how the staleness got
@@ -538,6 +554,12 @@
 	NSDictionary *plist = [table copyPlist];
 	XCTAssertEqualObjects(plist[@"urlFastCache"], @"7.maddb");
 
+	NSURL *live = [self.tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	sqlite3 *handle = NULL;
+	XCTAssertEqual(sqlite3_open(live.path.UTF8String, &handle), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(handle);
+
 	MADArrayCachingDirectoryDouble *reading = [[MADArrayCachingDirectoryDouble alloc] init];
 	reading.directory = self.tempDirectory;
 	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
@@ -549,6 +571,22 @@
 	NSURL *expected = [self.tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
 	XCTAssertEqualObjects(resolved.path, expected.path,
 						  @"the file name was not resolved against the cache directory in use");
+}
+
+- (void)testLoadWithPlistAllowsEmptyRowFileForZeroRowLegacyCache {
+	NSURL *live = [self.tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	XCTAssertTrue([[NSFileManager defaultManager] createFileAtPath:live.path contents:[NSData data] attributes:nil]);
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = self.tempDirectory;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	table.cacheDelegate = delegate;
+	NSDictionary *plist = [table copyPlist];
+	XCTAssertEqualObjects(plist[@"urlFastCache"], @"7.maddb");
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	reloaded.cacheDelegate = delegate;
+	NSError *error = nil;
+	XCTAssertTrue([reloaded loadWithPlist:plist error:&error], @"load failed: %@", error);
+	XCTAssertEqual(reloaded.numberOfRows, (NSUInteger)0);
 }
 
 - (void)testDriverFillsAWritePortWithNoDataTableBehindIt {
@@ -1322,6 +1360,107 @@
 	XCTAssertTrue(afterOK);
 	XCTAssertNil(error);
 	XCTAssertEqualObjects(after.rows[0][@"v"], @7);
+}
+
+- (void)testExecuteSQLIntoFastTablePreservesMixedTypesAndNonFiniteValidation {
+	sqlite3 *db = NULL;
+	XCTAssertEqual(sqlite3_open(self.databaseURL.path.UTF8String, &db), SQLITE_OK);
+	const char *ddl =
+		"CREATE TABLE sample (id INTEGER, name TEXT, amount NUMERIC(14,2), ratio REAL, note TEXT);"
+		"INSERT INTO sample VALUES (1, 'alice', 12.50, 1.5, NULL);"
+		"INSERT INTO sample VALUES (2, '', -3.25, NULL, 'NaN');"
+		"INSERT INTO sample VALUES (NULL, 'tail', 0, -2.5, 'Infinity');"
+		"CREATE TABLE nonfinite (v REAL);"
+		"INSERT INTO nonfinite VALUES (1e999);"
+		"CREATE TABLE bad_decimal (amount TEXT MAD_DECIMAL);"
+		"INSERT INTO bad_decimal VALUES ('1.2.3');";
+	XCTAssertEqual(sqlite3_exec(db, ddl, NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(db);
+
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	MADArrayCachingDirectoryDouble *cacheDouble = [[MADArrayCachingDirectoryDouble alloc] init];
+	cacheDouble.directory = self.tempDirectory;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:61 fromCache:YES];
+	table.cacheDelegate = cacheDouble;
+
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"SELECT id, name, amount, ratio, note FROM sample ORDER BY rowid"
+							  fieldKeys:@[@"id", @"name", @"amount", @"ratio", @"note"]
+						   onConnection:nil
+						intoResultTable:table
+						 transactionSet:NO
+						 returnsResults:YES
+						 binaryBindings:nil
+							  withError:&error];
+	XCTAssertTrue(success, @"%@", error);
+	XCTAssertEqual([table numberOfRows], (NSUInteger)3);
+	XCTAssertEqual([table numberOfColumns], (NSUInteger)5);
+	XCTAssertEqual(table.columns[table.columnKeys[0]].type, MADDataTypeInteger);
+	XCTAssertEqual(table.columns[table.columnKeys[1]].type, MADDataTypeString);
+	XCTAssertEqual(table.columns[table.columnKeys[2]].type, MADDataTypeNumber);
+	XCTAssertEqual(table.columns[table.columnKeys[3]].type, MADDataTypeDouble);
+	XCTAssertEqual(table.columns[table.columnKeys[4]].type, MADDataTypeString);
+
+	NSDictionary *row0 = [table objectAtRow:0];
+	NSDictionary *row1 = [table objectAtRow:1];
+	NSDictionary *row2 = [table objectAtRow:2];
+	XCTAssertEqualObjects(row0[@"id"], @1);
+	XCTAssertEqualObjects(row0[@"name"], @"alice");
+	XCTAssertEqualWithAccuracy([row0[@"amount"] doubleValue], 12.5, 0.0);
+	XCTAssertEqualWithAccuracy([row0[@"ratio"] doubleValue], 1.5, 0.0);
+	XCTAssertEqualObjects(row0[@"note"], [NSNull null]);
+	XCTAssertEqualObjects(row1[@"id"], @2);
+	XCTAssertEqualObjects(row1[@"name"], @"");
+	XCTAssertEqualWithAccuracy([row1[@"amount"] doubleValue], -3.25, 0.0);
+	XCTAssertEqualObjects(row1[@"ratio"], [NSNull null]);
+	XCTAssertEqualObjects(row1[@"note"], @"NaN");
+	XCTAssertEqualObjects(row2[@"id"], [NSNull null]);
+	XCTAssertEqualObjects(row2[@"name"], @"tail");
+	XCTAssertEqualWithAccuracy([row2[@"amount"] doubleValue], 0.0, 0.0);
+	XCTAssertEqualWithAccuracy([row2[@"ratio"] doubleValue], -2.5, 0.0);
+	XCTAssertEqualObjects(row2[@"note"], @"Infinity");
+
+	NSString *detail = nil;
+	BOOL incomplete = NO;
+	BOOL handled = NO;
+	BOOL found = [table containsNonFiniteNumericValueWithDetail:&detail incomplete:&incomplete handled:&handled];
+	XCTAssertTrue(handled);
+	XCTAssertFalse(found);
+	XCTAssertFalse(incomplete);
+	XCTAssertNil(detail);
+
+	MADDataTableFast *nonfiniteTable = [[MADDataTableFast alloc] initWithId:62 fromCache:YES];
+	nonfiniteTable.cacheDelegate = cacheDouble;
+	error = nil;
+	success = [database executeSQL:@"SELECT v FROM nonfinite"
+						 fieldKeys:@[@"v"]
+					  onConnection:nil
+				   intoResultTable:nonfiniteTable
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						 withError:&error];
+	XCTAssertFalse(success, @"a non-finite value is refused before binding, not stored as NULL or infinity");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	XCTAssertEqual([nonfiniteTable numberOfRows], (NSUInteger)0);
+
+	MADDataTableFast *badDecimal = [[MADDataTableFast alloc] initWithId:63 fromCache:YES];
+	badDecimal.cacheDelegate = cacheDouble;
+	error = nil;
+	success = [database executeSQL:@"SELECT amount FROM bad_decimal"
+						 fieldKeys:@[@"amount"]
+					  onConnection:nil
+				   intoResultTable:badDecimal
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						 withError:&error];
+	XCTAssertFalse(success);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
 }
 
 @end

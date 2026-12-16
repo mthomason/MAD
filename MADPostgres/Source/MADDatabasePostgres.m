@@ -64,10 +64,12 @@
 	BOOL _finished;
 	BOOL _cancelRequested;
 	BOOL _cancelSucceeded;
+	BOOL _forceCancel;
 }
 - (instancetype)initWithConnection:(PGconn *)connection check:(BOOL (^)(void))check;
 - (void)start;
 - (void)stop;
+- (void)requestCancel;
 - (BOOL)cancelRequested;
 @end
 
@@ -108,13 +110,21 @@
 			}
 			[_condition waitUntilDate: [NSDate dateWithTimeIntervalSinceNow: 0.005]];
 			BOOL stop = _stop;
+			BOOL force = _forceCancel;
+			BOOL alreadyRequested = _cancelRequested;
 			[_condition unlock];
 			if (stop) continue;
-			if (_cancelRequested) continue;
-			BOOL (^check)(void) = _check;
-			if (check == nil || !check()) continue;
+			if (alreadyRequested) continue;
+			if (!force) {
+				BOOL (^check)(void) = _check;
+				if (check == nil || !check()) continue;
+			}
 			[_condition lock];
 			if (_stop) {
+				[_condition unlock];
+				continue;
+			}
+			if (_cancelRequested) {
 				[_condition unlock];
 				continue;
 			}
@@ -155,6 +165,13 @@
 	[_condition unlock];
 }
 
+- (void)requestCancel {
+	[_condition lock];
+	_forceCancel = YES;
+	[_condition broadcast];
+	[_condition unlock];
+}
+
 - (BOOL)cancelRequested {
 	[_condition lock];
 	BOOL requested = _cancelRequested;
@@ -176,6 +193,313 @@ static NSError *MADPostgresQueryCancelledError(NSString *message) {
 		@"PostgresSQLStateKey" : @"57014",
 	}];
 }
+
+/// Consume every result left on the connection until libpq reports completion.
+/// A normal error response is followed by ReadyForQuery and a NULL result, so
+/// the loop ends after the next PQgetResult.  COPY states cannot be dropped by
+/// reading results alone, so they are terminated explicitly; if the protocol
+/// cannot be brought back to idle the caller disconnects the session.
+static BOOL MADPostgresDrainPendingResults(PGconn *connection) {
+	if (connection == NULL) return NO;
+	BOOL clean = YES;
+	NSUInteger copyCleanupAttempts = 0;
+	for (;;) {
+		PGresult *result = PQgetResult(connection);
+		if (result == NULL) break;
+		ExecStatusType status = PQresultStatus(result);
+		if (status == PGRES_COPY_IN || status == PGRES_COPY_OUT || status == PGRES_COPY_BOTH) {
+			copyCleanupAttempts++;
+			if (copyCleanupAttempts > 4) {
+				PQclear(result);
+				clean = NO;
+				break;
+			}
+			if (status == PGRES_COPY_IN || status == PGRES_COPY_BOTH) {
+				if (PQputCopyEnd(connection, "COPY terminated by PostgreSQL result cleanup") < 0) {
+					clean = NO;
+					if (status == PGRES_COPY_BOTH) {
+						PQclear(result);
+						break;
+					}
+				}
+			}
+			if (status == PGRES_COPY_OUT || status == PGRES_COPY_BOTH) {
+				char *buffer = NULL;
+				int length = 0;
+				do {
+					length = PQgetCopyData(connection, &buffer, 0);
+					if (length > 0) {
+						PQfreemem(buffer);
+						buffer = NULL;
+					}
+				} while (length > 0);
+				if (length == -2) clean = NO;
+			}
+		}
+		PQclear(result);
+	}
+	if (PQstatus(connection) != CONNECTION_OK) clean = NO;
+	return clean;
+}
+
+/// Writes one streamed PGresult at a time into the caller's table.  In
+/// single-row mode each result carries at most one row and the complete row
+/// description, so only the current PGresult is alive between rows.
+@interface MADPostgresResultConsumer : NSObject {
+	MADDatabasePostgres *_database;
+	id <MADDataTableWriting> _dataTable;
+	NSArray *_fieldKeys;
+	NSMutableArray<NSString *> *_columnNames;
+	NSMutableArray<NSNumber *> *_columnTypes;
+	BOOL _columnsConfigured;
+	BOOL _resultSetComplete;
+	BOOL _bulkInsertActive;
+	NSUInteger _rowCounter;
+}
+- (instancetype)initWithDatabase:(MADDatabasePostgres *)database
+					   dataTable:(id <MADDataTableWriting>)dataTable
+					   fieldKeys:(NSArray *)fieldKeys;
+- (BOOL)consumeResult:(PGresult *)res
+	cancellationCheck:(BOOL (^)(void))cancellationCheck
+			cancelled:(BOOL *)outCancelled
+				error:(NSError * __autoreleasing *)outError;
+- (void)finish;
+@end
+
+@implementation MADPostgresResultConsumer
+
+- (instancetype)initWithDatabase:(MADDatabasePostgres *)database
+					   dataTable:(id <MADDataTableWriting>)dataTable
+					   fieldKeys:(NSArray *)fieldKeys {
+	if (self = [super init]) {
+		_database = database;
+		_dataTable = dataTable;
+		_fieldKeys = fieldKeys;
+		_resultSetComplete = YES;
+	}
+	return self;
+}
+
+- (void)endBulkInsertIfActive {
+	if (_bulkInsertActive) {
+		if ([_dataTable respondsToSelector:@selector(endBulkInsert)]) {
+			[_dataTable endBulkInsert];
+		}
+		_bulkInsertActive = NO;
+	}
+}
+
+- (void)prepareForNewResultSet {
+	[self endBulkInsertIfActive];
+	[_dataTable removeAllObjects];
+	_columnNames = nil;
+	_columnTypes = nil;
+	_columnsConfigured = NO;
+	_resultSetComplete = NO;
+	_rowCounter = 0;
+}
+
+- (void)configureColumnsFromResult:(PGresult *)res {
+	int numFields = PQnfields(res);
+	_columnNames = [[NSMutableArray alloc] initWithCapacity:(NSUInteger)(numFields > 0 ? numFields : 0)];
+	_columnTypes = [[NSMutableArray alloc] initWithCapacity:(NSUInteger)(numFields > 0 ? numFields : 0)];
+
+	for (int col = 0; col < numFields; col++) {
+		NSString *fieldName = nil;
+		if (_fieldKeys != nil && (NSUInteger)col < _fieldKeys.count) {
+			fieldName = _fieldKeys[(NSUInteger)col];
+		} else {
+			const char *cColName = PQfname(res, col);
+			fieldName = (cColName != NULL)
+				? [[NSString alloc] initWithUTF8String:cColName]
+				: [[NSString alloc] initWithFormat:@"col_%d", col];
+		}
+		if (fieldName == nil) {
+			fieldName = [[NSString alloc] initWithFormat:@"col_%d", col];
+		}
+
+		Oid colOid = PQftype(res, col);
+		MADDataType colDataType = [MADDataTypePostgres madDataTypeFromPostgresOID:colOid];
+		int colSize = PQfsize(res, col);
+		int colMod = PQfmod(res, col);
+		int numericScale = 0;
+		if (colMod > 4 && (colDataType == MADDataTypeDecimal || colDataType == MADDataTypeNumber)) {
+			int parsedScale = (colMod - 4) & 0xffff;
+			if (parsedScale >= 0 && parsedScale <= 38) {
+				numericScale = parsedScale;
+			}
+		}
+
+		MADDataColumn *dataColumn = [[MADDataColumn alloc] initWithIdentifier:fieldName];
+		dataColumn.fieldName = fieldName;
+		dataColumn.type = colDataType;
+		dataColumn.nativeType = (int16_t)colDataType;
+		dataColumn.dataLength = colSize > 0 ? colSize : (colMod > 4 ? colMod - 4 : 0);
+		dataColumn.dataPercision = numericScale;
+		[_dataTable addColumn:dataColumn];
+
+		[_columnNames addObject:fieldName];
+		[_columnTypes addObject:@(colDataType)];
+	}
+
+	if ([_dataTable respondsToSelector:@selector(beginBulkInsert)]) {
+		[_dataTable beginBulkInsert];
+		_bulkInsertActive = YES;
+	}
+	_columnsConfigured = YES;
+}
+
+- (BOOL)appendRow:(int)row
+	   fromResult:(PGresult *)res
+			error:(NSError * __autoreleasing *)outError {
+	[_database readRow:_rowCounter];
+	NSError *rowValueError = nil;
+	int numFields = (int)_columnNames.count;
+	@autoreleasepool {
+		NSMutableDictionary<NSString *, id> *rowDict =
+			[[NSMutableDictionary alloc] initWithCapacity:(NSUInteger)numFields];
+		for (int col = 0; col < numFields; col++) {
+			NSString *key = _columnNames[(NSUInteger)col];
+			MADDataType colType = (MADDataType)_columnTypes[(NSUInteger)col].shortValue;
+			BOOL isNull = PQgetisnull(res, row, col) != 0;
+			const char *cVal = isNull ? NULL : PQgetvalue(res, row, col);
+			if (!isNull && cVal != NULL &&
+				(colType == MADDataTypeDecimal || colType == MADDataTypeNumber)) {
+				NSString *source = [[NSString alloc] initWithUTF8String:cVal];
+				if (source != nil && !MADDecimalStringIsNonFinite(source) &&
+					MADDecimalCanonicalString(source) == nil) {
+					NSString *description = [NSString stringWithFormat:
+						@"The numeric value for column '%@' is outside the supported exact decimal range.", key];
+					rowValueError = [NSError errorWithDomain:NSStringFromClass([_database class])
+													   code:4534
+												   userInfo:@{
+						NSLocalizedDescriptionKey : description,
+						NSLocalizedFailureReasonErrorKey : description,
+					}];
+					break;
+				}
+			}
+			if (!isNull && cVal != NULL &&
+				(colType == MADDataTypeFloat || colType == MADDataTypeDouble)) {
+				NSString *source = [[NSString alloc] initWithUTF8String:cVal];
+				if (source != nil && MADDecimalStringIsNonFinite(source)) {
+					// A Float column binds through double, which cannot carry NaN or
+					// infinity without some layer turning it into NULL or zero.  Refuse
+					// the value explicitly rather than materializing a wrong number.
+					NSString *description = [NSString stringWithFormat:
+						@"The floating-point value for column '%@' is not a finite number.", key];
+					rowValueError = [NSError errorWithDomain:NSStringFromClass([_database class])
+													   code:4534
+												   userInfo:@{
+						NSLocalizedDescriptionKey : description,
+						NSLocalizedFailureReasonErrorKey : description,
+					}];
+					break;
+				}
+			}
+			id obj = [MADDatabasePostgres objectValueForCString:cVal
+														 isNull:isNull
+													   dataType:colType];
+			rowDict[key] = obj ?: [NSNull null];
+		}
+		if (rowValueError == nil) {
+			if ([_dataTable respondsToSelector:@selector(addRowWithDataForFieldKeys:error:)]) {
+				NSError *rowError = nil;
+				if (![_dataTable addRowWithDataForFieldKeys:rowDict error:&rowError]) {
+					rowValueError = rowError ?: [NSError errorWithDomain:NSStringFromClass([_database class])
+																	 code:4534
+																 userInfo:@{
+						NSLocalizedDescriptionKey : NSLocalizedString(@"PostgreSQL row fetch failed.", @"Error when storing a fetched PostgreSQL result row fails.") }];
+				}
+			} else {
+				[_dataTable addRowWithDataForFieldKeys:rowDict];
+			}
+		}
+	}
+	if (rowValueError != nil) {
+		if (outError != NULL) {
+			*outError = rowValueError;
+		}
+		return NO;
+	}
+	_rowCounter++;
+	return YES;
+}
+
+- (BOOL)consumeResult:(PGresult *)res
+	cancellationCheck:(BOOL (^)(void))cancellationCheck
+			cancelled:(BOOL *)outCancelled
+				error:(NSError * __autoreleasing *)outError {
+	if (outCancelled != NULL) *outCancelled = NO;
+	ExecStatusType status = PQresultStatus(res);
+	if (status == PGRES_COMMAND_OK) {
+		[self prepareForNewResultSet];
+		_resultSetComplete = YES;
+		return YES;
+	}
+#if defined(LIBPQ_HAS_CHUNK_MODE)
+	BOOL isRowResult = status == PGRES_TUPLES_OK ||
+		status == PGRES_SINGLE_TUPLE ||
+		status == PGRES_TUPLES_CHUNK;
+#else
+	BOOL isRowResult = status == PGRES_TUPLES_OK ||
+		status == PGRES_SINGLE_TUPLE;
+#endif
+	if (!isRowResult) {
+		if (outError != NULL) {
+			NSString *description = @"PostgreSQL query execution failed.";
+			*outError = [NSError errorWithDomain:NSStringFromClass([_database class])
+											code:4534
+										userInfo:@{
+				NSLocalizedDescriptionKey : description,
+				NSLocalizedFailureReasonErrorKey : description,
+			}];
+		}
+		return NO;
+	}
+
+	if (_resultSetComplete) {
+		// A simple-protocol string can contain multiple statements.  Like
+		// PQexec's last-result-wins behavior, a new result set replaces the
+		// previous one in the destination table.
+		[self prepareForNewResultSet];
+	}
+	if (!_columnsConfigured) {
+		[self configureColumnsFromResult:res];
+	} else if ((NSUInteger)PQnfields(res) != _columnNames.count) {
+		if (outError != NULL) {
+			NSString *description = @"PostgreSQL query execution failed.";
+			*outError = [NSError errorWithDomain:NSStringFromClass([_database class])
+											code:4534
+										userInfo:@{
+				NSLocalizedDescriptionKey : description,
+				NSLocalizedFailureReasonErrorKey : description,
+			}];
+		}
+		return NO;
+	}
+
+	int numRows = PQntuples(res);
+	for (int row = 0; row < numRows; row++) {
+		if (cancellationCheck != nil && cancellationCheck()) {
+			if (outCancelled != NULL) *outCancelled = YES;
+			return NO;
+		}
+		if (![self appendRow:row fromResult:res error:outError]) {
+			return NO;
+		}
+	}
+	if (status == PGRES_TUPLES_OK) {
+		_resultSetComplete = YES;
+	}
+	return YES;
+}
+
+- (void)finish {
+	[self endBulkInsertIfActive];
+}
+
+@end
 
 @interface MADDatabasePostgres ()
 
@@ -849,21 +1173,12 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 		return NO;
 	}
 
-	MADDatabasePostgresCancelMonitor *cancelMonitor = nil;
-	if (cancellationCheck != nil) {
-		cancelMonitor = [[MADDatabasePostgresCancelMonitor alloc] initWithConnection:conn.pgConn
-																			   check:cancellationCheck];
-		[cancelMonitor start];
-	}
-	PGresult *res = NULL;
+	NSUInteger parameterCount = parameters != nil ? parameters.count : 0;
 	Oid *parameterTypes = NULL;
 	const char **parameterValues = NULL;
-	if (parameters == nil) {
-		res = PQexec(conn.pgConn, sql.UTF8String);
-	} else {
-		NSUInteger count = parameters.count;
-		if (count > 65535) {
-			if (cancelMonitor != nil) [cancelMonitor stop];
+	NSMutableArray *encoded = nil;
+	if (parameters != nil) {
+		if (parameterCount > 65535) {
 			if (error != NULL) {
 				*error = [NSError errorWithDomain:[self domain]
 											 code:4534
@@ -874,13 +1189,12 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 			}
 			return NO;
 		}
-		NSMutableArray *encoded = [[NSMutableArray alloc] initWithCapacity: count];
-		parameterTypes = count > 0 ? calloc(count, sizeof(Oid)) : NULL;
-		parameterValues = count > 0 ? calloc(count, sizeof(const char *)) : NULL;
-		if (count > 0 && (parameterTypes == NULL || parameterValues == NULL)) {
+		encoded = [[NSMutableArray alloc] initWithCapacity: parameterCount];
+		parameterTypes = parameterCount > 0 ? calloc(parameterCount, sizeof(Oid)) : NULL;
+		parameterValues = parameterCount > 0 ? calloc(parameterCount, sizeof(const char *)) : NULL;
+		if (parameterCount > 0 && (parameterTypes == NULL || parameterValues == NULL)) {
 			free(parameterTypes);
 			free(parameterValues);
-			if (cancelMonitor != nil) [cancelMonitor stop];
 			if (error != NULL) {
 				*error = [NSError errorWithDomain:[self domain]
 											 code:4534
@@ -892,7 +1206,7 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 		}
 		Oid type = 0;
 		NSString *text = nil;
-		for (NSUInteger i = 0; i < count; i++) {
+		for (NSUInteger i = 0; i < parameterCount; i++) {
 			MADDatabaseParameter *parameter = parameters[i];
 			type = TEXTOID;
 			text = nil;
@@ -944,7 +1258,6 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 				byteLength > (NSUInteger)INT_MAX) {
 				free(parameterTypes);
 				free(parameterValues);
-				if (cancelMonitor != nil) [cancelMonitor stop];
 				if (error != NULL) {
 					*error = [NSError errorWithDomain:[self domain]
 												 code:4534
@@ -960,31 +1273,187 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 			[encoded addObject: slot];
 			parameterValues[i] = slot.UTF8String;
 		}
-		res = PQexecParams(conn.pgConn, sql.UTF8String, (int)count,
-						   count > 0 ? parameterTypes : NULL,
-						   count > 0 ? parameterValues : NULL,
-						   NULL, NULL, 0);
+	}
+	if (cancellationCheck != nil && cancellationCheck()) {
 		free(parameterTypes);
 		free(parameterValues);
+		if (error != NULL) {
+			*error = MADPostgresQueryCancelledError(nil);
+		}
+		return NO;
+	}
+	// PQsendQuery/PQsendQueryParams plus single-row mode stream each row as it
+	// arrives instead of building one PGresult for the whole result.  The
+	// parameter and literal paths share the consumer below; literal fallback
+	// in MADQL reaches the same non-parameterized streaming path.
+	BOOL sent = NO;
+	if (parameters == nil) {
+		sent = PQsendQuery(conn.pgConn, sql.UTF8String) != 0;
+	} else {
+		sent = PQsendQueryParams(conn.pgConn, sql.UTF8String, (int)parameterCount,
+								 parameterCount > 0 ? parameterTypes : NULL,
+								 parameterCount > 0 ? parameterValues : NULL,
+								 NULL, NULL, 0) != 0;
+	}
+	free(parameterTypes);
+	free(parameterValues);
+	parameterTypes = NULL;
+	parameterValues = NULL;
+	if (!sent) {
+		const char *errText = PQerrorMessage(conn.pgConn);
+		NSString *msg = (errText != NULL && errText[0] != '\0')
+			? [[NSString alloc] initWithUTF8String:errText]
+			: @"PostgreSQL query execution failed.";
+		BOOL connectionBad = PQstatus(conn.pgConn) != CONNECTION_OK;
+		if (connectionBad) {
+			[conn disconnect];
+		}
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:[self domain]
+										 code:4534
+									 userInfo:@{
+				NSLocalizedDescriptionKey : msg ?: @"PostgreSQL query execution failed.",
+				NSLocalizedFailureReasonErrorKey : msg ?: @"PostgreSQL query execution failed.",
+				@"PostgresSQLStateKey" : @"",
+			}];
+		}
+		return NO;
+	}
+	if (PQsetSingleRowMode(conn.pgConn) == 0) {
+		BOOL drained = MADPostgresDrainPendingResults(conn.pgConn);
+		BOOL connectionHealthy = drained && PQstatus(conn.pgConn) == CONNECTION_OK;
+		if (!connectionHealthy) {
+			[conn disconnect];
+		}
+		if (error != NULL) {
+			NSString *msg = @"PostgreSQL query execution failed.";
+			*error = [NSError errorWithDomain:[self domain]
+										 code:4534
+									 userInfo:@{
+				NSLocalizedDescriptionKey : msg,
+				NSLocalizedFailureReasonErrorKey : msg,
+				@"PostgresSQLStateKey" : @"",
+			}];
+		}
+		return NO;
+	}
+
+	MADDatabasePostgresCancelMonitor *cancelMonitor = nil;
+	if (cancellationCheck != nil) {
+		cancelMonitor = [[MADDatabasePostgresCancelMonitor alloc] initWithConnection:conn.pgConn
+																			   check:cancellationCheck];
+		[cancelMonitor start];
+	}
+
+	MADPostgresResultConsumer *consumer = [[MADPostgresResultConsumer alloc] initWithDatabase:self
+																					dataTable:dataTable
+																					fieldKeys:fieldKeys];
+	__block BOOL cancellationObserved = NO;
+	BOOL (^streamCancellationCheck)(void) = nil;
+	if (cancellationCheck != nil) {
+		streamCancellationCheck = [^BOOL{
+			if (cancellationObserved) return YES;
+			if (cancellationCheck()) {
+				cancellationObserved = YES;
+				if (cancelMonitor != nil) [cancelMonitor requestCancel];
+				return YES;
+			}
+			return NO;
+		} copy];
+	}
+
+	BOOL stop = NO;
+	BOOL streamCancelled = NO;
+	BOOL statusFailed = NO;
+	NSError *processingError = nil;
+	NSString *statusErrorText = nil;
+	NSString *statusErrorSQLState = nil;
+
+	// Each iteration clears its PGresult before requesting the next, so at
+	// most one result object is live at a time.  Any early exit drains the
+	// remaining results below before returning and before the connection is
+	// used again.
+	for (;;) {
+		PGresult *result = PQgetResult(conn.pgConn);
+		if (result == NULL) break;
+		@autoreleasepool {
+			ExecStatusType resultStatus = PQresultStatus(result);
+#if defined(LIBPQ_HAS_CHUNK_MODE)
+			BOOL accepted = resultStatus == PGRES_TUPLES_OK ||
+				resultStatus == PGRES_COMMAND_OK ||
+				resultStatus == PGRES_SINGLE_TUPLE ||
+				resultStatus == PGRES_TUPLES_CHUNK;
+#else
+			BOOL accepted = resultStatus == PGRES_TUPLES_OK ||
+				resultStatus == PGRES_COMMAND_OK ||
+				resultStatus == PGRES_SINGLE_TUPLE;
+#endif
+			if (!accepted) {
+				const char *errText = PQresultErrorMessage(result);
+				const char *sqlState = PQresultErrorField(result, PG_DIAG_SQLSTATE);
+				if (errText != NULL && errText[0] != '\0') {
+					statusErrorText = [[NSString alloc] initWithUTF8String:errText];
+				}
+				if (sqlState != NULL && sqlState[0] != '\0') {
+					statusErrorSQLState = [[NSString alloc] initWithUTF8String:sqlState];
+				}
+				statusFailed = YES;
+				stop = YES;
+			} else {
+				BOOL resultCancelled = NO;
+				NSError *resultError = nil;
+				if (![consumer consumeResult:result
+						   cancellationCheck:streamCancellationCheck
+								   cancelled:&resultCancelled
+									   error:&resultError]) {
+					if (resultCancelled) {
+						streamCancelled = YES;
+					} else {
+						processingError = resultError ?: [NSError errorWithDomain:[self domain]
+																			code:4534
+																		userInfo:@{
+							NSLocalizedDescriptionKey : NSLocalizedString(@"PostgreSQL row fetch failed.", @"Error when storing a fetched PostgreSQL result row fails."),
+							NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"PostgreSQL row fetch failed.", @"Error when storing a fetched PostgreSQL result row fails."),
+						}];
+					}
+					stop = YES;
+				}
+			}
+		}
+		PQclear(result);
+		if (stop) break;
+	}
+
+	BOOL drainOK = YES;
+	if (stop) {
+		drainOK = MADPostgresDrainPendingResults(conn.pgConn);
 	}
 	if (cancelMonitor != nil) {
 		[cancelMonitor stop];
 	}
-	BOOL cancelled = cancelMonitor != nil &&
-		([cancelMonitor cancelRequested] || (cancellationCheck != nil && cancellationCheck()));
-	ExecStatusType status = res != NULL ? PQresultStatus(res) : PGRES_FATAL_ERROR;
+	[consumer finish];
 
-	if (status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK) {
-		const char *errText = res != NULL ? PQresultErrorMessage(res) : PQerrorMessage(conn.pgConn);
-		const char *sqlState = res != NULL ? PQresultErrorField(res, PG_DIAG_SQLSTATE) : NULL;
-		NSString *msg = (errText != NULL && errText[0] != '\0')
-			? [[NSString alloc] initWithUTF8String:errText]
+	BOOL connectionHealthy = drainOK && PQstatus(conn.pgConn) == CONNECTION_OK;
+	NSString *connectionFailureText = nil;
+	if (!connectionHealthy) {
+		const char *errText = PQerrorMessage(conn.pgConn);
+		if (errText != NULL && errText[0] != '\0') {
+			connectionFailureText = [[NSString alloc] initWithUTF8String:errText];
+		}
+		[conn disconnect];
+	}
+	BOOL cancelled = streamCancelled || cancellationObserved ||
+		(cancelMonitor != nil &&
+		 ([cancelMonitor cancelRequested] || (cancellationCheck != nil && cancellationCheck())));
+
+	if (statusFailed) {
+		NSString *msg = statusErrorText.length > 0
+			? statusErrorText
 			: (cancelled ? NSLocalizedString(@"canceling statement due to user request", @"PostgreSQL query cancellation message.")
-						 : @"PostgreSQL query execution failed.");
-		NSString *sqlStateStr = (sqlState != NULL && sqlState[0] != '\0')
-			? [[NSString alloc] initWithUTF8String:sqlState]
+						 : (connectionFailureText.length > 0 ? connectionFailureText : @"PostgreSQL query execution failed."));
+		NSString *sqlStateStr = statusErrorSQLState.length > 0
+			? statusErrorSQLState
 			: (cancelled ? @"57014" : @"");
-		if (res != NULL) PQclear(res);
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:[self domain]
 										 code:4534
@@ -996,154 +1465,29 @@ intoResultTable:(id <MADDataTableWriting>)dataTable
 		}
 		return NO;
 	}
-	if (cancelled) {
-		if (res != NULL) PQclear(res);
+	if (processingError != nil) {
+		if (error != NULL) *error = processingError;
+		return NO;
+	}
+	if (!connectionHealthy) {
+		NSString *msg = connectionFailureText.length > 0 ? connectionFailureText : @"PostgreSQL query execution failed.";
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:[self domain]
+										 code:4534
+									 userInfo:@{
+				NSLocalizedDescriptionKey : msg,
+				NSLocalizedFailureReasonErrorKey : msg,
+				@"PostgresSQLStateKey" : @"",
+			}];
+		}
+		return NO;
+	}
+	if (streamCancelled || cancelled) {
 		if (error != NULL) {
 			*error = MADPostgresQueryCancelledError(nil);
 		}
 		return NO;
 	}
-
-	[dataTable removeAllObjects];
-
-	if (status == PGRES_TUPLES_OK) {
-		int numFields = PQnfields(res);
-		int numRows = PQntuples(res);
-		NSMutableArray<NSString *> *columnNames = [[NSMutableArray alloc] initWithCapacity:(NSUInteger)numFields];
-		NSMutableArray<NSNumber *> *columnTypes = [[NSMutableArray alloc] initWithCapacity:(NSUInteger)numFields];
-
-		for (int col = 0; col < numFields; col++) {
-			NSString *fieldName = nil;
-			if (fieldKeys != nil && (NSUInteger)col < fieldKeys.count) {
-				fieldName = fieldKeys[(NSUInteger)col];
-			} else {
-				const char *cColName = PQfname(res, col);
-				fieldName = (cColName != NULL)
-					? [[NSString alloc] initWithUTF8String:cColName]
-					: [[NSString alloc] initWithFormat:@"col_%d", col];
-			}
-			if (fieldName == nil) {
-				fieldName = [[NSString alloc] initWithFormat:@"col_%d", col];
-			}
-
-			Oid colOid = PQftype(res, col);
-			MADDataType colDataType = [MADDataTypePostgres madDataTypeFromPostgresOID:colOid];
-			int colSize = PQfsize(res, col);
-			int colMod = PQfmod(res, col);
-			int numericScale = 0;
-			if (colMod > 4 && (colDataType == MADDataTypeDecimal || colDataType == MADDataTypeNumber)) {
-				int parsedScale = (colMod - 4) & 0xffff;
-				if (parsedScale >= 0 && parsedScale <= 38) {
-					numericScale = parsedScale;
-				}
-			}
-
-			MADDataColumn *dataColumn = [[MADDataColumn alloc] initWithIdentifier:fieldName];
-			dataColumn.fieldName = fieldName;
-			dataColumn.type = colDataType;
-			dataColumn.nativeType = (int16_t)colDataType;
-			dataColumn.dataLength = colSize > 0 ? colSize : (colMod > 4 ? colMod - 4 : 0);
-			dataColumn.dataPercision = numericScale;
-			[dataTable addColumn:dataColumn];
-
-			[columnNames addObject:fieldName];
-			[columnTypes addObject:@(colDataType)];
-		}
-
-		if ([dataTable respondsToSelector:@selector(beginBulkInsert)]) {
-			[dataTable beginBulkInsert];
-		}
-
-		for (int row = 0; row < numRows; row++) {
-			if (cancellationCheck != nil && cancellationCheck()) {
-				PQclear(res);
-				if ([dataTable respondsToSelector:@selector(endBulkInsert)]) {
-					[dataTable endBulkInsert];
-				}
-				if (error != NULL) {
-					*error = MADPostgresQueryCancelledError(nil);
-				}
-				return NO;
-			}
-			[self readRow:(NSUInteger)row];
-			NSError *decimalError = nil;
-			@autoreleasepool {
-				NSMutableDictionary<NSString *, id> *rowDict =
-					[[NSMutableDictionary alloc] initWithCapacity:(NSUInteger)numFields];
-				for (int col = 0; col < numFields; col++) {
-					NSString *key = columnNames[(NSUInteger)col];
-					MADDataType colType = (MADDataType)columnTypes[(NSUInteger)col].shortValue;
-					BOOL isNull = PQgetisnull(res, row, col) != 0;
-					const char *cVal = isNull ? NULL : PQgetvalue(res, row, col);
-					if (!isNull && cVal != NULL &&
-						(colType == MADDataTypeDecimal || colType == MADDataTypeNumber)) {
-						NSString *source = [[NSString alloc] initWithUTF8String:cVal];
-						if (source != nil && !MADDecimalStringIsNonFinite(source) &&
-							MADDecimalCanonicalString(source) == nil) {
-							NSString *description = [NSString stringWithFormat:
-								@"The numeric value for column '%@' is outside the supported exact decimal range.", key];
-							decimalError = [NSError errorWithDomain:[self domain]
-															   code:4534
-														   userInfo:@{
-								NSLocalizedDescriptionKey : description,
-								NSLocalizedFailureReasonErrorKey : description,
-							}];
-							break;
-						}
-					}
-					if (!isNull && cVal != NULL &&
-						(colType == MADDataTypeFloat || colType == MADDataTypeDouble)) {
-						NSString *source = [[NSString alloc] initWithUTF8String:cVal];
-						if (source != nil && MADDecimalStringIsNonFinite(source)) {
-							// A Float column binds through double, which cannot carry NaN or
-							// infinity without some layer turning it into NULL or zero.  Refuse
-							// the value explicitly rather than materializing a wrong number.
-							NSString *description = [NSString stringWithFormat:
-								@"The floating-point value for column '%@' is not a finite number.", key];
-							decimalError = [NSError errorWithDomain:[self domain]
-															   code:4534
-														   userInfo:@{
-								NSLocalizedDescriptionKey : description,
-								NSLocalizedFailureReasonErrorKey : description,
-							}];
-							break;
-						}
-					}
-					id obj = [MADDatabasePostgres objectValueForCString:cVal
-																 isNull:isNull
-															   dataType:colType];
-					rowDict[key] = obj ?: [NSNull null];
-				}
-				if (decimalError == nil) {
-					if ([dataTable respondsToSelector:@selector(addRowWithDataForFieldKeys:error:)]) {
-						NSError *rowError = nil;
-						if (![dataTable addRowWithDataForFieldKeys:rowDict error:&rowError]) {
-							decimalError = rowError ?: [NSError errorWithDomain:[self domain] code:4534 userInfo:@{
-								NSLocalizedDescriptionKey: NSLocalizedString(@"PostgreSQL row fetch failed.", @"Error when storing a fetched PostgreSQL result row fails.") }];
-						}
-					} else {
-						[dataTable addRowWithDataForFieldKeys:rowDict];
-					}
-				}
-			}
-			if (decimalError != nil) {
-				PQclear(res);
-				if ([dataTable respondsToSelector:@selector(endBulkInsert)]) {
-					[dataTable endBulkInsert];
-				}
-				if (error != NULL) {
-					*error = decimalError;
-				}
-				return NO;
-			}
-		}
-
-		if ([dataTable respondsToSelector:@selector(endBulkInsert)]) {
-			[dataTable endBulkInsert];
-		}
-	}
-
-	PQclear(res);
 	return YES;
 }
 

@@ -671,10 +671,14 @@ in the container without an environment variable.
 The installed binary carries the registry-based surface: `run`/`check`/`plan`
 (and the `madql` aliases), `sources list|show|test|schema`, `demo`,
 `inspect`/`describe`/`query`/`validate`/`refresh`/`result`/`export`/`write`,
-the `credentials` family, and the discovery commands (`help`, `version --json`,
-`capabilities`, `contract`, `completion`, `doctor`, `formats list|show`,
-`locales list`). `mad run` needs no document: a bindings file supplies the
-non-secret endpoints and a MADQL program supplies the query.
+the `credentials` family, Stage 3C authoring (`madql save|emit|apply`,
+`check --for-save`, `layout`, `labels`, `sources capture|compare|check|apply`,
+`diff`, `compose init|check|build`), and the discovery commands (`help`,
+`version --json`, `capabilities`, `contract`, `completion`, `doctor`,
+`formats list|show`, `locales list`). `mad run` needs no document: a bindings file
+supplies the non-secret endpoints and a MADQL program supplies the query; modern
+programs can be saved as revision-5 documents and refreshed with declared typed
+parameters on `refresh`/`export`.
 
 The Linux credential adapter is compiled when `libsecret-1` is found
 (`-DMAD_WITH_LIBSECRET=OFF` builds the no-libsecret shape and reports
@@ -704,10 +708,16 @@ commit SHA for `linux/amd64` (with `require_tip` skipping a run if `master` has 
 past the verified commit); pull requests never publish, and a manual `workflow_dispatch`
 of `publish-image.yml` is available with `require_tip` false by default. Current
 `master` also includes the Stage 2 CLI authoring surface (`madql save|emit|apply`,
-`layout`, sources migration, `labels`, `compose`, `diff`); it is unreleased, and the
-latest stable release, v0.8.0 (2026-11-28), predates Stage 1 and Stage 2.
-`Linux/verify-cli.sh` now runs the Stage 1 and Stage 2 process suites
-(`run-cli-tests.sh` and `run-authoring-tests.sh`).
+`layout`, sources migration, `labels`, `compose`, `diff`) and Stage 3C modern MADQL
+document persistence at revision 5 (container 1.1 `madql-definition`, canonical
+text/digest, stable bridge identities), typed document parameters on `refresh`/`export`
+and strict receipt v2 parameter identity; the legacy `MADQL 1;` editing profile remains
+the narrow boundary. This is unreleased, and the latest stable release, v0.8.0
+(2026-11-28), predates Stage 1, Stage 2 and Stage 3C.
+`Linux/verify-cli.sh` runs the Stage 1 and Stage 2 process suites
+(`run-cli-tests.sh` and `run-authoring-tests.sh`) plus the Stage 3C modern-document
+lifecycle checks (`run-madql-document-tests.sh`, `run-modern-payroll-tests.py`, and the
+`MADQLDocumentPersistenceTests` engine suite).
 
 ## 10. Decisions for the user
 

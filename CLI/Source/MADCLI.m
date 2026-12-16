@@ -67,6 +67,7 @@ NSDictionary * MADCLIEngineInfoDictionary(void) {
 		@"capabilities": @[ @"open", @"describe", @"query", @"refresh", @"export",
 							@"write", @"query-model", @"layout-model", @"sql-entry",
 							@"node-result", @"engine-info", MADDocumentCapabilityQueryComposition,
+							MADDocumentCapabilityMADQL,
 							@"recovery-list", @"recovery-checkpoint", @"recovery-recover",
 							@"recovery-adopt", @"recovery-discard", @"recovery-close" ],
 	};
