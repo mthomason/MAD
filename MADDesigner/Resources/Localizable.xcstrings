@@ -37620,6 +37620,42 @@
         }
       }
     },
+    "The cached row database could not be opened.": {
+      "comment": "Error when the cached row database cannot be opened.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die zwischengespeicherte Zeilendatenbank konnte nicht geöffnet werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo abrir la base de datos de filas en caché."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュされた行データベースを開けませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível abrir o banco de dados de linhas em cache."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开缓存的行数据库。"
+          }
+        }
+      }
+    },
     "The cached row query produced no SQL.": {
       "comment": "Error when the cached row query has no SQL text.",
       "extractionState": "manual",
@@ -38138,6 +38174,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法删除组合临时文件。"
+          }
+        }
+      }
+    },
+    "The composition staging lease could not be written.": {
+      "comment": "Composition staging lease failure.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bereitstellungs-Lease der Komposition konnte nicht geschrieben werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo escribir el arrendamiento de preparación de la composición."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コンポジションのステージングリースを書き込めませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível gravar o lease de preparação da composição."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法写入组合暂存租约。"
           }
         }
       }
@@ -41586,6 +41658,42 @@
         }
       }
     },
+    "The refreshed column map could not be read.": {
+      "comment": "Staged map read failure.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die aktualisierte Spaltenzuordnung konnte nicht gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer la asignación de columnas actualizada."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新された列マップを読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler o mapa de colunas atualizado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取刷新后的列映射。"
+          }
+        }
+      }
+    },
     "The refreshed row table was not written.": {
       "comment": "The staged row file is missing.",
       "extractionState": "manual",
@@ -41846,6 +41954,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法读取报表元素的数据。"
+          }
+        }
+      }
+    },
+    "The report generation could not be pinned for reading.": {
+      "comment": "Error when a generation pin cannot be written before export.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Berichtsgeneration konnte zum Lesen nicht fixiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo fijar la generación del informe para lectura."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポート世代を読み取り用に固定できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível fixar a geração do relatório para leitura."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法固定报表代次以供读取。"
           }
         }
       }
@@ -42152,6 +42296,78 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法验证结果行。"
+          }
+        }
+      }
+    },
+    "The row cache file does not exist.": {
+      "comment": "Error when a retained row database is missing.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilencachedatei ist nicht vorhanden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo de caché de filas no existe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行キャッシュファイルが存在しません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O arquivo de cache de linhas não existe."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行缓存文件不存在。"
+          }
+        }
+      }
+    },
+    "The row cache file is empty.": {
+      "comment": "Error when a retained row database is empty.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilencachedatei ist leer."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo de caché de filas está vacío."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行キャッシュファイルが空です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O arquivo de cache de linhas está vazio."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行缓存文件为空。"
           }
         }
       }
