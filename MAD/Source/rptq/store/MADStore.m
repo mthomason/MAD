@@ -122,6 +122,20 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 		[self close];
 		return NO;
 	}
+	// Validate the revision-5 marker, or refuse contradictory legacy rows that
+	// carry revision-5 extension tables, before any journal-mode or schema write.
+	if (storedVersion >= MADStoreMADQLVersion) {
+		if (![MADQLDocumentStoreAccess validateMarkerInDatabase: self.database
+												  storeVersion: self.storeVersion
+														 error: error]) {
+			[self close];
+			return NO;
+		}
+		self.madqlStore = YES;
+	} else if (![MADQLDocumentStoreAccess validateLegacyStoreInDatabase: self.database error: error]) {
+		[self close];
+		return NO;
+	}
 
 	// A document is a single file that gets archived, so the rollback journal is the
 	// right mode: unlike WAL it leaves nothing in a side file for a reader to miss.
@@ -136,15 +150,6 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 	if (![self migrateIfNeededWithError:error]) {
 		[self close];
 		return NO;
-	}
-	if (storedVersion >= MADStoreMADQLVersion) {
-		if (![MADQLDocumentStoreAccess validateMarkerInDatabase: self.database
-												  storeVersion: self.storeVersion
-														 error: error]) {
-			[self close];
-			return NO;
-		}
-		self.madqlStore = YES;
 	}
 
 	self.open = YES;

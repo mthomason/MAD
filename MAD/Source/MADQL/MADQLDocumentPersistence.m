@@ -337,6 +337,33 @@ static BOOL MADQLHasColumn(sqlite3 *database, NSString *table, NSString *column)
 	return present;
 }
 
++ (BOOL)validateLegacyStoreInDatabase:(void *)databaseVoid error:(NSError **)error {
+	sqlite3 *database = (sqlite3 *)databaseVoid;
+	if (database == NULL) {
+		if (error) *error = MADQLPersistError(@"store_unavailable", @"The document store is not open.");
+		return NO;
+	}
+	NSString *sql = @"SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'RptqMADQL%' LIMIT 1;";
+	sqlite3_stmt *statement = NULL;
+	if (sqlite3_prepare_v2(database, sql.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
+		if (error) *error = MADQLPersistSQLiteError(database, @"Could not inspect the store schema");
+		return NO;
+	}
+	BOOL found = NO;
+	NSString *name = nil;
+	if (sqlite3_step(statement) == SQLITE_ROW) {
+		found = YES;
+		name = MADQLColumnText(statement, 0) ?: @"";
+	}
+	sqlite3_finalize(statement);
+	if (found) {
+		if (error) *error = MADQLPersistError(@"contradictory_store_version",
+			[NSString stringWithFormat: @"The store revision does not match its revision-5 extension tables ('%@').", name]);
+		return NO;
+	}
+	return YES;
+}
+
 + (BOOL)validateMarkerInDatabase:(void *)databaseVoid
 					storeVersion:(NSInteger)storeVersion
 						   error:(NSError **)error {
@@ -1013,12 +1040,19 @@ static BOOL MADQLBuildStatementFromRows(MADQLPersistedRows *rows, MADQLRebuildCo
 
 	// Nodes: create query objects first.
 	NSMutableDictionary<NSString *, NSDictionary *> *nodeRowByID = [NSMutableDictionary dictionary];
+	NSUInteger expectedNodeOrdinal = 0;
 	for (NSDictionary *node in rows.nodes) {
 		NSString *nodeID = node[@"nodeID"];
 		if (nodeID.length == 0 || nodeRowByID[nodeID] != nil) {
 			if (error) *error = MADQLPersistError(@"duplicate_node_id", @"A MADQL query node ID is empty or duplicated.");
 			return NO;
 		}
+		if ([node[@"ordinal"] unsignedIntegerValue] != expectedNodeOrdinal) {
+			if (error) *error = MADQLPersistError(@"invalid_node_ordinal",
+				[NSString stringWithFormat: @"The MADQL query node '%@' has a non-contiguous ordinal.", nodeID]);
+			return NO;
+		}
+		expectedNodeOrdinal++;
 		nodeRowByID[nodeID] = node;
 		MADQLSelectQuery *query = [[MADQLSelectQuery alloc] init];
 		query.nodeID = nodeID;
@@ -1038,6 +1072,43 @@ static BOOL MADQLBuildStatementFromRows(MADQLPersistedRows *rows, MADQLRebuildCo
 		nodeRowByID[rows.rootNodeID][@"scopeParentNodeID"] != [NSNull null]) {
 		if (error) *error = MADQLPersistError(@"invalid_root_node", @"The MADQL root node is not an unscoped SELECT.");
 		return NO;
+	}
+	// Every child row must name an existing query node.  An orphan row is a
+	// contradiction, not a row to ignore.
+	for (NSString *nodeID in rows.itemsByNode) {
+		if (nodeRowByID[nodeID] == nil) {
+			if (error) *error = MADQLPersistError(@"dangling_select_item_node",
+				[NSString stringWithFormat: @"A select item names missing query node '%@'.", nodeID]);
+			return NO;
+		}
+	}
+	for (NSString *nodeID in rows.relationsByNode) {
+		if (nodeRowByID[nodeID] == nil) {
+			if (error) *error = MADQLPersistError(@"dangling_relation_node",
+				[NSString stringWithFormat: @"A relation names missing query node '%@'.", nodeID]);
+			return NO;
+		}
+	}
+	for (NSString *nodeID in rows.outputsByNode) {
+		if (nodeRowByID[nodeID] == nil) {
+			if (error) *error = MADQLPersistError(@"dangling_output_node",
+				[NSString stringWithFormat: @"An output names missing query node '%@'.", nodeID]);
+			return NO;
+		}
+	}
+	for (NSString *nodeID in rows.orderKeysByNode) {
+		if (nodeRowByID[nodeID] == nil) {
+			if (error) *error = MADQLPersistError(@"dangling_order_key_node",
+				[NSString stringWithFormat: @"An order key names missing query node '%@'.", nodeID]);
+			return NO;
+		}
+	}
+	for (NSNumber *expressionKey in rows.argumentsByExpression) {
+		if (rows.expressionsByID[expressionKey] == nil) {
+			if (error) *error = MADQLPersistError(@"dangling_expression",
+				[NSString stringWithFormat: @"Expression %@ has arguments but no expression row.", expressionKey]);
+			return NO;
+		}
 	}
 
 	// Validate node references and kinds.
@@ -1773,6 +1844,7 @@ static BOOL MADQLValidateBridge(sqlite3 *database, MADQLPersistedRows *rows,
 
 	NSMutableDictionary<NSString *, NSNumber *> *queryIDByNode = [NSMutableDictionary dictionary];
 	NSMutableDictionary<NSString *, NSNumber *> *fieldIDByOutput = [NSMutableDictionary dictionary];
+	NSMutableDictionary<NSNumber *, NSString *> *nodeIDByQueryID = [NSMutableDictionary dictionary];
 	NSMutableSet<NSNumber *> *publicFieldIDs = [NSMutableSet set];
 
 	for (NSDictionary *node in rows.nodes) {
@@ -1784,6 +1856,14 @@ static BOOL MADQLValidateBridge(sqlite3 *database, MADQLPersistedRows *rows,
 				[NSString stringWithFormat: @"Query node '%@' references a missing bridge query.", nodeID]);
 			return NO;
 		}
+		NSString *otherNodeID = nodeIDByQueryID[queryKey];
+		if (otherNodeID != nil) {
+			if (error) *error = MADQLPersistError(@"duplicate_query_id",
+				[NSString stringWithFormat: @"Query nodes '%@' and '%@' share bridge query %lld.",
+					otherNodeID, nodeID, (long long)queryID]);
+			return NO;
+		}
+		nodeIDByQueryID[queryKey] = nodeID;
 		if ([nodeID isEqual: rows.rootNodeID]) {
 			if (documentRootQueryID != queryID) {
 				if (error) *error = MADQLPersistError(@"root_query_mismatch",
@@ -1820,6 +1900,12 @@ static BOOL MADQLValidateBridge(sqlite3 *database, MADQLPersistedRows *rows,
 			if (fieldID <= 0 || field == nil) {
 				if (error) *error = MADQLPersistError(@"dangling_field_bridge",
 					[NSString stringWithFormat: @"Output '%@' of node '%@' references a missing bridge query field.", output[@"key"], nodeID]);
+				return NO;
+			}
+			if ([publicFieldIDs containsObject: fieldKey]) {
+				if (error) *error = MADQLPersistError(@"duplicate_field_bridge",
+					[NSString stringWithFormat: @"Output '%@' of node '%@' reuses bridge query field %lld.",
+						output[@"key"], nodeID, (long long)fieldID]);
 				return NO;
 			}
 			if ([field[@"outputKey"] isEqualToString: output[@"key"]] == NO ||
@@ -2417,7 +2503,9 @@ static BOOL MADQLWriteRelationTree(sqlite3 *database, MADQLRelation *relation, N
 	}
 	__block MADQLDocumentStoredProgram *program = nil;
 	__block NSError *readError = nil;
+	__block NSError *operationError = nil;
 	BOOL ok = [store performMADQLRead:^BOOL(void *database, NSError *__autoreleasing *blockError) {
+		(void)blockError;
 		NSError *validationError = nil;
 		if (![MADQLDocumentStoreAccess validateMarkerInDatabase: database
 												   storeVersion: store.storeVersion
@@ -2430,9 +2518,9 @@ static BOOL MADQLWriteRelationTree(sqlite3 *database, MADQLRelation *relation, N
 			return NO;
 		}
 		return YES;
-	} error: &readError];
+	} error: &operationError];
 	if (!ok) {
-		if (error) *error = readError ?: MADQLPersistError(@"read_failed", @"The MADQL definition could not be read.");
+		if (error) *error = readError ?: operationError ?: MADQLPersistError(@"read_failed", @"The MADQL definition could not be read.");
 		return nil;
 	}
 	return program;

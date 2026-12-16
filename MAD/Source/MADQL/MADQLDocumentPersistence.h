@@ -170,6 +170,8 @@ FOUNDATION_EXPORT NSString * const MADQLDocumentErrorReasonKey;
 + (BOOL)validateMarkerInDatabase:(void *)database
 					storeVersion:(NSInteger)storeVersion
 						   error:(NSError * _Nullable * _Nullable)error;
++ (BOOL)validateLegacyStoreInDatabase:(void *)database
+								error:(NSError * _Nullable * _Nullable)error;
 + (BOOL)createSchemaIfNeededInDatabase:(void *)database
 								 error:(NSError * _Nullable * _Nullable)error;
 
