@@ -1112,6 +1112,19 @@ static MADQueryResult *MADQLExecuteProgramText(NSString *text,
 	XCTAssertEqualObjects(MADQLCanonicalTextForBoundStatement(abbreviatedBound), canonical);
 }
 
+- (void)testCanonicalUnaliasedSourceQualifiedReferencesBind {
+	NSString *text = @"SELECT alpha.Orders.OrderCode FROM alpha.Orders "
+		@"ORDER BY alpha.Orders.OrderCode ASC;";
+	MADQLStatement *statement = MADQLParseExpectSuccess(text);
+	NSString *canonical = MADQLCanonicalTextForStatement(statement);
+	XCTAssertNotNil(canonical);
+	XCTAssertFalse([canonical containsString: @"Orders AS Orders"], @"%@", canonical);
+	MADQLStatement *reparsed = MADQLParseExpectSuccess(canonical);
+	XCTAssertEqualObjects(MADQLCanonicalTextForStatement(reparsed), canonical);
+	MADQLBoundStatement *bound = MADQLBindExpectSuccess(canonical, MADQLDummyBindings(), nil);
+	XCTAssertEqualObjects(MADQLCanonicalTextForBoundStatement(bound), canonical);
+}
+
 #pragma mark Binder
 
 - (void)testBinderTwoSourceFixtureAndDependencyOrder {

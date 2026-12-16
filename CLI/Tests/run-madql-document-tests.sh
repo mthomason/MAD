@@ -492,6 +492,18 @@ expect_exit refresh-param-bad 6 "${MAD}" refresh parameter.mad --param 'minimum=
 expect_exit refresh-param-unknown 6 "${MAD}" refresh parameter.mad --param minimum=1 --param other=2 --json
 expect_exit refresh-param-one 0 "${MAD}" refresh parameter.mad --param minimum=1 --json
 expect_exit result-param-one 0 "${MAD}" result parameter.mad --param minimum=1 --json
+expect_exit layout-verify-param-ok 0 "${MAD}" layout verify parameter.mad --param minimum=1 --json
+expect_exit layout-verify-param-missing 6 "${MAD}" layout verify parameter.mad --json
+expect_contains layout-verify-param-missing-code '"code":"E_BINDING"' layout-verify-param-missing.out
+expect_exit layout-verify-param-wrong 4 "${MAD}" layout verify parameter.mad --param minimum=2 --json
+expect_contains layout-verify-param-wrong-code '"code":"E_GENERATION"' layout-verify-param-wrong.out
+expect_exit layout-verify-generation-empty 1 "${MAD}" layout verify parameter.mad --generation "" --param minimum=1 --json
+expect_contains layout-verify-generation-empty-code '"code":"E_USAGE"' layout-verify-generation-empty.out
+expect_exit refresh-max-rows-invalid 1 "${MAD}" refresh parameter.mad --param minimum=1 --max-rows 0 --json
+expect_contains refresh-max-rows-invalid-code '"code":"E_USAGE"' refresh-max-rows-invalid.out
+expect_exit export-live-max-age 1 "${MAD}" export parameter.mad --format csv --out live-age.csv --max-age-seconds 10 --param minimum=1 --json
+expect_contains export-live-max-age-code '"code":"E_USAGE"' export-live-max-age.out
+if [[ -e live-age.csv ]]; then fail export-live-max-age-no-output "live-age.csv exists"; else pass export-live-max-age-no-output; fi
 assert_python param-one-rows result-param-one.out <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -537,6 +549,8 @@ expect_exit inspect-parameter 0 "${MAD}" inspect parameter.mad --json
 PARAM_CACHE="$(python3 -I - "${WORK}/inspect-parameter.out" <<'PY'
 import json, os, sys
 d = json.load(open(sys.argv[1]))
+assert d["cache"].get("available") is False, d["cache"]
+assert d["cache"].get("detail"), d["cache"]
 p = d["cache"]["path"]
 print(os.path.dirname(p))
 PY

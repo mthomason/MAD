@@ -36,6 +36,7 @@
 #import <MAD/MADQLDocumentAuthoring.h>
 #import <MAD/MADQLCheck.h>
 #import <MAD/MADHeadlessDocument.h>
+#import <MAD/MADPublication.h>
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADDocumentStore.h>
 #import <MAD/RptqStoreContext.h>
@@ -1267,16 +1268,68 @@ static MADCLIOutcome *MADCLILayoutVerifyCommand(MADCLIContext *context, NSError 
 	if (document == nil) return failure;
 	RptqQuery *query = MADCLIAuthoringSelectQuery(context, document, &failure);
 	if (query == nil) return failure;
-	NSString *generation = [context.options stringForOptionNamed: @"generation"];
-	if (generation.length > 0) {
-		NSDictionary *manifest = nil;
-		NSError *generationError = nil;
-		MADCLIReceiptState state = MADCLIReadReceipt(document, &manifest, &generationError);
-		if (state != MADCLIReceiptStateValid ||
-			!MADCLIVerifyGeneration(manifest, document, generation, &generationError) ||
-			!MADCLIInstallGeneration(document, manifest, generation, &generationError)) {
-			return MADCLIAuthoringFailure(generationError, @"E_GENERATION", @"read");
+	BOOL hasGenerationOption = [context.options hasOptionNamed: @"generation"];
+	NSString *generation = hasGenerationOption ? [context.options stringForOptionNamed: @"generation"] : nil;
+	if (hasGenerationOption && generation.length == 0) {
+		return MADCLIAuthoringUsage(@"--generation needs a token.");
+	}
+	NSDictionary<NSString *, id> *parameterValues = nil;
+	if (document.storeContext.store.isMADQLStore) {
+		NSError *parameterError = nil;
+		MADQLDocumentStoredProgram *program = [MADQLDocumentPersistence readProgramFromStore:
+			document.storeContext.store error: &parameterError];
+		if (program == nil) {
+			return MADCLIAuthoringFailure(parameterError, @"E_INPUT", @"read");
 		}
+		if (!MADCLIValidateParameterOptionsForStatement(context, program.statement, YES,
+													   &parameterValues, &parameterError)) {
+			return MADCLIAuthoringFailure(parameterError, @"E_BINDING", @"bind");
+		}
+	}
+	MADCLIGenerationPins *generationPins = [[MADCLIGenerationPins alloc] init];
+	if (hasGenerationOption) {
+		NSError *generationError = nil;
+		NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
+		BOOL selected = MADPublicationWithLock(cacheDirectory, -1, &generationError, ^BOOL(NSError **lockError) {
+			NSDictionary *manifest = nil;
+			MADCLIReceiptState state = MADCLIReadReceiptWithParameters(document, parameterValues, &manifest, lockError);
+			if (state == MADCLIReceiptStateInvalid) return NO;
+			if (state != MADCLIReceiptStateValid) {
+				if (lockError) *lockError = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+					@"The document has no generation receipt; refresh it once under this build.",
+					@"layout", nil, nil);
+				return NO;
+			}
+			if (!MADCLIVerifyGenerationWithParameters(manifest, document, generation, parameterValues, lockError) ||
+				![generationPins pinGeneration: generation inCacheDirectory: cacheDirectory
+								  alreadyLocked: YES error: lockError] ||
+				!MADCLIInstallGeneration(document, manifest, generation, lockError)) {
+				return NO;
+			}
+			return YES;
+		});
+		if (!selected) return MADCLIAuthoringFailure(generationError, @"E_GENERATION", @"read");
+	} else if (MADCLIDocumentSupportsGenerationReceipts(document)) {
+		NSError *loadError = nil;
+		NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
+		BOOL loaded = MADPublicationWithLock(cacheDirectory, -1, &loadError, ^BOOL(NSError **lockError) {
+			NSDictionary *manifest = nil;
+			MADCLIReceiptState state = MADCLIReadReceiptWithParameters(document, parameterValues, &manifest, lockError);
+			if (state == MADCLIReceiptStateInvalid) return NO;
+			if (state == MADCLIReceiptStateValid) {
+				NSString *rootGeneration = manifest[@"generation"];
+				if (![rootGeneration isKindOfClass: [NSString class]] ||
+					![generationPins pinGeneration: rootGeneration inCacheDirectory: cacheDirectory
+										alreadyLocked: YES error: lockError] ||
+					!MADCLIInstallGeneration(document, manifest, rootGeneration, lockError)) {
+					return NO;
+				}
+				return YES;
+			}
+			[document resetCache];
+			return YES;
+		});
+		if (!loaded) return MADCLIAuthoringFailure(loadError, @"E_GENERATION", @"read");
 	}
 	NSString *labelsPath = [context.options stringForOptionNamed: @"labels"];
 	NSString *reportLocale = [context.options stringForOptionNamed: @"report-locale"];
@@ -1696,6 +1749,8 @@ void MADCLIRegisterAuthoringCommands(MADCLICommandRegistry *registry) {
 		@[ @"DOC" ], 1, 1,
 		[layoutOptions arrayByAddingObjectsFromArray: @[
 			[MADCLIOptionSpec value: @"generation" summary: @"Verify one retained generation by token"],
+			[MADCLIOptionSpec repeatableValue: @"param" summary: @"Declared parameter NAME=JSON"],
+			[MADCLIOptionSpec value: @"params" summary: @"JSON file of declared parameters"],
 			[MADCLIOptionSpec value: @"report-locale" summary: @"The report language for an approved label catalog"],
 			[MADCLIOptionSpec value: @"labels" summary: @"A checked label catalog applied at render time"],
 			[MADCLIOptionSpec value: @"time-zone" summary: @"The presentation time zone (UTC only in this build)"] ]],

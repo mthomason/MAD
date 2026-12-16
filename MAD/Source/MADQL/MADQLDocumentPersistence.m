@@ -389,28 +389,30 @@ static BOOL MADQLHasColumn(sqlite3 *database, NSString *table, NSString *column)
 	}
 
 	sqlite3_stmt *statement = NULL;
-	NSString *programSQL = @"SELECT \"formatVersion\", \"languageVersion\", \"definitionDigest\", \"rootNodeID\", \"canonicalText\" FROM \"RptqMADQLProgram\";";
+	NSString *programSQL = @"SELECT \"identifier\", \"formatVersion\", \"languageVersion\", \"definitionDigest\", \"rootNodeID\", \"canonicalText\" FROM \"RptqMADQLProgram\";";
 	if (sqlite3_prepare_v2(database, programSQL.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
 		if (error) *error = MADQLPersistSQLiteError(database, @"Could not read the MADQL program marker");
 		return NO;
 	}
 	NSInteger count = 0;
+	int64_t markerIdentifier = 0;
 	NSInteger formatVersion = 0, languageVersion = 0;
 	NSString *digest = nil, *rootNodeID = nil, *canonicalText = nil;
 	while (sqlite3_step(statement) == SQLITE_ROW) {
 		count++;
 		if (count == 1) {
-			formatVersion = sqlite3_column_int64(statement, 0);
-			languageVersion = sqlite3_column_int64(statement, 1);
-			digest = MADQLColumnText(statement, 2);
-			rootNodeID = MADQLColumnText(statement, 3);
-			canonicalText = MADQLColumnText(statement, 4);
+			markerIdentifier = sqlite3_column_int64(statement, 0);
+			formatVersion = sqlite3_column_int64(statement, 1);
+			languageVersion = sqlite3_column_int64(statement, 2);
+			digest = MADQLColumnText(statement, 3);
+			rootNodeID = MADQLColumnText(statement, 4);
+			canonicalText = MADQLColumnText(statement, 5);
 		}
 	}
 	sqlite3_finalize(statement);
-	if (count != 1) {
+	if (count != 1 || markerIdentifier != 1) {
 		if (error) *error = MADQLPersistError(@"missing_program_marker",
-			[NSString stringWithFormat: @"A revision-5 store must carry exactly one MADQL program marker, not %ld.", (long)count]);
+			[NSString stringWithFormat: @"A revision-5 store must carry exactly one MADQL program marker with identifier 1 (found %ld).", (long)count]);
 		return NO;
 	}
 	if (formatVersion != MADQLDocumentFormatVersion) {
@@ -500,6 +502,20 @@ static BOOL MADQLHasColumn(sqlite3 *database, NSString *table, NSString *column)
 				found = YES;
 			}
 			NSString *basename = storedPath.lastPathComponent;
+			// A relative stored path keeps its directory components next to the
+			// document before falling back to a bare basename sibling.
+			if (!found && storedPath.length > 0 && !storedPath.isAbsolutePath && documentURL.isFileURL) {
+				NSURL *candidate = [NSURL fileURLWithPath: storedPath relativeToURL: documentURL.URLByDeletingLastPathComponent];
+				if (candidate != nil) {
+					NSString *candidatePath = candidate.standardizedURL.path;
+					if ([manager fileExistsAtPath: candidatePath]) {
+						resolved = candidatePath;
+						found = YES;
+					} else if (candidatePath.length > 0) {
+						resolved = candidatePath;
+					}
+				}
+			}
 			if (!found && basename.length > 0 && documentURL.isFileURL) {
 				NSURL *sibling = [[documentURL URLByDeletingLastPathComponent] URLByAppendingPathComponent: basename];
 				if ([manager fileExistsAtPath: sibling.path]) {
@@ -507,7 +523,7 @@ static BOOL MADQLHasColumn(sqlite3 *database, NSString *table, NSString *column)
 					found = YES;
 				}
 			}
-			if (!found && storedPath.length > 0 && documentURL.isFileURL) {
+			if (!found && storedPath.length > 0 && storedPath.isAbsolutePath && documentURL.isFileURL) {
 				NSURL *candidate = [NSURL fileURLWithPath: storedPath relativeToURL: documentURL.URLByDeletingLastPathComponent];
 				if (candidate != nil) resolved = candidate.standardizedURL.path;
 			}
@@ -593,31 +609,49 @@ static BOOL MADQLReadRowsFromDatabase(sqlite3 *database, MADQLPersistedRows **ou
 
 	sqlite3_stmt *statement = NULL;
 	// Program marker.
-	NSString *programSQL = @"SELECT \"formatVersion\", \"languageVersion\", \"definitionDigest\", \"rootNodeID\", \"canonicalText\" FROM \"RptqMADQLProgram\";";
+	NSString *programSQL = @"SELECT \"identifier\", \"formatVersion\", \"languageVersion\", \"definitionDigest\", \"rootNodeID\", \"canonicalText\" FROM \"RptqMADQLProgram\";";
 	if (sqlite3_prepare_v2(database, programSQL.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
 		if (error) *error = MADQLPersistSQLiteError(database, @"Could not read the MADQL program marker");
 		return NO;
 	}
 	int programCount = 0;
+	int64_t markerIdentifier = 0;
 	while (sqlite3_step(statement) == SQLITE_ROW) {
 		programCount++;
 		if (programCount == 1) {
-			rows.formatVersion = sqlite3_column_int64(statement, 0);
-			rows.languageVersion = sqlite3_column_int64(statement, 1);
-			rows.definitionDigest = MADQLColumnText(statement, 2) ?: @"";
-			rows.rootNodeID = MADQLColumnText(statement, 3) ?: @"";
-			rows.canonicalText = MADQLColumnText(statement, 4) ?: @"";
+			markerIdentifier = sqlite3_column_int64(statement, 0);
+			rows.formatVersion = sqlite3_column_int64(statement, 1);
+			rows.languageVersion = sqlite3_column_int64(statement, 2);
+			rows.definitionDigest = MADQLColumnText(statement, 3) ?: @"";
+			rows.rootNodeID = MADQLColumnText(statement, 4) ?: @"";
+			rows.canonicalText = MADQLColumnText(statement, 5) ?: @"";
 		}
 	}
 	sqlite3_finalize(statement);
-	if (programCount != 1) {
+	if (programCount != 1 || markerIdentifier != 1) {
 		if (error) *error = MADQLPersistError(@"missing_program_marker",
-			[NSString stringWithFormat: @"A revision-5 store must carry exactly one MADQL program marker, not %d.", programCount]);
+			[NSString stringWithFormat: @"A revision-5 store must carry exactly one MADQL program marker with identifier 1 (found %d).", programCount]);
 		return NO;
+	}
+	for (NSString *programTable in @[@"RptqMADQLSource", @"RptqMADQLParameter", @"RptqMADQLQueryNode"]) {
+		NSString *foreignSQL = [[NSString alloc] initWithFormat:
+			@"SELECT 1 FROM \"%@\" WHERE \"programID\" <> 1 LIMIT 1;", programTable];
+		sqlite3_stmt *foreign = NULL;
+		if (sqlite3_prepare_v2(database, foreignSQL.UTF8String, -1, &foreign, NULL) != SQLITE_OK) {
+			if (error) *error = MADQLPersistSQLiteError(database, @"Could not inspect MADQL program ownership");
+			return NO;
+		}
+		BOOL hasForeign = sqlite3_step(foreign) == SQLITE_ROW;
+		sqlite3_finalize(foreign);
+		if (hasForeign) {
+			if (error) *error = MADQLPersistError(@"foreign_program_rows",
+				[NSString stringWithFormat: @"The revision-5 store has rows in '%@' that belong to another program.", programTable]);
+			return NO;
+		}
 	}
 
 	// Sources.
-	NSString *sourceSQL = @"SELECT \"identifier\", \"ordinal\", \"logicalName\", \"logicalNameQuoted\", \"databaseID\" FROM \"RptqMADQLSource\" ORDER BY \"ordinal\";";
+	NSString *sourceSQL = @"SELECT \"identifier\", \"ordinal\", \"logicalName\", \"logicalNameQuoted\", \"databaseID\" FROM \"RptqMADQLSource\" WHERE \"programID\" = 1 ORDER BY \"ordinal\";";
 	if (sqlite3_prepare_v2(database, sourceSQL.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
 		if (error) *error = MADQLPersistSQLiteError(database, @"Could not read MADQL sources");
 		return NO;
@@ -634,7 +668,7 @@ static BOOL MADQLReadRowsFromDatabase(sqlite3 *database, MADQLPersistedRows **ou
 	sqlite3_finalize(statement);
 
 	// Parameters.
-	NSString *parameterSQL = @"SELECT \"identifier\", \"ordinal\", \"name\", \"nameQuoted\", \"typeKind\", \"precision\", \"scale\", \"nullable\" FROM \"RptqMADQLParameter\" ORDER BY \"ordinal\";";
+	NSString *parameterSQL = @"SELECT \"identifier\", \"ordinal\", \"name\", \"nameQuoted\", \"typeKind\", \"precision\", \"scale\", \"nullable\" FROM \"RptqMADQLParameter\" WHERE \"programID\" = 1 ORDER BY \"ordinal\";";
 	if (sqlite3_prepare_v2(database, parameterSQL.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
 		if (error) *error = MADQLPersistSQLiteError(database, @"Could not read MADQL parameters");
 		return NO;
@@ -654,7 +688,7 @@ static BOOL MADQLReadRowsFromDatabase(sqlite3 *database, MADQLPersistedRows **ou
 	sqlite3_finalize(statement);
 
 	// Query nodes.
-	NSString *nodeSQL = @"SELECT \"nodeID\", \"scopeParentNodeID\", \"kind\", \"name\", \"nameQuoted\", \"distinct\", \"queryID\", \"projectionMode\", \"ordinal\", \"spanStart\", \"spanEnd\" FROM \"RptqMADQLQueryNode\" ORDER BY \"ordinal\";";
+	NSString *nodeSQL = @"SELECT \"nodeID\", \"scopeParentNodeID\", \"kind\", \"name\", \"nameQuoted\", \"distinct\", \"queryID\", \"projectionMode\", \"ordinal\", \"spanStart\", \"spanEnd\" FROM \"RptqMADQLQueryNode\" WHERE \"programID\" = 1 ORDER BY \"ordinal\";";
 	if (sqlite3_prepare_v2(database, nodeSQL.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
 		if (error) *error = MADQLPersistSQLiteError(database, @"Could not read MADQL query nodes");
 		return NO;
@@ -851,6 +885,7 @@ static BOOL MADQLReadRowsFromDatabase(sqlite3 *database, MADQLPersistedRows **ou
 @property (strong, nonatomic) NSMutableSet<NSNumber *> *materializedExpressions;
 @property (strong, nonatomic) NSMutableSet<NSNumber *> *claimedExpressions;
 @property (strong, nonatomic) NSMutableSet<NSNumber *> *visitingExpressions;
+@property (strong, nonatomic) NSMutableSet<NSString *> *claimedPathKeys;
 @property (strong, nonatomic) NSMutableDictionary<NSValue *, NSDictionary *> *relationInfoByPointer;
 @property (strong, nonatomic) NSError *error;
 @end
@@ -858,8 +893,10 @@ static BOOL MADQLReadRowsFromDatabase(sqlite3 *database, MADQLPersistedRows **ou
 @end
 
 static MADQLName * _Nullable MADQLPathName(MADQLRebuildContext *context, NSInteger ownerKind, int64_t ownerID) {
-	NSMutableArray<NSDictionary *> *components = context.rows.pathsByOwnerKey[MADQLPathOwnerKey(ownerKind, ownerID)];
+	NSString *ownerKey = MADQLPathOwnerKey(ownerKind, ownerID);
+	NSMutableArray<NSDictionary *> *components = context.rows.pathsByOwnerKey[ownerKey];
 	if (components.count == 0) return nil;
+	if (context.claimedPathKeys == nil) context.claimedPathKeys = [NSMutableSet set];
 	NSMutableArray<MADQLIdentifier *> *identifiers = [NSMutableArray arrayWithCapacity: components.count];
 	NSUInteger expected = 0;
 	for (NSDictionary *component in components) {
@@ -869,14 +906,17 @@ static MADQLName * _Nullable MADQLPathName(MADQLRebuildContext *context, NSInteg
 															  quoted: [component[@"quoted"] boolValue]
 																span: nil]];
 	}
-	return [[MADQLName alloc] initWithComponents: identifiers span: nil];
+	MADQLName *name = [[MADQLName alloc] initWithComponents: identifiers span: nil];
+	if (name != nil) [context.claimedPathKeys addObject: ownerKey];
+	return name;
 }
 
 static MADQLExpression * _Nullable MADQLMaterializeExpression(MADQLRebuildContext *context, int64_t expressionID,
 															  NSString *expectedNodeID, NSError **error);
 
 static MADQLExpression * _Nullable MADQLMaterializeChild(MADQLRebuildContext *context, id value,
-														 NSString *nodeID, NSString *slot, NSError **error) {
+														 NSString *nodeID, NSString *slot,
+														 int64_t parentExpressionID, NSError **error) {
 	if (value == nil || value == [NSNull null]) return nil;
 	NSDictionary *row = context.rows.expressionsByID[value];
 	if (row == nil) {
@@ -887,6 +927,23 @@ static MADQLExpression * _Nullable MADQLMaterializeChild(MADQLRebuildContext *co
 	if (![row[@"nodeID"] isEqualToString: nodeID]) {
 		if (error) *error = MADQLPersistError(@"cross_node_expression",
 			[NSString stringWithFormat: @"Expression %@ references an expression owned by another node.", nodeID]);
+		return nil;
+	}
+	NSNumber *childKey = @([(NSNumber *)value longLongValue]);
+	if ([context.visitingExpressions containsObject: childKey]) {
+		if (error) *error = MADQLPersistError(@"expression_cycle",
+			[NSString stringWithFormat: @"Expression %@ participates in a cycle.", value]);
+		return nil;
+	}
+	if ([context.materializedExpressions containsObject: childKey]) {
+		if (error) *error = MADQLPersistError(@"shared_expression",
+			[NSString stringWithFormat: @"Expression %@ is reachable from more than one parent.", value]);
+		return nil;
+	}
+	if ([row[@"ownerKind"] integerValue] != -1 ||
+		[row[@"ownerID"] longLongValue] != parentExpressionID) {
+		if (error) *error = MADQLPersistError(@"invalid_expression_owner",
+			[NSString stringWithFormat: @"Child expression %@ of '%@' names a different owner.", value, nodeID]);
 		return nil;
 	}
 	return MADQLMaterializeExpression(context, [(NSNumber *)value longLongValue], nodeID, error);
@@ -900,6 +957,79 @@ static BOOL MADQLClaimExpression(MADQLRebuildContext *context, int64_t expressio
 		return NO;
 	}
 	[context.claimedExpressions addObject: key];
+	return YES;
+}
+
+static BOOL MADQLValidateExpressionShape(MADQLExpression *expr, NSError **error) {
+	BOOL hasOperand = expr.operand != nil;
+	BOOL hasLeft = expr.left != nil;
+	BOOL hasRight = expr.right != nil;
+	BOOL hasElse = expr.elseExpression != nil;
+	NSUInteger args = expr.arguments.count;
+	NSInteger op = expr.operation;
+	BOOL ok = NO;
+	switch (expr.kind) {
+		case MADQLExpressionKindReference:
+		case MADQLExpressionKindParameter:
+		case MADQLExpressionKindLiteral:
+			ok = !hasOperand && !hasLeft && !hasRight && !hasElse && args == 0 && op == MADQLExpressionOperatorNone;
+			break;
+		case MADQLExpressionKindUnary:
+			ok = hasOperand && !hasLeft && !hasRight && !hasElse && args == 0 &&
+				(op == MADQLExpressionOperatorUnaryPlus || op == MADQLExpressionOperatorUnaryMinus);
+			break;
+		case MADQLExpressionKindBinary:
+			ok = !hasOperand && hasLeft && hasRight && !hasElse && args == 0 &&
+				(op >= MADQLExpressionOperatorAdd && op <= MADQLExpressionOperatorDivide);
+			break;
+		case MADQLExpressionKindComparison:
+			ok = !hasOperand && hasLeft && hasRight && !hasElse && args == 0 &&
+				(op >= MADQLExpressionOperatorEqual && op <= MADQLExpressionOperatorGreaterThanOrEqual);
+			break;
+		case MADQLExpressionKindLogical:
+			ok = !hasOperand && hasLeft && hasRight && !hasElse && args == 0 &&
+				(op == MADQLExpressionOperatorAnd || op == MADQLExpressionOperatorOr);
+			break;
+		case MADQLExpressionKindNot:
+			ok = hasOperand && !hasLeft && !hasRight && !hasElse && args == 0 && op == MADQLExpressionOperatorNone;
+			break;
+		case MADQLExpressionKindIsNull:
+			ok = hasOperand && !hasLeft && !hasRight && !hasElse && args == 0 &&
+				(op == MADQLExpressionOperatorIsNull || op == MADQLExpressionOperatorIsNotNull);
+			break;
+		case MADQLExpressionKindInList:
+			ok = hasOperand && !hasLeft && !hasRight && !hasElse && args >= 1 &&
+				(op == MADQLExpressionOperatorIn || op == MADQLExpressionOperatorNotIn);
+			break;
+		case MADQLExpressionKindBetween:
+			ok = hasOperand && hasLeft && hasRight && !hasElse && args == 0 &&
+				(op == MADQLExpressionOperatorBetween || op == MADQLExpressionOperatorNotBetween);
+			break;
+		case MADQLExpressionKindLike:
+			ok = !hasOperand && hasLeft && hasRight && !hasElse && args == 0 &&
+				(op == MADQLExpressionOperatorLike || op == MADQLExpressionOperatorNotLike);
+			break;
+		case MADQLExpressionKindAggregate: {
+			NSInteger aggregateKind = expr.aggregateKind;
+			ok = !hasLeft && !hasRight && !hasElse && args == 0 && op == MADQLExpressionOperatorNone &&
+				aggregateKind >= MADQLAggregateKindCount && aggregateKind <= MADQLAggregateKindAverage &&
+				(expr.aggregateStar ? (!hasOperand && expr.aggregateKind == MADQLAggregateKindCount && !expr.aggregateDistinct)
+									: hasOperand);
+			break;
+		}
+		case MADQLExpressionKindCoalesce:
+			ok = !hasOperand && !hasLeft && !hasRight && !hasElse && args >= 2 && op == MADQLExpressionOperatorNone;
+			break;
+		case MADQLExpressionKindCase:
+			ok = !hasOperand && !hasLeft && !hasRight && hasElse && args >= 2 && (args % 2) == 0 &&
+				op == MADQLExpressionOperatorNone;
+			break;
+	}
+	if (!ok) {
+		if (error) *error = MADQLPersistError(@"invalid_expression",
+			[NSString stringWithFormat: @"Expression kind %ld has an invalid operator, payload or child shape.", (long)expr.kind]);
+		return NO;
+	}
 	return YES;
 }
 
@@ -982,13 +1112,13 @@ static MADQLExpression * _Nullable MADQLMaterializeExpression(MADQLRebuildContex
 		}
 	}
 
-	MADQLExpression *operand = MADQLMaterializeChild(context, row[@"operandID"], expectedNodeID, @"operand", error);
+	MADQLExpression *operand = MADQLMaterializeChild(context, row[@"operandID"], expectedNodeID, @"operand", expressionID, error);
 	if (error != NULL && *error != nil) { return nil; }
-	MADQLExpression *left = MADQLMaterializeChild(context, row[@"leftID"], expectedNodeID, @"left", error);
+	MADQLExpression *left = MADQLMaterializeChild(context, row[@"leftID"], expectedNodeID, @"left", expressionID, error);
 	if (error != NULL && *error != nil) { return nil; }
-	MADQLExpression *right = MADQLMaterializeChild(context, row[@"rightID"], expectedNodeID, @"right", error);
+	MADQLExpression *right = MADQLMaterializeChild(context, row[@"rightID"], expectedNodeID, @"right", expressionID, error);
 	if (error != NULL && *error != nil) { return nil; }
-	MADQLExpression *elseExpression = MADQLMaterializeChild(context, row[@"elseID"], expectedNodeID, @"else", error);
+	MADQLExpression *elseExpression = MADQLMaterializeChild(context, row[@"elseID"], expectedNodeID, @"else", expressionID, error);
 	if (error != NULL && *error != nil) { return nil; }
 	expr.operand = operand;
 	expr.left = left;
@@ -1006,7 +1136,7 @@ static MADQLExpression * _Nullable MADQLMaterializeExpression(MADQLRebuildContex
 		}
 		expectedOrdinal++;
 		id argumentID = argumentRow[@"argumentID"];
-		MADQLExpression *argument = MADQLMaterializeChild(context, argumentID, expectedNodeID, @"argument", error);
+		MADQLExpression *argument = MADQLMaterializeChild(context, argumentID, expectedNodeID, @"argument", expressionID, error);
 		if (argument == nil) {
 			if (error && *error == nil) *error = MADQLPersistError(@"dangling_expression",
 				[NSString stringWithFormat: @"Expression %lld has a missing argument.", (long long)expressionID]);
@@ -1015,6 +1145,7 @@ static MADQLExpression * _Nullable MADQLMaterializeExpression(MADQLRebuildContex
 		[arguments addObject: argument];
 	}
 	expr.arguments = arguments;
+	if (!MADQLValidateExpressionShape(expr, error)) return nil;
 
 	[context.visitingExpressions removeObject: key];
 	[context.materializedExpressions addObject: key];
@@ -1036,6 +1167,7 @@ static BOOL MADQLBuildStatementFromRows(MADQLPersistedRows *rows, MADQLRebuildCo
 	ctx.materializedExpressions = [NSMutableSet set];
 	ctx.claimedExpressions = [NSMutableSet set];
 	ctx.visitingExpressions = [NSMutableSet set];
+	ctx.claimedPathKeys = [NSMutableSet set];
 	ctx.relationInfoByPointer = [NSMutableDictionary dictionary];
 
 	// Nodes: create query objects first.
@@ -1474,6 +1606,13 @@ static BOOL MADQLBuildStatementFromRows(MADQLPersistedRows *rows, MADQLRebuildCo
 			[NSString stringWithFormat: @"The MADQL definition has %lu unclaimed expression row(s).",
 				(unsigned long)(rows.expressionsByID.count - ctx.claimedExpressions.count)]);
 		return NO;
+	}
+	for (NSString *pathOwnerKey in rows.pathsByOwnerKey) {
+		if (![ctx.claimedPathKeys containsObject: pathOwnerKey]) {
+			if (error) *error = MADQLPersistError(@"orphan_name_path",
+				[NSString stringWithFormat: @"The MADQL definition has an unclaimed identifier path (%@).", pathOwnerKey]);
+			return NO;
+		}
 	}
 
 	// WITH definitions and reachability.

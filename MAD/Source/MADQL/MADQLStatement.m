@@ -2366,8 +2366,21 @@ static NSString *MADQLCanonicalTablePath(MADQLName *name) {
 	return MADQLCanonicalNameText(name);
 }
 
+static NSString *MADQLResolveReferenceName(MADQLName *name, MADQLPrintScope *scope);
+
 static NSString *MADQLBoundInputFieldText(NSString *alias, NSString *field,
 										  MADQLPrintScope *scope, MADQLName *name) {
+	for (MADQLPrintInputInfo *info in scope.inputs) {
+		if (MADQLASCIIIdentifierEqual(info.aliasText, alias)) {
+			// A bound reference to an unaliased table uses its implicit alias;
+			// print the same source-qualified or implicit form as the unbound
+			// canonical printer so bound and stored canonical text agree.
+			if (!info.explicitAlias) {
+				return MADQLResolveReferenceName(name, scope);
+			}
+			break;
+		}
+	}
 	BOOL aliasQuoted = MADQLScopeAliasWasQuoted(scope, alias);
 	BOOL fieldQuoted = MADQLNameWasQuotedForText(name, field);
 	return [NSString stringWithFormat: @"%@.%@",
@@ -2734,6 +2747,16 @@ static MADQLPrintInputInfo *MADQLInputInfoForRelation(MADQLPrintScope *scope, MA
 
 static NSString *MADQLTableRelationText(MADQLRelation *relation, MADQLPrintScope *scope) {
 	MADQLPrintInputInfo *info = MADQLInputInfoForRelation(scope, relation);
+	// An unaliased physical table keeps its written path alone.  Printing an
+	// implicit `AS <basename>` makes the canonical text treat the relation as
+	// explicitly aliased on reparse, so a source-qualified reference such as
+	// `source.table.field` would no longer bind as a full table path.
+	if (info != nil && !info.explicitAlias) {
+		return MADQLCanonicalTablePath(relation.path);
+	}
+	if (info == nil && relation.alias == nil && !relation.aliasWasExplicit) {
+		return MADQLCanonicalTablePath(relation.path);
+	}
 	NSString *alias = info ? info.canonicalAlias : MADQLCanonicalIdentifier(@"table", NO);
 	return [NSString stringWithFormat: @"%@ AS %@", MADQLCanonicalTablePath(relation.path), alias];
 }

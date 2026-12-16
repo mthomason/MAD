@@ -706,7 +706,7 @@ static void MADQLApplyCollectStructuralKeys(MADQLSelectQuery *query, NSString *k
 		MADQLApplyCollectStructuralKeys(definition.query,
 			[key stringByAppendingFormat: @"/w%lu", (unsigned long)index], keyByPointer, error);
 	}
-	NSUInteger derivedIndex = 0;
+	NSUInteger leafIndex = 0;
 	MADQLRelation *root = query.fromRelation;
 	if (root != nil) {
 		// Walk relation leaves left-to-right, recursing into derived queries.
@@ -724,10 +724,13 @@ static void MADQLApplyCollectStructuralKeys(MADQLSelectQuery *query, NSString *k
 		}
 		for (MADQLRelation *relation in leaves) {
 			if (relation.kind == MADQLRelationKindDerived) {
-				NSString *childKey = [key stringByAppendingFormat: @"/d%lu", (unsigned long)derivedIndex];
-				derivedIndex++;
+				// The key encodes the relation's position among ALL leaves, so
+				// swapping a derived relation with a table input changes the key
+				// instead of preserving it silently.
+				NSString *childKey = [key stringByAppendingFormat: @"/l%lu", (unsigned long)leafIndex];
 				MADQLApplyCollectStructuralKeys(relation.query, childKey, keyByPointer, error);
 			}
+			leafIndex++;
 		}
 	}
 }
@@ -1175,6 +1178,8 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 		return nil;
 	}
 	if (!MADQLAuthoringPublishData(bytes, url, error)) return nil;
+	[document adoptWorkingSourceURL: url];
+	if (error != NULL) *error = nil;
 	return document;
 }
 
@@ -1233,6 +1238,31 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 		return NO;
 	}
 
+	// Work on an isolated copy of the input document so a failure at any point
+	// (including archive write or destination publication) leaves the caller's
+	// working document and store untouched.
+	MADHeadlessDocument *inputDocument = document;
+	NSString *workPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"mad-apply-work-%@.mad", NSUUID.UUID.UUIDString]];
+	NSURL *workURL = [NSURL fileURLWithPath: workPath];
+	NSError *workError = nil;
+	if (![inputDocument writeToURL: workURL reproducible: NO error: &workError]) {
+		if (error) *error = workError ?: MADQLAuthoringError(@"E_OUTPUT", @"write_failed",
+			@"The input document could not be prepared for apply.", @"apply");
+		return NO;
+	}
+	MADHeadlessDocument *workDocument = [MADHeadlessDocument documentWithContentsOfURL: workURL error: &workError];
+	if (workDocument == nil) {
+		[[NSFileManager defaultManager] removeItemAtURL: workURL error: NULL];
+		if (error) *error = workError ?: MADQLAuthoringError(@"E_INPUT", @"read_failed",
+			@"The input document could not be copied for apply.", @"apply");
+		return NO;
+	}
+	@try {
+	document = workDocument;
+	store = document.storeContext.store;
+	oldProgram = [MADQLDocumentPersistence readProgramFromStore: store error: error];
+	if (oldProgram == nil) return NO;
 	RptqDocument *model = document.activeDocumentModel;
 	RptqStoreContext *context = document.storeContext;
 	NSString *inputCanonical = MADQLCanonicalTextForStatement(program);
@@ -1391,8 +1421,21 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 		} else if (unmatched.count == 1) {
 			matched = unmatched.firstObject;
 		} else {
+			// Same query block and output alias with a different expression is
+			// not the same semantic output.  Keep the field identity only for
+			// an unreferenced replacement; a layout reference refuses clearly.
 			MADQLApplyOutputIdentity *sameKey = oldByNodeAndKey[[NSString stringWithFormat: @"%@|%@", newOut.nodeKey, MADQLApplyFold(newOut.key)]];
-			if (sameKey != nil && ![matchedFieldIDs containsObject: @(sameKey.fieldID)]) matched = sameKey;
+			if (sameKey != nil && ![matchedFieldIDs containsObject: @(sameKey.fieldID)]) {
+				NSArray<NSString *> *dependents = nil;
+				if (MADQLApplyIsReferenced(sameKey.fieldID, layoutReferences, sameKey.key, formulas, &dependents)) {
+					NSString *reason = (sameKey.kind != newOut.kind || sameKey.scale != newOut.scale)
+						? @"incompatible_type_change" : @"incompatible_expression_change";
+					if (error) *error = MADQLAuthoringError(@"E_UNREPRESENTABLE", reason,
+						[NSString stringWithFormat: @"Apply cannot change the expression of layout-referenced field '%@' (query block '%@'); dependent: %@.",
+							sameKey.key, newOut.nodeKey, [dependents componentsJoinedByString: @", "]], @"apply");
+					return NO;
+				}
+			}
 		}
 		if (matched != nil) {
 			[matchedFieldIDs addObject: @(matched.fieldID)];
@@ -1502,6 +1545,70 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 		}
 	}
 
+	// Keep layout data-field keys and formula source references in step with
+	// renamed outputs, through the context so the changes share the atomic
+	// save and errors are reported.
+	NSMutableDictionary<NSNumber *, NSString *> *oldKeyByFieldID = [NSMutableDictionary dictionary];
+	for (MADQLApplyOutputIdentity *oldOut in oldOutputs) {
+		oldKeyByFieldID[@(oldOut.fieldID)] = oldOut.key;
+	}
+	NSMutableDictionary<NSNumber *, NSString *> *renames = [NSMutableDictionary dictionary];
+	NSMutableDictionary<NSNumber *, NSString *> *tableNameByFieldID = [NSMutableDictionary dictionary];
+	for (MADQLApplyNodeIdentity *newNode in newNodes) {
+		RptqQuery *query = oldQueryByKey[newNode.key];
+		for (MADQLApplyOutputIdentity *newOut in newNode.outputs) {
+			if (newOut.fieldID <= 0) continue;
+			if (query.name.length > 0) tableNameByFieldID[@(newOut.fieldID)] = query.name;
+			NSString *oldKey = oldKeyByFieldID[@(newOut.fieldID)];
+			if (oldKey.length > 0 && ![oldKey isEqualToString: newOut.key]) {
+				renames[@(newOut.fieldID)] = oldKey;
+			}
+		}
+	}
+	if (renames.count > 0) {
+		for (RptqObject *element in [context objectsForEntity: @"RptqDocumentElementLabelDataField"]) {
+			RptqQueryField *reference = [element valueForKey: @"referencesQueryField"];
+			if (reference == nil) continue;
+			NSString *oldKey = renames[@(reference.identifier)];
+			if (oldKey == nil) continue;
+			NSString *tableName = tableNameByFieldID[@(reference.identifier)] ?: @"";
+			NSString *newKey = nil;
+			for (MADQLApplyNodeIdentity *newNode in newNodes) {
+				for (MADQLApplyOutputIdentity *newOut in newNode.outputs) {
+					if (newOut.fieldID == reference.identifier) { newKey = newOut.key; break; }
+				}
+				if (newKey != nil) break;
+			}
+			if (newKey.length > 0) [element setValue: newKey forKey: @"fieldID"];
+			[element setValue: tableName forKey: @"tableID"];
+		}
+	}
+	// Apply formula source-token rewrites after collecting all renames.
+	for (RptqObject *formula in [context objectsForEntity: @"RptqDocumentElementFormula"]) {
+		NSString *source = [formula valueForKey: @"source"];
+		if (source.length == 0) continue;
+		NSString *updated = source;
+		for (NSNumber *fieldID in renames) {
+			NSString *oldKey = renames[fieldID];
+			// Find the new key for this field from the new output list.
+			NSString *newKey = nil;
+			for (MADQLApplyNodeIdentity *newNode in newNodes) {
+				for (MADQLApplyOutputIdentity *newOut in newNode.outputs) {
+					if (newOut.fieldID == fieldID.longLongValue) { newKey = newOut.key; break; }
+				}
+				if (newKey != nil) break;
+			}
+			if (newKey.length == 0) continue;
+			updated = [updated stringByReplacingOccurrencesOfString: [NSString stringWithFormat: @"[%@]", oldKey]
+														 withString: [NSString stringWithFormat: @"[%@]", newKey]];
+			updated = [updated stringByReplacingOccurrencesOfString: [NSString stringWithFormat: @"{%@}", oldKey]
+														 withString: [NSString stringWithFormat: @"{%@}", newKey]];
+			updated = [updated stringByReplacingOccurrencesOfString: [NSString stringWithFormat: @"${%@}", oldKey]
+														 withString: [NSString stringWithFormat: @"${%@}", newKey]];
+		}
+		if (![updated isEqualToString: source]) [formula setValue: updated forKey: @"source"];
+	}
+
 	NSError *saveError = nil;
 	if (![context saveComposed: &saveError]) {
 		if (error) *error = saveError;
@@ -1521,36 +1628,6 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 											error: &writeError]) {
 		if (error) *error = writeError;
 		return NO;
-	}
-
-	// Keep the cached data-field key strings in step with renamed outputs.
-	for (MADQLApplyNodeIdentity *newNode in newNodes) {
-		RptqQuery *query = oldQueryByKey[newNode.key];
-		NSUInteger ordinal = 0;
-		(void)ordinal;
-		for (MADQLApplyOutputIdentity *newOut in newNode.outputs) {
-			RptqQueryField *field = fieldByID[@(newOut.fieldID)];
-			if (field == nil) continue;
-			// Find the old key this field had, if renamed, from the old output list.
-			NSString *oldKey = nil;
-			for (MADQLApplyOutputIdentity *oldOut in oldOutputs) {
-				if (oldOut.fieldID == newOut.fieldID) { oldKey = oldOut.key; break; }
-			}
-			if (oldKey != nil && ![oldKey isEqualToString: newOut.key]) {
-				[store performMADQLTransaction:^BOOL(void *databaseVoid, NSError *__autoreleasing *blockError) {
-					sqlite3 *database = (sqlite3 *)databaseVoid;
-					sqlite3_stmt *statement = NULL;
-					NSString *sql = @"UPDATE \"RptqDocumentElement\" SET \"fieldID\" = ?, \"tableID\" = ? WHERE \"referencesQueryField_identifier\" = ? AND \"kind\" = 'RptqDocumentElementLabelDataField';";
-					if (sqlite3_prepare_v2(database, sql.UTF8String, -1, &statement, NULL) != SQLITE_OK) return NO;
-					sqlite3_bind_text(statement, 1, newOut.key.UTF8String, -1, SQLITE_TRANSIENT);
-					sqlite3_bind_text(statement, 2, (query.name ?: @"").UTF8String, -1, SQLITE_TRANSIENT);
-					sqlite3_bind_int64(statement, 3, newOut.fieldID);
-					BOOL ok = sqlite3_step(statement) == SQLITE_DONE;
-					sqlite3_finalize(statement);
-					return ok;
-				} error: NULL];
-			}
-		}
 	}
 
 	// Write the new archive to a sibling temporary, reopen and validate it, then
@@ -1583,6 +1660,9 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 	}
 	if (!MADQLAuthoringPublishData(bytes, outURL, error)) return NO;
 	return YES;
+	} @finally {
+		[[NSFileManager defaultManager] removeItemAtURL: workURL error: NULL];
+	}
 }
 
 @end

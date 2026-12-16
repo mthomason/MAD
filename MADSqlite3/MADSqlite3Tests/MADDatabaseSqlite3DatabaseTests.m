@@ -573,6 +573,22 @@
 						  @"the file name was not resolved against the cache directory in use");
 }
 
+- (void)testLoadWithPlistAllowsEmptyRowFileForZeroRowLegacyCache {
+	NSURL *live = [self.tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	XCTAssertTrue([[NSFileManager defaultManager] createFileAtPath:live.path contents:[NSData data] attributes:nil]);
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = self.tempDirectory;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	table.cacheDelegate = delegate;
+	NSDictionary *plist = [table copyPlist];
+	XCTAssertEqualObjects(plist[@"urlFastCache"], @"7.maddb");
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	reloaded.cacheDelegate = delegate;
+	NSError *error = nil;
+	XCTAssertTrue([reloaded loadWithPlist:plist error:&error], @"load failed: %@", error);
+	XCTAssertEqual(reloaded.numberOfRows, (NSUInteger)0);
+}
+
 - (void)testDriverFillsAWritePortWithNoDataTableBehindIt {
 	[self createPeopleTable];
 	MADDatabaseSqlite3 *database = [self makeOpenDatabase];

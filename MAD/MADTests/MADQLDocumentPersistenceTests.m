@@ -947,18 +947,20 @@ static void madqpTestExplicitMADQLMigrationRollsBackOnFailureAndReadOnly(void) {
 					"the read-only migration leaves the store bytes unchanged");
 		[store close];
 
-		// Explicit migration succeeds transactionally and stamps revision 5.
+		// A schema-only migration cannot produce a valid revision-5 store: the
+		// program marker must be written in the same transaction as the stamp.
 		store = [MADStore storeWithURL: storeURL];
 		MADQP_CHECK([store openWithError: &error], "the revision-2 store opens for explicit migration");
 		error = nil;
-		MADQP_CHECK([store applyMADQLMigrationWithError: &error],
-					"the explicit revision-5 migration succeeds");
-		MADQP_EQ_INT(store.storeVersion, MADStoreMADQLVersion, "the migrated store is revision 5");
-		MADQP_CHECK(store.isMADQLStore, "the migrated store is marked as a MADQL store");
-		MADQP_EQ_INT(MADQPSQLiteInt(storeURL, @"PRAGMA user_version;"), MADStoreMADQLVersion,
-					 "the migrated store stamps user_version 5");
-		MADQP_EQ_UINT(MADQPExtensionTableCount(storeURL), MADQPExtensionTableNames().count,
-					  "the migrated store has every revision-5 table");
+		MADQP_FALSE([store applyMADQLMigrationWithError: &error],
+					 "a revision-5 migration without a program definition is refused");
+		MADQP_CHECK(error != nil, "the refused schema-only migration carries an error");
+		MADQP_EQ_INT(store.storeVersion, MADStoreCurrentVersion, "the refused migration keeps revision 2");
+		MADQP_FALSE(store.isMADQLStore, "the refused migration is not marked as a MADQL store");
+		MADQP_EQ_INT(MADQPSQLiteInt(storeURL, @"PRAGMA user_version;"), MADStoreCurrentVersion,
+					 "the refused migration leaves user_version at 2");
+		MADQP_EQ_UINT(MADQPExtensionTableCount(storeURL), 0,
+					  "the refused migration creates no extension tables");
 		[store close];
 
 		// A valid revision-5 store verifies idempotently.
@@ -1710,6 +1712,24 @@ static void madqpTestStructuralValidationRefusesMalformedStores(void) {
 			@"SELECT (SELECT \"rootNodeID\" FROM \"RptqMADQLProgram\"), 0, 999999, 2, 0, 1, '1', 0, NULL, 0, 0, 0 "
 			@"FROM \"RptqMADQLQueryNode\" LIMIT 1;",
 			NO, @"orphan_expression", "an orphan expression row is refused");
+		// Ownership and shape enforcement added by the independent review.
+		MADQPMutateAndExpectInvalid(baseStore, root, @"foreign-program-source",
+			@"INSERT INTO \"RptqMADQLSource\" (\"programID\", \"ordinal\", \"logicalName\", \"logicalNameQuoted\", \"databaseID\") "
+			@"SELECT 2, (SELECT MAX(\"ordinal\") + 1 FROM \"RptqMADQLSource\"), 'foreign', 0, "
+			@"(SELECT \"databaseID\" FROM \"RptqMADQLSource\" LIMIT 1);",
+			NO, @"foreign_program_rows", "a row tagged for another program is refused");
+		MADQPMutateAndExpectInvalid(baseStore, root, @"orphan-name-path",
+			@"INSERT INTO \"RptqMADQLNamePath\" (\"ownerKind\", \"ownerID\", \"ordinal\", \"component\", \"quoted\") "
+			@"VALUES (99, 999999, 0, 'ghost', 0);",
+			NO, @"orphan_name_path", "an unclaimed identifier path is refused");
+		MADQPMutateAndExpectInvalid(baseStore, root, @"child-expression-owner",
+			@"UPDATE \"RptqMADQLExpression\" SET \"ownerKind\" = 0, \"ownerID\" = 0 WHERE \"identifier\" = "
+			@"(SELECT MIN(\"leftID\") FROM \"RptqMADQLExpression\" WHERE \"leftID\" IS NOT NULL);",
+			NO, @"invalid_expression_owner", "a child expression with a contradictory owner is refused");
+		MADQPMutateAndExpectInvalid(baseStore, root, @"binary-with-comparison-operator",
+			@"UPDATE \"RptqMADQLExpression\" SET \"kind\" = 4 WHERE \"kind\" = 5 AND \"identifier\" = "
+			@"(SELECT MIN(\"identifier\") FROM \"RptqMADQLExpression\" WHERE \"kind\" = 5);",
+			NO, @"invalid_expression", "a binary expression with a comparison operator is refused");
 
 		// Ordinal gaps on select items, relations, order keys, outputs, parameters,
 		// sources and nodes.

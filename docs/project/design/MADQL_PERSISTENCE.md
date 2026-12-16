@@ -218,10 +218,14 @@ present meanings:
 - `applyCompositionMigrationWithError:` currently stamps up to
   `MADStoreMaximumReadableVersion`; it must target the composition revision
   (4) explicitly so composed documents do not accidentally claim revision 5.
-- A new transactional `applyMADQLMigrationWithError:` advances 2→3→4→5 (or 4→5)
-  with contiguous migration steps and sets `user_version = 5` only inside the
-  same transaction as the extension rows. A failed write rolls back and leaves
-  the previous revision and archive intact.
+- Revision 5 is created by the persistence writer's transactional block
+  (`MADQLDocumentPersistence` → `performMADQLTransaction:` with the definition
+  block), which creates the extension tables, writes the program marker and
+  validates the tree before stamping `user_version = 5` in the same transaction.
+  `applyMADQLMigrationWithError:` verifies an existing revision-5 store and
+  refuses to stamp a legacy store without a program marker, because such a
+  store could never reopen; a failed write rolls back and leaves the previous
+  revision and archive intact.
 
 Reader-first refusal already occurs in `MADStore` before journal mode, schema
 creation or migration when `storedVersion > maxReadable`; keep that order and
@@ -635,12 +639,14 @@ its `user_version` and adds no extension rows. Revision 5 requires exactly one
 `sha256:<64 hex>` definition digest and internally consistent tree. Any
 inconsistency fails with `MADStoreErrorInvalidMADQLDefinition` and leaves the
 store untouched; there is no fallback to reading a revision-5 store as a
-legacy query graph. `MADStore -applyMADQLMigrationWithError:` and the
-persistence module's `-performMADQLTransaction:error:` create extension tables
-inside one immediate write transaction and stamp `user_version = 5` only after
-the block succeeds and the commit completes; any failure rolls back the block,
-tables and version stamp. Composition writes never raise a revision-4 store to
-5, and `applyCompositionMigrationWithError:` returns success without
+legacy query graph. `MADStore -applyMADQLMigrationWithError:` verifies an
+existing revision-5 store; the persistence module's
+`-performMADQLTransaction:error:` with a definition block creates extension
+tables, writes the program marker and stamps `user_version = 5` only after the
+block succeeds and the commit completes (a nil block is refused unless the
+store is already a verified revision-5 store); any failure rolls back the
+block, tables and version stamp. Composition writes never raise a revision-4
+store to 5, and `applyCompositionMigrationWithError:` returns success without
 downgrading an existing revision 5.
 
 Container capability is separate from the store revision: `MADArchiveManager`

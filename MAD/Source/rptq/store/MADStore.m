@@ -290,12 +290,24 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 		return NO;
 	}
 	if (self.madqlStore && self.storeVersion >= MADStoreMADQLVersion) return YES;
-	return [self performMADQLTransaction:nil error: error];
+	// Advancing a legacy store to revision 5 requires the program marker.
+	// Writing extension tables without a definition would produce a store that
+	// fails every later open-time validation; use the persistence writer, which
+	// stores the definition in the same transaction as the version stamp.
+	if (error) *error = MADStoreError(MADStoreErrorInvalidMADQLDefinition,
+		@"A revision-5 store requires a MADQL program definition; write it through MADQLDocumentPersistence.");
+	return NO;
 }
 
 - (BOOL)performMADQLTransaction:(MADStoreExtensionBlock)block error:(NSError * __autoreleasing *)error {
 	if (!self.open) {
 		if (error) *error = MADStoreError(MADStoreErrorNotOpen, @"The store is not open");
+		return NO;
+	}
+	if (block == nil) {
+		if (self.madqlStore && self.storeVersion >= MADStoreMADQLVersion) return YES;
+		if (error) *error = MADStoreError(MADStoreErrorInvalidMADQLDefinition,
+			@"A revision-5 transaction requires a definition block; write the program through MADQLDocumentPersistence.");
 		return NO;
 	}
 	if (![self beginTransactionWithError:error]) return NO;

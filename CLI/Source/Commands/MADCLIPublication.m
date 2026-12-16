@@ -822,10 +822,10 @@ BOOL MADCLIPublishExistingResultWithReceiptWithParameters(id<MADDocumentDataProt
 	});
 	if (!ok) {
 		BOOL rollbackFailed = [lockError.userInfo[MADCLIPublicationRollbackFailedErrorKey] boolValue];
-		if (!rollbackFailed) {
-			MADCLIRemoveAttemptedGenerationFiles(cacheDirectory, attemptedGenerations, [NSSet set]);
-		}
-		MADCLIEndStagingLeases(cacheDirectory, leasesBegun);
+		// Failed attempts were removed under the publication lock when the
+		// rollback succeeded.  A failed rollback may have committed the new
+		// generation, so its files and staging leases must stay untouched.
+		if (!rollbackFailed) MADCLIEndStagingLeases(cacheDirectory, leasesBegun);
 		if (error) *error = promotionError ?: lockError ?: MADCLIPublicationError(@"The promoted result could not be published.", nil, nil, nil, NO);
 		return NO;
 	}

@@ -580,6 +580,24 @@ static void testLoadWithPlistResolvesAStoredFileNameInTheDirectoryInUseNow(void)
 	removeTempDirectory(tempDirectory);
 }
 
+static void testLoadWithPlistAllowsEmptyRowFileForZeroRowLegacyCache(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *live = [tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	MAD_PASS([[NSFileManager defaultManager] createFileAtPath:live.path contents:[NSData data] attributes:nil], "empty legacy row file created");
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = tempDirectory;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	table.cacheDelegate = delegate;
+	NSDictionary *plist = [table copyPlist];
+	MAD_PASS_EQUAL(plist[@"urlFastCache"], @"7.maddb", "the plist stores the file name alone");
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	reloaded.cacheDelegate = delegate;
+	NSError *error = nil;
+	MAD_PASS([reloaded loadWithPlist:plist error:&error], "a zero-row legacy cache with an empty row file loads: %s", [[error description] UTF8String]);
+	MAD_PASS(reloaded.numberOfRows == 0, "the zero-row legacy cache reports zero rows");
+	removeTempDirectory(tempDirectory);
+}
+
 static void testDriverFillsAWritePortWithNoDataTableBehindIt(void) {
 	NSURL *tempDirectory = makeTempDirectory();
 	NSURL *databaseURL = [tempDirectory URLByAppendingPathComponent:@"test.sqlite"];
@@ -1331,6 +1349,7 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testLoadWithPlistFailsWhenTheRowFileIsMissingWithoutCreatingIt),
 	MAD_TEST(testCopyPlistStoresTheCacheFileNameNotAnAbsoluteUrl),
 	MAD_TEST(testLoadWithPlistResolvesAStoredFileNameInTheDirectoryInUseNow),
+	MAD_TEST(testLoadWithPlistAllowsEmptyRowFileForZeroRowLegacyCache),
 	MAD_TEST(testDriverFillsAWritePortWithNoDataTableBehindIt),
 	MAD_TEST(testDriverZeroRowSelectCreatesTheResultTable),
 	MAD_TEST(testTypedColumnWithNullFirstValueKeepsItsDeclaredType),

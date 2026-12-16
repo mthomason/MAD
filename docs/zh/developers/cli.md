@@ -351,7 +351,7 @@ $ mad diff before.mad after.mad --scope all --exit-code
 
 - `create` 写入空文档，或从实时数据源捕获架构的文档；`--empty` 跳过快照捕获。
 - `madql save` 将已检查的 MADQL 程序写入带源、架构、生成的表格布局和存储定义的新文档。现代候选 2 程序持久化为修订版本 5 文档（容器 1.1，声明 `madql-definition` 和 `query-composition`），带有规范化关系树、规范文本/摘要和稳定的查询/字段桥接行；`madql emit` 从该结构重新生成并打印规范文本；`madql apply` 将兼容程序应用到现有修订版本 5 文档，按语义身份匹配输出，使别名和投影重排保留字段/布局绑定，应用谓词/联接/排序编辑，并在写入之前拒绝源符号、结构性、匹配歧义、删除被引用输出或不兼容的类型/刻度更改。旧版 `MADQL 1;` 程序保留现有文档编辑配置行为：它替换谓词和一个排序，同时保留身份；对不可表示形状以 `E_UNREPRESENTABLE`、对结构性更改以 `E_UNSUPPORTED`、对未知引用以 `E_BINDING` 拒绝，均在写出任何输出之前。
-- `layout emit|init` 写出带版本的布局模型；`layout check` 根据文档验证模型；`layout apply` 替换布局；`layout verify` 遍历一次发布并报告越界或空元素；`layout kinds` 列出元素类型以及编写可编辑的类型；`layout preview` 将类型化合成行渲染为带标记的 HTML 预览，不连接数据源。
+- `layout emit|init` 写出带版本的布局模型；`layout check` 根据文档验证模型；`layout apply` 替换布局；`layout verify` 遍历一次发布并报告越界或空元素；对于带参数的修订版本 5 文档，它接受 `--param NAME=JSON` 和 `--params FILE`，并在发布锁下验证收据的参数身份；`layout kinds` 列出元素类型以及编写可编辑的类型；`layout preview` 将类型化合成行渲染为带标记的 HTML 预览，不连接数据源。
 - `sources capture` 将实时目录记录为带版本的快照；`sources compare` 写出可审核的更改计划；`sources check` 离线验证该计划；`sources apply` 在新文档中重新绑定已重命名的表和字段。
 - `labels extract` 以稳定的元素身份收集可翻译的静态标签文本和标签链接文本；`labels check` 验证翻译目录；`--strict` 将缺失翻译视为错误。
 - `compose init` 为每个输入写出带候选连接键的清单；`compose check` 验证导入、连接、类型和输出；`compose build` 离线导入已保存文档并写出一个组合文档。

@@ -67,9 +67,11 @@ typedef BOOL (^MADStoreExtensionBlock)(void * _Nullable database,
 /// open-time marker/version validation has already passed).
 @property (nonatomic, assign, readonly, getter=isMADQLStore) BOOL madqlStore;
 
-/// Applies the revision-5 MADQL extension schema and stamps user_version = 5
-/// inside one transaction, or verifies an existing revision-5 store.  A failed
-/// step rolls back and leaves the previous revision, rows and bytes intact.
+/// Verifies an existing revision-5 MADQL store.  A legacy store cannot be
+/// stamped revision 5 without a program marker (which would be unreadable on
+/// the next open); write the definition through MADQLDocumentPersistence's
+/// transactional writer instead.  A refusal leaves the previous revision,
+/// rows and bytes intact.
 - (BOOL)applyMADQLMigrationWithError:(NSError * __autoreleasing *)error;
 
 /// Runs `block` inside one immediate write transaction, creating the revision-5

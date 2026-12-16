@@ -143,6 +143,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, assign) BOOL suppressCacheLoad;
 @property (nonatomic, readwrite, strong, nullable) MADDataResult *currentResult;
 @property (nonatomic, readwrite, strong, nullable) MADDataResult *pendingResult;
+@property (nonatomic, strong) NSMutableSet<NSString *> *preservedStagedIdentifiers;
 @property (nonatomic, readwrite, copy) NSDictionary<NSNumber *, MADDataResult *> *nodeResults;
 @property (nonatomic, readwrite, strong) MADDatabase *database;
 @property (nonatomic, readwrite, strong) MADQueryFull *mainQuery;
@@ -440,10 +441,25 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 		&publishError);
 	[_publicationGateLock unlock];
 	if (!published) {
+		if ([publishError.userInfo[@"MADCLIPublicationRollbackFailed"] boolValue]) {
+			[self preserveStagedFilesForResult: pendingResult nodeResults: nodeResults];
+		}
 		if (error != NULL) *error = publishError ?: [NSError errorWithDomain: NSStringFromClass([self class]) code: 5 userInfo: nil];
 		return NO;
 	}
 	return YES;
+}
+
+- (void)preserveStagedFilesForResult:(MADDataResult *)pending
+						 nodeResults:(nullable NSDictionary<NSNumber *, MADDataResult *> *)nodes {
+	if (pending == nil) return;
+	[_publicationStateLock lock];
+	if (self.preservedStagedIdentifiers == nil) self.preservedStagedIdentifiers = [NSMutableSet set];
+	if (pending.identifier.length > 0) [self.preservedStagedIdentifiers addObject: pending.identifier];
+	for (MADDataResult *node in nodes.allValues) {
+		if (node.identifier.length > 0) [self.preservedStagedIdentifiers addObject: node.identifier];
+	}
+	[_publicationStateLock unlock];
 }
 
 - (void)discardPendingResult {
@@ -507,6 +523,13 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	MADDataTableFast *table = pending.dataTable;
 	[table closeConnections];
 	pending = nil;
+	// A publication whose rollback failed may be committed; never delete its
+	// generation files from a cleanup path.
+	[_publicationStateLock lock];
+	BOOL preserved = stagedIdentifier.length > 0 &&
+		[self.preservedStagedIdentifiers containsObject: stagedIdentifier];
+	[_publicationStateLock unlock];
+	if (preserved) return nil;
 
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSError *removeError = nil;

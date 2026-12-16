@@ -108,6 +108,10 @@ static os_log_t mlog;
 // row database is opened WITHOUT SQLITE_OPEN_CREATE (read-only) so a missing or
 // pruned row file fails cleanly instead of creating an empty database.
 @property (nonatomic, readwrite, assign) BOOL readOnlyCache;
+// Legacy version-1 receipts may describe a zero-row result whose row file is
+// an empty (never-materialized) SQLite file.  Only loadWithPlist enables this
+// allowance, and only while the plist's row counter is zero.
+@property (nonatomic, assign) BOOL allowEmptyZeroRowRowFile;
 
 // The row insert itself.  -addRow:error: runs this under queueBulkAdd so a running
 // bulk insert cannot race -endBulkInsert's teardown of the prepared statement.
@@ -492,8 +496,11 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	// used, and a name that cannot be resolved, are both left nil, which asks
 	// -urlFastCache to build one.  See docs/project/registers/BUGS.md.
 	NSString *storedCache = plist[[MADDataTableFast keyUrlFastCache]];
+	BOOL resolvedStoredCache = NO;
 	if (storedCache.length > 0) {
-		self.urlFastCache = [self cacheUrlForStoredValue: storedCache];
+		NSURL *resolved = [self cacheUrlForStoredValue: storedCache];
+		resolvedStoredCache = (resolved != nil);
+		self.urlFastCache = resolved;
 	} else {
 		os_log_error(mlog, "[MADDataTableFast %p loadWithPlist] urlFastCache string from plist is nil.", self);
 	}
@@ -520,8 +527,11 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	}
 
 	self.readOnlyCache = YES;
+	self.allowEmptyZeroRowRowFile = (self.rowCounter == 0 && resolvedStoredCache);
 	NSError *openError = nil;
-	if (![self reopenDbConnectionWithError: &openError]) {
+	BOOL reopened = [self reopenDbConnectionWithError: &openError];
+	self.allowEmptyZeroRowRowFile = NO;
+	if (!reopened) {
 		if (outError != NULL) *outError = openError;
 		return NO;
 	}
@@ -654,10 +664,10 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	NSURL *urlFastCache = self.urlFastCache;
 	if (self.readOnlyCache) {
 		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: urlFastCache.path error: NULL];
-		if (attributes == nil || ![attributes[NSFileType] isEqualToString: NSFileTypeRegular] ||
-			[attributes[NSFileSize] unsignedLongLongValue] == 0) {
+		BOOL missing = attributes == nil || ![attributes[NSFileType] isEqualToString: NSFileTypeRegular];
+		BOOL empty = !missing && [attributes[NSFileSize] unsignedLongLongValue] == 0;
+		if (missing || (empty && !self.allowEmptyZeroRowRowFile)) {
 			if (outError != NULL) {
-				BOOL missing = attributes == nil || ![attributes[NSFileType] isEqualToString: NSFileTypeRegular];
 				*outError = [NSError errorWithDomain: NSStringFromClass([self class])
 												code: -216
 											userInfo: @{ NSLocalizedDescriptionKey:
@@ -666,6 +676,11 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 					NSFilePathErrorKey: urlFastCache.path ?: @"" }];
 			}
 			return NO;
+		}
+		if (empty) {
+			self.databaseForInserts = nil;
+			self.databaseForSelects = nil;
+			return YES;
 		}
 	}
 	id <MADCacheProtocol> cacheDelegate = _cacheDelegate;

@@ -120,6 +120,7 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	NSRecursiveLock *_publicationGateLock;
 	NSRecursiveLock *_publicationStateLock;
 	NSDictionary<NSString *, id> *_publicationParameterValues;
+	NSMutableSet<NSString *> *_preservedStagedIdentifiers;
 }
 
 + (instancetype)documentWithContentsOfURL:(NSURL *)url error:(NSError * __autoreleasing *)error {
@@ -968,10 +969,25 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 		&publishError);
 	[_publicationGateLock unlock];
 	if (!published) {
+		if ([publishError.userInfo[@"MADCLIPublicationRollbackFailed"] boolValue]) {
+			[self preserveStagedFilesForResult: pendingResult nodeResults: nodeResults];
+		}
 		if (error != NULL) *error = publishError ?: [NSError errorWithDomain: NSStringFromClass([self class]) code: 5 userInfo: nil];
 		return NO;
 	}
 	return YES;
+}
+
+- (void)preserveStagedFilesForResult:(MADDataResult *)pending
+						 nodeResults:(nullable NSDictionary<NSNumber *, MADDataResult *> *)nodes {
+	if (pending == nil) return;
+	[_publicationStateLock lock];
+	if (_preservedStagedIdentifiers == nil) _preservedStagedIdentifiers = [NSMutableSet set];
+	if (pending.identifier.length > 0) [_preservedStagedIdentifiers addObject: pending.identifier];
+	for (MADDataResult *node in nodes.allValues) {
+		if (node.identifier.length > 0) [_preservedStagedIdentifiers addObject: node.identifier];
+	}
+	[_publicationStateLock unlock];
 }
 
 - (void)discardPendingResult {
@@ -1038,6 +1054,13 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	// for the table's whole lifetime (holding the space on Apple).
 	[table closeConnections];
 	pending = nil;
+	// A publication whose rollback failed may be committed; never delete its
+	// generation files from a cleanup path.
+	[_publicationStateLock lock];
+	BOOL preserved = stagedIdentifier.length > 0 &&
+		[_preservedStagedIdentifiers containsObject: stagedIdentifier];
+	[_publicationStateLock unlock];
+	if (preserved) return nil;
 
 	// A removal failure is observable but must not clobber the refresh's own error;
 	// the discard is a cleanup, so its result is logged, not returned.

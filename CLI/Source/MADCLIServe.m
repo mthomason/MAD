@@ -1793,6 +1793,13 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 		if (error) *error = parameterError;
 		return NO;
 	}
+	if (entry.sessionCacheURL != nil && entry.normalizedParameterValues != nil &&
+		![normalizedValues isEqualToDictionary: entry.normalizedParameterValues]) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+			@"The session result was produced with different parameter values; refresh it or supply the matching values.",
+			@"read", nil, nil);
+		return NO;
+	}
 	NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
 	__block NSDictionary *selectedManifest = nil;
 	__block NSError *loadError = nil;
@@ -1856,6 +1863,11 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 							}
 						}
 						if (reviewedMatches) {
+							NSError *reviewedError = nil;
+							if (!MADPublicationVerifyGeneration(reviewed, document, installed, rawValues, &reviewedError)) {
+								if (lockError) *lockError = reviewedError;
+								return NO;
+							}
 							entry.manifestGenerationTokens = MADCLIManifestGenerationTokens(reviewed);
 							selectedManifest = reviewed;
 						} else {
@@ -2241,6 +2253,25 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		MADDataResult *inMemoryReviewed = rootNode
 			? document.currentResult : document.nodeResults[@(query.identifier)];
 		if ([inMemoryReviewed.identifier isEqualToString: requestedGeneration]) {
+			NSDictionary<NSString *, id> *reviewedRawValues = nil;
+			NSDictionary<NSString *, id> *reviewedNormalizedValues = nil;
+			NSArray<MADQLParameterDeclaration *> *reviewedDeclarations = nil;
+			NSError *reviewedParameterError = nil;
+			if (!MADCLIServeResolveParameterValues(entry, params, YES, &reviewedRawValues,
+												   &reviewedNormalizedValues, &reviewedDeclarations,
+												   &reviewedParameterError)) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					MADCLIDescriptionForError(reviewedParameterError));
+				return;
+			}
+			if (entry.normalizedParameterValues != nil &&
+				![reviewedNormalizedValues isEqualToDictionary: entry.normalizedParameterValues]) {
+				NSError *mismatch = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+					@"The reviewed generation was produced with different parameter values.",
+					@"export", nil, nil);
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(mismatch));
+				return;
+			}
 			NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
 			__block NSError *pinError = nil;
 			__block BOOL pinned = NO;
@@ -2276,7 +2307,16 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 				NSString *matchedToken = rootNode
 					? storedManifest[@"generation"]
 					: storedManifest[@"nodes"][@(query.identifier).stringValue][@"generation"];
-				if ([matchedToken isEqualToString: requestedGeneration]) exportManifest = storedManifest;
+				if ([matchedToken isEqualToString: requestedGeneration]) {
+					NSError *manifestError = nil;
+					if (!MADPublicationVerifyGeneration(storedManifest, document, requestedGeneration,
+														reviewedRawValues, &manifestError)) {
+						MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+							MADCLIDescriptionForError(manifestError));
+						return;
+					}
+					exportManifest = storedManifest;
+				}
 			}
 		} else if (entry.sessionCacheURL != nil) {
 			MADDataResult *reviewed = rootNode

@@ -935,7 +935,10 @@ static BOOL MADReceiptValidateEntry(NSDictionary *manifest,
 			@"The generation receipt's row database '%@' is not a regular file.", rowFile]);
 		return NO;
 	}
-	if ([rowAttributes[NSFileSize] unsignedLongLongValue] == 0) {
+	long long receiptVersion = 0;
+	(void)MADReceiptJSONInteger(manifest[@"version"], &receiptVersion);
+	if ([rowAttributes[NSFileSize] unsignedLongLongValue] == 0 &&
+		!(receiptVersion == 1 && rowCount == 0)) {
 		if (error) *error = MADReceiptError([NSString stringWithFormat:
 			@"The generation receipt's row database '%@' is empty.", rowFile]);
 		return NO;
@@ -1843,8 +1846,10 @@ NSDictionary<NSString *, id> *MADPublicationReadFormatMarker(id<MADDocumentDataP
 		return nil;
 	}
 	NSDictionary *marker = object;
+	id markerFormat = marker[@"format"];
 	if (!MADReceiptMarkerVersionIsOne(marker[@"version"]) ||
-		![marker[@"format"] isEqualToString: @"mad-generation"]) {
+		![markerFormat isKindOfClass: [NSString class]] ||
+		![markerFormat isEqualToString: @"mad-generation"]) {
 		if (error) *error = MADReceiptError(@"The publication-format marker has an unsupported version or format.");
 		return nil;
 	}
@@ -2211,7 +2216,7 @@ BOOL MADPublicationVerifyGeneration(NSDictionary *manifest,
 		return NO;
 	}
 	if (!MADReceiptVerifyRetainedRows(manifest, generation, document, error)) return NO;
-	if (!MADReceiptValidateDocumentParameters(document, manifest, parameterValues, parameterValues != nil, error)) {
+	if (!MADReceiptValidateDocumentParameters(document, manifest, parameterValues ?: @{}, YES, error)) {
 		return NO;
 	}
 	return YES;

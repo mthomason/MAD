@@ -158,7 +158,14 @@ static MADDataType MADQLRefreshCacheDataType(MADQueryValueKind kind) {
 		return NO;
 	}
 	MADQLExecutionOptions *effectiveOptions = options ?: [[MADQLExecutionOptions alloc] init];
-	if (parameterValues != nil) effectiveOptions.parameterValues = parameterValues;
+	NSDictionary<NSString *, id> *effectiveParameterValues = parameterValues ?: effectiveOptions.parameterValues;
+	if (parameterValues != nil && effectiveOptions.parameterValues != nil &&
+		![parameterValues isEqualToDictionary: effectiveOptions.parameterValues]) {
+		if (error) *error = MADQLRefreshError(@"E_BINDING", @"parameter_values_conflict",
+			@"The supplied parameter values disagree with the execution options' parameter values.");
+		return NO;
+	}
+	effectiveOptions.parameterValues = effectiveParameterValues;
 	if (effectiveOptions.pageLimit != 0 || effectiveOptions.pageOffset != 0 ||
 		effectiveOptions.selectedColumnKeys.count > 0) {
 		if (error) *error = MADQLRefreshError(@"E_UNSUPPORTED", @"pagination_not_supported",
@@ -177,7 +184,7 @@ static MADDataType MADQLRefreshCacheDataType(MADQueryValueKind kind) {
 		MADStore *store = document.storeContext.store;
 		MADQLDocumentStoredProgram *program = [MADQLDocumentPersistence readProgramFromStore: store error: &prepError];
 		if (program == nil) return;
-		if (!MADQLValidateParameterValues(program.statement, parameterValues, YES, &prepError)) return;
+		if (!MADQLValidateParameterValues(program.statement, effectiveParameterValues, YES, &prepError)) return;
 		RptqDocument *model = document.activeDocumentModel;
 		if (resolvedDescriptors == nil) {
 			resolvedDescriptors = [MADQLDocumentAuthoring sourceDescriptorsForModel: model
@@ -218,7 +225,7 @@ static MADDataType MADQLRefreshCacheDataType(MADQueryValueKind kind) {
 	if (configuresPublicationValues) {
 		id<MADDocumentPublicationParameterConfiguration> configured = (id<MADDocumentPublicationParameterConfiguration>)document;
 		previousPublicationValues = configured.publicationParameterValues;
-		configured.publicationParameterValues = parameterValues;
+		configured.publicationParameterValues = effectiveParameterValues;
 	}
 	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
 																   bindings: resolvedDescriptors

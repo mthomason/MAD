@@ -627,9 +627,13 @@ BOOL MADPublicationWithLock(NSURL *cacheDirectory,
 																	error: error];
 	if (lock == nil) return NO;
 	held[key] = @YES;
-	BOOL result = block(error);
-	[held removeObjectForKey: key];
-	[lock unlock];
+	BOOL result = NO;
+	@try {
+		result = block(error);
+	} @finally {
+		[held removeObjectForKey: key];
+		[lock unlock];
+	}
 	return result;
 }
 
