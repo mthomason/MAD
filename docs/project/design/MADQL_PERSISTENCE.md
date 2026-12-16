@@ -601,124 +601,175 @@ both the decoded Unicode text and a `quoted INTEGER NOT NULL` flag so canonical
 spelling (bare vs double-quoted, doubled quote) round-trips; comparisons use
 decoded text, rendering uses the flag.
 
-### 7.1 Revision constants and validation order
+### 7.1 Revision constants and validation order (implemented)
 
 | Constant | Value | Meaning |
 |---|---|---|
 | `MADStoreCurrentVersion` | 2 | ordinary single-report definition baseline |
 | `MADStoreCompositionVersion` | 4 | composition metadata (`name`, `rootQuery`, `upstreamQuery`, `outputIndex`/`outputKey`, `ownerQuery`) |
 | `MADStoreMADQLVersion` | 5 | structured MADQL definition extension |
-| `MADStoreMaximumReadableVersion` | 5 (after approval) | newest version this build may open |
-| `MADMADQLFormatVersion` | 1 | layout/meaning of the revision-5 extension rows |
-| `MADMADQLLanguageVersion` | 1 | candidate-2 language semantics stored by those rows |
+| `MADStoreMaximumReadableVersion` | 5 | newest store revision this build may open |
+| `MADQLDocumentFormatVersion` | 1 | layout/meaning of the revision-5 extension rows |
+| `MADQLDocumentLanguageVersion` | 1 | candidate-2 language semantics stored by those rows |
 
-Reader order: read `user_version`; reject `> MADStoreMaximumReadableVersion`
-with `MADStoreErrorUnsupportedVersion` before journal-mode change, schema
-creation, temp extraction or migration write; open revisions 2–4 exactly as
-today with no extension tables and no version bump; for revision 5 require
-exactly one `RptqMADQLProgram` marker row, `formatVersion = 1`,
-`languageVersion = 1`, a valid `sha256:` definition digest and an internally
-consistent tree. Missing/partial marker, unknown version pair, dangling
-node/expression/field/source/parameter references, duplicate ordinals,
-ambiguous output keys or a field/layout mapping to a non-existent row is an
-explicit refusal (`MADStoreErrorInvalidMADQLDefinition`); never fall back to
-reading a revision-5 store as a legacy query graph. Migration is contiguous
-and transactional: `2→3→4→5` via a single transaction that creates extension
-tables only inside that migration, inserts all rows, stamps `user_version = 5`
-last, and rolls everything back on any failure (including injected write
-failure); a `4→5` migration is the direct path. `createSchemaSQL` must not
-create revision-5 tables on open of a legacy document; normal writes of legacy
-documents keep their revision and absent extension. Documents composed by the
-composition feature stamp revision 4 explicitly, never 5.
+Implemented reader order (`MADStore.m`): read `PRAGMA user_version`; refuse
+`> 5` with `MADStoreErrorUnsupportedVersion` before journal-mode change, schema
+creation, temp extraction or migration write. Revisions 2–4 open exactly as
+before: `createSchemaSQL` does not create extension tables, and opening,
+validating, refreshing, emitting or laying out a legacy document preserves
+its `user_version` and adds no extension rows. Revision 5 requires exactly one
+`RptqMADQLProgram` row with `formatVersion = 1`, `languageVersion = 1`, a valid
+`sha256:<64 hex>` definition digest and internally consistent tree. Any
+inconsistency fails with `MADStoreErrorInvalidMADQLDefinition` and leaves the
+store untouched; there is no fallback to reading a revision-5 store as a
+legacy query graph. `MADStore -applyMADQLMigrationWithError:` and the
+persistence module's `-performMADQLTransaction:error:` create extension tables
+inside one immediate write transaction and stamp `user_version = 5` only after
+the block succeeds and the commit completes; any failure rolls back the block,
+tables and version stamp. Composition writes never raise a revision-4 store to
+5, and `applyCompositionMigrationWithError:` returns success without
+downgrading an existing revision 5.
 
-### 7.2 Provisional relational schema
+Container capability is separate from the store revision: `MADArchiveManager`
+writes header minor 1 and `requirements.plist` whenever a document is
+composed or MADQL-backed, listing `query-composition` and/or
+`madql-definition` (`MADDocumentCapabilityMADQL`) as applicable. Ordinary
+reports with no required capability stay header 1.0 with no requirements
+member. `MADEngineSupportsCapability` accepts both capabilities; an unknown
+capability or a malformed/missing requirements record on a 1.1 archive is
+refused before extraction. Opening or inspecting never rewrites an archive.
 
-All tables have `programID` foreign key to the single `RptqMADQLProgram` row,
-`identifier` primary key allocated from the store's stable identifier space,
-and ordered children keyed by `(parentID, ordinal)` with a uniqueness
-constraint. No row stores credentials, connection strings with secrets,
-runtime parameter values or result rows.
+### 7.2 Implemented relational schema
 
-- **`RptqMADQLProgram`** *(provisional)*: `identifier`, `formatVersion`,
-  `languageVersion`, `definitionDigest` (`sha256:<lowercase hex>`),
-  `rootNodeID`, optional `canonicalText` only if the provenance decision in
-  §9 permits it, optional `sourceOrder` for declaration presentation.
-- **`RptqMADQLSource`**: `programID`, `ordinal`, `logicalName` decoded,
-  `logicalNameQuoted`, `databaseID` → `RptqDatabase`. `RptqDatabase` keeps
-  endpoints/credentials in its existing rows; the logical source name is now
-  explicit and no longer derived from leaf query names, closing the source
-  rename/shared-source loss.
-- **`RptqMADQLParameter`**: `programID`, `ordinal`, `name` decoded,
-  `nameQuoted`, `typeKind` closed enum (integer, decimal, text, boolean, date,
-  time, timestamp, timestamptz, null), `precision`, `scale`, `nullable`,
-  `defaultLiteralID` nullable expression reference if typed defaults are
-  approved. Declaration order and spelling are preserved; references from
-  expressions point at `identifier`.
-- **`RptqMADQLQueryNode`**: `identifier` is the stable node ID (never reused
-  for another node, surviving edits); `programID`, `scopeParentNodeID`
-  nullable (lexical scope for derived tables/CTEs), `kind` enum (leaf table
-  query, derived table, composing query, CTE definition), `name` decoded +
-  `quoted` nullable, `distinct`, `queryID` nullable → existing `RptqQuery`
-  identity bridge, `projectionMode` integer (`0` legacy all-active/required,
-  `1` explicit public outputs). Shared intermediate nodes are one row
-  referenced by every parent relation/input; execution and publication key
-  results by node ID, not source text or alias. A node in a CTE scope records
-  its lexical parent; a reference resolves to a stored target node ID at bind
-  time and is validated against scope on read.
-- **`RptqMADQLSelectItem`**: `nodeID`, `ordinal`, `kind` (star, qualified
-  star, field expression), `expressionID` nullable, `fieldID` nullable →
-  existing `RptqQueryField` stable identity, `outputKey` decoded + `quoted`
-  nullable, `explicitAS` boolean, `isPublic` boolean, `declaredType` /
-  precision / scale metadata. Ordered public outputs are these rows with
-  `isPublic = 1` ordered by `ordinal`; hidden required join/filter/sort
-  entries are rows with `isPublic = 0` and remain addressable internally but
-  are not layout-bindable. Every projected field maps to a stable
-  `RptqQueryField` row; an edit that would orphan a layout reference is
-  refused or explicitly remapped before writing.
-- **`RptqMADQLRelation`** *(provisional; one row per relation/join tree node)*:
-  `nodeID`, `identifier`, `parentRelationID` nullable, `ordinal`, `kind`
-  (table, derived node reference, join), `sourceID` nullable for table
-  relations, `targetNodeID` nullable for derived references, `alias` decoded
-  + `aliasQuoted` + `aliasExplicit`, `tablePath` components in
-  `RptqMADQLRelationPath` (`relationID`, `ordinal`, `component` decoded,
-  `quoted`), `joinType` enum (inner/equi/left/right/full/cross/natural as
-  supported; unsupported shapes refused before write), `leftRelationID`,
-  `rightRelationID` nullable for table relations, `onExpressionID` nullable,
-  `explicitParentheses`. Ordered left/right references and explicit
-  parenthesization preserve join identity and kinds; `USING` columns are
-  stored as ordered join-column rows and never silently converted to ON.
-  Leaf local joins use the same relation tree over table relations with a
-  source ID and table path.
-- **`RptqMADQLExpression`**: `identifier`, `ownerKind` (select/where/on/
-  group-by/having/order-by/case/coalesce/etc.), `ownerID`, `parentID`
-  nullable, `ordinal`, `kind`/`operator` closed enums, `literalKind` (none,
-  integer, decimal, text, boolean, null, date, time, timestamp,
-  timestamptz), `literalText` exact decoded spelling, `decimalScale` /
-  `digits` metadata for exact decimals (no double conversion), `booleanValue`,
-  timezone/kind fields for temporals, `parameterID` nullable,
-  `referenceNodeID` / `referencePath` components / resolved `fieldID`
-  nullable, `aggregateFunction` / `aggregateDistinct` / `aggregateStar`,
-  child rows ordered by `(parentID, ordinal)`. A parent/ordinal tree preserves
-  arbitrary nesting, left/right operands and evaluation order. Literal text is
-  never parsed through floating point; validation uses the exact decimal
-  parser already used by standalone execution.
-- **`RptqMADQLOrderKey`**: `nodeID`, `ordinal`, `kind` (row order vs
-  `REPORT GROUP BY`), `expressionID` / resolved `fieldID`, `ascending`,
-  `nullsPlacement` enum, `explicitNulls`, optional collation identifier.
-  Order direction, placement and explicit null spelling survive; report group
-  keys stay distinct from row ordering.
-- **`RptqMADQLFieldMap`** *(if needed beyond direct `SelectItem.fieldID`)*:
-  `programID`, `selectItemID`, `queryFieldID`, `identityKind` (existing row
-  reused vs newly allocated), `layoutReferenceState`; used to validate every
-  layout element/group/aggregate/barcode/formula reference before commit and
-  to keep surviving field IDs stable. Layout rows themselves are never
-  regenerated by MADQL persistence.
+Extension tables are created only by the transactional migration/write path in
+`MADQLDocumentPersistence.m` (`MADQLDocumentStoreAccess
+-createSchemaIfNeededInDatabase:error:`), never by ordinary store open. All
+identifier components store the decoded Unicode text and a `*Quoted` flag so
+bare vs double-quoted spelling round-trips; comparisons use decoded text.
+No table stores credentials, secrets, runtime parameter values, defaults or
+result rows.
 
-Canonical definition text is produced only by `MADQLCanonicalTextForStatement`
-/ the shared canonical printer. If optional provenance text is stored, it is
-revalidated by parsing and re-emitting it and comparing the canonical result
-to `definitionDigest`; the structured tree remains the sole semantics source,
-and mismatch is an integrity refusal, not a fallback.
+- **`RptqMADQLProgram`**: `identifier` (always 1), `formatVersion`,
+  `languageVersion`, `definitionDigest`, `rootNodeID`, `canonicalText`.
+- **`RptqMADQLSource`**: `identifier`, `programID`, `ordinal`,
+  `logicalName`, `logicalNameQuoted`, `databaseID` → `RptqDatabase`. Each
+  logical source symbol is persisted independently of mutable query names and
+  aliases; multiple source symbols may resolve to one `RptqDatabase`
+  identity (for example `employees` and `periods` sharing one SQLite file),
+  and one document may contain multiple `RptqDatabase` rows. Endpoints live in
+  the existing non-secret `RptqDatabase`/`RptqDatabaseCredentals` rows;
+  credentials stay in the caller's credential store/CLI envelope and are never
+  written into the extension. Machine-local cache names are not persisted.
+- **`RptqMADQLParameter`**: `identifier`, `programID`, `ordinal`, `name`,
+  `nameQuoted`, `typeKind`, `precision`, `scale`, `nullable`. Declaration
+  order and spelling are preserved. Typed defaults are not persisted and not
+  supported; every declared parameter must be supplied at execution time.
+  Runtime values remain in memory and are never stored in `.mad`, recovery
+  snapshots, publication caches, receipts or logs.
+- **`RptqMADQLQueryNode`**: `nodeID` (`q0`, `q1`, … assigned in source order
+  by the binder and stable across edits), `programID`, `scopeParentNodeID`
+  (lexical scope for derived tables/CTEs), `kind` (SELECT/WITH definition),
+  `name`, `nameQuoted`, `distinct`, `queryID` → the existing `RptqQuery`
+  bridge row, `projectionMode` (always `1`, explicit public outputs),
+  `ordinal`, optional `spanStart`/`spanEnd`. Shared intermediate nodes are
+  one row referenced by every parent relation; execution and publication key
+  results by node identity, not by source text or alias. Every node is
+  reachable from the root, has a contiguous ordinal and valid scope parent;
+  cycles, duplicate IDs and cross-scope references are refused.
+- **`RptqMADQLSelectItem`**: `identifier`, `nodeID`, `ordinal`, `kind`
+  (star/qualified star/expression), `starQualifier`, `starQualifierQuoted`,
+  `expressionID`, `alias`, `aliasQuoted`, `aliasWasExplicitAS`. Explicit
+  output order and explicit/implicit alias spelling survive; `SELECT *` is
+  stored as the item itself (never expanded into hidden columns) and is
+  resolved at bind time against the catalog.
+- **`RptqMADQLRelation`**: `identifier`, `nodeID`, `ordinal`,
+  `parentRelationID`, `childRole`, `kind` (table/derived/join), `sourceID`
+  (table leaves), `targetNodeID` (derived/WITH references), `alias`,
+  `aliasQuoted`, `aliasWasExplicit`, `joinType`, `onExpressionID`,
+  `explicitParentheses`. Qualified table paths live in
+  `RptqMADQLNamePath` with `ownerKind = relation`; join types, left/right
+  roles, `ON` trees and explicit parentheses round-trip unchanged.
+- **`RptqMADQLExpression`** and **`RptqMADQLExpressionArgument`**: normalized
+  expression tree with `identifier`, `nodeID`, `ownerKind` (select item,
+  where, group ordinal, having, join ON), `ownerID`, `kind`, `operation`,
+  `literalKind`, exact `literalText`, `literalBoolean`, `parameterName`,
+  `aggregateKind`/`aggregateDistinct`/`aggregateStar`, and operand references
+  (`operandID`, `leftID`, `rightID`, `elseID`, ordered argument rows).
+  Literal text is never parsed through floating point; exact decimals keep
+  their scale. Reference paths and parameter names use `RptqMADQLNamePath`
+  (`ownerKind` expression/relation/order key/report group key).
+- **`RptqMADQLOrderKey`**: `identifier`, `nodeID`, `kind` (`0` row
+  `ORDER BY`, `1` `REPORT GROUP BY`), `ordinal`, `direction`,
+  `nullsPlacement`, `nullsWasExplicit`. Row order and report-group keys stay
+  distinct; row ordering affects the persisted result surface without
+  overriding report presentation sorting.
+- **`RptqMADQLOutput`**: `identifier`, `nodeID`, `ordinal`, `outputIdentifier`
+  (`<nodeID>.o<ordinal>`), `key`, `keyQuoted`, `valueKind`, `decimalScale`,
+  `nullable`, `fieldID` → `RptqQueryField`. Output rows are the ordered public
+  outputs of each node. Root outputs are bound to layout through stable
+  `RptqQueryField`/`outputKey` identities and the synthetic per-node schema
+  table (`MADQL qN`) used by the existing Designer/export path; internal join
+  keys and child outputs are not exposed as root outputs or layout fields
+  unless explicitly selected by the root. No speculative `RptqMADQLFieldMap`
+  table is created: the bridge rows, `RptqMADQLOutput.fieldID`,
+  `RptqQueryField.outputKey`/`outputIndex`, `RptqDocumentElement.fieldID` and
+  schema-field back-references are validated directly on every read.
+
+**Authoritative structure and secondary canonical text.**
+The normalized `RptqMADQL*` rows are the sole semantic source. `writeProgram:…` inserts the
+normalized rows, reads them back, regenerates canonical MADQL with the shared
+canonical printer, stores its digest and validates the reconstructed program
+by binding it against the stored schema before commit. `readProgramFromStore:`
+regenerates canonical text from the rows and requires exact equality with the
+retained `canonicalText` and its `sha256:` digest; a mismatch is an integrity
+refusal (`secondary_text_mismatch`/`digest_mismatch`), never fallback or stale
+execution. `madql emit` always prints regenerated canonical text, with
+explicit `AS`, unambiguous joins, necessary parentheses, quoting and exact
+decimals. `madql apply` parses canonical text into a fresh structure, validates
+source/table binding and layout compatibility, and rewrites rows atomically.
+
+**Source, projection and layout preservation.**
+`MADQLDocumentAuthoring -applyProgram:toDocument:outURL:ifMatch:error:`
+matches old and new outputs by node structural key plus normalized bound
+expression signature, never by ordinal alone. A rename updates the field
+name/outputKey while retaining the `RptqQueryField` identity and layout
+reference; projection reordering changes result order without moving field
+identities. Removing an output referenced by an element, group, sort, link,
+predicate or formula is refused with the dependent element IDs; changing a
+layout-referenced field's type kind or decimal scale is refused as
+`incompatible_type_change` with dependent IDs; ambiguous matches are refused;
+a source-symbol set, physical table binding or root/nested structural change
+not safely representable is refused; the destination must be absent and an
+`ifMatch` SHA-256 mismatch or failed validation leaves the input, existing
+destination and original archive bytes untouched. Layout-only saves preserve
+the revision-5 extension, program digest and `madql-definition` capability.
+
+**Legacy boundary.** Legacy `MADQL 1;` editing commands (`madql save|emit|apply`
+and `check --for-save`) keep their established behavior while modern
+candidate-2 text uses the revision-5 path; the standalone `run/check/plan`
+surface shares parser, binder and executor with document execution. Opening
+legacy documents never migrates them implicitly.
+
+### 7.2a SQLite declared types: characterization and decision
+
+Legacy SQLite schema import (`MADDatabaseSqlite3 +dataTypeForNativeType:`)
+follows SQLite affinity for the recognized families (INT→Integer, CHAR/CLOB/
+TEXT→String, BLOB/empty→Blob, REAL/FLOA/DOUB→Double, `MAD_DECIMAL`→Decimal);
+declared types in no recognized family — including `DATE`, `DATETIME`, `TIME`,
+`TIMESTAMP`, `NUMERIC`, `DECIMAL`, `MONEY` without a recognized type keyword —
+fall through to `MADDataTypeNumber`. Width/scale parsing preserves
+`NUMERIC(10,2)`/`DECIMAL(12,2)` as Number with `decimals = 2`, while
+parenthesis-free `DATE`/`DATETIME`/`MONEY` carry no temporal/currency marker.
+Runtime values keep their SQLite storage class and are validated for
+representability on read; exact decimal TEXT/runtime handling is retained on
+the MADQL SQLite path. **Decision:** Stage 3C does not silently reinterpret
+these legacy mappings as temporal/currency types. Existing valid reports keep
+their legacy interpretation and bytes; explicit typed temporal/MONEY/NUMERIC
+semantics require a separate versioned schema migration with demonstration of
+fidelity and refusal of ambiguous conversions (tracked as remaining work in
+§9). MADQL authoring therefore records what the catalog reports (Number plus
+scale when present); users needing a true temporal/currency type must not rely
+on ambiguous SQLite declarations until that migration exists.
 
 ### 7.3 Parameter values, publication identity and compatibility
 

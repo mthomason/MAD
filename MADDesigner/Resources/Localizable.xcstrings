@@ -271,14 +271,14 @@
         }
       }
     },
-    "\nRead %lld records.": {
-      "comment": "Status line. Argument 1 is the count (selects singular/plural); argument 2 is the grouped number.",
+    "\n%2$@ %#@count@.": {
+      "comment": "Status line. Argument 2 is the grouped report-row count; argument 1 selects singular/plural.",
       "extractionState": "manual",
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "\n%2$@ %#@count@ gelesen."
+            "value": "\n%2$@ %#@count@."
           },
           "substitutions": {
             "count": {
@@ -289,13 +289,13 @@
                   "one": {
                     "stringUnit": {
                       "state": "translated",
-                      "value": "Datensatz"
+                      "value": "Berichtszeile"
                     }
                   },
                   "other": {
                     "stringUnit": {
                       "state": "translated",
-                      "value": "Datensätze"
+                      "value": "Berichtszeilen"
                     }
                   }
                 }
@@ -306,7 +306,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "\nRead %2$@ %#@count@."
+            "value": "\n%2$@ %#@count@."
           },
           "substitutions": {
             "count": {
@@ -317,13 +317,13 @@
                   "one": {
                     "stringUnit": {
                       "state": "translated",
-                      "value": "record"
+                      "value": "report row"
                     }
                   },
                   "other": {
                     "stringUnit": {
                       "state": "translated",
-                      "value": "records"
+                      "value": "report rows"
                     }
                   }
                 }
@@ -334,7 +334,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "\nSe leyeron %2$@ %#@count@."
+            "value": "\n%2$@ %#@count@."
           },
           "substitutions": {
             "count": {
@@ -345,13 +345,13 @@
                   "one": {
                     "stringUnit": {
                       "state": "translated",
-                      "value": "registro"
+                      "value": "fila del informe"
                     }
                   },
                   "other": {
                     "stringUnit": {
                       "state": "translated",
-                      "value": "registros"
+                      "value": "filas del informe"
                     }
                   }
                 }
@@ -362,7 +362,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "\n%2$@ 件の%#@count@を読み込みました。"
+            "value": "\n%2$@ %#@count@。"
           },
           "substitutions": {
             "count": {
@@ -373,7 +373,7 @@
                   "other": {
                     "stringUnit": {
                       "state": "translated",
-                      "value": "レコード"
+                      "value": "レポート行"
                     }
                   }
                 }
@@ -384,7 +384,7 @@
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "\n%2$@ %#@count@ lidos."
+            "value": "\n%2$@ %#@count@."
           },
           "substitutions": {
             "count": {
@@ -395,13 +395,13 @@
                   "one": {
                     "stringUnit": {
                       "state": "translated",
-                      "value": "registro"
+                      "value": "linha do relatório"
                     }
                   },
                   "other": {
                     "stringUnit": {
                       "state": "translated",
-                      "value": "registros"
+                      "value": "linhas do relatório"
                     }
                   }
                 }
@@ -412,7 +412,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "\n已读取 %2$@ 条%#@count@。"
+            "value": "\n%2$@ 条%#@count@。"
           },
           "substitutions": {
             "count": {
@@ -423,7 +423,7 @@
                   "other": {
                     "stringUnit": {
                       "state": "translated",
-                      "value": "记录"
+                      "value": "报表行"
                     }
                   }
                 }

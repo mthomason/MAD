@@ -76,11 +76,11 @@ typedef BOOL (^MADStoreExtensionBlock)(void * _Nullable database,
 /// extension tables when absent and stamping user_version = 5 only when the
 /// block succeeds and the commit succeeds.  Used by the MADQL persistence
 /// module to replace the normalized program tree atomically.
-- (BOOL)performMADQLTransaction:(MADStoreExtensionBlock)block
+- (BOOL)performMADQLTransaction:(nullable MADStoreExtensionBlock)block
 						  error:(NSError * __autoreleasing *)error;
 
 /// Runs a read-only extension query block against the open store.
-- (BOOL)performMADQLRead:(MADStoreExtensionBlock)block
+- (BOOL)performMADQLRead:(nullable MADStoreExtensionBlock)block
 				   error:(NSError * __autoreleasing *)error;
 
 /// Opens the file, creating the schema when it is not there yet and applying

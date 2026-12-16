@@ -13,7 +13,7 @@
 #import <UIKit/NSLayoutConstraint.h>
 #import <MADFoundation/madlog.h>
 
-static NSString * const MADTextReadRecords      = @"\nRead %lld records.";
+static NSString * const MADTextReadRecords      = @"\n%2$@ %#@count@.";
 static NSString * const MADTextRefreshing       = @"\nRefreshing…";
 static NSString * const MADTextFormatting       = @"\nFormatting…";
 static NSString * const MADTextFormattingPage   = @"\nFormatting page %@.";
