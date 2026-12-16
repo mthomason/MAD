@@ -7,6 +7,8 @@ description: Follow MAD's signed feature-branch, approval, pull request, evidenc
 
 Read root `AGENTS.md` first, including approval, ownership, evidence, performance and confidentiality policies. Use `mad-verify` for test selection and `mad-performance` for performance-sensitive work. Use the official `gh-pr-artifact` skill when available. The steps below implement the root policy; they do not override it.
 
+For long assignments keep a compact evidence index outside the checkout. Record each claim, command, actual tested SHA and dirty state, outcome, limitations and evidence path as you go. Before publication compare the tested revision with the PR head. Distinguish a pinned CI engine from a branch build. Reuse verified results where applicable and identify exactly which checks still need a rerun. Include only reviewed public material in artifacts.
+
 ## 1. Establish scope and ownership
 
 - Inspect `git status --short --branch`, `git worktree list`, current branch, remotes and current base. Identify existing work; never discard or absorb unrelated edits. Fetch `origin/master` when preparing a fresh branch; use it as the base unless an authorized task continues an existing branch. Do not reset a user's checkout to update it.

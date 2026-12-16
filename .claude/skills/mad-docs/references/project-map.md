@@ -19,8 +19,8 @@ The same portable Objective-C/C framework source is compiled on Apple and headle
 | Framework | Role |
 |---|---|
 | `MADFoundation` | Core abstractions such as `MADOperation`, `MADKeyChain`; platform-specific dependencies are isolated. |
-| `MADAPI` | API abstractions over `MADFoundation` and `MADCocoaExtensions`. |
-| `MAD` | Core types and `MADDatabase` base class, query/report engine. |
+| `MADAPI` | `MADDatabase` base class and API abstractions over `MADFoundation` and `MADCocoaExtensions`. |
+| `MAD` | Core types and query/report engine. |
 | `MADCocoaExtensions` | Shared helper classes, categories, functions. |
 | `MADDataStructures` | Graph, tree, stack, linked list and algorithms. |
 | `MADFileManager` | File coordination, metadata and storage state. |

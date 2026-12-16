@@ -14,6 +14,8 @@ Root `AGENTS.md` makes performance an engineering requirement alongside correctn
 3. Build the baseline and candidate from their actual sources using equivalent compiler flags, optimization levels, dependencies, and test harness. Keep separate worktree/build outputs where needed. Do not use a previously packaged binary as proof of an edited source tree. Separate build time from run time unless build performance is the task.
 4. If work already started before baseline collection, reconstruct the unchanged base in a separate checkout/worktree without discarding current edits. If no comparable baseline can be measured, explain why and label the verification incomplete rather than inventing numbers.
 
+For payroll measurements, see `references/payroll-baseline.md` for a local starting point. Use mad-test-lab before changing live fixture state.
+
 ## Choose workloads that can reveal regressions
 
 | Surface | Representative checks |
