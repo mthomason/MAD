@@ -3578,8 +3578,9 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 		NSString *guardPath = [directory.path stringByAppendingPathComponent: guard];
 		XCTAssertTrue([fileManager createFileAtPath: guardPath contents: [NSData data] attributes: nil]);
 		MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);
-		XCTAssertTrue([fileManager fileExistsAtPath: [directory.path stringByAppendingPathComponent:
-			[oldID stringByAppendingString: @".maddb"]]], @"a CLI-owned cache is not pruned in place");
+		XCTAssertFalse([fileManager fileExistsAtPath: [directory.path stringByAppendingPathComponent:
+			[oldID stringByAppendingString: @".maddb"]]],
+			@"a marker file no longer disables pruning of unreferenced generations");
 		[fileManager removeItemAtPath: guardPath error: NULL];
 	}
 	MADRefreshPruneSupersededGenerationFiles(directory, protectedIdentifiers);

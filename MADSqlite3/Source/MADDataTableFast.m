@@ -104,6 +104,10 @@ static os_log_t mlog;
 
 @property (nonatomic, readwrite, assign) BOOL bulkInsertLoop;
 @property (nonatomic, readwrite, assign) BOOL sortDescriptorsSet;
+// YES once this table has loaded an existing cache/retained generation.  Its
+// row database is opened WITHOUT SQLITE_OPEN_CREATE (read-only) so a missing or
+// pruned row file fails cleanly instead of creating an empty database.
+@property (nonatomic, readwrite, assign) BOOL readOnlyCache;
 
 // The row insert itself.  -addRow:error: runs this under queueBulkAdd so a running
 // bulk insert cannot race -endBulkInsert's teardown of the prepared statement.
@@ -258,6 +262,10 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	// one prepare per column instead of one per cell.  Finalized on dealloc and
 	// dropped whenever the connection or the table is rebuilt.
 	NSMutableDictionary<NSString *, NSValue *> *_selectStatementsByColumn;
+}
+
+- (void)prepareForReadOnlyCache {
+	self.readOnlyCache = YES;
 }
 
 + (void)initialize {
@@ -456,6 +464,9 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		self.cacheDirectory = directory;
 		self.urlFastCache = nil;	// resolve again, from the directory just adopted
 	}
+	// Loading a retained/pinned generation is a read-only open: never create
+	// the row database or its parent file here.
+	self.readOnlyCache = YES;
 	return [super loadFromCacheWithUrl: url error: outError];
 }
 
@@ -508,7 +519,12 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		self.groupKeyIndexes = [[NSMutableIndexSet alloc] init];
 	}
 
-	[self reopenDbConnection];
+	self.readOnlyCache = YES;
+	NSError *openError = nil;
+	if (![self reopenDbConnectionWithError: &openError]) {
+		if (outError != NULL) *outError = openError;
+		return NO;
+	}
 	// The plist carries the row counter but not the rows -- those live in the cache
 	// file.  Ask the file, so a counter that drifted from it cannot survive a reload.
 	self.rowCounter = [self recountRows];
@@ -631,25 +647,65 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	[self reopenDbConnection];
 }
 
-- (void)reopenDbConnection {
+- (BOOL)reopenDbConnectionWithError:(NSError * __autoreleasing *)outError {
 	// The prepared selects belong to the connection being replaced; drop them
 	// before the swap so they are finalized against a still-open database.
 	[self invalidateSelectStatementCache];
 	NSURL *urlFastCache = self.urlFastCache;
+	if (self.readOnlyCache) {
+		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: urlFastCache.path error: NULL];
+		if (attributes == nil || ![attributes[NSFileType] isEqualToString: NSFileTypeRegular] ||
+			[attributes[NSFileSize] unsignedLongLongValue] == 0) {
+			if (outError != NULL) {
+				BOOL missing = attributes == nil || ![attributes[NSFileType] isEqualToString: NSFileTypeRegular];
+				*outError = [NSError errorWithDomain: NSStringFromClass([self class])
+												code: -216
+											userInfo: @{ NSLocalizedDescriptionKey:
+					missing ? NSLocalizedString(@"The row cache file does not exist.", @"Error when a retained row database is missing.")
+							: NSLocalizedString(@"The row cache file is empty.", @"Error when a retained row database is empty."),
+					NSFilePathErrorKey: urlFastCache.path ?: @"" }];
+			}
+			return NO;
+		}
+	}
 	id <MADCacheProtocol> cacheDelegate = _cacheDelegate;
 	MADDatabaseConnection *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:urlFastCache];
 	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
 	database.delegate = (id <MADDatabaseResultsProtocol>)cacheDelegate;
 	database.databaseConnection = connection;
-	[(MADDatabaseSqlite3 *)database openDatabaseWithFlags: SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX];
-	self.databaseForInserts = database;
-	
+	int insertFlags = self.readOnlyCache
+		? (SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX)
+		: (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX);
+	NSError *insertError = nil;
+	if (![(MADDatabaseSqlite3 *)database openDatabaseWithFlags: insertFlags error: &insertError]) {
+		if (outError != NULL) *outError = insertError;
+		self.databaseForInserts = nil;
+		self.databaseForSelects = nil;
+		return NO;
+	}
+
 	MADDatabaseConnection *connectionSelect = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:urlFastCache];
 	MADDatabaseSqlite3 *databaseSelect = [[MADDatabaseSqlite3 alloc] init];
 	[databaseSelect setDatabaseConnection:connectionSelect];
-	[databaseSelect openDatabase];
+	int selectFlags = self.readOnlyCache
+		? (SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX)
+		: (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_SHAREDCACHE | SQLITE_OPEN_FULLMUTEX);
+	NSError *selectError = nil;
+	if (![databaseSelect openDatabaseWithFlags: selectFlags error: &selectError]) {
+		[database closeDatabaseConnectionIfOpen];
+		if (outError != NULL) *outError = selectError;
+		self.databaseForInserts = nil;
+		self.databaseForSelects = nil;
+		return NO;
+	}
 	databaseSelect.delegate = (id <MADDatabaseResultsProtocol>)cacheDelegate;
+	self.databaseForInserts = database;
 	self.databaseForSelects = databaseSelect;
+	return YES;
+}
+
+- (void)reopenDbConnection {
+	(void)[self reopenDbConnectionWithError: NULL];
 }
 
 - (NSString *)tableName {

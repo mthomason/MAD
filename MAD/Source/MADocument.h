@@ -39,7 +39,7 @@ extern NSString * const MADDocumentInfoKeyThumbnail;
 - (void)setStatusText:(NSString *)statusText;
 @end
 
-@interface MADocument : UIDocument <UIPrintInteractionControllerDelegate, MADDataProtocol, MADCacheProtocol, MADReportFormatterDataSource, MADPrintPageRendererDataSourceProtocol, MADDocumentDataProtocol, MADDocumentRenderProtocol, MADSQLQueryDocument>
+@interface MADocument : UIDocument <UIPrintInteractionControllerDelegate, MADDataProtocol, MADCacheProtocol, MADReportFormatterDataSource, MADPrintPageRendererDataSourceProtocol, MADDocumentDataProtocol, MADDocumentRenderProtocol, MADSQLQueryDocument, MADDocumentPublicationParameterConfiguration>
 
 @property (nonatomic, readonly, strong) MADDesignerQuery *designerQuery;
 @property (nonatomic, readonly, strong) MADDesignerLayout *designerLayout;
@@ -71,6 +71,8 @@ extern NSString * const MADDocumentInfoKeyThumbnail;
 @property (readonly, nonatomic, strong)     MADQueryFull *mainQuery;
 
 @property (readonly, nonatomic, copy)       NSURL *urlDataTableCache;
+/// Runtime parameter values for the publication being committed (never persisted).
+@property (nonatomic, copy, nullable)          NSDictionary<NSString *, id> *publicationParameterValues;
 
 @property (readwrite, nonatomic, assign)    BOOL limitResultsDesignMode;
 @property (readwrite, nonatomic, assign, getter=isAutosaveEnabled)    BOOL autosaveEnabled;

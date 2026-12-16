@@ -22,6 +22,7 @@
 #import <MADSqlite3/MADDataTableFast.h>
 
 #import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADPublication.h>
 #import <MAD/MADQLError.h>
 #import <MAD/RptqStoreContext.h>
 #import <MAD/MADConstants.h>
@@ -413,7 +414,8 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	if (table == nil) return nil;
 	NSUInteger tag = table.tag;
 	NSURL *rowURL = table.rowDatabaseURL;
-	NSURL *directory = rowURL.URLByDeletingLastPathComponent;
+	NSURL *directory = rowURL.URLByDeletingLastPathComponent ?: columnMapURL.URLByDeletingLastPathComponent;
+	NSString *identifier = table.cacheFileIdentifier ?: rowURL.lastPathComponent.stringByDeletingPathExtension;
 	[table closeConnections];
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSError *removeError = nil;
@@ -433,6 +435,9 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 			![fileManager removeItemAtURL: tagURL error: &removeError] && firstFailure == nil) {
 			firstFailure = removeError;
 		}
+	}
+	if (directory != nil && identifier.length > 0) {
+		MADPublicationEndStaging(directory, identifier);
 	}
 	return firstFailure;
 }
@@ -1173,6 +1178,14 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		_lastNodeCancelled = NO;
 		if (plan.composing) {
 			NSString *identifier = NSUUID.UUID.UUIDString;
+			NSError *leaseError = nil;
+			if (!MADPublicationBeginStaging(cacheDirectory, identifier, &leaseError)) {
+				NSArray<NSError *> *cleanup = [self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]];
+				[self completeWithError: leaseError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The composition staging lease could not be written.", @"Composition staging lease failure.") }]
+						   cleanupErrors: cleanup];
+				return;
+			}
 			MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash
 																		cacheFileIdentifier: identifier
 																			cacheDirectory: cacheDirectory];
@@ -1482,6 +1495,11 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	plan.fieldKeys = leafFieldKeys;
 
 	NSString *identifier = NSUUID.UUID.UUIDString;
+	NSError *leaseError = nil;
+	if (!MADPublicationBeginStaging(cacheDirectory, identifier, &leaseError)) {
+		_lastNodeError = leaseError;
+		return nil;
+	}
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash
 																cacheFileIdentifier: identifier
 																	cacheDirectory: cacheDirectory];
@@ -1762,6 +1780,11 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		if (tagURL != nil && [fileManager fileExistsAtPath: tagURL.path]) {
 			NSError *removeError = nil;
 			if (![fileManager removeItemAtURL: tagURL error: &removeError]) [errors addObject: removeError];
+		}
+		NSURL *directory = rowURL.URLByDeletingLastPathComponent ?: columnMapURL.URLByDeletingLastPathComponent;
+		NSString *identifier = result.identifier ?: table.cacheFileIdentifier;
+		if (directory != nil && identifier.length > 0) {
+			MADPublicationEndStaging(directory, identifier);
 		}
 	}
 	return [errors copy];

@@ -211,18 +211,34 @@ static MADDataType MADQLRefreshCacheDataType(MADQueryValueKind kind) {
 		if (error) *error = prepError ?: MADQLRefreshError(@"E_INTERNAL", @"bind_failed", @"The MADQL definition could not be bound.");
 		return NO;
 	}
+	// Publish the effective typed values as the caller's publication identity
+	// input; only the keyed fingerprint reaches the receipt.
+	NSDictionary<NSString *, id> *previousPublicationValues = nil;
+	BOOL configuresPublicationValues = [document conformsToProtocol: @protocol(MADDocumentPublicationParameterConfiguration)];
+	if (configuresPublicationValues) {
+		id<MADDocumentPublicationParameterConfiguration> configured = (id<MADDocumentPublicationParameterConfiguration>)document;
+		previousPublicationValues = configured.publicationParameterValues;
+		configured.publicationParameterValues = parameterValues;
+	}
 	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
 																   bindings: resolvedDescriptors
 																   provider: provider
 																	options: effectiveOptions];
 	NSTimeInterval started = [NSProcessInfo processInfo].systemUptime;
 	NSError *executeError = nil;
+	void (^restorePublicationValues)(void) = ^{
+		if (configuresPublicationValues) {
+			((id<MADDocumentPublicationParameterConfiguration>)document).publicationParameterValues = previousPublicationValues;
+		}
+	};
 	MADQueryResult *result = [executor executeWithError: &executeError];
 	if (result == nil) {
+		restorePublicationValues();
 		if (error) *error = executeError ?: MADQLRefreshError(@"E_INTERNAL", @"execute_failed", @"The MADQL query failed.");
 		return NO;
 	}
 	if (result.truncated || result.returned != result.rowCount) {
+		restorePublicationValues();
 		if (error) *error = MADQLRefreshError(@"E_LIMIT", @"truncated_result",
 			@"The MADQL result was truncated; a partial result cannot be published as the report.");
 		return NO;
@@ -232,6 +248,7 @@ static MADDataType MADQLRefreshCacheDataType(MADQueryValueKind kind) {
 	MADQLBoundNode *rootNode = bound.nodesByID[bound.rootNodeID];
 	NSArray<MADQLBoundOutput *> *rootOutputs = rootNode.outputs ?: @[];
 	if (result.columns.count != rootOutputs.count) {
+		restorePublicationValues();
 		if (error) *error = MADQLRefreshError(@"E_INVALID", @"output_projection_mismatch",
 			@"The executed result's column count disagrees with the stored MADQL projection.");
 		return NO;
@@ -240,6 +257,7 @@ static MADDataType MADQLRefreshCacheDataType(MADQueryValueKind kind) {
 		MADQLBoundOutput *output = rootOutputs[index];
 		MADQueryColumn *column = result.columns[index];
 		if (![column.key isEqualToString: output.key] || column.kind != output.kind || column.scale != output.scale) {
+			restorePublicationValues();
 			if (error) *error = MADQLRefreshError(@"E_INVALID", @"output_projection_mismatch",
 				[NSString stringWithFormat: @"The executed result column '%@' disagrees with the stored output '%@'.",
 					column.key, output.key]);
@@ -250,6 +268,7 @@ static MADDataType MADQLRefreshCacheDataType(MADQueryValueKind kind) {
 	NSError *stageError = nil;
 	MADDataResult *staged = [document beginRefreshResultWithError: &stageError];
 	if (staged == nil) {
+		restorePublicationValues();
 		if (error) *error = stageError ?: MADQLRefreshError(@"E_INTERNAL", @"stage_failed", @"The result could not be staged.");
 		return NO;
 	}
@@ -291,6 +310,7 @@ static MADDataType MADQLRefreshCacheDataType(MADQueryValueKind kind) {
 	[table endBulkInsert];
 	if (!rowsOK) {
 		[document discardPendingResult];
+		restorePublicationValues();
 		if (error) *error = rowError;
 		return NO;
 	}
@@ -315,10 +335,12 @@ static MADDataType MADQLRefreshCacheDataType(MADQueryValueKind kind) {
 					   refreshTelemetry: telemetry
 								  error: &publishError]) {
 		[document discardPendingResult];
+		restorePublicationValues();
 		if (error) *error = publishError ?: MADQLRefreshError(@"E_OUTPUT", @"publish_failed",
 			@"The MADQL result could not be published.");
 		return NO;
 	}
+	restorePublicationValues();
 	if (traceOut != NULL) *traceOut = executor.executionTrace;
 	if (error != NULL) *error = nil;
 	return YES;

@@ -1331,6 +1331,11 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	}
 	NSUInteger refreshQueryRevision = doc.storeContext != nil ? doc.storeContext.queryChangeRevision : 0;
 	NSString *refreshDigest = self.fileURL != nil ? MADMacDocumentDigest(self.fileURL) : nil;
+	NSDictionary<NSString *, id> *parameterValues = self.parameterValues;
+	if (parameterValues == nil &&
+		[doc conformsToProtocol: @protocol(MADDocumentPublicationParameterConfiguration)]) {
+		parameterValues = ((id <MADDocumentPublicationParameterConfiguration>)doc).publicationParameterValues;
+	}
 	__weak typeof(self) weakSelf = self;
 	NSBlockOperation *operation = [NSBlockOperation blockOperationWithBlock:^{
 		MADQLDocumentProvider *provider = [[MADQLDocumentProvider alloc] initWithSources: descriptors
@@ -1340,7 +1345,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 										  documentURL: weakSelf.fileURL
 										  descriptors: descriptors
 											 provider: provider
-									  parameterValues: nil
+									  parameterValues: parameterValues
 									   executionOptions: nil
 											 traceOut: NULL
 												error: &refreshError];

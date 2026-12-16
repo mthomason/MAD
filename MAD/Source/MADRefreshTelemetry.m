@@ -12,6 +12,7 @@
 #endif
 
 #import "MADRefreshTelemetry.h"
+#import "MADPublication.h"
 
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADAPI/MADDatabaseConnectionsPropertiesURLProtocol.h>
@@ -583,22 +584,19 @@ NSSet<NSString *> *MADRefreshProtectedGenerationIdentifiers(void) {
 
 void MADRefreshPruneSupersededGenerationFiles(NSURL *cacheDirectory, NSSet<NSString *> *protectedIdentifiers) {
 	if (cacheDirectory == nil || protectedIdentifiers == nil) return;
-	NSMutableSet<NSString *> *protectedSet = [protectedIdentifiers mutableCopy];
-	[protectedSet unionSet: MADRefreshProtectedGenerationIdentifiers()];
-	protectedIdentifiers = protectedSet;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	for (NSString *guard in @[@".publication.lock", @"generation.json", @"publication-format.json"]) {
-		if ([fileManager fileExistsAtPath: [cacheDirectory.path stringByAppendingPathComponent: guard]]) return;
+	NSDictionary *currentManifest = nil;
+	NSString *manifestPath = [cacheDirectory.path stringByAppendingPathComponent: @"generation.json"];
+	NSData *manifestData = [NSData dataWithContentsOfFile: manifestPath options: 0 error: NULL];
+	if (manifestData.length > 0) {
+		id parsed = nil;
+		@try {
+			parsed = [NSJSONSerialization JSONObjectWithData: manifestData options: 0 error: NULL];
+		} @catch (__unused NSException *exception) {
+			parsed = nil;
+		}
+		if ([parsed isKindOfClass: [NSDictionary class]]) currentManifest = parsed;
 	}
-	NSArray<NSString *> *names = [fileManager contentsOfDirectoryAtPath: cacheDirectory.path error: NULL];
-	if (names == nil) return;
-	for (NSString *name in names) {
-		NSString *token = MADRefreshGenerationTokenForFileName(name);
-		if (token == nil || !MADRefreshGenerationTokenIsUUID(token)) continue;
-		if ([protectedIdentifiers containsObject: token]) continue;
-		NSString *path = [cacheDirectory.path stringByAppendingPathComponent: name];
-		BOOL isDirectory = NO;
-		if ([fileManager fileExistsAtPath: path isDirectory: &isDirectory] && isDirectory) continue;
-		[fileManager removeItemAtURL: [cacheDirectory URLByAppendingPathComponent: name] error: NULL];
-	}
+	// The shared prune reads durable pins and staging leases under the shared
+	// publication lock; a CLI/format marker no longer disables engine pruning.
+	MADPublicationPruneCache(cacheDirectory, protectedIdentifiers, nil, currentManifest, nil, nil, NO);
 }

@@ -696,6 +696,10 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 									SQLITE_OPEN_SHAREDCACHE | SQLITE_OPEN_FULLMUTEX];
 }
 
+- (BOOL)openDatabaseReadOnlyWithError:(NSError * __autoreleasing *)outError {
+	return [self openDatabaseWithFlags: SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX error: outError];
+}
+
 - (BOOL)openDatabaseWithFlags:(int)flags error:(NSError * __autoreleasing *)outError {
 	if (_isOpen && _database != NULL) {
 		return YES;

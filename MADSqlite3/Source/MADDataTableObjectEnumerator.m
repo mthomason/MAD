@@ -71,7 +71,11 @@
 
 		MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
 		[database setDatabaseConnection:databaseConnection];
-		[database openDatabase];
+		NSError *openError = nil;
+		if (![database openDatabaseReadOnlyWithError: &openError]) {
+			if (error != NULL) *error = openError ?: [self errorForCode:-783 message:NSLocalizedString(@"The cached row database could not be opened.", @"Error when the cached row database cannot be opened.")];
+			return nil;
+		}
 		self.databaseForQuery = database;
 
 		_empty = columnKeys.count == 0 || columns.count == 0;

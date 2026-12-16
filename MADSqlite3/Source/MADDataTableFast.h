@@ -46,6 +46,11 @@ NS_ASSUME_NONNULL_BEGIN
 		cacheFileIdentifier:(nullable NSString *)cacheFileIdentifier
 			 cacheDirectory:(nullable NSURL *)cacheDirectory;
 
+/// Marks the table as reading an existing cache/retained generation before its
+/// cache delegate or plist is attached: both SQLite connections then open
+/// read-only and never CREATE a missing row database.
+- (void)prepareForReadOnlyCache;
+
 - (NSString *)tableName;
 - (nullable NSString *)columnKeyForColumnName:(NSString *)columnName;
 - (NSArray <NSDictionary <NSString *, MADResult *> *> *)whereClauseForGroupKeys:(NSArray <MADResult *> *)groupKeys;

@@ -54,7 +54,7 @@
 		
 		MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
 		[database setDatabaseConnection:databaseConnection];
-		[database openDatabase];
+		[database openDatabaseReadOnlyWithError: NULL];
 		self.databaseForQuery = database;
 		
 		_empty = columnKeys.count == 0;

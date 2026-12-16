@@ -132,6 +132,11 @@ extern NSNotificationName const MADMacDocumentDidSelectQueryNotification;
 /// In-memory session credentials for the active document (used before or in addition to Keychain lookup).
 @property (nonatomic, strong, nullable) MADCredential *sessionCredentials;
 
+/// Runtime parameter values for the next MADQL document refresh.  They remain
+/// in memory (a keyed fingerprint reaches a version-2 receipt); the saved
+/// document never stores runtime values.
+@property (nonatomic, copy, nullable) NSDictionary<NSString *, id> *parameterValues;
+
 /// The durable recovery session covering this document's unsaved work.  It is
 /// separate from the saved file: checkpoints go to the application recovery
 /// directory, and an explicit save retires the session.

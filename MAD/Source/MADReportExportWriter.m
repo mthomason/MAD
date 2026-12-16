@@ -12,6 +12,7 @@
 #endif
 
 #import "MADReportExportWriter.h"
+#import "MADPublication.h"
 
 #import <Foundation/NSData.h>
 #import <Foundation/NSBundle.h>
@@ -116,9 +117,9 @@ static NSString *MADReportExportWriterStagingPath(NSString *destinationPath) {
 	NSFileManager *manager = [NSFileManager defaultManager];
 	NSString *parent = destinationPath.stringByDeletingLastPathComponent;
 	if (parent.length == 0) parent = @".";
+	MADPublicationCleanupStaleExportStagingFiles([NSURL fileURLWithPath: parent isDirectory: YES]);
 	for (int attempt = 0; attempt < 32; attempt++) {
-		NSString *candidate = [parent stringByAppendingPathComponent:
-			[NSString stringWithFormat: @".mad-export-%@.part", NSUUID.UUID.UUIDString.lowercaseString]];
+		NSString *candidate = [parent stringByAppendingPathComponent: MADPublicationNewExportStagingFileName()];
 		if (![manager fileExistsAtPath: candidate]) return candidate;
 	}
 	return nil;

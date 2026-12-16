@@ -20,13 +20,22 @@
 #import <MADFoundation/MADURLFactory.h>
 #import <MADFoundation/madlog.h>
 
+#import <Foundation/NSData.h>
 #import <Foundation/NSFileManager.h>
 #import <Foundation/NSBundle.h>
+#import <Foundation/NSString.h>
 #import <Foundation/NSURL.h>
+#include <stdint.h>
+#include <string.h>
 
 #if defined(_WIN32)
 #include <stdlib.h>
 #include <windows.h>
+#else
+#include <limits.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 static NSString * const MADDocumentStoreContentDirectory	= @"StoreContent";
@@ -130,6 +139,89 @@ static NSString *MADDocumentStoreCanonicalWindowsPath(NSString *path) {
 }
 #endif
 
+#if !defined(_WIN32)
+static NSString *MADDocumentStoreToggleASCIICase(NSString *component) {
+	const char *bytes = component.UTF8String;
+	if (bytes == NULL) return component;
+	NSMutableData *data = [NSMutableData dataWithBytes: bytes length: strlen(bytes)];
+	uint8_t *mutableBytes = data.mutableBytes;
+	for (NSUInteger index = 0; index < data.length; index++) {
+		uint8_t c = mutableBytes[index];
+		if (c >= 'a' && c <= 'z') {
+			mutableBytes[index] = (uint8_t)(c - 'a' + 'A');
+			return [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding] ?: component;
+		}
+		if (c >= 'A' && c <= 'Z') {
+			mutableBytes[index] = (uint8_t)(c - 'A' + 'a');
+			return [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding] ?: component;
+		}
+	}
+	return component;
+}
+
+/// Probes the volume holding the nearest existing ancestor by stat-ing a
+/// case-toggled sibling spelling.  Same inode means the volume is
+/// case-insensitive, so cache namespaces should fold case.
+static BOOL MADDocumentStoreVolumeIsCaseInsensitive(NSString *path) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *existing = path;
+	while (existing.length > 1 && ![fileManager fileExistsAtPath: existing]) {
+		NSString *parent = existing.stringByDeletingLastPathComponent;
+		if (parent.length == 0 || [parent isEqualToString: existing]) return NO;
+		existing = parent;
+	}
+	while (existing.length > 1) {
+		NSString *component = existing.lastPathComponent;
+		NSString *toggled = MADDocumentStoreToggleASCIICase(component);
+		if (![toggled isEqualToString: component]) {
+			NSString *alternate = [existing.stringByDeletingLastPathComponent
+				stringByAppendingPathComponent: toggled];
+			struct stat originalInfo, alternateInfo;
+			if (stat(existing.fileSystemRepresentation, &originalInfo) == 0 &&
+				stat(alternate.fileSystemRepresentation, &alternateInfo) == 0) {
+				return originalInfo.st_dev == alternateInfo.st_dev &&
+					   originalInfo.st_ino == alternateInfo.st_ino;
+			}
+			return NO;
+		}
+		existing = existing.stringByDeletingLastPathComponent;
+	}
+	return NO;
+}
+
+/// Resolves an existing path with realpath(3), or the longest existing
+/// ancestor followed by the remaining components.  On a case-insensitive
+/// volume the result is case-folded so every spelling of one file names one
+/// cache and one lock.  A cache written under the old spelling is disposable:
+/// a refresh regenerates it.
+static NSString *MADDocumentStoreCanonicalPosixPath(NSString *path) {
+	if (path.length == 0) return path;
+	char resolved[PATH_MAX];
+	if (realpath(path.fileSystemRepresentation, resolved) != NULL) {
+		NSString *canonical = [NSString stringWithUTF8String: resolved] ?: path;
+		return MADDocumentStoreVolumeIsCaseInsensitive(canonical) ? canonical.lowercaseString : canonical;
+	}
+	NSMutableArray<NSString *> *tail = [NSMutableArray array];
+	NSString *existing = path;
+	while (existing.length > 1) {
+		NSString *parent = existing.stringByDeletingLastPathComponent;
+		NSString *last = existing.lastPathComponent;
+		if (parent.length == 0 || [parent isEqualToString: existing]) break;
+		if ([[NSFileManager defaultManager] fileExistsAtPath: existing]) break;
+		if (last.length > 0) [tail insertObject: last atIndex: 0];
+		existing = parent;
+	}
+	NSString *canonical = existing;
+	if (realpath(existing.fileSystemRepresentation, resolved) != NULL) {
+		canonical = [NSString stringWithUTF8String: resolved] ?: existing;
+	}
+	for (NSString *component in tail) {
+		canonical = [canonical stringByAppendingPathComponent: component];
+	}
+	return MADDocumentStoreVolumeIsCaseInsensitive(canonical) ? canonical.lowercaseString : canonical;
+}
+#endif
+
 // The stable identity a document's derived files are named by.  The app used the
 // document's basename, so two same-named documents (different folders, or a Save As
 // under the same name) collided on one `<hash>.mdcache` and one `t<hash>` row table;
@@ -148,6 +240,11 @@ static NSString *MADDocumentStoreCanonicalWindowsPath(NSString *path) {
 	path = MADDocumentStoreCanonicalWindowsPath(path);
 	path = [path stringByReplacingOccurrencesOfString: @"/" withString: @"\\"];
 	path = path.lowercaseString;
+#else
+	// POSIX resolves symlinks (`/tmp` vs `/private/tmp`) and folds case only on
+	// a case-insensitive volume, so one file reached through different spellings
+	// names one cache directory and one publication lock.
+	path = MADDocumentStoreCanonicalPosixPath(path);
 #endif
 	return path.length > 0 ? path : (self.documentURL.absoluteString ?: @"");
 }
