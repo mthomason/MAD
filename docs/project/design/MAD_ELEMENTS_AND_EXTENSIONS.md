@@ -16,6 +16,14 @@ on branch `feat/mad-elements-3e1` (commits `eb676d111`, `f284f7554`,
 remain the historical record; the "Stage 3E.1 implemented value boundary"
 section below records the current behaviour, diagrams, tests and measurements.
 
+**Stage 3E.2 update (2026-12-17):** static-image validation, the operation-scoped
+private resource owner, Cairo/Apple/validation-only backend reuse, silent
+corruption refusal and the corrected benchmark instrumentation are implemented
+on branch `feat/mad-images-3e2`. The Stage 3E.0/3E.1 observations above remain
+historical; the "Stage 3E.2 implemented image resources" section below records
+the current lifecycle, source anchors, errors, backend differences, tests,
+measurements, barcode prototype proposal and database-BLOB feasibility work.
+
 ## Extension boundaries
 
 | Boundary | Current contract | Extension cost | Evidence |
@@ -113,26 +121,35 @@ decision package; no shared descriptor or registry is adopted here.
   formatter cached per locale/precision, `decimalCount` 0 falls back to the
   source field's declared scale); exact decimals use
   `MADDecimalStringAtScale` and integral values avoid double conversion.
-- **Image:** `RptqDocumentElementImage` stores PNG bytes in the element Blob.
-  Off Apple the model type is `NSData`: reference → `MADPrintPageElementImage.image`
-  → `renderedImageData` are the stored bytes. On Apple `-image` decodes
-  `UIImage`/`NSImage` from the blob on each access; `-renderedImageData`
-  returns nil (the Apple PDF path draws through `drawInRect:` instead). The page
-  walk asks for the image once per element placement (`MADPrintPageElementImage`
-  init), and `MADReportLineRepresentation` caches `imageData` lazily for that
-  line. Page representations retain their lines until the page is released;
-  there is no shared image-resource cache. Barcodes differ: `MADBarcode` caches
+- **Image (Stage 3E.0 baseline — superseded by Stage 3E.2):**
+  `RptqDocumentElementImage` stores PNG bytes in the element Blob. Off Apple the
+  model type is `NSData`: reference → `MADPrintPageElementImage.image` →
+  `renderedImageData` are the stored bytes. On Apple `-image` decoded
+  `UIImage`/`NSImage` from the blob on each access and `-renderedImageData`
+  returned nil (the Apple PDF path drew through `drawInRect:` instead). The
+  page walk asked for the image once per element placement
+  (`MADPrintPageElementImage` init), and `MADReportLineRepresentation` cached
+  `imageData` lazily for that line. Page representations retain their lines
+  until the page is released; at this baseline there was no shared
+  image-resource cache, validation was not performed for headless HTML/PDF,
+  and bytes were re-decoded per placement. Barcodes differ: `MADBarcode` caches
   rendered PNG/bitmaps (`MADBarcodeCache.m` on Apple, `MADBarcodePNGCache` in
-  `MADBarcode.m` off Apple), bounded at 64 MB by render key.
-- **Barcode:** `MADPrintPageElementBarcode` reads one row only when an input is
-  field-backed, formats each input, builds `MADBarcode` via
-  `+newBarcode:input1:input2:`, joins inputs into `text`, and exposes
-  `renderedImageData` (`-renderedPNGData`). Row read errors are only logged; no
-  `renderError` is set. Unknown symbology returns nil from the factory, leaving
-  `_drawingObject` nil; the element still carries the joined input text.
-  `MADPrintPageElementBarcode` does not call the decimal-scale formatting
-  overload and `MADDocumentObjectDataReferenceBarcode.fieldKey1/2` do not check
-  `outputKey`; those are current boundaries, not desired contract.
+  `MADBarcode.m` off Apple), bounded at 64 MB by render key. **Stage 3E.2
+  changes static images to a validated operation-scoped resource owner on every
+  platform and exposes validated original PNG bytes from `renderedImageData`
+  on Apple too; see the Stage 3E.2 section below.**
+- **Barcode (Stage 3E.0 baseline — read-error/key corrections implemented in
+  Stage 3E.1; payload rules still open):** `MADPrintPageElementBarcode` reads one
+  row only when an input is field-backed, formats each input, builds `MADBarcode`
+  via `+newBarcode:input1:input2:`, joins inputs into `text`, and exposes
+  `renderedImageData` (`-renderedPNGData`). At this baseline row read errors
+  were only logged and no `renderError` was set; Stage 3E.1 now propagates the
+  explicit data error with element/page/operation context before encoding, and
+  checks the persisted `outputKey`. Unknown symbology still returns nil from
+  the factory, leaving `_drawingObject` nil while the element carries the joined
+  input text. The Stage 3E.1 section records the current value resolution and
+  the remaining decimal/locale canonical-payload policy boundary; Stage 3E.2
+  adds only the private test-target prototype described below.
 - **Formula source vs evaluation:** the persisted `source`/name/type fields and
   the optional `includedInAggregateObject` relation are preserved by the store;
   layout emit writes only `formula.name` and `formula.source` (not the result/
@@ -210,7 +227,11 @@ decision package; no shared descriptor or registry is adopted here.
 - **Intent:** generated layouts should fit or report overflow explicitly;
   user-authored frames must never be repaired silently.
 
-## Images, resources and platform coverage
+## Images, resources and platform coverage (Stage 3E.0 historical baseline)
+
+The observations in this section describe the pre-Stage-3E.2 baseline. They are
+preserved as historical findings; the current validated resource lifecycle and
+platform behaviour are in the Stage 3E.2 section below.
 
 - Reusing the same PNG in a page header and a detail band is represented as two
   image elements (each stores its own Blob); the detail element is rebuilt and
@@ -319,15 +340,15 @@ decision package; no shared descriptor or registry is adopted here.
 
 ## Open findings and proposals (not adopted)
 
-1. **Image data on Apple formats:** `MADPrintPageElementImage -renderedImageData`
+1. **Image data on Apple formats (resolved in Stage 3E.2 — see below):** `MADPrintPageElementImage -renderedImageData`
    returning nil makes image elements absent from HTML/json-report on Apple.
    Decide whether HTML/json-report should carry the stored PNG on Apple or
    whether those formats intentionally exclude rendered pictures.
-2. **Invalid image policy:** headless HTML embeds arbitrary bytes and Cairo PDF
+2. **Invalid image policy (resolved in Stage 3E.2 — see below):** headless HTML embeds arbitrary bytes and Cairo PDF
    drops undecodable PNGs silently. A validation/error decision (refuse at
    store/layout apply or at render) is needed before adding database image
    support (3E.2).
-3. **Resource duplication/caching:** image bytes are duplicated per element and
+3. **Resource duplication/caching (operation-scoped reuse implemented in Stage 3E.2; persistent shared document table remains future scope):** image bytes are duplicated per element and
    decoded/encoded per placement; barcode has a bounded cache, images do not.
    A shared resource table/cache and field-backed images are future scope.
 4. **Unsupported element path:** formula/chart/label-link/whitespace return no
@@ -687,3 +708,407 @@ Platform and payroll verification on the candidate head:
 - Image benchmarks, image caching/optimization, new element providers, formula
   runtime, stored schema changes, UI, MCP and public command changes remain
   outside this change.
+
+## Stage 3E.2 implemented image resources (2026-12-17)
+
+**Scope.** Static image correctness, an operation-scoped private resource owner,
+Cairo/Apple/validation-only backend reuse, explicit failure for malformed
+present PNG data, the corrected benchmark and raster oracle, the focused
+nullable-field/Windows/barcode-prototype work, and database-BLOB feasibility.
+No public API, document format, schema, workflow, dependency, merge, tag or
+release change is part of this pass.
+
+### Lifecycle
+
+```mermaid
+flowchart TB
+    A["Stored PNG (RptqDocumentElementImage.pngData)"] --> B["Image reference -> page-builder element init"]
+    B --> C{"Store lookup: immutable source identity, else SHA-256 + byte equality"}
+    C -- hit --> S["Existing immutable MADStaticImageResource"]
+    C -- miss / placeholder / bad --> V["nil or zero length => blank placeholder; else structural PNG inspector + platform decoder"]
+    V -- malformed / truncated / unsupported / unsafe --> E["MADImageResourceErrorDomain wrapped as MADReportRenderErrorPageBuildFailed"]
+    V -- valid --> R["MADStaticImageResource: immutable encoded bytes, digest, pixel dimensions, decoder resource"]
+    R --> L{"Bounded LRU: decoded <= 8 MiB, encoded <= 8 MiB, entries <= 32 (metadata accounted separately)"}
+    L -- fits --> S
+    L -- oversized for cache --> X["Uncached bypass; caller holds the resource while in use"]
+    S --> D{"Backend of this operation"}
+    D -- Cairo --> P["Shared cairo_image_surface_t painted per placement; Cairo embeds one XObject per surface/content (transparent PNG keeps primary + /SMask)"]
+    D -- Apple --> N["One decoded UIImage/NSImage retained for native drawing; renderedImageData exposes the validated original PNG bytes"]
+    D -- ValidationOnly --> H["HTML / html-flow / json-report validate with the platform decoder and retain only encoded bytes; decoded pixels released immediately"]
+    E --> F["Fail page building before publication; preserve destination, reviewed generation and no staging files"]
+    S --> T["Operation teardown (success, error, cancellation or document change): store released"]
+    R --> T
+    P --> T
+    N --> T
+    H --> T
+```
+
+### Source anchors
+
+- `MAD/Source/MADImageResource.h` / `.m`: private classes and category seams;
+  `MADImageResourceBackend` (`Cairo`, `Apple`, `ValidationOnly`),
+  `MADInspectPNGData` (signature, chunk bounds, CRC-32, IHDR rules, dimension
+  and stride overflow guards, IDAT/IEND/no-trailing check), `MADDecodeCairoResource`
+  (Cairo PNG stream + expected dimensions + pixel-buffer check),
+  `MADDecodeAppleResource` (ImageIO `public.png` + CGImage dimensions +
+  complete copied pixel data + native wrapper), `MADStaticImageResource`
+  (ownership, source-identity memo, immutable encoded bytes),
+  `MADImageResourceStore -resourceForPNGData:error:` (identity hit, SHA-256
+  lookup with byte equality, LRU accounting/eviction/bypass, validation-only
+  release), `-removeAllResources` and `-writeDiagnosticsIfRequested`
+  (`MAD_IMAGE_RESOURCE_STATS` private file diagnostics, not a public contract).
+- `MAD/Source/MADReportPageBuilder.m` (`-initWithDataSource:`,
+  `-imageResourceStore`, `-setImageResourceBackend:`,
+  `-setImageResourceDecodedByteLimit:encodedByteLimit:entryLimit:`,
+  `-buildSection:...` passes the store in the definition reference).
+- `MAD/Source/MADDocumentObjectDataReference.m` (private `imageResourceStore`
+  property/category; nil/empty dynamic field key returns `Absent` before
+  touching the datasource — commit `7b702308a`).
+- `MAD/Source/MADPrintPageElement.m` (`MADPrintPageElementImageError`,
+  `-initWithDefinition:` resolves/validates once per element placement,
+  `-renderedImageData` returns `staticImageResource.encodedData` on every
+  platform) and `MAD/Source/MADPrintPageElement.h` (documented property).
+- `MAD/Source/MADReportLineRepresentation.m` (`-staticImageResource` seam);
+  `MAD/Source/MADReportExporterPDFCairo.m` (`-drawImageSurface:pixelWidth:pixelHeight:frame:cr:`
+  with fit-factor `cairo_scale(cr, scale, scale)`,
+  `-drawStaticImageResource:frame:cr:` shared surface,
+  `-drawImageData:frame:cr:` isolated barcode path, `-drawPage:` dispatch).
+- `MAD/Source/MADReportExporterHTML.m`, `MADReportExporterHTMLFlow.m`,
+  `MADReportExporterJSONReport.m` (set `ValidationOnly` on the builder);
+  existing HTML data-URI and json-report `"image": true` representations are
+  unchanged, and raw JSON/CSV/text outputs are untouched.
+- `CLI/Source/Authoring/MADCLILayoutInterchange.m` (layout emit reads
+  `RptqDocumentElementImage.pngData` directly instead of casting `.image`).
+- Source inventories and project membership: `Linux/cmake/MADSources.cmake`,
+  `Windows/Engine/cmake/MADSources.cmake`, `MAD/MAD.xcodeproj/project.pbxproj`.
+- Tests: `Linux/Tests/MADImageElementTests.m`,
+  `Linux/Tests/MADReportExporterTests.m`, `Windows/Engine/Tests/MADImageElementTests.m`,
+  `Windows/Engine/Tests/MADReportExporterTests.m`,
+  `MAD/MADTests/MADDocumentObjectDataReferenceImageTests.m`,
+  `MAD/MADTests/MADReportExporterTests.m`, `Linux/Tests/MADBarcodeExportTests.m`
+  (private prototype), `scripts/bench/test_bench_pdf.py`.
+
+### Errors, validation and backend differences
+
+- **Private error domain** `com.everydayapps.mad.imageresource` with codes
+  `UnsupportedFormat=1`, `MalformedData=2`, `TruncatedData=3`,
+  `DecodeFailed=4`, `UnsafeDimensions=5` and localized descriptions/failure
+  reasons. `MADPrintPageElementImage` wraps a validation/decoder error into
+  `MADReportRenderErrorDomain` / `MADReportRenderErrorPageBuildFailed` with
+  operation `"image"`, element identifier, page index, reason and
+  `NSUnderlyingErrorKey`; exporters publish only after page building succeeds.
+- **Placeholder vs malformed:** nil or zero-length stored bytes return nil with
+  no error and remain intentional blank placeholders (no line token, no HTML
+  `<img>`, no PDF draw). Present non-PNG, malformed header/chunk/CRC, truncated
+  PNG (including signature-only or missing IEND), decoder failure and unsafe
+  dimensions fail the affected rendered output. No error logs raw image bytes.
+- **Identity and accounting:** equal bytes in independent elements share one
+  resource; the pointer-identity memo (up to 16 immutable source objects per
+  entry) avoids re-hashing repeated placements while retaining the source
+  object to prevent pointer reuse aliasing; mutable data is never memoized and
+  is snapshotted before use. Digest hits always compare bytes. Every retained
+  resource accounts encoded bytes, decoded stride × height bytes and fixed
+  256-byte metadata; default ceilings are 8 MiB retained decoded, 8 MiB
+  retained encoded and 32 entries per operation, with private initializer/test
+  overrides. Content that cannot fit is decoded for the caller but bypasses
+  retention (`bypassCount`), never rejected or truncated.
+- **Cairo (Linux/Windows PDF):** retains one immutable `cairo_image_surface_t`
+  (ARGB32) per unique content; equal bytes reuse the surface so Cairo's PDF
+  writer emits one primary image XObject per content across pages/draws.
+  Transparent images produce a primary image plus a `/SMask` mask object.
+  Validation-only uses the same Cairo PNG decoder, then destroys the surface.
+- **Apple (UIKit/AppKit):** ImageIO decodes one `CGImage` and wraps one
+  `UIImage`/`NSImage` per resource; native drawing is preserved and
+  `renderedImageData` now returns the validated original PNG bytes for
+  byte-consuming formats on Apple too. Validation-only decodes with ImageIO
+  and releases the native wrapper immediately. The headless backend rejects an
+  Apple backend request and Apple rejects a Cairo request with
+  `UnsupportedFormat`.
+- **Barcodes:** dynamic barcode PNGs keep their own per-placement Cairo decode
+  and `MADBarcode` cache path; they are not placed in the static resource
+  store, so different payloads at the same element position stay distinct.
+- **Failure, concurrency and lifecycle:** the store belongs to one page builder
+  / export operation and is never a singleton, persisted element field or
+  global cache. Separate exports own separate stores and decoded handles.
+  Failed page building preserves an existing destination and the reviewed
+  generation, leaves no `.mad-export-`/`.mad-pdf-` staging file, and a
+  corrected subsequent export succeeds. Store teardown (`removeAllResources`
+  or dealloc) releases retained accounting/resources; caller-held resources
+  stay valid until released.
+
+### Tests and verification commands
+
+- Linux focused (persistent Debug build `/tmp/mad-3e2-build`):
+  `MADImageElementTests` 10 tests/120 checks, `MADReportExporterTests` 69
+  tests/1449 checks, `MADBarcodeExportTests` 8 tests/106 checks; all passed
+  after the Stage 3E.2 additions (`MADImageElementTests.m` tests include
+  placeholders, malformed/truncated/corrupt CRC cases, store dedup, pointer hit,
+  collision byte equality, mutable rejection, entry/decoded/encoded limits,
+  eviction/accounting/high-water/removeAll/bypass/validation-only; exporter
+  tests add mixed sections, overlap/transparency, multi-page, save/reopen,
+  failure preservation, concurrency and public key/error contexts). The full
+  `./Linux/build.sh` gate and runtime `./Linux/build.sh --verify` are recorded
+  in the private evidence.
+- Apple: `xcodebuild test -workspace Reports.xcworkspace -scheme MAD
+  -destination "platform=iOS Simulator,id=<available UDID>"
+  -derivedDataPath /tmp/mad-3e2-dd` — full `MADTests.xctest`: **953 tests, 0
+  failures** (log `logs/apple-full-simulator.log`). Focused macOS native
+  `-destination 'platform=macOS,arch=arm64'` image tests are recorded in
+  `logs/apple-native-macos-focused.log`. Apple coverage includes validated
+  original bytes, placeholders/malformed codes, native image reuse, low-limit
+  eviction/teardown, HTML data URIs/json-report tokens, and mixed exports.
+- Windows native engine (isolated archive on `ssh mad`: source archive SHA-256
+  `82184c2c05161478d6903ef71ce5cc76db5540b345c35d20c8e86b50edc03701`;
+  `Windows/Engine/build.ps1 -SkipToolchain`): see `logs/windows-build-2.log`
+  and the platform summary below; focused tests add dynamic value/error/key
+  coverage, composed barcode explicit output keys, image failure preservation
+  and resource reuse/LRU/validation-only.
+- Benchmark/harness: `python3 -I scripts/bench/test_bench_pdf.py` (13 tests;
+  structural parser, duplicate-resource separation, fail-closed structures,
+  removed/swapped/misplaced/overflow controls); image workload commands use
+  clean Release baseline/candidate binaries, `--baseline-mad`, `--modes`,
+  `--runs 3 --warmup 1`, `--check-efficiency`, `--keep-pdf`; PDFKit raster
+  oracle compiled on demand (`scripts/bench/pdf_raster.swift`) and isolated
+  RSS helper (`scripts/bench/rss_exec.c`).
+
+### Measurements and failing-before controls
+
+Private evidence: `perf/performance-report.md` (full 160-row paired table,
+individual wall samples, CPU, RSS, output bytes, pages, placements, resource
+counters; raw `samples.jsonl` for core, extended and larger-logo runs). Clean
+Release Linux binaries built with the same Docker toolchain image on the same
+aarch64 host: baseline clean base `786b3f4076ef5631f35325a6833f95db2bbfef50`
+SHA-256 `6d21603787ec8a3f269a77bd763d8c83049ac52abb675103983cd105ccad578b`;
+candidate Release SHA-256 `66726ae6b049e3011f8183a5a976363d8ee96f2cf62dc2d7976b085cecb5fc7f`.
+Baseline/candidate measurements interleaved in ABBA order per cell/operation;
+wall and CPU from the tiny fork/wait4 helper (`rss_exec.c`) with true child
+peak RSS (a first harness run inherited the Python parent's `ru_maxrss` across
+`fork`/`exec`; those initial records are retained under
+`perf/initial-rss-inherited/` and were replaced after the measurement fix, not
+reported as results). All reported candidate outputs passed strict structural
+correctness, contain-fit geometry, content identity and resource-efficiency
+assertions; baseline validation checked data/page/placement/content identity
+and recorded baseline geometry as failed (baseline PDF has a real contain-fit
+sizing defect and one embedded resource per placement). `none` outputs are
+byte-identical between sides (refresh, json-report, html, pdf, csv).
+
+Key paired medians (wall ms baseline → candidate [range only where useful],
+RSS MB base/cand, output bytes base/cand, pages, placements, PDF primary
+resources base/cand):
+
+| Cell | Op | Wall ms base → cand | RSS MB | Bytes base → cand | Pages | Placements | PDF primary |
+|---|---|---:|---:|---:|---:|---:|---:|
+| none-100 | export_pdf | 131.8 → 132.1 | 55.2/55.2 | 18,253 → 18,253 | 3 | 0 | 0/0 |
+| repeated-100 | export_pdf | 328.8 → 186.5 | 58.1/55.6 | 191,735 → 24,682 | 3 | 403 | 1/403 |
+| distinct-100 | export_pdf | 334.7 → 189.2 | 58.3/55.8 | 192,535 → 27,094 | 3 | 403 | 5/403 |
+| none-1000 | export_pdf | 713.7 → 717.4 | 55.7/55.5 | 50,227 → 50,227 | 30 | 0 | 0/0 |
+| repeated-1000 | export_pdf | 2679.6 → 1233.5 | 59.1/56.1 | 1,805,833 → 110,560 | 30 | 4030 | 1/4030 |
+| distinct-1000 | export_pdf | 2725.2 → 1297.2 | 59.4/56.3 | 1,813,833 → 119,953 | 30 | 4030 | 5/4030 |
+| photo-1000 | export_pdf | 2729.6 → 1242.6 | 59.4/56.4 | 2,740,123 → 121,115 | 30 | 4030 | 5/4030 |
+| transparent-1000 | export_pdf | 3932.2 → 1231.3 | 59.4/56.3 | 3,420,111 → 110,953 | 30 | 4030 | 1/4030 (+1 mask) |
+| sizes-1000 | export_pdf | 3312.6 → 1279.0 | 60.8/56.0 | 6,614,861 → 148,119 | 67 | 4067 | 1/4067 |
+| rotating-1000 | export_pdf | 18394.2 → 18547.6 | 69.2/69.4 | 13,821,866 → 13,805,039 | 38 | 40038 | 40000/40038 |
+| oversized-1000 | export_pdf | 737.7 → 742.8 | 68.4/68.5 | 73,481 → 73,474 | 30 | 1 | 1/1 |
+
+Extended-mode wall changes are mostly parity: repeated/distinct/photo/sizes
+PDF PDFs drop ~43–61% and bytes drop ~92–98%; rotating exceeds the 32-entry
+budget (4000/4000 or 40000/40000 placements decode/evict, retained decoded
+high-water 32,768 bytes, bounded 38/40038 primary resources, 18.4 s → 18.5 s
+at 1000 rows) and is reported as bounded-only efficiency; oversized 1600×1400
+PNG decodes once (8,960,000 allocation high-water) and bypasses retention
+(`bypassCount=1`, retained decoded 0). HTML/json-report/refresh/CSV outputs
+remain byte-identical between sides; HTML `ValidationOnly` adds ~0.5–1.5 MB
+RSS and ~0–2% time on normal fixtures, ~6–11% on the 40-unique rotating
+fixture's HTML where the old path performed no decoder validation; that cost
+is the explicit validation requirement, not hidden in resource counts. Exact
+individual samples and CPU user/sys medians are in the private report.
+
+Text-only control: the `none` mode exercises the page builder with labels and no
+images; refresh, json-report, HTML, PDF and CSV outputs are byte-identical to
+the baseline with unchanged timings (see table).  Exact payroll control on the
+four checked-in `Samples/Reports/Payroll` portable composition documents with
+their bundled SQLite sources (private `perf/payroll/result/payroll-control.json`):
+refresh plus cached `json-report`, `html`, `pdf`, `csv`, `json` and `text`
+exports, 3 interleaved measured runs per side after warm-up, all 24 export
+SHA-256 digests match baseline and candidate (4/4 reports, 28 cells including
+refresh; wall medians within noise, e.g. Payroll Exceptions HTML
+1043.6 → 1074.6 ms, PDF 1064.0 → 1054.7 ms, Regional Budget Review PDF
+970.9 → 966.9 ms). Cached exports are distinguished from the refresh
+materialization above; this is the exact local fixture set, not the separate
+massive payroll lab scale.
+
+Failing-before controls retained in `raster/negative-controls/results.json`:
+mutating a real candidate distinct PDF while keeping 5 embedded primary
+resources/5 unique decoded contents/5 placements (or 5 embedded for removed)
+shows the structural validator and PDFKit raster oracle reject removed
+placement (4 placements; missing sample), swapped logos (content identity
+mismatch; raster color mismatch) and misplaced image (geometry mismatch; raster
+missing), while the good control passes. Baseline 64×64-in-20×20 output renders
+at 1280×1280 (silent corruption caught by the corrected harness; candidate
+renders correct 20×20 at the expected frame; baseline raster pages differ from
+candidate image pages while `none` pages hash-identically). Parser limitations
+(inline images, unsupported filters/colour spaces/rotation, xref streams) fail
+closed rather than being reported as support.
+
+### Barcode canonical payload prototype (private test target only)
+
+`Linux/Tests/MADBarcodeExportTests.m` contains an isolated experimental
+prototype (`MADBarcodePrototypeFormat`, `MADBarcodePrototypeFormatScaled`,
+`MADBarcodePrototypeFormatSlots`) with explicit statuses `Value`, `Null`,
+`Absent`, `UnsupportedType`, `InvalidNumber`, `LossyConversion`. It uses typed
+values and `NSDecimalNumber` exact text, declared scale, ASCII `.` with no
+grouping/currency and no implicit rounding; strings stay verbatim including
+leading zeros; binary floats, booleans, dates and blobs are refused; NULL and
+absent are distinct blank statuses; two slots combine independently and a
+lossy/unsupported slot refuses the whole payload; locale is ignored. Tests
+cover `10.50`, `0.00`, `-10.50`, high precision, 38-digit and 64-bit integers,
+leading-zero strings, empty string, absent/NULL, `10.505` refusal, `10.500`
+exact, unsupported types, two slots, `en_US`/`de_DE` and plural error text.
+
+**Policy proposal (owner decision; not shipped):** keep production barcode
+payloads unchanged until an explicit opt-in contract exists; canonical machine
+payloads would apply only to declared data-bearing use, require typed exact
+decimal conversion with declared scale and refuse lossy/unsupported types,
+restrict admissible symbologies/capacity at configuration time, define
+precision-conflict errors rather than rounding, document NULL/absent as blank
+or error per symbology, and never silently change old documents. Existing
+characterization pins the compatibility risk: production `10.50` yields `11`
+and locale changes the payload; these remain unchanged and recorded as risks
+pending owner policy.
+
+### Database BLOB image feasibility (design only, no implementation)
+
+**Constraints.** A database BLOB is an opaque binary value. Drivers, query
+execution, projection, cache, composition and value resolution must not
+automatically treat it as an image or decode it; no binary interpreter, GIS,
+database-backed image rendering, new acquisition strategy or document-format
+change is implemented in this pass.
+
+**Storage type, semantic interpretation and presentation are separate.**
+Storage is the SQLite BLOB storage class / `MADDataTypeBlob` (and legacy
+`MADDataTypeImage`, which is currently read identically as opaque bytes):
+`MADDatabaseResultValue.m` / `MADDatabaseSqlite3.m` (`MADSQLiteResultData`)
+return `NSData` preserving exact bytes, `NSNull` for SQL NULL, and an empty
+`NSData` for a zero-length BLOB (`MADDatabaseSqlite3ResultValueTests.m` pins
+this). The legacy typed `databaseResultValueCast:` path requesting a SQL NULL as
+Blob/Image returns an empty `NSData` through `MADSQLiteResultData` instead of
+`NSNull`; the untyped row/cache path keeps storage classes distinct, while
+`MADStoreReadColumn` maps a zero-length blob to nil. Any future field-backed
+binary/document feature must therefore normalize and test NULL versus empty
+explicitly rather than inheriting one path's ambiguity. Semantic
+interpretation is explicit policy owned by a future
+presentation: none/opaque, image (with fixed MIME or a MIME supplied by a
+companion database field, validated as a selector rather than guessed), raster,
+WKB/EWKB GIS geometry, document/archive or arbitrary binary. Automatic image
+format detection would run only inside an explicitly selected image
+presentation, after bounded structural/decoder validation; it must never alter
+storage, cache or resolution. Presentation is a future element/provider
+decision; a dynamic label bound to a BLOB currently formats `NSData` via its
+description (an enormous hex string), which is unsuitable binary presentation
+and must not be misconstrued as image support.
+
+**Existing architecture fit.** The distinction fits without a generic per-row
+wrapper: the SQLite reader already yields one `NSData` per selected BLOB;
+`MADReportExportSource` selects only active fields (`MADQueryActiveQueryFields`)
+and streams rows through `MADDataTableObjectEnumerator`
+(`MADDataTableObjectEnumerator.m -currentObject` creates an `NSData` per
+selected column per row, autoreleased per column), while `MADStoreReadColumn`
+in the document store maps zero-length blob to nil (a NULL/empty ambiguity to
+resolve before any future document-level binary property). Composition
+(`MADOperationRefresh -refreshComposingNode:`) attaches child row databases
+read-only and executes SQL into the parent cache: selected child blobs are
+copied by SQLite, unselected blobs are neither selected nor copied; no
+Objective-C row dictionary is created. Value resolution
+(`MADDocumentObjectDataReference.m`, `MADReportExportSource -stringForValue:`)
+treats `NSData` as opaque bytes (base64 for raw CSV/JSON/text, description for
+label formatting). A future presentation element could consume the already
+resolved `NSData` plus an explicit interpretation/MIME selector, using the
+existing operation-scoped `MADImageResourceStore` for decoded image resources
+and keeping GIS/document/arbitrary-binary interpreters out of drivers/cache;
+companion MIME fields would be selected as ordinary text columns only when the
+presentation declares them. No per-row abstraction or driver/cache allocation
+is required beyond the value the selected column already returns.
+
+**Empirical synthetic trace** (`blob/trace/trace.json`; candidate CLI against
+a SQLite table with rows NULL, zero-length BLOB, tiny PNG, 5-byte binary with
+NUL and a 4 MiB opaque BLOB, with `mime` companion field). Projection pruned
+the `payload` column from all formats and cache when the layout removed its
+`data-field` element: selected cache `.maddb` was 4,210,688 bytes with four
+columns including `c182283682` (SQLite storage classes: NULL row1, blob length
+0 row2, blob 69 row3, blob 5 row4, blob 4,194,304 row5); unselected cache
+`.maddb` was 16,384 bytes with three columns and no payload column. Selected
+CSV/JSON carried the full base64 bytes (5.59 MB each); text 911 bytes; HTML
+9.44 MB (hex `NSData` description from the label binding, not an image);
+json-report 15.03 MB (raw rows plus formatted label); PDF 16 KB. Unselected
+exports were 197/1,162/324/4,003/3,448/14,136 bytes (csv/json/text/html/
+json-report/pdf) with no payload bytes. Peak RSS for 4 MiB selected refresh
+was 65.64 MB vs 48.77 MB unselected (+16.9 MB across the driver read, SQLite
+cache bind, row projection/format/export copies; `rss_exec.c` isolated child
+measurement, three runs). Composition's SQL path copies selected BLOB bytes
+via SQLite into the parent scratch/result without an Objective-C row copy and
+skips unselected fields; cancellation between rows in a composing node checks
+the existing refresh cancellation gate, and failed/cancelled refresh leaves the
+previous generation published. Bounded-memory implications: copies are at
+least driver `NSData` + SQLite bind/cache bytes + per-row read `NSData` +
+optional base64/description output (and decoded pixels if a future image
+presentation decodes); memory must be bounded by streaming rows and the
+operation resource owner rather than accumulating blobs, and huge values need
+existing row/output safety limits and presentation-side decode checks.
+Snapshot/offline: rows live in a pinned generation's `.maddb`; exports read
+that generation offline without provider access; publication protects the
+previous coherent generation on failure/cancel. Likely future document changes
+for field-backed images would add an explicit field reference and
+interpretation selector (fixed MIME and/or companion field) to the image
+element or a new presentation element, plus query active-field propagation,
+layout interchange/CLI/designer support and cache/generation schema coverage;
+storage itself stays opaque SQLite BLOB and no such change is made here.
+
+### Platform summary and remaining risks
+
+- Linux full build/tests: `./Linux/build.sh` exited 0 with 135/135 test
+  executables passed, 9 needs, 0 failures; affected suites
+  `MADImageElementTests` 10, `MADReportExporterTests` 69,
+  `MADBarcodeExportTests` 8 (`logs/linux-full-build.log`). Runtime
+  `./Linux/build.sh --verify` exited 0 (`MADSERVE 399 passed, 0 failed`;
+  `MADVERIFY 53 passed, 0 failed`; `logs/linux-verify.log`). These gates ran
+  in the image built from the integrated source dirty at `1b1d79737` (only
+  documentation/benchmark/Windows-test edits followed; compiled Linux sources
+  equal final commit `81ee971f9`).
+- Apple simulator: full `MADTests.xctest` 953 tests, 0 failures
+  (`logs/apple-full-simulator-final.log`); macOS native focused image tests
+  passed (10 image tests + exporter draw-placement test,
+  `logs/apple-native-macos-focused.log`; initial macOS compile failure caused
+  by a UIKit-only `NSValue` API in the test was fixed and retained as
+  `logs/apple-native-macos-focused-initial-failure.log`). Clean macOS
+  frameworks/CLI build and smoke test: `./Mac/build.sh --cli`,
+  `--cli --no-frameworks` and `--smoke-test --no-frameworks` with isolated
+  DerivedData passed (`logs/mac-clean-cli-build.log`,
+  `logs/mac-cli-build-noframeworks.log`, `logs/mac-smoke-test.log`). Physical-device
+  memory and UI were not measured; SIMD/GPU backend differences are not
+  claimed.
+- Windows native engine: isolated archive (SHA-256
+  `82184c2c05161478d6903ef71ce5cc76db5540b345c35d20c8e86b50edc03701`) on
+  `ssh mad`, `Windows/Engine/build.ps1 -SkipToolchain`, exited 0 with
+  `BUILD OK - 135 executable(s), 0 failures`: 134 `MADTEST` suites, 1,572
+  tests, 13 needs, 118 skips (no live servers), 0 failures
+  (`windows/test-summary.json`, `windows/build.log`). Affected suites:
+  `MADReportExporterTests` 58/0 needs/0 failed (including
+  `testComposedBarcodeUsesExplicitOutputKeys`,
+  `testImageValidationFailurePreservesDestinationAndReusesResources`),
+  `MADImageElementTests` 7/0/0 (`testImagePlaceholdersAndMalformedPayloads`,
+  `testImageResourceStoreReuseLimitsAndBypass`), and
+  `MADDocumentObjectDataReferenceLabelDynamicTests` 6/0/0
+  (`testDynamicValueProviderResolvesTypedValuesOutputKeysAndErrors`,
+  `testDynamicValueProviderMissingKeyNeverReachesStrictDatasource`). Built
+  `mad.exe` SHA-256
+  `9a63806e94749f5fa69817b8d2589087f5dff3dfde69463dbc5ec9b7677a3fa2`;
+  affected test executable SHA-256 values are in
+  `windows/binary-hashes.txt`. `C:\dev\MAD` was not modified.
+- Known limits/risks: rotating content above the retention budget re-decodes
+  and embeds per placement (bounded, eviction is efficiency-only); validation
+  adds decode cost to HTML/json-report/html-flow; Apple native memory was
+  exercised on simulator/macOS, not a physical device; baseline PDF sizing
+  defect is fixed by this change and therefore baseline/candidate PDF image
+  pages are not byte-identical; barcode production payload canonicalization
+  remains an owner decision; database BLOBs remain opaque with no field-backed
+  image feature.
