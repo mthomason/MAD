@@ -276,7 +276,7 @@ def main() -> int:
             teardown_dest = out / f"teardown-{name}.pdf"
             if teardown_dest.exists():
                 teardown_dest.unlink()
-            teardown_env = dict(env, MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS="1000")
+            teardown_env = dict(env, MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS="5000")
             proc = subprocess.Popen([str(mad), *export_args(small_doc, "pdf", teardown_dest)],
                                     cwd=str(root), env=teardown_env, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
