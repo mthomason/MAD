@@ -5457,9 +5457,10 @@ static BOOL AppleBaselineRenameSQLiteTable(NSURL *url, NSString *from, NSString 
 														   inPageRect:trim
 																 draw:^(__kindof MADPrintPageElement *element, CGRect frame) {
 			if (![element isKindOfClass:[MADPrintPageElementImage class]]) return;
+			CGRect storedFrame = frame;
 			[draws addObject:@{
 				@"page": @(pageIndex),
-				@"frame": [NSValue valueWithCGRect:frame],
+				@"frame": [NSValue valueWithBytes:&storedFrame objCType:@encode(CGRect)],
 				@"image": [element valueForKey:@"image"] ?: [NSNull null],
 			}];
 		}
@@ -5473,7 +5474,8 @@ static BOOL AppleBaselineRenameSQLiteTable(NSURL *url, NSString *from, NSString 
 	id pngBDrawImage = nil;
 	BOOL sharedIdentity = YES;
 	for (NSDictionary *draw in draws) {
-		CGRect frame = [draw[@"frame"] CGRectValue];
+		CGRect frame = CGRectZero;
+		[draw[@"frame"] getValue:&frame size:sizeof(frame)];
 		id image = draw[@"image"];
 		BOOL present = image != [NSNull null];
 		if (fabs(frame.origin.x - 9.0) < 0.001 && fabs(frame.origin.y - 3.0) < 0.001 &&
