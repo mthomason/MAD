@@ -494,14 +494,16 @@ def mode_plan(mode):
                                "width": 20, "height": 20, "png_index": 0})
         return pngs, placements
     if mode == "sizes":
-        pngs = [{"width": 64, "height": 64, "seed": 0, "alpha": False,
-                 "pattern": "checker"}]
+        # A larger (128x128) patterned logo repeated at two different rendered
+        # sizes (32x32 and 48x48) in one report.
+        pngs = [{"width": 128, "height": 128, "seed": 0, "alpha": False,
+                 "pattern": "photo"}]
         placements = [
-            {"section": "page-header", "x": 260, "y": 2, "width": 20, "height": 20, "png_index": 0},
-            {"section": "detail", "x": 260, "y": 2, "width": 20, "height": 20, "png_index": 0},
-            {"section": "detail", "x": 290, "y": 2, "width": 32, "height": 32, "png_index": 0},
-            {"section": "detail", "x": 330, "y": 2, "width": 20, "height": 20, "png_index": 0},
-            {"section": "detail", "x": 370, "y": 2, "width": 32, "height": 32, "png_index": 0},
+            {"section": "page-header", "x": 260, "y": 2, "width": 32, "height": 32, "png_index": 0},
+            {"section": "detail", "x": 260, "y": 2, "width": 32, "height": 32, "png_index": 0},
+            {"section": "detail", "x": 300, "y": 2, "width": 48, "height": 48, "png_index": 0},
+            {"section": "detail", "x": 356, "y": 2, "width": 32, "height": 32, "png_index": 0},
+            {"section": "detail", "x": 396, "y": 2, "width": 48, "height": 48, "png_index": 0},
         ]
         return pngs, placements
     if mode == "rotating":
@@ -1684,7 +1686,7 @@ def main(argv=None):
         "operations": operations,
         "modes": selected_modes,
         "rows": row_counts,
-        "timing_method": "perf_counter_ns around Popen + os.wait4 rusage",
+        "timing_method": "CLOCK_MONOTONIC inside the fork/wait4 helper around fork/exec/wait; child CPU and peak RSS from wait4 rusage",
         "maxrss_units": "bytes (Linux ru_maxrss KiB normalized; macOS ru_maxrss bytes)",
         "maxrss_method": "tiny fork/wait4 helper child (rss_exec.c) so measured ru_maxrss excludes the Python benchmark parent; direct fallback marked in each sample timing.rss_method",
         "storage_sampling": "5 ms polling of the working tree and TMPDIR; short transient spikes may be missed; CLI staging files are checked for leftovers",

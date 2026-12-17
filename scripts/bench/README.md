@@ -91,3 +91,26 @@ The Python scripts use only the standard library and run with `python3 -I`.
 PDF content validation requires macOS PDFKit (through `swiftc`/`xcrun`); it is
 compiled on first verification, never used during the measured interval, and
 is not linked into or required by the benchmarked CLI.
+
+## Image element workload
+
+`image_workload.py` is the opt-in static-image workload: it builds synthetic
+headers/detail/footer layouts (core `none`, `repeated`, `distinct`, plus
+`photo`, `transparent`, `sizes`, `rotating` and `oversized` modes), validates
+the generated report JSON, HTML data URIs and PDF structure/visible geometry
+independently, and measures wall/CPU/peak RSS with a tiny fork/wait4 helper
+(`rss_exec.c`; true child peak RSS rather than the Python parent's inherited
+high-water mark).  A limited classic-xref PDF inspector (`pdf_structure.py`)
+fails closed on unsupported structures; visible output can be checked with
+the macOS PDFKit helper (`pdf_raster.swift`).
+
+```sh
+python3 -I scripts/bench/image_workload.py --mad /cand/mad --baseline-mad /base/mad \
+  --out /tmp/image-workload --rows 100,1000 --runs 3 --warmup 1 \
+  --modes none,repeated,distinct --check-efficiency --keep-pdf
+python3 -I scripts/bench/test_bench_pdf.py
+```
+
+`--check-efficiency` keeps embedded-resource assertions separate from
+correctness; candidate runs also accept the private `MAD_IMAGE_RESOURCE_STATS`
+file to record decode/hit/miss/eviction/bypass/retained high-water counters.
