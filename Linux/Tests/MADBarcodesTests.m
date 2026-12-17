@@ -38,7 +38,7 @@ static void testRenderedPNGDataIsAPNG(void) {
 	barcode.barcodeHeight = 40;
 
 	NSData *png = [barcode renderedPNGData];
-	MAD_NEED(png != nil, "the Code 128 render produced no bytes");
+	MAD_NEED(png != nil, @"the Code 128 render produced no bytes");
 
 	const uint8_t *bytes = png.bytes;
 	MAD_PASS(png.length > 33, "the render is longer than the PNG signature and IHDR");
@@ -82,13 +82,13 @@ static void testRenderedPNGDataMatchesTheZintBitmap(void) {
 	barcode.barcodeHeight = 40;
 
 	NSData *png = [barcode renderedPNGData];
-	MAD_NEED(png != nil, "the Code 128 render produced no bytes");
+	MAD_NEED(png != nil, @"the Code 128 render produced no bytes");
 
 	// Encode the same payload and settings independently through zint, then compare
 	// the decoded PNG pixels with zint's bitmap.  Dimensions alone would not prove
 	// the payload is present.
 	struct zint_symbol *reference = ZBarcode_Create();
-	MAD_NEED(reference != NULL, "zint allocates a reference symbol");
+	MAD_NEED(reference != NULL, @"zint allocates a reference symbol");
 	if (reference == NULL) return;
 	reference->symbology = barcode.barcodeType;
 	reference->height = (float)barcode.barcodeHeight;
@@ -115,7 +115,7 @@ static void testRenderedPNGDataMatchesTheZintBitmap(void) {
 	image.format = PNG_FORMAT_RGB;
 	size_t rowBytes = (size_t)image.width * 3;
 	unsigned char *pixels = malloc(rowBytes * (size_t)image.height);
-	MAD_NEED(pixels != NULL, "the decoded pixel buffer allocates");
+	MAD_NEED(pixels != NULL, @"the decoded pixel buffer allocates");
 	if (pixels != NULL) {
 		int decoded = png_image_finish_read(&image, NULL, pixels, 0, NULL);
 		MAD_PASS(decoded != 0, "the PNG decodes to RGB pixels");
