@@ -48808,6 +48808,78 @@
           }
         }
       }
+    },
+    "The image resource is unavailable for PDF drawing.": {
+      "comment": "Error when a present image resource has no Cairo surface for PDF drawing.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Bildressource ist zum Zeichnen im PDF nicht verfügbar."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El recurso de imagen no está disponible para dibujar en PDF."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像リソースを PDF 描画に使用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O recurso de imagem não está disponível para desenho no PDF."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像资源不可用于 PDF 绘制。"
+          }
+        }
+      }
+    },
+    "The PDF image resource does not provide a Cairo surface.": {
+      "comment": "Failure reason when a required static image surface is missing.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die PDF-Bildressource stellt keine Cairo-Oberfläche bereit."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El recurso de imagen del PDF no proporciona una superficie Cairo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF 画像リソースが Cairo サーフェスを提供していません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O recurso de imagem do PDF não fornece uma superfície Cairo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF 图像资源未提供 Cairo 表面。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

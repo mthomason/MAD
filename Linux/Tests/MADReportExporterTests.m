@@ -4945,6 +4945,90 @@ static MADHeadlessDocument *MADImageConcurrentDocument(NSString *name, NSData *p
 	return document;
 }
 
+static void testPDFMissingCairoSurfaceFailsStructuredAndPreservesDestination(void) {
+	NSData *png = MADBaselinePNGRed();
+	NSString *errorDescription = nil;
+	RptqDocumentElementImage *image = nil;
+	MADHeadlessDocument *document = MADImageConcurrentDocument(@"MissingSurface.mad", png, &errorDescription, &image);
+	MAD_NEED(document != nil && image != nil, @"the missing-surface document opened");
+	if (document == nil || image == nil) return;
+	NSUInteger pageCount = document.reportFormatter.numberOfPages;
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	pageCount = document.reportFormatter.numberOfPages;
+	MAD_PASS(pageCount > 0, "the missing-surface document has a page");
+	NSString *reviewedGeneration = document.currentResult.identifier;
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"existing.pdf"]];
+	NSData *sentinel = [@"existing pdf destination bytes" dataUsingEncoding: NSUTF8StringEncoding];
+	MAD_PASS([sentinel writeToURL: url atomically: YES], "the PDF sentinel destination is written");
+
+	MADReportPageBuilder *mismatched = [MADReportPageBuilder builderForDocument: document];
+	[mismatched setImageResourceBackend: MADImageResourceBackendValidationOnly];
+	NSError *error = nil;
+	BOOL exported = [MADReportExporterPDFCairo writeDocument: document
+													   toURL: url
+													 options: MADReportExportOptionsDeterministic
+												 pageBuilder: mismatched
+													   error: &error];
+	MAD_PASS(!exported, "PDF export refuses a present image resource with no Cairo surface instead of publishing silently");
+	if (!exported) {
+		MAD_PASS_EQUAL(error.domain, MADReportRenderErrorDomain, "the missing-surface error uses the render domain");
+		MAD_PASS(error.code == MADReportRenderErrorPageBuildFailed, "the missing-surface error is a page-build failure");
+		MAD_PASS_EQUAL(error.userInfo[MADReportRenderOperationErrorKey], @"image", "the error names the image operation");
+		MAD_PASS_EQUAL(error.userInfo[MADReportRenderElementIdentifierErrorKey], @(image.identifier),
+					   "the error names the offending image element");
+		MAD_PASS(error.userInfo[MADReportRenderPageIndexErrorKey] != nil, "the error names the page index");
+		NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+		MAD_PASS_EQUAL(underlying.domain, MADImageResourceErrorDomain, "the error preserves the resource error domain");
+		MAD_PASS(underlying.code == MADImageResourceErrorResourceUnavailable,
+				 "the error preserves the missing-surface resource code");
+		MAD_PASS(error.localizedFailureReason.length > 0, "the error carries a readable failure reason");
+	}
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL: url], sentinel,
+				   "the failed missing-surface export leaves the destination byte-for-byte unchanged");
+	for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL]) {
+		MAD_PASS(![name hasPrefix:@".mad-pdf-"] && ![name hasPrefix:@".mad-export-"],
+				 "no staging file remains after the missing-surface failure: %s", name.UTF8String);
+	}
+	MAD_PASS_EQUAL(document.currentResult.identifier, reviewedGeneration,
+				   "the reviewed generation survives the missing-surface failure");
+
+	// A real blank placeholder remains blank and exports successfully through the same seam.
+	NSString *placeholderDescription = nil;
+	MADHeadlessDocument *placeholder = MADImageConcurrentDocument(@"BlankPlaceholder.mad", [NSData data],
+																	&placeholderDescription, NULL);
+	MAD_NEED(placeholder != nil, @"the blank-placeholder document opened");
+	if (placeholder != nil) {
+		NSURL *placeholderURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"placeholder.pdf"]];
+		MADReportPageBuilder *placeholderBuilder = [MADReportPageBuilder builderForDocument: placeholder];
+		[placeholderBuilder setImageResourceBackend: MADImageResourceBackendValidationOnly];
+		NSError *placeholderError = nil;
+		MAD_PASS([MADReportExporterPDFCairo writeDocument: placeholder toURL: placeholderURL
+												 options: MADReportExportOptionsDeterministic
+											 pageBuilder: placeholderBuilder error: &placeholderError],
+				 "a blank image placeholder still exports: %s",
+				 placeholderError != nil ? [[placeholderError description] UTF8String] : "ok");
+		NSData *placeholderPDF = [NSData dataWithContentsOfFile: placeholderURL.path];
+		MAD_PASS(placeholderPDF.length > 8, "the blank-placeholder PDF was published");
+	}
+
+	// The normal Cairo export path still succeeds and replaces the sentinel.
+	NSError *retryError = nil;
+	MAD_PASS([MADReportExporterPDFCairo writeDocument: document toURL: url
+											  options: MADReportExportOptionsDeterministic error: &retryError],
+			 "a subsequent normal PDF export succeeds: %s",
+			 retryError != nil ? [[retryError description] UTF8String] : "ok");
+	NSData *retryPDF = [NSData dataWithContentsOfURL: url];
+	NSString *retryPDFText = retryPDF != nil
+		? [[NSString alloc] initWithData: retryPDF encoding: NSISOLatin1StringEncoding] : nil;
+	MAD_PASS(retryPDF.length > 8 && [retryPDFText hasPrefix: @"%PDF-"] &&
+			 [retryPDFText rangeOfString: @"/Subtype /Image"].location != NSNotFound,
+			 "the retry publishes a complete PDF containing the image resource");
+	MAD_PASS_EQUAL(document.currentResult.identifier, reviewedGeneration,
+				   "the reviewed generation still matches after the successful retry");
+}
+
 static void testConcurrentImageExportsStayIndependentAndRejectStaleBytes(void) {
 	NSData *transparent = MADBaselinePNG16Transparent();
 	NSData *red = MADBaselinePNGRed();
@@ -5519,6 +5603,7 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testElementBaselineImagesReusePlacementAndMissingControl),
 	MAD_TEST(testImageMixedSectionsOverlapTransparencyAndPages),
 	MAD_TEST(testImageDecodeFailureAfterGoodRowsPreservesDestination),
+	MAD_TEST(testPDFMissingCairoSurfaceFailsStructuredAndPreservesDestination),
 	MAD_TEST(testConcurrentImageExportsStayIndependentAndRejectStaleBytes),
 	MAD_TEST(testElementBaselineComposedBarcodeUsesExplicitOutputKeys),
 	MAD_TEST(testElementDataSourceErrorAfterGoodRowsPreservesDestination),

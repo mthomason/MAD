@@ -41,6 +41,7 @@
 #import <MAD/MADAlignment.h>
 #import <MAD/MADDocumentRenderProtocol.h>
 #import <MAD/MADReportLineStyle.h>
+#import <MAD/MADPrintPageRendererDataSource.h>
 
 #import <Foundation/NSArray.h>
 #import <Foundation/NSData.h>
@@ -769,27 +770,56 @@ static void MADReportPDFFillRect(cairo_t *cr, CGRect rect) {
 	cairo_surface_destroy(image);
 }
 
+static NSError *MADReportPDFMissingImageSurfaceError(MADReportLineRepresentation *line,
+														NSUInteger pageIndex) {
+	NSString *description = NSLocalizedString(@"The image resource is unavailable for PDF drawing.",
+		@"Error when a present image resource has no Cairo surface for PDF drawing.");
+	NSString *reason = NSLocalizedString(@"The PDF image resource does not provide a Cairo surface.",
+		@"Failure reason when a required static image surface is missing.");
+	NSError *underlying = [NSError errorWithDomain:MADImageResourceErrorDomain
+											   code:MADImageResourceErrorResourceUnavailable
+										   userInfo:@{ NSLocalizedDescriptionKey: description,
+													   NSLocalizedFailureReasonErrorKey: reason }];
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = description;
+	info[NSLocalizedFailureReasonErrorKey] = reason;
+	info[NSUnderlyingErrorKey] = underlying;
+	NSNumber *identifier = [line staticImageElementIdentifier];
+	if (identifier != nil) info[MADReportRenderElementIdentifierErrorKey] = identifier;
+	info[MADReportRenderPageIndexErrorKey] = @(pageIndex);
+	info[MADReportRenderOperationErrorKey] = @"image";
+	return [NSError errorWithDomain:MADReportRenderErrorDomain
+							   code:MADReportRenderErrorPageBuildFailed
+						   userInfo:info];
+}
+
 // A static image element's immutable validated resource: the same Cairo surface
-// is reused for every placement of equal content across pages.
-- (void)drawStaticImageResource:(MADStaticImageResource *)resource
+// is reused for every placement of equal content across pages.  A present
+// resource without a surface is an invariant failure, never a silent blank.
+- (BOOL)drawStaticImageResource:(MADStaticImageResource *)resource
 						  frame:(CGRect)frame
-							 cr:(cairo_t *)cr {
+						pageIndex:(NSUInteger)pageIndex
+						line:(MADReportLineRepresentation *)line
+							 cr:(cairo_t *)cr
+						  error:(NSError * _Nullable __autoreleasing *)error {
 	cairo_surface_t *image = (cairo_surface_t *)[resource decodedCairoSurface];
 	if (image == NULL) {
-		// Defensive: an unexpected backend/missing surface is treated like an
-		// empty placeholder only on a per-line basis; validation already ran.
-		return;
+		if (error != NULL) *error = MADReportPDFMissingImageSurfaceError(line, pageIndex);
+		return NO;
 	}
 	[self drawImageSurface:image
 				pixelWidth:(double)resource.pixelWidth
 			   pixelHeight:(double)resource.pixelHeight
 					 frame:frame
 						cr:cr];
+	return YES;
 }
 
-- (void)drawPage:(MADReportPageRepresentation *)page
+- (BOOL)drawPage:(MADReportPageRepresentation *)page
 		   trim:(CGRect)trim
-			 cr:(cairo_t *)cr {
+	 pageIndex:(NSUInteger)pageIndex
+			 cr:(cairo_t *)cr
+		  error:(NSError * _Nullable __autoreleasing *)error {
 
 	// The renderer's white canvas, on the trim box (MADPrintPageRenderer
 	// drawPageAtIndex: passes the trim box and paints it white).
@@ -801,7 +831,10 @@ static void MADReportPDFFillRect(cairo_t *cr, CGRect rect) {
 			for (MADReportLineRepresentation *line in [row allLines]) {
 				MADStaticImageResource *resource = [line staticImageResource];
 				if (resource != nil) {
-					[self drawStaticImageResource:resource frame:line.frame cr:cr];
+					if (![self drawStaticImageResource:resource frame:line.frame
+											 pageIndex:pageIndex line:line cr:cr error:error]) {
+						return NO;
+					}
 					continue;
 				}
 				NSData *image = [line imageData];
@@ -816,6 +849,7 @@ static void MADReportPDFFillRect(cairo_t *cr, CGRect rect) {
 			}
 		}
 	}
+	return YES;
 }
 
 #pragma mark - The export
@@ -842,7 +876,16 @@ static void MADReportPDFFillRect(cairo_t *cr, CGRect rect) {
 	}
 
 	MADReportExporterPDFCairo *writer = [[MADReportExporterPDFCairo alloc] init];
-	return [writer writeDocument: document toURL: url options: options error: error];
+	return [writer writeDocument: document toURL: url options: options pageBuilder: nil error: error];
+}
+
++ (BOOL)writeDocument:(id <MADDocumentDataProtocol>)document
+				toURL:(NSURL *)url
+			  options:(MADReportExportOptions)options
+		  pageBuilder:(nullable MADReportPageBuilder *)pageBuilder
+				error:(NSError * _Nullable __autoreleasing *)error {
+	MADReportExporterPDFCairo *writer = [[MADReportExporterPDFCairo alloc] init];
+	return [writer writeDocument: document toURL: url options: options pageBuilder: pageBuilder error: error];
 }
 
 static BOOL MADReportPDFCloseFile(NSFileHandle *handle);
@@ -969,6 +1012,14 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 				toURL:(NSURL *)url
 			  options:(MADReportExportOptions)options
 				error:(NSError * _Nullable __autoreleasing *)error {
+	return [self writeDocument: document toURL: url options: options pageBuilder: nil error: error];
+}
+
+- (BOOL)writeDocument:(id <MADDocumentDataProtocol>)document
+				toURL:(NSURL *)url
+			  options:(MADReportExportOptions)options
+		  pageBuilder:(nullable MADReportPageBuilder *)providedBuilder
+				error:(NSError * _Nullable __autoreleasing *)error {
 	// The faces are shared process-wide (see the statics above), so exports run
 	// one at a time; the drawing below does not reenter.  Keep the unlock outside
 	// @finally: Windows Clang 20.1.8 + GNUstep-2.2 + ARC can skip @finally cleanup.
@@ -977,7 +1028,7 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 	BOOL ok = NO;
 	NSError *innerError = nil;
 	@try {
-		ok = [self writeDocumentUnlocked:document toURL:url options:options error:&innerError];
+		ok = [self writeDocumentUnlocked:document toURL:url options:options pageBuilder:providedBuilder error:&innerError];
 	} @catch (NSException *exception) {
 		[lock unlock];
 		@throw;
@@ -990,6 +1041,7 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 - (BOOL)writeDocumentUnlocked:(id <MADDocumentDataProtocol>)document
 						toURL:(NSURL *)url
 					  options:(MADReportExportOptions)options
+				  pageBuilder:(nullable MADReportPageBuilder *)providedBuilder
 						error:(NSError * _Nullable __autoreleasing *)error {
 
 	id <MADDocumentRenderProtocol> renderDocument = (id <MADDocumentRenderProtocol>)document;
@@ -1090,7 +1142,11 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 	}
 
 	cairo_t *cr = cairo_create(surface);
-	MADReportPageBuilder *builder = [[MADReportPageBuilder alloc] initWithDataSource: renderDocument];
+	MADReportPageBuilder *builder = providedBuilder;
+	if (builder == nil) {
+		builder = [[MADReportPageBuilder alloc] initWithDataSource: renderDocument];
+		[builder setImageResourceBackend: MADImageResourceBackendCairo];
+	}
 
 	NSUInteger pages = reportFormatter.numberOfPages;
 	NSError *pageError = nil;
@@ -1105,7 +1161,15 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 				pageFailed = YES;
 				break;
 			}
-			[self drawPage: page trim: trimBox cr: cr];
+			NSError *drawError = nil;
+			if (![self drawPage: page trim: trimBox pageIndex: pageIndex cr: cr error: &drawError]) {
+				pageFailed = YES;
+				pageError = drawError ?: [NSError errorWithDomain:MADReportRenderErrorDomain
+															   code:MADReportRenderErrorPageBuildFailed
+														   userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The report page could not be rendered.", @"Error when the PDF exporter cannot render a page.") }];
+				break;
+			}
 			cairo_show_page(cr);
 		}
 	}

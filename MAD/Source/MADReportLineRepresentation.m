@@ -94,6 +94,14 @@
 	return nil;
 }
 
+- (nullable NSNumber *)staticImageElementIdentifier {
+	id object = self.object;
+	if ([object respondsToSelector: @selector(imageElementIdentifier)]) {
+		return [(MADPrintPageElementImage *)object imageElementIdentifier];
+	}
+	return nil;
+}
+
 #pragma mark - MADTextRepresentationProtocol
 
 - (NSUInteger)characterCount { return self.label.length; }

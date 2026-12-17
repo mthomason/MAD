@@ -28,6 +28,9 @@
 #import "MADPrintPageElement.h"
 #import "MADReportLineRepresentation.h"
 #import "MADReportPageBuilder.h"
+#if !defined(__APPLE__)
+#import "MADReportExporterPDFCairo.h"
+#endif
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -57,6 +60,7 @@ typedef NS_ENUM(NSInteger, MADImageResourceErrorCode) {
 	MADImageResourceErrorTruncatedData = 3,
 	MADImageResourceErrorDecodeFailed = 4,
 	MADImageResourceErrorUnsafeDimensions = 5,
+	MADImageResourceErrorResourceUnavailable = 6,
 };
 
 /// Fixed per-entry metadata accounting (digest, dimensions, pixel format,
@@ -107,8 +111,10 @@ extern const NSUInteger MADImageResourceMetadataBytes;
 @property (readonly, nonatomic) NSUInteger encodedByteLimit;
 @property (readonly, nonatomic) NSUInteger entryLimit;
 
-/// Internal diagnostics for tests and the private benchmark counter channel
-/// (MAD_IMAGE_RESOURCE_STATS); never a public protocol or CLI contract.
+/// Operation-scoped counters for tests and the explicit private benchmark
+/// build.  Normal/production builds never write MAD_IMAGE_RESOURCE_STATS;
+/// the diagnostics file channel exists only when the benchmark-only
+/// MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS compile definition is set.
 @property (readonly, nonatomic) NSUInteger hitCount;
 @property (readonly, nonatomic) NSUInteger missCount;
 @property (readonly, nonatomic) NSUInteger evictionCount;
@@ -158,13 +164,30 @@ extern const NSUInteger MADImageResourceMetadataBytes;
 /// keep renderedImageData as the validated original PNG bytes.
 @interface MADPrintPageElementImage (MADImageResource)
 - (nullable MADStaticImageResource *)staticImageResource;
+/// The stored element identifier, for structured render errors.
+- (nullable NSNumber *)imageElementIdentifier;
 @end
 
 /// Line representations expose the static resource (if any) so the Cairo PDF
 /// writer can draw one shared surface; barcodes keep their own PNG path.
 @interface MADReportLineRepresentation (MADImageResource)
 - (nullable MADStaticImageResource *)staticImageResource;
+- (nullable NSNumber *)staticImageElementIdentifier;
 @end
+
+#if !defined(__APPLE__)
+/// Internal test seam: runs the normal PDF publication path with an explicitly
+/// supplied page builder (for example a builder configured with another store
+/// backend).  Production callers use writeDocument:toURL:options:error:, which
+/// always constructs the Cairo operation builder.
+@interface MADReportExporterPDFCairo (MADImageResourceTestSeam)
++ (BOOL)writeDocument:(id <MADDocumentDataProtocol>)document
+				  toURL:(NSURL *)url
+				options:(MADReportExportOptions)options
+			pageBuilder:(nullable MADReportPageBuilder *)pageBuilder
+				  error:(NSError * _Nullable __autoreleasing *)error;
+@end
+#endif
 
 NS_ASSUME_NONNULL_END
 

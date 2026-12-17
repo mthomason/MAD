@@ -46,6 +46,7 @@
 @interface MADPrintPageElementImage ()
 @property (nonatomic, strong) MADReferenceImage *image;
 @property (nonatomic, strong, nullable) MADStaticImageResource *staticImageResource;
+@property (nonatomic, strong, nullable) NSNumber *imageElementIdentifier;
 @end
 
 
@@ -195,6 +196,9 @@ static NSError *MADPrintPageElementImageError(NSError *source,
 	if (self = [super init]) {
 		if (definition == nil) return self;
 		RptqDocumentElementImage *item = (RptqDocumentElementImage *)definition.item;
+		if ([item respondsToSelector: @selector(identifier)]) {
+			_imageElementIdentifier = @(item.identifier);
+		}
 		NSData *pngData = [item respondsToSelector: @selector(pngData)] ? item.pngData : nil;
 		MADImageResourceStore *store = definition.imageResourceStore;
 		if (store == nil) {
