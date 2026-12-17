@@ -80,6 +80,8 @@ EXPORT_FORMATS = {
 IMAGE_WIDTH = 64
 IMAGE_HEIGHT = 64
 RASTER_SCALE = 2.0
+ROTATING_COUNT = 40
+ROTATING_IMAGE_SIZE = 16
 
 
 def _load_pdf_structure():
@@ -507,18 +509,26 @@ def mode_plan(mode):
         ]
         return pngs, placements
     if mode == "rotating":
-        pngs = [{"width": 16, "height": 16, "seed": index, "alpha": False,
-                 "pattern": "photo"} for index in range(40)]
-        # The header mark sits in the right margin; the 40 detail elements sit
-        # below the text columns (y=20) so text does not overpaint image pixels
-        # during independent raster verification.  The taller frame expands the
-        # detail row; the working set exceeds the default 32-entry retention
-        # budget and forces eviction while remaining bounded.
+        count = ROTATING_COUNT
+        size = ROTATING_IMAGE_SIZE
+        pngs = [{"width": size, "height": size, "seed": index, "alpha": False,
+                 "pattern": "photo"} for index in range(count)]
         placements = [{"section": "page-header", "x": 580, "y": 3, "width": 8,
                        "height": 8, "png_index": 0}]
-        for index in range(40):
-            placements.append({"section": "detail", "x": 9 + index * 10, "y": 20,
-                               "width": 8, "height": 8, "png_index": index})
+        if count <= 40 and size == 16:
+            # Historical 40-entry geometry: the header mark sits in the right
+            # margin; the detail elements sit below the text columns (y=20) so
+            # text does not overpaint image pixels during raster verification.
+            for index in range(count):
+                placements.append({"section": "detail", "x": 9 + index * 10, "y": 20,
+                                   "width": 8, "height": 8, "png_index": index})
+        else:
+            # Boundary workloads (up to 150 entries) use 4-point detail frames
+            # that still fit the 612-point page within the 5-point grid.
+            spacing = 4.0 if count <= 150 else 3.0
+            for index in range(count):
+                placements.append({"section": "detail", "x": 8 + index * spacing, "y": 20,
+                                   "width": 4, "height": 4, "png_index": index})
         return pngs, placements
     if mode == "oversized":
         # 1600x1400 ARGB32 decodes to 8,960,000 bytes, above the default 8 MiB
@@ -1633,7 +1643,18 @@ def main(argv=None):
     parser.add_argument("--resource-stats", action="store_true",
                         help="collect operation resource counters from an explicit benchmark-instrumented build "
                              "(normal production builds never write the counter file)")
+    parser.add_argument("--rotating-count", type=int, default=40,
+                        help="unique entries in the rotating fixture (default 40, max 150)")
+    parser.add_argument("--rotating-image-size", type=int, default=16,
+                        help="source PNG width/height for the rotating fixture (default 16, max 128)")
     args = parser.parse_args(argv)
+    global ROTATING_COUNT, ROTATING_IMAGE_SIZE
+    if args.rotating_count < 1 or args.rotating_count > 150:
+        raise SystemExit("--rotating-count must be between 1 and 150")
+    if args.rotating_image_size < 4 or args.rotating_image_size > 128:
+        raise SystemExit("--rotating-image-size must be between 4 and 128")
+    ROTATING_COUNT = args.rotating_count
+    ROTATING_IMAGE_SIZE = args.rotating_image_size
     mad = Path(args.mad).resolve()
     if not mad.is_file() or not os.access(mad, os.X_OK):
         raise SystemExit("mad binary is not executable: %s" % mad)
@@ -1691,6 +1712,8 @@ def main(argv=None):
         "warmup": args.warmup,
         "operations": operations,
         "modes": selected_modes,
+        "rotating_count": ROTATING_COUNT,
+        "rotating_image_size": ROTATING_IMAGE_SIZE,
         "rows": row_counts,
         "timing_method": "CLOCK_MONOTONIC inside the fork/wait4 helper around fork/exec/wait; child CPU and peak RSS from wait4 rusage",
         "maxrss_units": "bytes (Linux ru_maxrss KiB normalized; macOS ru_maxrss bytes)",

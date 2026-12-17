@@ -36,6 +36,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) int16_t option3;
 @property (nonatomic) int16_t whitespaceWidth;
 @property (nonatomic) int16_t inputMode;
+@property (nonatomic) int16_t payloadMode;
 @property (nullable, nonatomic, copy) NSString *inputField1;
 @property (nullable, nonatomic, copy) NSString *inputField2;
 @property (nullable, nonatomic, copy) NSString *inputStatic1;

@@ -36,6 +36,7 @@
 #import "RptqStoreContext.h"
 #import "RptqDocumentElementImage.h"
 #import "RptqDocumentElementImage+Extras.h"
+#import "RptqQueryField.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,6 +91,38 @@ static volatile int32_t MADReviewTrackedDataDeallocated = 0;
 @implementation MADReviewImageSourceItem
 - (MADPrintPageElementType)documentObjectType { return (MADPrintPageElementType)self.type; }
 - (NSData *)pngData { return self.sourceData; }
+@end
+
+@interface MADReviewFieldImageDatasource : NSObject <MADPrintPageRendererDataSourceProtocol>
+@property (nonatomic, strong) NSDictionary *rowData;
+@property (nonatomic, assign) NSUInteger columnReads;
+@property (nonatomic, copy) NSString *lastColumn;
+@end
+@implementation MADReviewFieldImageDatasource
+- (NSArray<MADResult *> *)groupLevelKeys:(int64_t)rowID { return @[]; }
+- (NSArray<MADResult *> *)groupKeys:(int64_t)rowID groupNumber:(int64_t)groupNumber { return @[]; }
+- (NSArray<NSString *> *)groupLevelKeyNames { return @[]; }
+- (NSDictionary<NSString *, MADResult *> *)dataForRow:(NSUInteger)rowID error:(NSError *__autoreleasing *)error { return nil; }
+- (NSDictionary *)dataForRowReportFirst { return nil; }
+- (NSDictionary *)dataForRowReportLast { return nil; }
+- (NSDictionary *)dataForRowPageFirst:(NSUInteger)pageIndex { return nil; }
+- (NSDictionary *)dataForRowPageLast:(NSUInteger)pageIndex { return nil; }
+- (NSDictionary *)dataForRow:(NSUInteger)rowID column:(NSString *)columnKey error:(NSError *__autoreleasing *)error {
+	self.columnReads++;
+	self.lastColumn = columnKey;
+	if (error != NULL) *error = nil;
+	return self.rowData;
+}
+- (NSArray<__kindof NSDictionary *> *)dataForGroups:(NSArray *)groupKeys groupID:(int64_t)groupID { return @[]; }
+- (__kindof NSObject<NSCopying> *)dataForRows:(NSArray *)rowIDs column:(NSString *)columnKey
+									   groups:(NSArray *)groupKeys function:(MTAggregateFunctionType)function
+									  groupBy:(MTAggregateGroupByType)groupBy { return nil; }
+- (NSUInteger)rowIDFirstOfReport { return 1; }
+- (NSUInteger)rowIDLastOfReport { return 1; }
+- (NSUInteger)rowIDFirstOfPage:(NSUInteger)page { return 1; }
+- (NSUInteger)rowIDLastOfPage:(NSUInteger)page { return 1; }
+- (NSArray<NSNumber *> *)rowIDsForPage:(NSUInteger)pageIndex { return @[]; }
+- (void)updatePrintingReportFormatter { }
 @end
 
 @interface MADDocumentObjectDataReferenceImageTests : XCTestCase
@@ -460,7 +493,7 @@ static volatile int32_t MADReviewTrackedDataDeallocated = 0;
 		XCTAssertEqual(byteTight.evictionCount, (NSUInteger)1);
 		XCTAssertLessThanOrEqual(byteTight.retainedDecodedBytes, decoded + 1);
 		XCTAssertLessThanOrEqual(byteTight.retainedBytes,
-								 byteTight.retainedDecodedBytes + byteTight.retainedEncodedBytes + byteTight.retainedMetadataBytes);
+								 byteTight.retainedDecodedBytes + byteTight.retainedEncodedBytes + byteTight.retainedMetadataBytes + byteTight.retainedIndexBytes);
 
 		// Oversized-for-cache decode bypasses retention but remains usable.
 		MADImageResourceStore *bypass = [[MADImageResourceStore alloc]
@@ -659,6 +692,48 @@ static volatile int32_t MADReviewTrackedDataDeallocated = 0;
 	XCTAssertEqualObjects([NSData dataWithContentsOfFile:sentinelPath], sentinel,
 						  @"normal builds ignore MAD_IMAGE_RESOURCE_STATS and leave an existing sentinel byte-identical");
 	[[NSFileManager defaultManager] removeItemAtPath:sentinelPath error:NULL];
+}
+
+
+- (void)testAppleFieldImagePresentationResolvesSelectedBytesAndNull {
+	RptqStoreContext *context = [self openContextAtPath:@"field-image-apple.sqlite"];
+	XCTAssertTrue([context loadAllWithError:NULL]);
+	RptqQueryField *field = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:0];
+	field.outputKey = @"photo";
+	NSData *png = [self pngRepresentationOfImage:[self onePixelImage]];
+	RptqDocumentElementImage *element = (RptqDocumentElementImage *)[context insertObjectForEntity:@"RptqDocumentElementImage" identifier:0];
+	element.type = MADPrintPageElementTypeImage;
+	element.presentation = MADImageElementPresentationFieldPNG;
+	element.referencesField = field;
+	[element setPngData:nil];
+
+	MADReviewFieldImageDatasource *datasource = [[MADReviewFieldImageDatasource alloc] init];
+	datasource.rowData = @{ @"photo" : png };
+	MADDocumentObjectDataReference *reference =
+		[MADDocumentObjectDataReference newDocumentObjectDataReference:datasource delegate:nil page:0 item:element itemID:7];
+	MADImageResourceStore *store = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple];
+	[reference setImageResourceStore:store];
+	MADPrintPageElementImage *drawing = (MADPrintPageElementImage *)[MADPrintPageElement newDocumentObject:reference];
+	XCTAssertNil(drawing.renderError);
+	XCTAssertEqual(datasource.columnReads, (NSUInteger)1);
+	XCTAssertEqualObjects(datasource.lastColumn, @"photo");
+	XCTAssertEqualObjects([drawing renderedImageData], png, @"Apple field image exposes the validated original bytes");
+	XCTAssertNotNil([drawing valueForKey:@"image"], @"the Apple drawing object carries the decoded native image");
+	XCTAssertEqual(store.decodeCount, (NSUInteger)1);
+
+	MADDocumentObjectDataReference *secondReference =
+		[MADDocumentObjectDataReference newDocumentObjectDataReference:datasource delegate:nil page:0 item:element itemID:8];
+	[secondReference setImageResourceStore:store];
+	MADPrintPageElementImage *second = (MADPrintPageElementImage *)[MADPrintPageElement newDocumentObject:secondReference];
+	XCTAssertNil(second.renderError);
+	XCTAssertEqual(store.decodeCount, (NSUInteger)1, @"Apple field placements reuse validated content by digest");
+	XCTAssertEqual(store.hitCount, (NSUInteger)1);
+
+	datasource.rowData = @{ @"photo" : [NSNull null] };
+	MADPrintPageElementImage *blank = (MADPrintPageElementImage *)[MADPrintPageElement newDocumentObject:secondReference];
+	XCTAssertNil(blank.renderError, @"SQL NULL is blank geometry on Apple");
+	XCTAssertNil([blank renderedImageData]);
+	XCTAssertNil([blank valueForKey:@"image"]);
 }
 
 @end

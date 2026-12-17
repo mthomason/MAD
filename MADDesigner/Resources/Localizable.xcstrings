@@ -47355,16 +47355,16 @@
       "comment": "Error when a result value cannot be represented.",
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The query result value is not representable in its column."
-          }
-        },
         "de": {
           "stringUnit": {
             "state": "translated",
             "value": "Der Abfrageergebniswert kann in seiner Spalte nicht dargestellt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query result value is not representable in its column."
           }
         },
         "es": {
@@ -47397,16 +47397,16 @@
       "comment": "Error when a query result floating-point value cannot be represented.",
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The floating-point value could not be represented."
-          }
-        },
         "de": {
           "stringUnit": {
             "state": "translated",
             "value": "Der Gleitkommawert konnte nicht dargestellt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The floating-point value could not be represented."
           }
         },
         "es": {
@@ -47439,16 +47439,16 @@
       "comment": "Failure reason when a floating-point column would silently change negative zero.",
       "extractionState": "manual",
       "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Negative zero cannot be stored exactly in a SQLite floating-point column."
-          }
-        },
         "de": {
           "stringUnit": {
             "state": "translated",
             "value": "Negativ null kann in einer SQLite-Gleitkommaspalte nicht exakt gespeichert werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Negative zero cannot be stored exactly in a SQLite floating-point column."
           }
         },
         "es": {
@@ -48877,6 +48877,1986 @@
           "stringUnit": {
             "state": "translated",
             "value": "PDF 图像资源未提供 Cairo 表面。"
+          }
+        }
+      }
+    },
+    "%1$@ is a %2$@ field. Show as Image (PNG) displays each row's PNG bytes; Text inserts an ordinary text Data Field.": {
+      "comment": "Insert Data Field prompt explanation. %1$@ is the field name, %2$@ its data type.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ ist ein Feld vom Typ %2$@. „Als Bild (PNG) anzeigen“ zeigt die PNG-Bytes jeder Zeile; „Text“ fügt ein gewöhnliches Text-Datenfeld ein."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ es un campo de tipo %2$@. Mostrar como Imagen (PNG) muestra los bytes PNG de cada fila; Texto inserta un campo de datos de texto normal."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ は %2$@ フィールドです。「画像 (PNG) として表示」は各行の PNG バイトを表示し、「テキスト」は通常のテキストデータフィールドを挿入します。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ é um campo do tipo %2$@. Mostrar como Imagem (PNG) exibe os bytes PNG de cada linha; Texto insere um campo de dados de texto comum."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 是 %2$@ 字段。“显示为图像 (PNG)”显示各行的 PNG 字节；“文本”插入普通的文本数据字段。"
+          }
+        }
+      }
+    },
+    "Barcode Payload Format": {
+      "comment": "Accessibility label for the barcode payload mode popup.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Barcode-Nutzlastformat"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Formato de carga útil del código de barras"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコードのペイロード形式"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Formato da carga útil do código de barras"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条码载荷格式"
+          }
+        }
+      }
+    },
+    "Canonical (machine payload)": {
+      "comment": "Barcode payload mode: canonical exact machine payload.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kanonisch (Maschinen-Nutzlast)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Canónico (carga útil de máquina)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正規 (機械ペイロード)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Canônico (carga útil de máquina)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "规范（机器载荷）"
+          }
+        }
+      }
+    },
+    "Change Barcode Payload Format": {
+      "comment": "Undo action name for changing a barcode's payload format.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Barcode-Nutzlastformat ändern"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiar formato de carga del código de barras"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコードのペイロード形式を変更"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alterar formato da carga útil do código de barras"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改条码载荷格式"
+          }
+        }
+      }
+    },
+    "Change Image Source": {
+      "comment": "Undo action name for changing an image element's field binding.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bildquelle ändern"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiar origen de la imagen"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像ソースを変更"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alterar origem da imagem"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改图像来源"
+          }
+        }
+      }
+    },
+    "Choose a binary (BLOB or Image) field for an Image (PNG) Data Field. Decimal formatting on a text Data Field never changes scanned data.": {
+      "comment": "Inspector alert explanation for a non-binary field image binding.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wählen Sie ein binäres Feld (BLOB oder Image) für ein Bild-Datenfeld (PNG). Die Dezimalformatierung eines Text-Datenfelds ändert niemals gescannte Daten."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elija un campo binario (BLOB o Imagen) para un campo de datos de Imagen (PNG). El formato decimal de un campo de datos de texto nunca cambia los datos escaneados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像 (PNG) のデータフィールドにはバイナリ (BLOB または Image) フィールドを選択してください。テキストデータフィールドの小数書式設定はスキャンするデータを変更しません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escolha um campo binário (BLOB ou Imagem) para um campo de dados de Imagem (PNG). A formatação decimal de um campo de dados de texto nunca altera os dados digitalizados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请为“图像 (PNG)”数据字段选择二进制（BLOB 或 Image）字段。文本数据字段的小数格式设置绝不会更改扫描数据。"
+          }
+        }
+      }
+    },
+    "Choose a binary (BLOB or Image) field for an Image (PNG) Data Field. The embedded asset is kept; switching back restores it.": {
+      "comment": "Inspector alert explanation for choosing field source without a compatible field.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wählen Sie ein binäres Feld (BLOB oder Image) für ein Bild-Datenfeld (PNG). Das eingebettete Bild bleibt erhalten; beim Zurückschalten wird es wiederhergestellt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elija un campo binario (BLOB o Imagen) para un campo de datos de Imagen (PNG). El recurso incrustado se conserva; al volver se restaura."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像 (PNG) のデータフィールドにはバイナリ (BLOB または Image) フィールドを選択してください。埋め込み画像は保持され、戻すと復元されます。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escolha um campo binário (BLOB ou Imagem) para um campo de dados de Imagem (PNG). O recurso incorporado é mantido; ao voltar, ele é restaurado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请为“图像 (PNG)”数据字段选择二进制（BLOB 或 Image）字段。嵌入资源会保留；切换回来时会恢复。"
+          }
+        }
+      }
+    },
+    "Choose a presentation for this field": {
+      "comment": "Insert Data Field prompt title for a binary field.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Darstellung für dieses Feld wählen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elija una presentación para este campo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このフィールドの表示形式を選択"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escolha uma apresentação para este campo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择此字段的显示方式"
+          }
+        }
+      }
+    },
+    "Embedded Image": {
+      "comment": "Data Field Show as option: an embedded image asset.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eingebettetes Bild"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imagen incrustada"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "埋め込み画像"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imagem incorporada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "嵌入图像"
+          }
+        }
+      }
+    },
+    "Field (PNG)": {
+      "comment": "Data Field Show as option: a binary database field shown as PNG.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feld (PNG)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Campo (PNG)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィールド (PNG)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Campo (PNG)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字段 (PNG)"
+          }
+        }
+      }
+    },
+    "How the barcode converts field values into encoder input. Legacy keeps the historical formatting; canonical encodes exact scale-preserving machine text.": {
+      "comment": "Tooltip for the barcode payload mode popup.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wie der Barcode Feldwerte in die Encodereingabe umwandelt. Legacy behält die bisherige Formatierung; kanonisch kodiert exakten, skalenerhaltenden Maschinenschrifttext."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cómo el código de barras convierte los valores de campo en la entrada del codificador. Heredado conserva el formato histórico; canónico codifica texto de máquina exacto que conserva la escala."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコードがフィールド値をエンコーダー入力に変換する方法です。従来は従来の書式を維持し、正規は桁数を保持した正確な機械テキストをエンコードします。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Como o código de barras converte valores de campo na entrada do codificador. Legado mantém a formatação histórica; canônico codifica texto de máquina exato que preserva a escala."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条码如何将字段值转换为编码器输入。旧版保留历史格式；规范模式编码精确且保留标度的机器文本。"
+          }
+        }
+      }
+    },
+    "Image (PNG)": {
+      "comment": "Insert Data Field option: show the binary field as a PNG image.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bild (PNG)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imagen (PNG)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像 (PNG)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imagem (PNG)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像 (PNG)"
+          }
+        }
+      }
+    },
+    "Image (PNG) needs a binary field": {
+      "comment": "Inspector alert title when a non-binary field is chosen for a field image.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bild (PNG) erfordert ein binäres Feld"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imagen (PNG) requiere un campo binario"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像 (PNG) にはバイナリフィールドが必要です"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imagem (PNG) requer um campo binário"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像 (PNG) 需要二进制字段"
+          }
+        }
+      }
+    },
+    "Legacy (existing documents)": {
+      "comment": "Barcode payload mode: historical formatting.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Legacy (bestehende Dokumente)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Heredado (documentos existentes)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "従来 (既存のドキュメント)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Legado (documentos existentes)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版（现有文档）"
+          }
+        }
+      }
+    },
+    "Legacy formatting can change encoded data: a declared-scale decimal such as 10.50 reaches the encoder as 11, and locale formats can add grouping or currency symbols. Canonical formatting encodes exact text such as 10.50 and refuses lossy or unsupported values. This changes the scanned payload for this element only.": {
+      "comment": "Barcode upgrade warning body with the 10.50 to 11 example.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Legacy-Formatierung kann kodierte Daten verändern: Eine Dezimalzahl mit deklarierter Skala wie 10.50 erreicht den Encoder als 11, und lokale Formate können Gruppierungs- oder Währungssymbole hinzufügen. Die kanonische Formatierung kodiert exakten Text wie 10.50 und lehnt verlustbehaftete oder nicht unterstützte Werte ab. Dies ändert nur die gescannte Nutzlast dieses Elements."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El formato heredado puede cambiar los datos codificados: un decimal con escala declarada como 10.50 llega al codificador como 11, y los formatos regionales pueden añadir agrupadores o símbolos de moneda. El formato canónico codifica texto exacto como 10.50 y rechaza valores con pérdida o no admitidos. Esto cambia solo la carga útil escaneada de este elemento."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "従来の書式ではエンコードされるデータが変わる場合があります。宣言された桁数の小数 10.50 はエンコーダーに 11 として渡され、ロケール書式によって桁区切りや通貨記号が付加されることがあります。正規書式は 10.50 のような正確なテキストをエンコードし、損失のある値や未対応の値を拒否します。これはこの要素のスキャンペイロードのみを変更します。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A formatação legada pode alterar os dados codificados: um decimal com escala declarada como 10.50 chega ao codificador como 11, e formatos de localidade podem adicionar separadores de grupo ou símbolos de moeda. A formatação canônica codifica texto exato como 10.50 e recusa valores com perda ou não suportados. Isso altera apenas a carga útil digitalizada deste elemento."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版格式可能更改编码数据：声明标度的小数 10.50 传到编码器时会变成 11，区域格式还可能添加分组符或货币符号。规范格式编码 10.50 这样的精确文本，并拒绝有损或不支持的值。这只会更改此元素的扫描载荷。"
+          }
+        }
+      }
+    },
+    "Legacy formatting may drop a decimal's declared scale (10.50 can reach the encoder as 11) and can change the payload with the document locale. This changes the scanned payload for this element only.": {
+      "comment": "Barcode downgrade warning body.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Legacy-Formatierung kann die deklarierte Skala einer Dezimalzahl verlieren (10.50 kann den Encoder als 11 erreichen) und die Nutzlast je nach Dokumentsprache verändern. Dies ändert nur die gescannte Nutzlast dieses Elements."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El formato heredado puede perder la escala declarada de un decimal (10.50 puede llegar al codificador como 11) y puede cambiar la carga útil según la configuración regional del documento. Esto cambia solo la carga útil escaneada de este elemento."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "従来の書式では小数の宣言された桁数が失われる場合があり (10.50 がエンコーダーに 11 として渡ることがあります)、ドキュメントのロケールによってペイロードが変わる可能性があります。これはこの要素のスキャンペイロードのみを変更します。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A formatação legada pode descartar a escala declarada de um decimal (10.50 pode chegar ao codificador como 11) e alterar a carga útil conforme a localidade do documento. Isso altera apenas a carga útil digitalizada deste elemento."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版格式可能丢弃小数的声明标度（10.50 传到编码器时可能变成 11），并随文档区域设置更改载荷。这只会更改此元素的扫描载荷。"
+          }
+        }
+      }
+    },
+    "PNG required": {
+      "comment": "Inspector format value for a field-backed PNG image.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG erforderlich"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se requiere PNG"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG が必要です"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG obrigatório"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要 PNG"
+          }
+        }
+      }
+    },
+    "Payload": {
+      "comment": "Inspector row label for the barcode encoder-input policy.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nutzlast"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Carga útil"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ペイロード"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Carga útil"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "载荷"
+          }
+        }
+      }
+    },
+    "Show As": {
+      "comment": "Accessibility label for the Show as popup.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anzeigen als"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar como"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示形式"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar como"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示为"
+          }
+        }
+      }
+    },
+    "Show as": {
+      "comment": "Inspector row label for the chosen presentation.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anzeigen als"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar como"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示形式"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar como"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示为"
+          }
+        }
+      }
+    },
+    "The barcode could not encode its payload.": {
+      "comment": "Error when the encoder refuses a canonical barcode payload.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Barcode konnte seine Nutzlast nicht kodieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El código de barras no pudo codificar su carga útil."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコードはペイロードをエンコードできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O código de barras não conseguiu codificar sua carga útil."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条码无法编码其载荷。"
+          }
+        }
+      }
+    },
+    "The barcode element has no usable encoder payload.": {
+      "comment": "Error when a canonical barcode's configured inputs produce an empty payload.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Barcode-Element hat keine verwendbare Encoder-Nutzlast."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El elemento de código de barras no tiene una carga útil utilizable para el codificador."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコード要素には使用可能なエンコーダーペイロードがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O elemento de código de barras não tem uma carga útil utilizável para o codificador."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条码元素没有可用的编码器载荷。"
+          }
+        }
+      }
+    },
+    "The barcode element's configured field is unavailable.": {
+      "comment": "Error when a canonical barcode's configured field cannot be resolved.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das konfigurierte Feld des Barcode-Elements ist nicht verfügbar."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo configurado del elemento de código de barras no está disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコード要素に設定されたフィールドを利用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo configurado do elemento de código de barras não está disponível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条码元素的已配置字段不可用。"
+          }
+        }
+      }
+    },
+    "The barcode element's decimal field has no usable declared scale.": {
+      "comment": "Error when a canonical barcode's decimal field has no usable scale.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Dezimalfeld des Barcode-Elements hat keine verwendbare deklarierte Skala."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo decimal del elemento de código de barras no tiene una escala declarada utilizable."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコード要素の小数フィールドには使用可能な宣言桁数がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo decimal do elemento de código de barras não tem uma escala declarada utilizável."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条码元素的小数字段没有可用的声明标度。"
+          }
+        }
+      }
+    },
+    "The barcode element's field type cannot be encoded canonically.": {
+      "comment": "Error when a canonical barcode's field type is unsupported.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Feldtyp des Barcode-Elements kann nicht kanonisch kodiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El tipo de campo del elemento de código de barras no se puede codificar de forma canónica."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコード要素のフィールド型は正規形式でエンコードできません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O tipo de campo do elemento de código de barras não pode ser codificado de forma canônica."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条码元素的字段类型无法按规范方式编码。"
+          }
+        }
+      }
+    },
+    "The barcode element's field value could not be read.": {
+      "comment": "Error when a canonical barcode cannot read its configured field.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Feldwert des Barcode-Elements konnte nicht gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer el valor de campo del elemento de código de barras."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコード要素のフィールド値を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler o valor do campo do elemento de código de barras."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取条码元素的字段值。"
+          }
+        }
+      }
+    },
+    "The barcode element's numeric value is not a finite exact decimal.": {
+      "comment": "Error when a canonical barcode receives an invalid number.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der numerische Wert des Barcode-Elements ist keine endliche exakte Dezimalzahl."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor numérico del elemento de código de barras no es un decimal exacto finito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコード要素の数値は有限の正確な小数ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor numérico do elemento de código de barras não é um decimal exato finito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条码元素的数值不是有限的精确小数。"
+          }
+        }
+      }
+    },
+    "The barcode element's value cannot be represented exactly at its declared scale.": {
+      "comment": "Error when a canonical barcode would have to round or discard digits.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Wert des Barcode-Elements kann in seiner deklarierten Skala nicht exakt dargestellt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor del elemento de código de barras no puede representarse exactamente en su escala declarada."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコード要素の値は宣言された桁数で正確に表せません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor do elemento de código de barras não pode ser representado exatamente em sua escala declarada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条码元素的值无法以其声明标度精确表示。"
+          }
+        }
+      }
+    },
+    "The barcode payload is invalid.": {
+      "comment": "Generic canonical barcode payload error.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Barcode-Nutzlast ist ungültig."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La carga útil del código de barras no es válida."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バーコードのペイロードが無効です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A carga útil do código de barras é inválida."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "条码载荷无效。"
+          }
+        }
+      }
+    },
+    "The configured field '%@' is not present in the row read.": {
+      "comment": "Failure reason naming an absent field image column.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das konfigurierte Feld „%@“ ist in der gelesenen Zeile nicht vorhanden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo configurado «%@» no está presente en la fila leída."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定されたフィールド「%@」が読み取った行にありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo configurado “%@” não está presente na linha lida."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取的行中不存在已配置的字段“%@”。"
+          }
+        }
+      }
+    },
+    "The configured field binding did not resolve to a result column key.": {
+      "comment": "Failure reason when a barcode field binding has no column key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die konfigurierte Feldbindung konnte keinem Ergebnisspalten-Schlüssel zugeordnet werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La vinculación del campo configurado no se resolvió a una clave de columna de resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定されたフィールドのバインドが結果列キーに解決されませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A ligação do campo configurado não foi resolvida para uma chave de coluna de resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已配置的字段绑定未解析为结果列键。"
+          }
+        }
+      }
+    },
+    "The configured inputs produced an empty encoder payload.": {
+      "comment": "Failure reason when canonical barcode inputs are all empty.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die konfigurierten Eingaben ergaben eine leere Encoder-Nutzlast."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las entradas configuradas produjeron una carga útil vacía para el codificador."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定された入力から空のエンコーダーペイロードが生成されました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As entradas configuradas produziram uma carga útil vazia para o codificador."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已配置的输入生成了空的编码器载荷。"
+          }
+        }
+      }
+    },
+    "The configured second field binding did not resolve to a result column key.": {
+      "comment": "Failure reason when a barcode's second field binding has no column key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die konfigurierte Bindung des zweiten Felds konnte keinem Ergebnisspalten-Schlüssel zugeordnet werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La vinculación del segundo campo configurado no se resolvió a una clave de columna de resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定された2番目のフィールドのバインドが結果列キーに解決されませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A ligação do segundo campo configurado não foi resolvida para uma chave de coluna de resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已配置的第二个字段绑定未解析为结果列键。"
+          }
+        }
+      }
+    },
+    "The element has no data source to read the field from.": {
+      "comment": "Failure reason when a canonical barcode has no data source.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Element hat keine Datenquelle zum Lesen des Felds."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El elemento no tiene una fuente de datos para leer el campo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要素にはフィールドを読み取るデータソースがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O elemento não tem uma fonte de dados para ler o campo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该元素没有可读取字段的数据源。"
+          }
+        }
+      }
+    },
+    "The element's presentation is field-backed PNG but its field binding did not resolve to a result column.": {
+      "comment": "Failure reason when a field image has no binding.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Darstellung des Elements ist feldgestütztes PNG, aber seine Feldbindung konnte keiner Ergebnisspalte zugeordnet werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La presentación del elemento es PNG basado en campo, pero su vinculación de campo no se resolvió a una columna de resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要素の表示はフィールドベースの PNG ですが、フィールドのバインドが結果列に解決されませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A apresentação do elemento é PNG baseado em campo, mas sua ligação de campo não foi resolvida para uma coluna de resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该元素的显示方式是基于字段的 PNG，但其字段绑定未解析为结果列。"
+          }
+        }
+      }
+    },
+    "The encoded PNG is %1$lu bytes; the field image limit is %2$lu bytes.": {
+      "comment": "Failure reason giving encoded and limit bytes for a field image.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das kodierte PNG hat %1$lu Bytes; das Limit für Feldbilder ist %2$lu Bytes."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El PNG codificado tiene %1$lu bytes; el límite de imágenes de campo es %2$lu bytes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エンコードされた PNG は %1$lu バイトです。フィールド画像の上限は %2$lu バイトです。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O PNG codificado tem %1$lu bytes; o limite de imagem de campo é %2$lu bytes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编码后的 PNG 为 %1$lu 字节；字段图像限制为 %2$lu 字节。"
+          }
+        }
+      }
+    },
+    "The encoder refused the payload.": {
+      "comment": "Failure reason when zint returns no image for a canonical barcode.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Encoder hat die Nutzlast abgelehnt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El codificador rechazó la carga útil."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エンコーダーがペイロードを拒否しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O codificador recusou a carga útil."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编码器拒绝了该载荷。"
+          }
+        }
+      }
+    },
+    "The export was cancelled.": {
+      "comment": "Error when a cooperative cancellation interrupts an export.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Export wurde abgebrochen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La exportación se canceló."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エクスポートはキャンセルされました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A exportação foi cancelada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出已取消。"
+          }
+        }
+      }
+    },
+    "The field image exceeds the allowed size.": {
+      "comment": "Error when a field image's planned pixel buffers exceed the admission ceiling.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Feldbild überschreitet die zulässige Größe."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La imagen de campo supera el tamaño permitido."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィールド画像が許可されたサイズを超えています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A imagem de campo excede o tamanho permitido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字段图像超出允许的大小。"
+          }
+        }
+      }
+    },
+    "The field image value is empty.": {
+      "comment": "Error when a field-backed image value is a zero-length BLOB.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Wert des Feldbilds ist leer."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor de la imagen de campo está vacío."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィールド画像の値が空です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor da imagem de campo está vazio."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字段图像值为空。"
+          }
+        }
+      }
+    },
+    "The field image's configured field is unavailable.": {
+      "comment": "Error when a field-backed image's result column is absent from the row.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das konfigurierte Feld des Feldbilds ist nicht verfügbar."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo configurado de la imagen de campo no está disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィールド画像に設定されたフィールドを利用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo configurado da imagem de campo não está disponível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字段图像的已配置字段不可用。"
+          }
+        }
+      }
+    },
+    "The field image's value could not be read.": {
+      "comment": "Error when a field-backed image has no data source.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Wert des Feldbilds konnte nicht gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer el valor de la imagen de campo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィールド画像の値を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler o valor da imagem de campo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取字段图像的值。"
+          }
+        }
+      }
+    },
+    "The field image's value is not binary data.": {
+      "comment": "Error when a field-backed image's column value is not an NSData BLOB.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Wert des Feldbilds ist keine Binärdaten."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor de la imagen de campo no son datos binarios."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィールド画像の値がバイナリデータではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor da imagem de campo não são dados binários."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字段图像的值不是二进制数据。"
+          }
+        }
+      }
+    },
+    "The field returned %@ instead of binary data.": {
+      "comment": "Failure reason naming the unexpected value class for a field image.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Feld gab %@ statt Binärdaten zurück."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo devolvió %@ en lugar de datos binarios."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィールドはバイナリデータではなく %@ を返しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo retornou %@ em vez de dados binários."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字段返回了 %@，而不是二进制数据。"
+          }
+        }
+      }
+    },
+    "The field returned zero-length binary data; only SQL NULL leaves the image blank.": {
+      "comment": "Failure reason when a field image has zero-length data.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Feld gab Binärdaten mit null Länge zurück; nur SQL NULL lässt das Bild leer."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo devolvió datos binarios de longitud cero; solo SQL NULL deja la imagen en blanco."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィールドは長さ 0 のバイナリデータを返しました。画像が空白になるのは SQL NULL のみです。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo retornou dados binários de comprimento zero; somente SQL NULL deixa a imagem em branco."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字段返回了零长度二进制数据；只有 SQL NULL 会使图像留白。"
+          }
+        }
+      }
+    },
+    "The image element declares presentation %d, which this build cannot render.": {
+      "comment": "Failure reason naming an unsupported image presentation value.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Bildelement deklariert die Darstellung %d, die dieses Build nicht rendern kann."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El elemento de imagen declara la presentación %d, que esta compilación no puede representar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像要素は表示形式 %d を宣言していますが、このビルドではレンダリングできません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O elemento de imagem declara a apresentação %d, que esta compilação não pode renderizar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像元素声明了显示方式 %d，此版本无法渲染。"
+          }
+        }
+      }
+    },
+    "The image element has no field binding.": {
+      "comment": "Error when a field-backed image element has no resolvable field binding.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Bildelement hat keine Feldbindung."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El elemento de imagen no tiene vinculación de campo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像要素にフィールドのバインドがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O elemento de imagem não tem ligação de campo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像元素没有字段绑定。"
+          }
+        }
+      }
+    },
+    "The image element's presentation is not supported.": {
+      "comment": "Error when an image element's persisted presentation value is unknown.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Darstellung des Bildelements wird nicht unterstützt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La presentación del elemento de imagen no es compatible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像要素の表示形式はサポートされていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A apresentação do elemento de imagem não é suportada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持该图像元素的显示方式。"
+          }
+        }
+      }
+    },
+    "The image plans %1$lu bytes of pixel buffers (%2$lux%3$lu); the field image limit is %4$lu bytes.": {
+      "comment": "Failure reason giving planned pixel-buffer bytes, dimensions and the field limit.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Bild plant %1$lu Bytes an Pixelpuffern (%2$lux%3$lu); das Limit für Feldbilder ist %4$lu Bytes."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La imagen planifica %1$lu bytes de búferes de píxeles (%2$lux%3$lu); el límite de imágenes de campo es %4$lu bytes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像は %1$lu バイトのピクセルバッファー (%2$lux%3$lu) を計画しています。フィールド画像の上限は %4$lu バイトです。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A imagem planeja %1$lu bytes de buffers de pixel (%2$lux%3$lu); o limite de imagem de campo é %4$lu bytes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像计划使用 %1$lu 字节的像素缓冲区（%2$lux%3$lu）；字段图像限制为 %4$lu 字节。"
+          }
+        }
+      }
+    },
+    "The planned stride and pixel-buffer size would overflow.": {
+      "comment": "Failure reason when planned decode buffers cannot be represented.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die geplante Zeilenschrittweite und Pixelpuffergröße würden überlaufen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El paso de fila y el tamaño del búfer de píxeles planificados desbordarían."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "計画されたストライドとピクセルバッファーサイズがオーバーフローします。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O passo e o tamanho do buffer de pixel planejados estourariam."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计划的行跨度和像素缓冲区大小会溢出。"
+          }
+        }
+      }
+    },
+    "Upgrade this barcode to canonical payloads?": {
+      "comment": "Barcode upgrade warning title.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diesen Barcode auf kanonische Nutzlasten aktualisieren?"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Actualizar este código de barras a cargas útiles canónicas?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このバーコードを正規ペイロードにアップグレードしますか？"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atualizar este código de barras para cargas úteis canônicas?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将此条码升级为规范载荷？"
+          }
+        }
+      }
+    },
+    "Upgrade to Canonical": {
+      "comment": "Confirm button for upgrading a barcode's payload mode.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf kanonisch aktualisieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actualizar a canónico"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正規にアップグレード"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atualizar para canônico"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "升级为规范模式"
+          }
+        }
+      }
+    },
+    "Use Legacy": {
+      "comment": "Confirm button for switching a barcode to legacy payload mode.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Legacy verwenden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar heredado"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "従来を使用"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar legado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用旧版"
+          }
+        }
+      }
+    },
+    "Use legacy payload formatting?": {
+      "comment": "Barcode downgrade warning title.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Legacy-Nutzlastformatierung verwenden?"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Usar formato de carga útil heredado?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "従来のペイロード書式を使用しますか？"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar formatação de carga útil legada?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用旧版载荷格式？"
+          }
+        }
+      }
+    },
+    "Whether the image shows an embedded asset or a database field as PNG.": {
+      "comment": "Tooltip for the image Show as popup.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ob das Bild ein eingebettetes Bild oder ein Datenbankfeld als PNG anzeigt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Si la imagen muestra un recurso incrustado o un campo de base de datos como PNG."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像が埋め込み画像とデータベースフィールドのどちらを PNG として表示するか。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se a imagem mostra um recurso incorporado ou um campo de banco de dados como PNG."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像显示嵌入资源还是作为 PNG 的数据库字段。"
           }
         }
       }

@@ -29,6 +29,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)formattedStringForValue1:(id)value;
 - (NSString *)formattedStringForValue2:(id)value;
 
+/// The persisted encoder-input policy; unset/0 is the legacy adapter and 1 is
+/// the canonical machine-payload policy.
+@property (nonatomic, readonly) MADBarcodePayloadMode payloadMode;
+
+/// Canonical input metadata (1-based slot).  A slot is configured when it has
+/// an explicit static flag or a field binding; an unconfigured optional slot
+/// contributes nothing.  A static flag wins over a field binding, matching the
+/// legacy path's precedence.  The declared scale is the schema field's decimals
+/// or -1 when no schema field exists.
+- (BOOL)inputIsConfigured:(NSInteger)inputIndex;
+- (BOOL)inputUsesStaticValue:(NSInteger)inputIndex;
+- (MADDataType)inputDataType:(NSInteger)inputIndex;
+- (NSInteger)inputDeclaredScale:(NSInteger)inputIndex;
+
 @end
 
 NS_ASSUME_NONNULL_END

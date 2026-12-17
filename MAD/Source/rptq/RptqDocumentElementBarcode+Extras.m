@@ -105,6 +105,9 @@
 		reportObject.option3 = barcode.option3;
 		reportObject.showErrorMessage = barcode.showErrorMessage;
 		reportObject.type = MADPrintPageElementTypeBarcode;
+		// New barcode creation defaults to the canonical machine-payload policy;
+		// existing unmarked barcodes stay on the legacy adapter until explicitly upgraded.
+		reportObject.payloadMode = MADBarcodePayloadModeCanonical;
 		reportObject.barcodeType = barcode.barcodeType;
 		reportObject.whitespaceWidth = barcode.whitespaceWidth;
 		reportObject.useStaticInput1 = NO;

@@ -31,6 +31,8 @@ NSString * const MADTrademark                                       = @"MAD";
 NSString * const MADDocumentCapabilityQueryComposition = @"query-composition";
 NSString * const MADDocumentCapabilityMADQL = @"madql-definition";
 NSString * const MADDocumentCapabilityMADQLExtended = @"madql-extended";
+NSString * const MADDocumentCapabilityFieldImagePNG = @"field-image-png";
+NSString * const MADDocumentCapabilityCanonicalBarcode = @"barcode-canonical-payload";
 
 const uint8_t MADFileFormatMagic[8] = { 'M', 'A', 'D', 'F', 'I', 'L', 'E', '\0' };
 const uint16_t MADFileFormatMajorVersion = 1;

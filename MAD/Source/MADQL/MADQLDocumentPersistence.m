@@ -2303,6 +2303,18 @@ static BOOL MADQLValidateBridge(sqlite3 *database, MADQLPersistedRows *rows,
 	// Every layout, group, sort, link and predicate field reference must name a
 	// public output field that exists; a binding to a hidden or missing field is
 	// refused rather than silently rendered blank or resolved by alias.
+	BOOL hasFieldImageColumn = NO;
+	statement = NULL;
+	if (sqlite3_prepare_v2(database, "PRAGMA table_info(\"RptqDocumentElement\");", -1, &statement, NULL) == SQLITE_OK) {
+		while (sqlite3_step(statement) == SQLITE_ROW) {
+			NSString *name = MADQLColumnText(statement, 1);
+			if (name != nil && [name isEqualToString: @"referencesField_identifier"]) {
+				hasFieldImageColumn = YES;
+				break;
+			}
+		}
+	}
+	sqlite3_finalize(statement);
 	struct { const char *table; const char *column; } references[] = {
 		{ "RptqDocumentElement", "referencesQueryField_identifier" },
 		{ "RptqDocumentElement", "aggregateField_identifier" },
@@ -2315,6 +2327,25 @@ static BOOL MADQLValidateBridge(sqlite3 *database, MADQLPersistedRows *rows,
 		{ "RptqQueryPredicate", "hasLeftField_identifier" },
 		{ "RptqQueryPredicate", "hasRightField_identifier" },
 	};
+	if (hasFieldImageColumn) {
+		statement = NULL;
+		if (sqlite3_prepare_v2(database, "SELECT \"referencesField_identifier\" FROM \"RptqDocumentElement\" WHERE \"referencesField_identifier\" IS NOT NULL;", -1, &statement, NULL) != SQLITE_OK) {
+			if (error) *error = MADQLPersistSQLiteError(database, @"Could not validate document field references");
+			return NO;
+		}
+		while (sqlite3_step(statement) == SQLITE_ROW) {
+			if (MADQLColumnIsNull(statement, 0)) continue;
+			int64_t fieldID = sqlite3_column_int64(statement, 0);
+			if (fieldID == 0) continue;
+			if (![publicFieldIDs containsObject: @(fieldID)]) {
+				sqlite3_finalize(statement);
+				if (error) *error = MADQLPersistError(@"invalid_field_reference",
+					[NSString stringWithFormat: @"A layout element references field %lld, which is not a public output of this document.", (long long)fieldID]);
+				return NO;
+			}
+		}
+		sqlite3_finalize(statement);
+	}
 	for (size_t index = 0; index < sizeof(references) / sizeof(references[0]); index++) {
 		NSString *sql = [[NSString alloc] initWithFormat: @"SELECT \"%@\" FROM \"%@\" WHERE \"%@\" IS NOT NULL;",
 			[NSString stringWithUTF8String: references[index].column],

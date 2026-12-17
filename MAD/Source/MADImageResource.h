@@ -54,6 +54,17 @@ typedef NS_ENUM(NSInteger, MADImageResourceBackend) {
 /// operation and underlying reason.
 extern NSString * const MADImageResourceErrorDomain;
 
+/// Private error domain for field-backed PNG presentation refusals that are not
+/// decoder errors (missing binding, read failure, wrong value type, absent value).
+extern NSString * const MADFieldImageErrorDomain;
+typedef NS_ENUM(NSInteger, MADFieldImageErrorCode) {
+	MADFieldImageErrorMissingBinding = 1,
+	MADFieldImageErrorReadFailed = 2,
+	MADFieldImageErrorWrongType = 3,
+	MADFieldImageErrorValueAbsent = 4,
+	MADFieldImageErrorUnsupportedPresentation = 5,
+};
+
 typedef NS_ENUM(NSInteger, MADImageResourceErrorCode) {
 	MADImageResourceErrorUnsupportedFormat = 1,
 	MADImageResourceErrorMalformedData = 2,
@@ -61,12 +72,41 @@ typedef NS_ENUM(NSInteger, MADImageResourceErrorCode) {
 	MADImageResourceErrorDecodeFailed = 4,
 	MADImageResourceErrorUnsafeDimensions = 5,
 	MADImageResourceErrorResourceUnavailable = 6,
+	/// A structurally valid image exceeded the pre-decode admission ceilings
+	/// (encoded bytes or planned pixel buffers) before any full decode ran.
+	MADImageResourceErrorResourceLimitExceeded = 7,
+	/// A field-backed image value was zero-length binary data.  Distinct from
+	/// SQL NULL (which is a blank placeholder) and from malformed PNG bytes.
+	MADImageResourceErrorEmptyData = 8,
 };
 
 /// Fixed per-entry metadata accounting (digest, dimensions, pixel format,
 /// ownership fields and bookkeeping).  The real footprint is bounded by
 /// entryLimit * metadataBytes; tests can read it on the resource.
 extern const NSUInteger MADImageResourceMetadataBytes;
+
+/// Fixed per-entry index-accounting charge covering the O(1) digest and
+/// identity lookup structures (dictionary entries and the NSNumber pointer
+/// key).  It is charged to retained bytes in addition to metadata accounting so
+/// the bounded small-object allowance accounts for the index it keeps alive.
+extern const NSUInteger MADImageResourceIndexBytes;
+
+/// Pre-decode admission ceilings for field-backed PNG values (Stage 3E.2B
+/// engineering defaults, not measured device capacity).  They apply only to
+/// -resourceForFieldPNGData:error:; static embedded assets keep their existing
+/// policy.  Encoded bytes count the compressed PNG; planned pixel buffers count
+/// every simultaneous decoded buffer the platform backend is known to allocate
+/// (one Cairo ARGB32 surface on headless platforms; the decoded ImageIO buffer
+/// plus its complete-pixel validation copy on Apple).
+extern const NSUInteger MADImageResourceFieldEncodedByteLimit;
+extern const NSUInteger MADImageResourceFieldPixelBufferByteLimit;
+
+/// Default byte-accounted small-object allowance: up to 128 entries may be
+/// retained only while the accounted total (decoded + encoded + metadata +
+/// index bytes) stays within the allowance; otherwise the base 32-entry limit
+/// applies.  The two 8 MiB retained byte ceilings remain authoritative.
+extern const NSUInteger MADImageResourceDefaultSmallObjectEntryLimit;
+extern const NSUInteger MADImageResourceDefaultSmallObjectByteAllowance;
 
 /// One immutable validated resource.  Equal content shares one instance inside
 /// an operation; an instance may outlive its store entry only through the
@@ -85,6 +125,8 @@ extern const NSUInteger MADImageResourceMetadataBytes;
 @property (readonly, nonatomic, copy) NSString *pixelFormatDescription;
 @property (readonly, nonatomic) NSUInteger encodedBytes;
 @property (readonly, nonatomic) NSUInteger metadataBytes;
+/// Fixed index-accounting charge retained for this entry while in the store.
+@property (readonly, nonatomic) NSUInteger indexBytes;
 /// Decoded bytes actually retained by this resource (0 for ValidationOnly).
 @property (readonly, nonatomic) NSUInteger retainedDecodedBytes;
 /// Decoded native image for MADImageResourceBackendApple (nil otherwise).
@@ -103,13 +145,31 @@ extern const NSUInteger MADImageResourceMetadataBytes;
 - (instancetype)initWithBackend:(MADImageResourceBackend)backend
 			   decodedByteLimit:(NSUInteger)decodedByteLimit
 			   encodedByteLimit:(NSUInteger)encodedByteLimit
-					 entryLimit:(NSUInteger)entryLimit NS_DESIGNATED_INITIALIZER;
+					 entryLimit:(NSUInteger)entryLimit;
+- (instancetype)initWithBackend:(MADImageResourceBackend)backend
+			   decodedByteLimit:(NSUInteger)decodedByteLimit
+			   encodedByteLimit:(NSUInteger)encodedByteLimit
+					 entryLimit:(NSUInteger)entryLimit
+		  smallObjectEntryLimit:(NSUInteger)smallObjectEntryLimit
+		 smallObjectByteAllowance:(NSUInteger)smallObjectByteAllowance
+		   fieldEncodedByteLimit:(NSUInteger)fieldEncodedByteLimit
+	   fieldPixelBufferByteLimit:(NSUInteger)fieldPixelBufferByteLimit NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
 @property (readonly, nonatomic) MADImageResourceBackend backend;
 @property (readonly, nonatomic) NSUInteger decodedByteLimit;
 @property (readonly, nonatomic) NSUInteger encodedByteLimit;
+/// Base entry limit (32 by default); always admitted under the byte ceilings.
 @property (readonly, nonatomic) NSUInteger entryLimit;
+/// Maximum entries admitted while the byte-accounted small-object allowance
+/// holds (128 by default); equal to entryLimit when the allowance is disabled.
+@property (readonly, nonatomic) NSUInteger smallObjectEntryLimit;
+/// Total accounted bytes (decoded + encoded + metadata + index) permitted for
+/// entries admitted beyond the base limit.
+@property (readonly, nonatomic) NSUInteger smallObjectByteAllowance;
+@property (readonly, nonatomic) NSUInteger fieldEncodedByteLimit;
+@property (readonly, nonatomic) NSUInteger fieldPixelBufferByteLimit;
+@property (readonly, nonatomic) NSUInteger retainedIndexBytes;
 
 /// Operation-scoped counters for tests and the explicit private benchmark
 /// build.  Normal/production builds never write MAD_IMAGE_RESOURCE_STATS;
@@ -129,6 +189,7 @@ extern const NSUInteger MADImageResourceMetadataBytes;
 @property (readonly, nonatomic) NSUInteger retainedDecodedHighWaterBytes;
 @property (readonly, nonatomic) NSUInteger retainedEncodedHighWaterBytes;
 @property (readonly, nonatomic) NSUInteger decodedAllocationHighWaterBytes;
+@property (readonly, nonatomic) NSUInteger plannedPixelBufferHighWaterBytes;
 @property (readonly, nonatomic) NSUInteger retainedHighWaterBytes;
 
 /// Nil data or zero-length data is an intentional blank placeholder: returns
@@ -139,6 +200,15 @@ extern const NSUInteger MADImageResourceMetadataBytes;
 /// through its strong references until the caller releases it.
 - (nullable MADStaticImageResource *)resourceForPNGData:(nullable NSData *)data
 												  error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Field-backed PNG admission: nil data is an absent value (returns nil, no
+/// error); zero-length data is refused with MADImageResourceErrorEmptyData;
+/// present bytes are rejected before any full decode when the encoded length
+/// exceeds fieldEncodedByteLimit or the checked planned pixel buffers exceed
+/// fieldPixelBufferByteLimit.  Validation, deduplication and bounded retention
+/// use the same store and ceilings as the static path.
+- (nullable MADStaticImageResource *)resourceForFieldPNGData:(nullable NSData *)data
+													   error:(NSError * _Nullable __autoreleasing *)error;
 
 /// Drops every cached resource immediately (operation teardown/reset).
 - (void)removeAllResources;
@@ -158,6 +228,8 @@ extern const NSUInteger MADImageResourceMetadataBytes;
 - (void)setImageResourceDecodedByteLimit:(NSUInteger)decodedByteLimit
 						encodedByteLimit:(NSUInteger)encodedByteLimit
 							  entryLimit:(NSUInteger)entryLimit;
+- (void)setImageResourceSmallObjectEntryLimit:(NSUInteger)smallObjectEntryLimit
+					  smallObjectByteAllowance:(NSUInteger)smallObjectByteAllowance;
 @end
 
 /// Static image elements expose their validated resource to the line seam and

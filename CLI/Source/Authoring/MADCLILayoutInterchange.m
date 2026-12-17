@@ -95,7 +95,13 @@ static NSString *MADCLIElementKind(RptqDocumentElement *element) {
 	}
 	if ([element isKindOfClass: [RptqDocumentElementAggregate class]]) return @"aggregate";
 	if ([element isKindOfClass: [RptqDocumentElementBarcode class]]) return @"barcode";
-	if ([element isKindOfClass: [RptqDocumentElementImage class]]) return @"image";
+	if ([element isKindOfClass: [RptqDocumentElementImage class]]) {
+		RptqDocumentElementImage *image = (RptqDocumentElementImage *)element;
+		if (image.presentation == MADImageElementPresentationFieldPNG || image.referencesField != nil) {
+			return @"data-field";
+		}
+		return @"image";
+	}
 	if ([element isKindOfClass: [RptqDocumentElementGroupKey class]]) return @"group-key";
 	if ([element isKindOfClass: [RptqDocumentElementFormula class]]) return @"formula";
 	if ([element isKindOfClass: [RptqDocumentElementChart class]]) return @"chart";
@@ -306,9 +312,17 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 					object[@"text"] = ((RptqDocumentElementLabel *)element).text ?: @"";
 				} else if ([element isKindOfClass: [RptqDocumentElementLabelDataField class]]) {
 					RptqDocumentElementLabelDataField *dataField = (RptqDocumentElementLabelDataField *)element;
+					object[@"showAs"] = @"text";
 					object[@"text"] = dataField.text ?: @"";
 					if (dataField.referencesQueryField != nil) {
 						object[@"field"] = [self fieldKeyForField: dataField.referencesQueryField];
+					}
+				} else if ([element isKindOfClass: [RptqDocumentElementImage class]] &&
+						   [MADCLIElementKind(element) isEqualToString: @"data-field"]) {
+					RptqDocumentElementImage *imageElement = (RptqDocumentElementImage *)element;
+					object[@"showAs"] = @"image-png";
+					if (imageElement.referencesField != nil) {
+						object[@"field"] = [self fieldKeyForField: imageElement.referencesField];
 					}
 				} else if ([element isKindOfClass: [RptqDocumentElementAggregate class]]) {
 					RptqDocumentElementAggregate *aggregate = (RptqDocumentElementAggregate *)element;
@@ -345,6 +359,12 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 						@"height": @(barcode.barcodeHeight),
 					} mutableCopy];
 					if (barcode.referencesField1 != nil) spec[@"field"] = [self fieldKeyForField: barcode.referencesField1];
+					spec[@"payloadMode"] = barcode.payloadMode == MADBarcodePayloadModeCanonical ? @"canonical" : @"legacy";
+					if (barcode.useStaticInput2) {
+						spec[@"staticInput2"] = barcode.inputStatic2 ?: @"";
+					} else if (barcode.referencesField2 != nil) {
+						spec[@"field2"] = [self fieldKeyForField: barcode.referencesField2];
+					}
 					object[@"barcode"] = spec;
 				} else if ([element isKindOfClass: [RptqDocumentElementGroupKey class]]) {
 					object[@"group"] = @(((RptqDocumentElementGroupKey *)element).groupNumber + 1);
@@ -619,6 +639,29 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 			if ([kind isEqualToString: @"data-field"] && (key == nil || key == [NSNull null])) {
 				issue(@"error", @"missing-field", @"A data field needs a field key.", identifier);
 			}
+			NSString *showAs = @"text";
+			if ([kind isEqualToString: @"data-field"]) {
+				id showAsValue = element[@"showAs"];
+				if (showAsValue != nil && showAsValue != [NSNull null]) {
+					if (![showAsValue isKindOfClass: [NSString class]] ||
+						(![showAsValue isEqualToString: @"text"] && ![showAsValue isEqualToString: @"image-png"])) {
+						issue(@"error", @"invalid-presentation",
+							  @"A data field's showAs must be 'text' or 'image-png'.", identifier);
+					} else {
+						showAs = showAsValue;
+					}
+				}
+				if ([showAs isEqualToString: @"image-png"] && [key isKindOfClass: [NSString class]]) {
+					RptqQueryField *field = fieldMap[key];
+					MADDataType fieldType = (MADDataType)field.databaseSchemaField.dataType;
+					if (field != nil && fieldType != MADDataTypeBlob && fieldType != MADDataTypeImage) {
+						issue(@"error", @"incompatible-field-type",
+							  [NSString stringWithFormat:
+								@"The field '%@' has type %@; Image (PNG) requires a binary field.",
+								key, MADCLIStableDataTypeName(fieldType)], identifier);
+					}
+				}
+			}
 			if ([kind isEqualToString: @"aggregate"]) {
 				NSDictionary *aggregate = element[@"aggregate"];
 				if (![aggregate isKindOfClass: [NSDictionary class]]) {
@@ -656,6 +699,42 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 				if (![barcode isKindOfClass: [NSDictionary class]] ||
 					![barcode[@"type"] isKindOfClass: [NSNumber class]]) {
 					issue(@"error", @"invalid-barcode", @"A barcode element needs a numeric type.", identifier);
+				} else {
+					id mode = barcode[@"payloadMode"];
+					if (mode != nil && mode != [NSNull null] &&
+						(![mode isKindOfClass: [NSString class]] ||
+						 (![mode isEqualToString: @"canonical"] && ![mode isEqualToString: @"legacy"]))) {
+						issue(@"error", @"invalid-barcode-payload-mode",
+							  @"A barcode's payloadMode must be 'canonical' or 'legacy'.", identifier);
+					}
+					id field2 = barcode[@"field2"];
+					if (field2 != nil && field2 != [NSNull null] &&
+						(![field2 isKindOfClass: [NSString class]] || fieldMap[field2] == nil)) {
+						issue(@"error", @"unknown-field",
+							  [NSString stringWithFormat: @"The barcode's second field '%@' is not an output of this query.", field2], identifier);
+					}
+					if ([mode isKindOfClass: [NSString class]] && [mode isEqualToString: @"canonical"] &&
+						[identifier isKindOfClass: [NSNumber class]]) {
+						RptqDocumentElement *existing = nil;
+						NSArray *oldSections = MADCLIOrderedSections(document, query);
+						for (RptqDocumentSection *section in oldSections) {
+							for (RptqDocumentSectionRows *row in section.hasRows) {
+								for (RptqDocumentElement *candidate in row.hasObjects) {
+									if (candidate.identifier == identifier.longLongValue) {
+										existing = candidate;
+										break;
+									}
+								}
+								if (existing != nil) break;
+							}
+							if (existing != nil) break;
+						}
+						if ([existing isKindOfClass: [RptqDocumentElementBarcode class]] &&
+							((RptqDocumentElementBarcode *)existing).payloadMode != MADBarcodePayloadModeCanonical) {
+							issue(@"warning", @"barcode-payload-upgrade",
+								  @"Switching this barcode from legacy to canonical payload formatting changes its encoded data: for example a declared-scale decimal 10.50 that legacy formatted as 11 (and locale symbols) will encode as exact canonical text. Review before applying.", identifier);
+						}
+					}
 				}
 			}
 			if ([kind isEqualToString: @"image"]) {
@@ -886,17 +965,29 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 			}
 			created = label;
 		} else if ([kind isEqualToString: @"data-field"]) {
-			RptqDocumentElementLabelDataField *fieldElement =
-				(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
-				NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier: 0];
-			fieldElement.type = (int16_t)MADPrintPageElementTypeLabelDynamic;
+			NSString *showAs = [element[@"showAs"] isKindOfClass: [NSString class]] ? element[@"showAs"] : @"text";
 			RptqQueryField *field = fieldMap[element[@"field"]];
-			fieldElement.referencesQueryField = field;
-			fieldElement.fieldID = [element[@"field"] isKindOfClass: [NSString class]] ? element[@"field"] : @"";
-			fieldElement.tableID = field.inQueryTable.alias ?: field.inQueryTable.upstreamQuery.name ?: @"";
-			fieldElement.text = [element[@"text"] isKindOfClass: [NSString class]]
-				? element[@"text"] : [NSString stringWithFormat: @"[%@]", element[@"field"]];
-			created = fieldElement;
+			if ([showAs isEqualToString: @"image-png"]) {
+				RptqDocumentElementImage *imageElement =
+					(RptqDocumentElementImage *)[context insertObjectForEntity:
+					NSStringFromClass([RptqDocumentElementImage class]) identifier: 0];
+				imageElement.type = (int16_t)MADPrintPageElementTypeImage;
+				imageElement.presentation = MADImageElementPresentationFieldPNG;
+				imageElement.referencesField = field;
+				[imageElement setPngData: nil];
+				created = imageElement;
+			} else {
+				RptqDocumentElementLabelDataField *fieldElement =
+					(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+					NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier: 0];
+				fieldElement.type = (int16_t)MADPrintPageElementTypeLabelDynamic;
+				fieldElement.referencesQueryField = field;
+				fieldElement.fieldID = [element[@"field"] isKindOfClass: [NSString class]] ? element[@"field"] : @"";
+				fieldElement.tableID = field.inQueryTable.alias ?: field.inQueryTable.upstreamQuery.name ?: @"";
+				fieldElement.text = [element[@"text"] isKindOfClass: [NSString class]]
+					? element[@"text"] : [NSString stringWithFormat: @"[%@]", element[@"field"]];
+				created = fieldElement;
+			}
 		} else if ([kind isEqualToString: @"aggregate"]) {
 			RptqDocumentElementAggregate *aggregate =
 				(RptqDocumentElementAggregate *)[context insertObjectForEntity:
@@ -942,6 +1033,18 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 				barcode.inputStatic1 = spec[@"staticInput"];
 			} else if ([spec[@"field"] isKindOfClass: [NSString class]]) {
 				barcode.referencesField1 = fieldMap[spec[@"field"]];
+			}
+			// New barcode creation defaults to the canonical machine-payload policy;
+			// 'legacy' is accepted only when stated explicitly (for example an emitted
+			// legacy document round-tripped through layout apply).
+			barcode.payloadMode = ([spec[@"payloadMode"] isKindOfClass: [NSString class]] &&
+								   [spec[@"payloadMode"] isEqualToString: @"legacy"])
+				? MADBarcodePayloadModeLegacy : MADBarcodePayloadModeCanonical;
+			if ([spec[@"staticInput2"] isKindOfClass: [NSString class]]) {
+				barcode.useStaticInput2 = YES;
+				barcode.inputStatic2 = spec[@"staticInput2"];
+			} else if ([spec[@"field2"] isKindOfClass: [NSString class]]) {
+				barcode.referencesField2 = fieldMap[spec[@"field2"]];
 			}
 			created = barcode;
 		} else if ([kind isEqualToString: @"group-key"]) {
@@ -1131,14 +1234,17 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 	add(@"line", @"RptqDocumentElementLabel", YES, YES, YES,
 		@{ @"style.border": @"object" });
 	add(@"data-field", @"RptqDocumentElementLabelDataField", YES, YES, YES,
-		@{ @"field": @"field-key", @"text": @"string", @"style": @"object" });
+		@{ @"field": @"field-key", @"showAs": @[ @"text", @"image-png" ], @"text": @"string", @"style": @"object" });
 	add(@"aggregate", @"RptqDocumentElementAggregate", YES, YES, YES,
 		@{ @"aggregate.function": @[ @"sum", @"mean", @"count", @"min", @"max", @"first", @"last" ],
 		   @"aggregate.scope": @[ @"report", @"page", @"group" ],
 		   @"aggregate.field": @"field-key?", @"aggregate.group": @"integer" });
 	add(@"barcode", @"RptqDocumentElementBarcode", YES, YES, YES,
 		@{ @"barcode.type": @"integer", @"barcode.staticInput": @"string?",
-		   @"barcode.field": @"field-key?", @"barcode.humanReadable": @"boolean" });
+		   @"barcode.field": @"field-key?", @"barcode.staticInput2": @"string?",
+		   @"barcode.field2": @"field-key?",
+		   @"barcode.payloadMode": @[ @"canonical", @"legacy" ],
+		   @"barcode.humanReadable": @"boolean" });
 	add(@"image", @"RptqDocumentElementImage", YES, YES, YES,
 		@{ @"image": @"base64-png" });
 	add(@"group-key", @"RptqDocumentElementGroupKey", YES, YES, YES,

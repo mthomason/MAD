@@ -111,7 +111,7 @@ static NSString *MADReportExporterCSVField(NSString *value) {
 	NSError *failure = nil;
 	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &failure];
 	BOOL done = NO;
-	while (failure == nil && !done) {
+	while (failure == nil && !done && ![MADReportExportCancellation isCurrentCancelled]) {
 		@autoreleasepool {
 			NSError *rowError = nil;
 			NSDictionary <NSString *, id> *row = [reader nextRowWithError: &rowError];
@@ -145,6 +145,9 @@ static NSString *MADReportExporterCSVField(NSString *value) {
 		}
 	}
 	[reader close];
+	if (failure == nil && [MADReportExportCancellation isCurrentCancelled]) {
+		failure = [MADReportExportCancellation currentCancellationError];
+	}
 
 	if (failure == nil) {
 		@autoreleasepool {

@@ -25,6 +25,22 @@ typedef CF_ENUM(int64_t, MADPrintPageElementType) {
 	MADPrintPageElementTypeLabelLink = 10
 };
 
+/// Persisted barcode encoder-input policy (RptqDocumentElementBarcode.payloadMode,
+/// store revision 6).  Unset or 0 is the legacy adapter applied to unmarked
+/// documents; 1 is the canonical machine-payload policy.
+typedef CF_ENUM(int16_t, MADBarcodePayloadMode) {
+	MADBarcodePayloadModeLegacy = 0,
+	MADBarcodePayloadModeCanonical = 1,
+};
+
+/// Persisted image element presentation (RptqDocumentElementImage.presentation,
+/// store revision 6).  Unset or 0 is the embedded PNG asset; 1 is a field-backed
+/// PNG read from referencesField (SQL NULL leaves blank geometry).
+typedef CF_ENUM(int16_t, MADImageElementPresentation) {
+	MADImageElementPresentationEmbedded = 0,
+	MADImageElementPresentationFieldPNG = 1,
+};
+
 static inline NSString *NSStringFromMADPrintPageElementType(MADPrintPageElementType);
 static inline NSString *NSStringFromMADPrintPageElementType(MADPrintPageElementType value) {
 	switch (value) {

@@ -22,6 +22,9 @@
 #import <MAD/MADReportExporterJSONReport.h>
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADReportExporting.h>
+#import <MAD/MADDocumentObjectDataReference.h>
+#import <MAD/MADPrintPageElement.h>
+#import <MAD/MADPrintPageElementBarcode.h>
 #import <MAD/RptqDocument.h>
 #import <MAD/RptqDocument+Extras.h>
 #import <MAD/RptqDocumentElement+Extras.h>
@@ -176,6 +179,42 @@ static void testTheJSONReportCarriesTheBarcodeLine(void) {
 			 "the line carries the static input");
 }
 
+
+static void testCanonicalStaticBarcodeAndRefusals(void) {
+	MADHeadlessDocument *document = MADBarcodeExportDocument();
+	MAD_NEED(document != nil, @"the London fixture is missing or did not refresh");
+	RptqStoreContext *context = document.storeContext;
+	RptqDocumentElementBarcode *element = (RptqDocumentElementBarcode *)[context insertObjectForEntity:
+																		 NSStringFromClass([RptqDocumentElementBarcode class]) identifier:0];
+	element.payloadMode = MADBarcodePayloadModeCanonical;
+	element.type = MADPrintPageElementTypeBarcode;
+	element.barcodeType = (int16_t)MADBarcodeTypeCODE128;
+	element.humanReadable = YES;
+	element.useStaticInput1 = YES;
+	element.inputStatic1 = @"000123";
+	element.barcodeHeight = 40;
+	MADDocumentObjectDataReference *reference = [MADDocumentObjectDataReference newDocumentObjectDataReference:nil
+																										 delegate:nil page:0 item:element itemID:7];
+	MADPrintPageElement *drawing = [MADPrintPageElement newDocumentObject:reference];
+	MAD_PASS(drawing.renderError == nil, "a canonical static barcode renders");
+	NSObject *barcode = [drawing valueForKey:@"_drawingObject"];
+	MAD_PASS_EQUAL([barcode valueForKey:@"input"], @"000123",
+				   "canonical static text preserves leading zeros verbatim");
+
+	element.inputStatic1 = @"";
+	MADPrintPageElement *empty = [MADPrintPageElement newDocumentObject:reference];
+	MAD_PASS(empty.renderError != nil && [empty valueForKey:@"_drawingObject"] == nil,
+			 "an empty configured canonical payload refuses instead of drawing a blank symbol");
+	NSError *underlying = empty.renderError.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS_EQUAL(underlying.domain, MADBarcodePayloadErrorDomain,
+				   "the canonical refusal preserves the payload error domain");
+	MAD_PASS(underlying.code == MADBarcodePayloadErrorEmptyPayload,
+			 "the canonical refusal names the empty payload");
+	MAD_PASS_EQUAL(empty.renderError.userInfo[MADReportRenderOperationErrorKey], @"barcode",
+				   "the render error names the barcode operation");
+}
+
 MAD_TEST_MAIN("MADBarcodeExportTests",
 	MAD_TEST(testTheHTMLExportCarriesTheSymbolAsADataURI),
-	MAD_TEST(testTheJSONReportCarriesTheBarcodeLine));
+	MAD_TEST(testTheJSONReportCarriesTheBarcodeLine),
+	MAD_TEST(testCanonicalStaticBarcodeAndRefusals));

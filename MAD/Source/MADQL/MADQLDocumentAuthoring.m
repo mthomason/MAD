@@ -1488,8 +1488,28 @@ static BOOL MADQLApplyCollectLayoutReferences(MADStore *store,
 											  NSMutableArray<NSDictionary *> *formulas,
 											  NSError **error) {
 	__block NSError *readError = nil;
+	BOOL fieldImageSchema = store.storeVersion >= MADStoreFeatureVersion;
 	BOOL ok = [store performMADQLRead:^BOOL(void *databaseVoid, NSError *__autoreleasing *blockError) {
 		sqlite3 *database = (sqlite3 *)databaseVoid;
+		if (fieldImageSchema) {
+			sqlite3_stmt *imageStatement = NULL;
+			if (sqlite3_prepare_v2(database, "SELECT \"identifier\", \"referencesField_identifier\" FROM \"RptqDocumentElement\";", -1, &imageStatement, NULL) != SQLITE_OK) {
+				if (blockError) *blockError = MADQLAuthoringError(@"E_OUTPUT", @"layout_reference_read_failed",
+					@"The document's layout references could not be read.", @"apply");
+				return NO;
+			}
+			while (sqlite3_step(imageStatement) == SQLITE_ROW) {
+				if (sqlite3_column_type(imageStatement, 1) == SQLITE_NULL) continue;
+				int64_t fieldID = sqlite3_column_int64(imageStatement, 1);
+				if (fieldID <= 0) continue;
+				NSNumber *key = @(fieldID);
+				NSMutableArray<NSString *> *list = references[key];
+				if (list == nil) { list = [NSMutableArray array]; references[key] = list; }
+				NSString *label = [NSString stringWithFormat: @"image #%lld", (long long)sqlite3_column_int64(imageStatement, 0)];
+				if (![list containsObject: label]) [list addObject: label];
+			}
+			sqlite3_finalize(imageStatement);
+		}
 		struct { const char *sql; const char *label; const char *columns[4]; } scans[] = {
 			{ "SELECT \"identifier\", \"referencesQueryField_identifier\", \"aggregateField_identifier\", \"referencesField1_identifier\", \"referencesField2_identifier\" FROM \"RptqDocumentElement\";",
 			  "element", { "referencesQueryField_identifier", "aggregateField_identifier", "referencesField1_identifier", "referencesField2_identifier" } },

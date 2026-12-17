@@ -25,6 +25,7 @@
 @dynamic inputField1;
 @dynamic inputField2;
 @dynamic inputMode;
+@dynamic payloadMode;
 @dynamic inputStatic1;
 @dynamic inputStatic2;
 @dynamic option1;

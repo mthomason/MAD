@@ -628,8 +628,10 @@ static NSSet *MADStoreCompositionOnlyFields(NSString *entityName) {
 			@"RptqQuery": [NSSet setWithArray:@[ @"name", @"rootOfDocument", @"upstreamOfTable", @"hasLayoutSections" ]],
 			@"RptqDocument": [NSSet setWithArray:@[ @"rootQuery" ]],
 			@"RptqQueryTable": [NSSet setWithArray:@[ @"upstreamQuery" ]],
-			@"RptqQueryField": [NSSet setWithArray:@[ @"outputIndex", @"outputKey" ]],
+			@"RptqQueryField": [NSSet setWithArray:@[ @"outputIndex", @"outputKey", @"inFieldImage" ]],
 			@"RptqDocumentSection": [NSSet setWithArray:@[ @"ownerQuery" ]],
+			@"RptqDocumentElementBarcode": [NSSet setWithArray:@[ @"payloadMode" ]],
+			@"RptqDocumentElementImage": [NSSet setWithArray:@[ @"presentation", @"referencesField" ]],
 		};
 	});
 	return byEntity[entityName] ?: [NSSet set];

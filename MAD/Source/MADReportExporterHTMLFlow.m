@@ -310,6 +310,11 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 		NSUInteger pageIndex = 0;
 		for (pageIndex = 0; pageIndex < reportFormatter.numberOfPages; pageIndex++) {
 			if (body.error != nil) break;
+			if ([MADReportExportCancellation isCurrentCancelled]) {
+				[body closeSpool];
+				if (error) *error = [MADReportExportCancellation currentCancellationError];
+				return NO;
+			}
 			MADReportPageRepresentation *page = nil;
 			NSError *pageError = nil;
 			@autoreleasepool {

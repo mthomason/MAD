@@ -76,6 +76,16 @@ typedef NS_ENUM(NSInteger, MADArchiveError) {
 /// requirements record also declares `madql-extended`.  Set before -archive:.
 @property (nonatomic, assign) BOOL madqlExtended;
 
+/// YES when the document contains a field-backed PNG image element: the
+/// requirements record declares `field-image-png`.  Independent of
+/// -canonicalBarcode.  Set before -archive:.
+@property (nonatomic, assign) BOOL fieldImage;
+
+/// YES when the document contains a canonical-payload barcode element: the
+/// requirements record declares `barcode-canonical-payload`.  Independent of
+/// -fieldImage.  Set before -archive:.
+@property (nonatomic, assign) BOOL canonicalBarcode;
+
 /// Reads the requirements record in the (already-extracted) file wrapper and
 /// checks every required capability against this build.  A missing or malformed
 /// record, or an unknown required capability, fills `error`.  Called by

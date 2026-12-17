@@ -18,6 +18,8 @@
 #import <MAD/RptqDocumentSection+Extras.h>
 #import <MAD/RptqDocumentSectionRows.h>
 #import <MAD/RptqDocumentElement.h>
+#import <MAD/MADDocumentObjectType.h>
+#import <MAD/RptqQueryField.h>
 #import <MAD/RptqAlignment.h>
 #import <MAD/RptqBorder.h>
 #import <MAD/RptqDirectionalAsymmetry.h>
@@ -238,6 +240,24 @@ static BOOL MADStoreRelationshipChangeAffectsQueryResults(NSString *ownerEntity,
 		if (object) [objects addObject:object];
 	}
 	return objects;
+}
+
+- (BOOL)hasCanonicalBarcodeElements {
+	for (RptqObject *object in [self objectsForEntity:@"RptqDocumentElementBarcode"]) {
+		NSNumber *mode = [object valueForKey:@"payloadMode"];
+		if (mode != nil && mode.integerValue == MADBarcodePayloadModeCanonical) return YES;
+	}
+	return NO;
+}
+
+- (BOOL)hasFieldImageElements {
+	for (RptqObject *object in [self objectsForEntity:@"RptqDocumentElementImage"]) {
+		NSNumber *presentation = [object valueForKey:@"presentation"];
+		if (presentation != nil && presentation.integerValue == MADImageElementPresentationFieldPNG) return YES;
+		RptqQueryField *field = [object valueForKey:@"referencesField"];
+		if (field != nil) return YES;
+	}
+	return NO;
 }
 
 #pragma mark - Writing

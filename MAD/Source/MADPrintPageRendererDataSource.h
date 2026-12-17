@@ -45,8 +45,10 @@ extern NSString * const MADReportRenderPageIndexErrorKey;
 extern NSString * const MADReportRenderAggregateFunctionErrorKey;
 /// The aggregate field key the element references (NSString).
 extern NSString * const MADReportRenderAggregateFieldErrorKey;
-/// The operation that failed, currently @"aggregate" (NSString).
+/// The operation that failed: @"aggregate", @"data", @"image" or @"barcode" (NSString).
 extern NSString * const MADReportRenderOperationErrorKey;
+/// The result-column key the element is bound to, when one applies (NSString).
+extern NSString * const MADReportRenderFieldKeyErrorKey;
 
 @protocol MADPrintPageRendererDataSourceProtocol <NSObject>
 

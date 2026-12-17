@@ -230,6 +230,11 @@ static const NSUInteger MADReportExporterHTMLSinkFlushThreshold = 262144;
 	NSUInteger pageIndex = 0;
 	for (pageIndex = 0; pageIndex < reportFormatter.numberOfPages; pageIndex++) {
 		if (html.error != nil) break;
+		if ([MADReportExportCancellation isCurrentCancelled]) {
+			[html cancel];
+			if (error) *error = [MADReportExportCancellation currentCancellationError];
+			return NO;
+		}
 		MADReportPageRepresentation *page = nil;
 		NSError *pageError = nil;
 		@autoreleasepool {

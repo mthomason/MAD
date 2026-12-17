@@ -866,6 +866,9 @@ static NSError *MADCompositionError(NSInteger code, NSString *message) {
 			for (RptqDocumentElementBarcode *barcode in [childField.inBarcodeField2 copy]) {
 				barcode.referencesField2 = rootField;
 			}
+			for (RptqDocumentElementImage *image in [childField.inFieldImage copy]) {
+				image.referencesField = rootField;
+			}
 		}
 	}
 

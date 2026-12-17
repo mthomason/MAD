@@ -193,6 +193,10 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 	[json appendString: @"    \"pages\": ["];
 	NSUInteger pageIndex = 0;
 	for (pageIndex = 0; pageIndex < reportFormatter.numberOfPages; pageIndex++) {
+		if ([MADReportExportCancellation isCurrentCancelled]) {
+			if (error != NULL) *error = [MADReportExportCancellation currentCancellationError];
+			return NO;
+		}
 		MADReportPageRepresentation *page = nil;
 		NSError *pageError = nil;
 		@autoreleasepool {

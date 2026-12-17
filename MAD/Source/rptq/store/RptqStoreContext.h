@@ -67,6 +67,13 @@ FOUNDATION_EXPORT NSString * const RptqStoreContextDeletedObjectsKey;
 - (nullable RptqObject *)objectForEntity:(NSString *)entity identifier:(int64_t)identifier;
 - (NSArray<RptqObject *> *)objectsForEntity:(NSString *)entity;
 
+/// YES when the loaded document contains a barcode element whose payload mode
+/// is canonical (requires the `barcode-canonical-payload` document capability).
+- (BOOL)hasCanonicalBarcodeElements;
+/// YES when the loaded document contains a field-backed PNG image element
+/// (requires the `field-image-png` document capability).
+- (BOOL)hasFieldImageElements;
+
 #pragma mark Writing
 
 /// A new, dirty object.  A non-positive identifier is minted past the highest the

@@ -156,7 +156,7 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 	NSError *readFailure = nil;
 	NSUInteger firstPassRows = 0;
 	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &readFailure];
-	while (readFailure == nil) {
+	while (readFailure == nil && ![MADReportExportCancellation isCurrentCancelled]) {
 		@autoreleasepool {
 			NSError *rowError = nil;
 			NSDictionary <NSString *, id> *row = [reader nextRowWithError: &rowError];
@@ -182,6 +182,9 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 		}
 	}
 	[reader close];
+	if (readFailure == nil && [MADReportExportCancellation isCurrentCancelled]) {
+		readFailure = [MADReportExportCancellation currentCancellationError];
+	}
 	if (readFailure != nil) {
 		if (error != NULL) *error = readFailure;
 		return NO;
@@ -209,7 +212,7 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 
 	BOOL done = NO;
 	NSUInteger secondPassRows = 0;
-	while (failure == nil && !done) {
+	while (failure == nil && !done && ![MADReportExportCancellation isCurrentCancelled]) {
 		@autoreleasepool {
 			NSError *rowError = nil;
 			NSDictionary <NSString *, id> *row = [reader nextRowWithError: &rowError];
@@ -239,6 +242,9 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 		}
 	}
 	[reader close];
+	if (failure == nil && [MADReportExportCancellation isCurrentCancelled]) {
+		failure = [MADReportExportCancellation currentCancellationError];
+	}
 	if (failure == nil && secondPassRows != firstPassRows) {
 		failure = [NSError errorWithDomain: @"MADReportExport" code: 5
 								  userInfo: @{ NSLocalizedDescriptionKey:

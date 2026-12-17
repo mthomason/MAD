@@ -11,6 +11,7 @@
 
 #include <TargetConditionals.h>
 #import <MAD/RptqDocumentElement.h>
+@class RptqQueryField;
 
 #if defined(__APPLE__) && TARGET_OS_OSX
 @class NSImage;
@@ -35,6 +36,9 @@ NS_ASSUME_NONNULL_BEGIN
 @interface RptqDocumentElementImage (CoreDataProperties)
 
 @property (nullable, nonatomic, retain) MADElementImage *image;
+/// 0/absent embedded PNG asset; 1 field-backed PNG (MADImageElementPresentation).
+@property (nonatomic) int16_t presentation;
+@property (nullable, nonatomic, retain) RptqQueryField *referencesField;
 
 @end
 

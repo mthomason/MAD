@@ -11,7 +11,7 @@
 
 #import <MAD/RptqObject.h>
 
-@class RptqDatabaseSchemaField, RptqDocumentElementAggregate, RptqDocumentElementBarcode, RptqDocumentElementLabelDataField, RptqQueryGroup, RptqQueryLinks, RptqQueryPredicate, RptqQuerySort, RptqQueryTable;
+@class RptqDatabaseSchemaField, RptqDocumentElementAggregate, RptqDocumentElementBarcode, RptqDocumentElementImage, RptqDocumentElementLabelDataField, RptqQueryGroup, RptqQueryLinks, RptqQueryPredicate, RptqQuerySort, RptqQueryTable;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -29,6 +29,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nullable, nonatomic, retain) NSSet<RptqDocumentElementBarcode *> *inBarcodeField1;
 @property (nullable, nonatomic, retain) NSSet<RptqDocumentElementBarcode *> *inBarcodeField2;
 @property (nullable, nonatomic, retain) NSSet<RptqDocumentElementLabelDataField *> *inDataObject;
+@property (nullable, nonatomic, retain) NSSet<RptqDocumentElementImage *> *inFieldImage;
 @property (nullable, nonatomic, retain) NSSet<RptqQueryGroup *> *inQueryGroup;
 @property (nullable, nonatomic, retain) NSSet<RptqQueryLinks *> *inQueryLinkLeft;
 @property (nullable, nonatomic, retain) NSSet<RptqQueryLinks *> *inQueryLinkRight;

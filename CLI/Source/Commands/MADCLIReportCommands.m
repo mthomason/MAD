@@ -83,6 +83,21 @@
 #include <errno.h>
 #include <string.h>
 
+#if !defined(_WIN32)
+#import <dispatch/dispatch.h>
+#include <signal.h>
+#include <unistd.h>
+
+/// Restores the default disposition and re-raises the signal so the process
+/// terminates exactly as it did before cooperative cleanup was installed
+/// (shell status 128+signal; SIGINT and SIGTERM remain signal deaths).
+static void MADCLIReraiseExportInterrupt(int signalNumber) {
+	signal(signalNumber, SIG_DFL);
+	raise(signalNumber);
+	_exit(128 + signalNumber);
+}
+#endif
+
 NS_ASSUME_NONNULL_BEGIN
 
 /// The selector MADHeadlessDocument implements and the app's MADocument does not.
@@ -3410,29 +3425,85 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		: document.currentResult.identifier;
 	NSError *exportError = nil;
 	BOOL exported = NO;
-	if (getenv("MAD_CLI_TEST_FAIL_EXPORT") != NULL) {
-		exportError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-									 @"Injected export failure.", @"export", nil, nil);
-	} else if (exportQuery != nil &&
-		[exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
-		exported = [exporter exportDocument: document
-									  query: exportQuery
-									  toURL: deliveryURL
-									options: options
-									  error: &exportError];
-	} else {
-		exported = [exporter exportDocument: document toURL: deliveryURL options: options error: &exportError];
-	}
-	if (exported && stagedURL != nil) {
-		NSError *publishError = nil;
-		if (!MADCLIReplaceOutputFile(stagedURL, outURL, &publishError)) {
-			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-			exported = NO;
-			exportError = publishError;
+	// A SIGINT/SIGTERM during the export requests cooperative cancellation: the
+	// exporter unwinds through its normal failure path and removes its own
+	// staging file, the CLI removes its own outer staging file, and the process
+	// then re-raises the signal to preserve the base termination semantics.
+	MADReportExportCancellation *exportCancellation = [[MADReportExportCancellation alloc] init];
+#if !defined(_WIN32)
+	__block dispatch_source_t interruptSource = nil;
+	__block dispatch_source_t terminateSource = nil;
+	__block int receivedSignal = 0;
+	sig_t previousInterrupt = signal(SIGINT, SIG_IGN);
+	if (previousInterrupt != SIG_ERR) {
+		interruptSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0,
+			dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+		if (interruptSource != nil) {
+			dispatch_source_set_event_handler(interruptSource, ^{
+				if (receivedSignal == 0) receivedSignal = SIGINT;
+				[exportCancellation cancel];
+			});
+			dispatch_resume(interruptSource);
 		}
-	} else if (!exported && stagedURL != nil) {
-		[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
 	}
+	sig_t previousTerminate = signal(SIGTERM, SIG_IGN);
+	if (previousTerminate != SIG_ERR) {
+		terminateSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0,
+			dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+		if (terminateSource != nil) {
+			dispatch_source_set_event_handler(terminateSource, ^{
+				if (receivedSignal == 0) receivedSignal = SIGTERM;
+				[exportCancellation cancel];
+			});
+			dispatch_resume(terminateSource);
+		}
+	}
+#endif
+	[MADReportExportCancellation pushCurrentCancellation: exportCancellation];
+	@try {
+		if (getenv("MAD_CLI_TEST_FAIL_EXPORT") != NULL) {
+			exportError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+										 @"Injected export failure.", @"export", nil, nil);
+		} else if (exportQuery != nil &&
+			[exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
+			exported = [exporter exportDocument: document
+										  query: exportQuery
+										  toURL: deliveryURL
+										options: options
+										  error: &exportError];
+		} else {
+			exported = [exporter exportDocument: document toURL: deliveryURL options: options error: &exportError];
+		}
+		if (exported && stagedURL != nil) {
+			if ([exportCancellation isCancelled]) {
+				[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+				exported = NO;
+				exportError = [exportCancellation cancelledError];
+			} else {
+				NSError *publishError = nil;
+				if (!MADCLIReplaceOutputFile(stagedURL, outURL, &publishError)) {
+					[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+					exported = NO;
+					exportError = publishError;
+				}
+			}
+		} else if (!exported && stagedURL != nil) {
+			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+		}
+	} @finally {
+		[MADReportExportCancellation popCurrentCancellation];
+#if !defined(_WIN32)
+		if (interruptSource != nil) dispatch_source_cancel(interruptSource);
+		if (terminateSource != nil) dispatch_source_cancel(terminateSource);
+		if (previousInterrupt != SIG_ERR) signal(SIGINT, previousInterrupt);
+		if (previousTerminate != SIG_ERR) signal(SIGTERM, previousTerminate);
+#endif
+	}
+#if !defined(_WIN32)
+	if (receivedSignal != 0) {
+		MADCLIReraiseExportInterrupt(receivedSignal);
+	}
+#endif
 	if (!exported) {
 		// A live refresh may already have committed.  Keep the generation in the
 		// machine error so a caller can retry the render without requerying.

@@ -244,6 +244,18 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 														  entryLimit:entryLimit];
 }
 
+- (void)setImageResourceSmallObjectEntryLimit:(NSUInteger)smallObjectEntryLimit
+					  smallObjectByteAllowance:(NSUInteger)smallObjectByteAllowance {
+	_imageResources = [[MADImageResourceStore alloc] initWithBackend:_imageResources.backend
+													decodedByteLimit:_imageResources.decodedByteLimit
+													encodedByteLimit:_imageResources.encodedByteLimit
+														  entryLimit:_imageResources.entryLimit
+											  smallObjectEntryLimit:smallObjectEntryLimit
+											 smallObjectByteAllowance:smallObjectByteAllowance
+											   fieldEncodedByteLimit:_imageResources.fieldEncodedByteLimit
+										   fieldPixelBufferByteLimit:_imageResources.fieldPixelBufferByteLimit];
+}
+
 #pragma mark - MADDocumentObjectDataReferenceProtocol
 
 // Every element resolves its definition through the walk, and asks for its drawing

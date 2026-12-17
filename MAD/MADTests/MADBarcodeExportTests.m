@@ -223,6 +223,10 @@ static NSString * const MADBarcodeExportEscapedText = @"A&amp;B&lt;C&gt;D&quot;E
 																			   queryFieldOne:field1
 																			   queryFieldTwo:field2];
 	XCTAssertNotNil(element);
+	// New elements default to the canonical payload policy; this fixture pins the
+	// historical line serializers and escaping with legacy mode and intentionally
+	// arbitrary Code 39 text.
+	element.payloadMode = MADBarcodePayloadModeLegacy;
 
 	RptqDocumentSection *detail;
 	detail = [RptqDocumentSection newDocumentSectionOfType:MADDocumentSectionTypeBody
@@ -339,6 +343,7 @@ static NSString * const MADBarcodeExportEscapedText = @"A&amp;B&lt;C&gt;D&quot;E
 																			   queryFieldOne:field1
 																			   queryFieldTwo:field2];
 	XCTAssertNotNil(element);
+	element.payloadMode = MADBarcodePayloadModeLegacy;	// pins the resolved output-key path and line text
 
 	MADBarcodeExportDataSourceDouble *datasource = [[MADBarcodeExportDataSourceDouble alloc] init];
 	datasource.database = [MADMock mockDatabase];
@@ -427,17 +432,18 @@ static NSString * const MADBarcodeExportEscapedText = @"A&amp;B&lt;C&gt;D&quot;E
 																  page:0
 																  item:element
 																itemID:7];
+	// Pin the historical legacy conversion explicitly: it calls
+	// formattedString:forValue: without the source scale, so DECIMAL(10,2) 10.50
+	// reaches the encoder as 11. Canonical mode preserves 10.50.
+	element.payloadMode = MADBarcodePayloadModeLegacy;
 	MADPrintPageElementBarcode *drawing = (MADPrintPageElementBarcode *)[MADPrintPageElement newDocumentObject:definition];
 	XCTAssertNil(drawing.renderError);
 	NSObject *barcode = [drawing valueForKey:@"_drawingObject"];
-	XCTAssertEqualObjects([barcode valueForKey:@"input"], @"000123", @"leading-zero string identifiers survive exactly");
-	// Existing barcode conversion calls formattedString:forValue: without the source
-	// scale, so a DECIMAL(10,2) 10.50 is currently rounded to 11.  This is the
-	// observed baseline; changing decimal payload rules requires a separate decision.
+	XCTAssertEqualObjects([barcode valueForKey:@"input"], @"000123", @"leading-zero string identifiers survive exactly in legacy mode");
 	XCTAssertEqualObjects([barcode valueForKey:@"primaryData"], @"11",
-						  @"observed baseline decimal payload for 10.50 (expected 10.50, unchanged pending decision)");
+						  @"legacy mode keeps the observed baseline decimal payload for 10.50");
 
-	// NULL and empty remain blank inputs without a render error.
+	// NULL and empty remain blank inputs without a render error in legacy mode.
 	datasource.rowData = @{ @"Invoice0.Name" : [NSNull null], @"Invoice0.Amount" : @"" };
 	MADDocumentObjectDataReference *nullDefinition =
 		[MADDocumentObjectDataReference newDocumentObjectDataReference:datasource
@@ -451,6 +457,60 @@ static NSString * const MADBarcodeExportEscapedText = @"A&amp;B&lt;C&gt;D&quot;E
 	NSObject *nullBarcode = [nullDrawing valueForKey:@"_drawingObject"];
 	XCTAssertEqualObjects([nullBarcode valueForKey:@"input"], @"");
 	XCTAssertEqualObjects([nullBarcode valueForKey:@"primaryData"], @"");
+}
+
+
+#pragma mark - Stage 3E.2B canonical policy
+
+- (void)testCanonicalBarcodePreservesDeclaredScaleRefusesLossyAndSuppressesNull {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *decimalField = [self queryFieldNamed:@"Amount" tableName:@"Invoice" context:context document:document];
+	decimalField.databaseSchemaField.dataType = MADDataTypeDecimal;
+	decimalField.databaseSchemaField.decimals = 2;
+	MADBarcodeExportBarcodeDouble *source = [[MADBarcodeExportBarcodeDouble alloc] init];
+	source.barcodeType = 20;	// Code 128
+	RptqDocumentElementBarcode *element =
+		(RptqDocumentElementBarcode *)[RptqDocumentElementBarcode barcodeWithMtBarcode:(MADBarcode *)source
+																		 queryFieldOne:decimalField
+																		 queryFieldTwo:nil];
+	XCTAssertNotNil(element);
+	XCTAssertEqual(element.payloadMode, MADBarcodePayloadModeCanonical,
+				   @"new barcode creation defaults to the canonical policy");
+
+	MADBarcodeExportDataSourceDouble *datasource = [[MADBarcodeExportDataSourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	datasource.rowData = @{ @"Invoice0.Amount" : [NSDecimalNumber decimalNumberWithString:@"10.50"] };
+	MADDocumentObjectDataReference *definition =
+		[MADDocumentObjectDataReference newDocumentObjectDataReference:datasource
+															  delegate:nil
+																  page:0
+																  item:element
+																itemID:7];
+	MADPrintPageElementBarcode *drawing = (MADPrintPageElementBarcode *)[MADPrintPageElement newDocumentObject:definition];
+	XCTAssertNil(drawing.renderError);
+	NSObject *barcode = [drawing valueForKey:@"_drawingObject"];
+	XCTAssertEqualObjects([barcode valueForKey:@"input"], @"10.50",
+						  @"canonical decimal preserves the declared scale instead of rounding to 11");
+
+	datasource.rowData = @{ @"Invoice0.Amount" : [NSDecimalNumber decimalNumberWithString:@"10.505"] };
+	MADPrintPageElementBarcode *lossy = (MADPrintPageElementBarcode *)[MADPrintPageElement newDocumentObject:definition];
+	XCTAssertNil([lossy valueForKey:@"_drawingObject"], @"a lossy canonical value never encodes a partial symbol");
+	XCTAssertEqualObjects(lossy.text, @"");
+	XCTAssertNotNil(lossy.renderError);
+	XCTAssertEqualObjects(lossy.renderError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(lossy.renderError.code, MADReportRenderErrorPageBuildFailed);
+	XCTAssertEqualObjects(lossy.renderError.userInfo[MADReportRenderOperationErrorKey], @"barcode");
+	XCTAssertEqualObjects(lossy.renderError.userInfo[MADReportRenderFieldKeyErrorKey], @"Invoice0.Amount");
+	NSError *underlying = lossy.renderError.userInfo[NSUnderlyingErrorKey];
+	XCTAssertEqualObjects(underlying.domain, MADBarcodePayloadErrorDomain);
+	XCTAssertEqual(underlying.code, MADBarcodePayloadErrorLossyConversion);
+
+	datasource.rowData = @{ @"Invoice0.Amount" : [NSNull null] };
+	MADPrintPageElementBarcode *nullDrawing = (MADPrintPageElementBarcode *)[MADPrintPageElement newDocumentObject:definition];
+	XCTAssertNil(nullDrawing.renderError, @"configured SQL NULL suppresses the symbol without an error");
+	XCTAssertEqualObjects(nullDrawing.text, @"");
+	XCTAssertNil([nullDrawing valueForKey:@"_drawingObject"]);
 }
 
 @end
