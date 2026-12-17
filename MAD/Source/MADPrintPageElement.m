@@ -8,6 +8,7 @@
 
 #import "MADPrintPageElement.h"
 #import "MADDocumentObjectDataReference.h"
+#import "MADValueProvider.h"
 #import "RptqDocumentElementAggregate.h"
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import "MADPrintPageRendererDataSource.h"
@@ -80,11 +81,15 @@
 
 @end
 
+static void MADPrintPageElementResolveText(MADPrintPageElementText *element,
+										   __kindof MADDocumentObjectDataReference *definition,
+										   id <MADValueProvider> provider);
+
 @implementation MADPrintPageElementTextStatic
 
 - (instancetype)initWithDefinition:(MADDocumentObjectDataReferenceLabelStatic *)definition {
 	if (self = [super initWithDefinition:definition]) {
-		self.text = [definition.text copy];
+		MADPrintPageElementResolveText(self, definition, (id <MADValueProvider>)definition);
 	}
 	return self;
 }
@@ -95,9 +100,9 @@
 
 @end
 
-static NSError *MADPrintPageElementDataError(NSError *source,
-											  MADDocumentObjectDataReference *definition,
-											  NSString *fieldKey) {
+NSError * _Nullable MADPrintPageElementDataError(NSError * _Nullable source,
+												  MADDocumentObjectDataReference * _Nullable definition,
+												  NSString * _Nullable fieldKey) {
 	if (source == nil) return nil;
 	NSMutableDictionary *info = [source.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
 	NSInteger code = source.code;
@@ -117,30 +122,36 @@ static NSError *MADPrintPageElementDataError(NSError *source,
 	return [NSError errorWithDomain:MADReportRenderErrorDomain code:code userInfo:info];
 }
 
+// The shared resolution-to-display path for a text element: resolve the raw
+// value through the provider contract, then format it in a separate operation.
+// A read failure becomes the element's renderError and leaves the text empty.
+static void MADPrintPageElementResolveText(MADPrintPageElementText *element,
+										   __kindof MADDocumentObjectDataReference *definition,
+										   id <MADValueProvider> provider) {
+	NSError * __autoreleasing error = nil;
+	id rawValue = nil;
+	MADValueResolutionStatus status = [provider resolveValueWithError: &error value: &rawValue];
+	if (status == MADValueResolutionStatusFailure) {
+		NSString *fieldKey = nil;
+		if ([provider respondsToSelector: @selector(valueFieldKey)]) {
+			fieldKey = [provider valueFieldKey];
+		}
+		element.renderError = MADPrintPageElementDataError(error, definition, fieldKey);
+		element.text = @"";
+		return;
+	}
+	NSString *text = @"";
+	if (status == MADValueResolutionStatusValue) {
+		text = [provider formattedStringForValue: rawValue] ?: @"";
+	}
+	element.text = [text copy];
+}
+
 @implementation MADPrintPageElementTextDynamic
 
 - (instancetype)initWithDefinition:(MADDocumentObjectDataReferenceLabelDynamic *)definition {
 	if (self = [super initWithDefinition:definition]) {
-		
-		NSString *fieldKey = definition.fieldKey;
-		NSError * __autoreleasing error = nil;
-		NSDictionary *rowData = [definition.datasource dataForRow: definition.detailRowId
-														   column: fieldKey
-															error: &error];
-		if (error != nil) {
-			self.renderError = MADPrintPageElementDataError(error, definition, fieldKey);
-			self.text = @"";
-			return self;
-		}
-		NSString *text = @"";
-		if (rowData != nil) {
-			id value = [rowData objectForKey:fieldKey];
-			if (value != nil) {
-				text = [definition formattedStringForValue: value];
-			}
-		}
-		self.text = [text copy];
-		
+		MADPrintPageElementResolveText(self, definition, (id <MADValueProvider>)definition);
 	}
 	return self;
 }

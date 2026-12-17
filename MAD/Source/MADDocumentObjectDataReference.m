@@ -7,6 +7,7 @@
 //
 
 #import "MADDocumentObjectDataReference.h"
+#import "MADValueProvider.h"
 #import <MADFoundation/MADDataType.h>
 #include <math.h>
 #import "RptqDocumentElement+Extras.h"
@@ -188,7 +189,42 @@
 	return [self.datasource.reportFormatter databaseForQuery: query] ?: self.datasource.database;
 }
 
+- (nullable NSString *)valueFieldKeyForQueryField:(nullable RptqQueryField *)field {
+	if (field == nil) return nil;
+	// A composed document's root fields persist an explicit output key, and the
+	// composed result table is keyed by those output keys -- not by a source-table
+	// alias the way an ordinary query's columns are.  Reading the alias here would
+	// resolve to nothing and render the detail band blank, or worse, if two sources
+	// name a field the same, to the wrong source's value.  An explicit key is
+	// final: it never falls back to an alias key when the lookup misses.
+	NSString *outputKey = field.outputKey;
+	if (outputKey != nil && outputKey.length > 0) {
+		return outputKey;
+	}
+	RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
+	NSString *fieldName = schemaField.name;
+	RptqQueryTable *queryTable = field.inQueryTable;
+	NSString *queryAlias = [queryTable queryAlias];
+	if (fieldName.length == 0 || queryAlias.length == 0) return nil;
+	MADDatabase *database = [self databaseForQueryField: field];
+	if (database == nil) return nil;
+	return [database queryKey: fieldName
+						table: queryAlias];
+}
+
 @end
+
+MADValueResolutionStatus MADResolveRowValue(NSDictionary<NSString *, id> *rowData,
+											NSString *fieldKey,
+											id __autoreleasing *value) {
+	if (value != NULL) *value = nil;
+	if (rowData == nil || fieldKey == nil) return MADValueResolutionStatusAbsent;
+	id found = [rowData objectForKey: fieldKey];
+	if (found == nil) return MADValueResolutionStatusAbsent;
+	if (value != NULL) *value = found;
+	if ([found isKindOfClass: [NSNull class]]) return MADValueResolutionStatusNull;
+	return MADValueResolutionStatusValue;
+}
 
 @implementation MADDocumentObjectDataReferenceLabelStatic
 
@@ -200,29 +236,38 @@
 
 @end
 
+// The provider conformance lives in its own implementation so the runtime sees
+// the protocol on the existing reference class; nothing wraps the reference.
+@implementation MADDocumentObjectDataReferenceLabelStatic (MADValueProviderConformance)
+
+// A literal resolves without a row read; its own text is the raw value, and its
+// presentation is that text verbatim -- never the element formatter, which
+// would interpret a numeric-looking string as a number.
+- (MADValueResolutionStatus)resolveValueWithError:(NSError * __autoreleasing *)error
+											value:(id __autoreleasing *)value {
+	(void)error;
+	NSString *literal = self.text;
+	if (value != NULL) *value = literal;
+	return MADValueResolutionStatusValue;
+}
+
+- (NSString *)formattedStringForValue:(id)value {
+	return value != nil ? [value copy] : @"";
+}
+
+- (nullable NSString *)valueFieldKey {
+	return nil;
+}
+
+@end
+
 @implementation MADDocumentObjectDataReferenceLabelDynamic
 
 @dynamic item;
 @dynamic fieldKey;
 
 - (NSString *)fieldKey {
-	RptqQueryField *field = self.item.referencesQueryField;
-	// A composed document's root fields persist an explicit output key, and the
-	// composed result table is keyed by those output keys -- not by a source-table
-	// alias the way an ordinary query's columns are.  Reading the alias here would
-	// resolve to nothing and render the detail band blank, or worse, if two sources
-	// name a field the same, to the wrong source's value.
-	NSString *outputKey = field.outputKey;
-	if (outputKey != nil && outputKey.length > 0) {
-		return outputKey;
-	}
-	NSString *qa = [field.inQueryTable queryAlias];
-	NSString *fieldName = field.databaseSchemaField.name;
-	MADDatabase *database = [self databaseForQueryField: field];
-	if (database == nil) return nil;
-	NSString *fieldKey = [database queryKey: fieldName
-									   table: qa];
-	return fieldKey;
+	return [self valueFieldKeyForQueryField: self.item.referencesQueryField];
 }
 
 - (NSString *)formattedStringForValue:(id)value {
@@ -230,6 +275,31 @@
 	return [self.item formattedString:schemaField.dataType
 							 forValue:value
 							 decimals:schemaField.decimals];
+}
+
+@end
+
+@implementation MADDocumentObjectDataReferenceLabelDynamic (MADValueProviderConformance)
+
+- (MADValueResolutionStatus)resolveValueWithError:(NSError * __autoreleasing *)error
+											value:(id __autoreleasing *)value {
+	if (value != NULL) *value = nil;
+	NSString *fieldKey = self.fieldKey;
+	NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = self.datasource;
+	if (datasource == nil) return MADValueResolutionStatusAbsent;
+	NSError *readError = nil;
+	NSDictionary *rowData = [datasource dataForRow: self.detailRowId
+											 column: fieldKey
+											  error: &readError];
+	if (readError != nil) {
+		if (error != NULL) *error = readError;
+		return MADValueResolutionStatusFailure;
+	}
+	return MADResolveRowValue(rowData, fieldKey, value);
+}
+
+- (nullable NSString *)valueFieldKey {
+	return self.fieldKey;
 }
 
 @end
