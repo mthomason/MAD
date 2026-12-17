@@ -65,6 +65,10 @@ need_number --max-failures "${max_failures}"
 need_number --max-lines-per-failure "${max_per_failure}"
 need_number --max-total-lines "${max_total}"
 need_number --max-line-chars "${max_line_chars}"
+max_failures=$((10#${max_failures}))
+max_per_failure=$((10#${max_per_failure}))
+max_total=$((10#${max_total}))
+max_line_chars=$((10#${max_line_chars}))
 [[ "${max_line_chars}" -gt 0 ]] || { echo "ctest-failure-report: --max-line-chars must be positive" >&2; exit 2; }
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/mad-ctest-report.XXXXXX")"

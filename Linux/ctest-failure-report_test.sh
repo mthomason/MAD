@@ -415,6 +415,9 @@ check_eq "bounds: line exit status" "${report_rc}" "0"
 check_contains "bounds: line truncation marked" "${work}/long-report.txt" "line truncated;"
 check_not_contains "bounds: long line tail excluded" "${work}/long-report.txt" "TAILSECRET"
 
+run_report "${work}/padded-report.txt" --transcript "${work}/clean.txt" --log-dir "${work}/no-logs" --max-line-chars 040
+check_eq "bounds: zero-padded option accepted" "${report_rc}" "0"
+
 # ---------------------------------------------------------------------------
 # 6. build.sh controlled stub: failure path and preserved success behavior
 # ---------------------------------------------------------------------------
