@@ -760,6 +760,21 @@ static NSData *MADReviewSyntheticPNG(uint32_t width, uint32_t height) {
 	return [png copy];
 }
 
+static NSData *MADReviewSyntheticPNG16Bit(uint32_t width, uint32_t height) {
+	uint8_t ihdr[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 16, 6, 0, 0, 0 };
+	ihdr[0] = (uint8_t)(width >> 24); ihdr[1] = (uint8_t)(width >> 16);
+	ihdr[2] = (uint8_t)(width >> 8); ihdr[3] = (uint8_t)width;
+	ihdr[4] = (uint8_t)(height >> 24); ihdr[5] = (uint8_t)(height >> 16);
+	ihdr[6] = (uint8_t)(height >> 8); ihdr[7] = (uint8_t)height;
+	NSMutableData *png = [NSMutableData dataWithBytes:"\x89PNG\r\n\x1a\n" length:8];
+	MADReviewAppendPNGChunk(png, "IHDR", ihdr, 13);
+	static const uint8_t idat[2] = { 0x78, 0x9c };
+	MADReviewAppendPNGChunk(png, "IDAT", idat, sizeof(idat));
+	static const uint8_t empty[1] = { 0 };
+	MADReviewAppendPNGChunk(png, "IEND", empty, 0);
+	return [png copy];
+}
+
 static NSData *MADReviewSolidPNG(uint32_t width, uint32_t height, uint8_t red, uint8_t green, uint8_t blue) {
 	uint8_t ihdr[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 8, 2, 0, 0, 0 };
 	ihdr[0] = (uint8_t)(width >> 24); ihdr[1] = (uint8_t)(width >> 16);
@@ -857,6 +872,13 @@ static void testFieldImageAdmissionCeilingsBeforeDecode(void) {
 	MAD_PASS([defaults resourceForFieldPNGData:syntheticAbove error:&error] == nil &&
 			 error.code == MADImageResourceErrorResourceLimitExceeded && defaults.decodeCount == 0,
 			 "a synthetic oversized header is refused before decoding on the default ceilings");
+	// A 16-bit RGBA header plans at 8 bytes/pixel (16,793,600 combined bytes for
+	// 2048x1025), not the 4-byte ARGB32 stride, so it is refused before decode.
+	NSData *synthetic16 = MADReviewSyntheticPNG16Bit(2048, 1025);
+	error = nil;
+	MAD_PASS([defaults resourceForFieldPNGData:synthetic16 error:&error] == nil &&
+			 error.code == MADImageResourceErrorResourceLimitExceeded && defaults.decodeCount == 0,
+			 "a 16-bit PNG header is planned at conservative 8 bytes per pixel and refused before decode");
 	// The encoded ceiling is checked before the PNG structure at the default 8 MiB bound.
 	NSMutableData *tooLargeEncoded = [NSMutableData dataWithLength:MADImageResourceFieldEncodedByteLimit + 1];
 	error = nil;
@@ -890,6 +912,24 @@ static void testFieldImageAdmissionCeilingsBeforeDecode(void) {
 			 error.code == MADImageResourceErrorResourceLimitExceeded && aboveStore.decodeCount == 0,
 			 "a real PNG one row above the default planned pixel budget is refused before decode");
 	[aboveStore release];
+
+	// Field admission pixel ceilings also apply to cached content: bytes that
+	// entered through the static path under larger limits cannot bypass the
+	// field ceiling via identity or digest cache hits.
+	MADImageResourceStore *cachedField = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo
+		decodedByteLimit:1024 * 1024 encodedByteLimit:1024 * 1024 entryLimit:32
+		smallObjectEntryLimit:32 smallObjectByteAllowance:0
+		fieldEncodedByteLimit:1024 * 1024 fieldPixelBufferByteLimit:plannedOne - 1];
+	error = nil;
+	MAD_PASS([cachedField resourceForPNGData:onePixel error:&error] != nil && error == nil &&
+			 cachedField.decodeCount == 1 && cachedField.entryCount == 1,
+			 "a valid static PNG is cached before field admission is requested");
+	error = nil;
+	MAD_PASS([cachedField resourceForFieldPNGData:onePixel error:&error] == nil &&
+			 error != nil && error.code == MADImageResourceErrorResourceLimitExceeded &&
+			 cachedField.decodeCount == 1,
+			 "field pixel admission is enforced on a cached resource hit without re-decoding");
+	[cachedField release];
 
 	// Empty field data is its own refusal; NULL-style nil stays absent; static
 	// embedded assets are never subjected to the field admission ceilings.

@@ -1038,9 +1038,9 @@ static void madqpTestRevisionFiveMarkerAndVersionRefusals(void) {
 		{
 			NSURL *future = [root URLByAppendingPathComponent: @"future.sqlite" isDirectory: NO];
 			[[NSFileManager defaultManager] copyItemAtURL: baseStore toURL: future error: NULL];
-			MADQP_CHECK(MADQPSQLiteExec(future, @"PRAGMA user_version = 6;"), "could stamp user_version 6");
+			MADQP_CHECK(MADQPSQLiteExec(future, @"PRAGMA user_version = 7;"), "could stamp user_version 7");
 			MADQPExpectStoreRefusal(future, YES, MADStoreErrorUnsupportedVersion, nil,
-									"a revision-6 store is refused as unsupported");
+									"a revision-7 store is refused as unsupported");
 		}
 	}
 	MADQPRemoveURL(root);

@@ -385,10 +385,35 @@ def check_barcode_workflow(ws: Workspace, png_a: bytes, png_b: bytes) -> None:
           (read_requirements(upgraded) or {}).get("requiredCapabilities") ==
           ["barcode-canonical-payload"], read_requirements(upgraded))
 
-    # New barcode creation defaults canonical when payloadMode is omitted.
+    # An omitted payloadMode on an existing legacy element preserves legacy (no
+    # silent upgrade, no warning); only a new element id defaults to canonical.
+    omitted_model = json.loads(rt_emit.read_text())
+    for element in omitted_model["elements"]:
+        if element.get("kind") == "barcode":
+            element["barcode"].pop("payloadMode", None)
+    omitted_path = ws.work / "omitted-legacy.model.json"
+    omitted_path.write_text(json.dumps(omitted_model, sort_keys=True))
+    _, omitted_check = run_json(ws.mad, ["layout", "check", str(omitted_path),
+                                         "--against", str(legacy_doc2), "--json"], ws.work, env=ws.env)
+    check("omitting payloadMode for an existing legacy barcode emits no upgrade warning",
+          not any(d.get("code") == "barcode-payload-upgrade" for d in (omitted_check.get("diagnostics") or [])),
+          omitted_check)
+    omitted_doc = ws.work / "omitted-legacy.mad"
+    run_json(ws.mad, ["layout", "apply", str(omitted_path), "--against", str(legacy_doc2),
+                      "--out", str(omitted_doc), "--json"], ws.work, env=ws.env)
+    ws.refresh(omitted_doc)
+    omitted_html = ws.work / "omitted-legacy.html"
+    ws.export(omitted_doc, "html", omitted_html, ["--cached"])
+    check("existing legacy barcode stays legacy when apply omits payloadMode",
+          sorted(html_barcode_alts(omitted_html.read_text(encoding="utf-8"))) == ["-11", "11"] and
+          (read_requirements(omitted_doc) or {}).get("requiredCapabilities") in (None, []),
+          html_barcode_alts(omitted_html.read_text(encoding="utf-8")))
+
     default_model = json.loads(rt_emit.read_text())
+    next_barcode_id = max(int(e["id"]) for e in default_model["elements"]) + 1
     for element in default_model["elements"]:
         if element.get("kind") == "barcode":
+            element["id"] = next_barcode_id
             element["barcode"].pop("payloadMode", None)
     default_path = ws.work / "default.model.json"
     default_path.write_text(json.dumps(default_model, sort_keys=True))

@@ -785,9 +785,25 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 		}
 	}
 	// Delete the query's current elements and group bands, keeping its five
-	// structural section objects (the document owns the root's).
+	// structural section objects (the document owns the root's). Remember
+	// existing barcode payload modes so a model that omits payloadMode (for
+	// example a pre-feature layout JSON) preserves legacy formatting instead
+	// of silently upgrading the encoded payload; only genuinely new barcodes
+	// default to canonical.
+	NSMutableDictionary<NSNumber *, NSNumber *> *existingBarcodeModes = [NSMutableDictionary dictionary];
+	void (^collectModes)(RptqDocumentSection *) = ^(RptqDocumentSection *section) {
+		for (RptqDocumentSectionRows *row in section.hasRows) {
+			for (RptqDocumentElement *element in row.hasObjects.array) {
+				if ([element isKindOfClass: [RptqDocumentElementBarcode class]]) {
+					existingBarcodeModes[@(element.identifier)] =
+						@(((RptqDocumentElementBarcode *)element).payloadMode);
+				}
+			}
+		}
+	};
 	NSArray<RptqDocumentSection *> *oldSections = MADCLIOrderedSections(document, query);
 	for (RptqDocumentSection *section in oldSections) {
+		collectModes(section);
 		for (RptqDocumentSectionRows *row in section.hasRows) {
 			for (RptqDocumentElement *element in row.hasObjects.array) {
 				[context deleteObject: element error: NULL];
@@ -795,8 +811,10 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 			row.hasObjects = [NSOrderedSet orderedSet];
 		}
 	}
-	for (RptqQueryGroup *group in query.hasQueryGroups.allObjects) {
+	NSArray<RptqQueryGroup *> *oldGroups = query.hasQueryGroups.allObjects;
+	for (RptqQueryGroup *group in oldGroups) {
 		for (RptqDocumentSection *section in group.hasSection.allObjects) {
+			collectModes(section);
 			for (RptqDocumentSectionRows *row in section.hasRows) {
 				for (RptqDocumentElement *element in row.hasObjects.array) {
 					[context deleteObject: element error: NULL];
@@ -1035,11 +1053,20 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 				barcode.referencesField1 = fieldMap[spec[@"field"]];
 			}
 			// New barcode creation defaults to the canonical machine-payload policy;
-			// 'legacy' is accepted only when stated explicitly (for example an emitted
-			// legacy document round-tripped through layout apply).
-			barcode.payloadMode = ([spec[@"payloadMode"] isKindOfClass: [NSString class]] &&
-								   [spec[@"payloadMode"] isEqualToString: @"legacy"])
-				? MADBarcodePayloadModeLegacy : MADBarcodePayloadModeCanonical;
+			// an existing element whose model omits payloadMode preserves its
+			// stored mode (no silent legacy-to-canonical upgrade), and 'legacy' is
+			// accepted when stated explicitly.
+			id modeValue = spec[@"payloadMode"];
+			if ([modeValue isKindOfClass: [NSString class]] && [modeValue isEqualToString: @"legacy"]) {
+				barcode.payloadMode = MADBarcodePayloadModeLegacy;
+			} else if ([modeValue isKindOfClass: [NSString class]] && [modeValue isEqualToString: @"canonical"]) {
+				barcode.payloadMode = MADBarcodePayloadModeCanonical;
+			} else if ([element[@"id"] isKindOfClass: [NSNumber class]] &&
+					   existingBarcodeModes[element[@"id"]] != nil) {
+				barcode.payloadMode = (MADBarcodePayloadMode)[existingBarcodeModes[element[@"id"]] integerValue];
+			} else {
+				barcode.payloadMode = MADBarcodePayloadModeCanonical;
+			}
 			if ([spec[@"staticInput2"] isKindOfClass: [NSString class]]) {
 				barcode.useStaticInput2 = YES;
 				barcode.inputStatic2 = spec[@"staticInput2"];

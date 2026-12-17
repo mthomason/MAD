@@ -22,6 +22,7 @@
 #import <MAD/MADReportLineRepresentation.h>
 #import <MAD/MADStore.h>
 #import <MAD/RptqDocumentElementImage.h>
+#import <MAD/RptqDocumentElementImage+Extras.h>
 #import <MAD/RptqQueryField.h>
 #import <MAD/RptqStoreContext.h>
 
@@ -265,8 +266,13 @@ static void testImageResourceStoreReuseLimitsAndBypass(void) {
 @property (nonatomic, strong) NSDictionary *rowData;
 @property (nonatomic, strong) NSError *readError;
 @property (nonatomic, assign) NSUInteger columnReads;
+@property (nonatomic, strong) MADDatabase *database;
+@property (nonatomic, strong) MADDataTableFast *dataTable;
+@property (nonatomic, strong) MADReportFormatter *reportFormatter;
 @end
 @implementation MADWindowsFieldImageDatasource
+- (void)beginReadTransaction { }
+- (void)commitReadTransaction { }
 - (NSArray<MADResult *> *)groupLevelKeys:(int64_t)rowID { return @[]; }
 - (NSArray<MADResult *> *)groupKeys:(int64_t)rowID groupNumber:(int64_t)groupNumber { return @[]; }
 - (NSArray<NSString *> *)groupLevelKeyNames { return @[]; }

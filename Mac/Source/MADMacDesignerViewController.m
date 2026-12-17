@@ -2512,6 +2512,19 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 				if ((NSInteger)qf.identifier == tag) { targetField = qf; break; }
 			}
 		}
+		// The Field row is hidden while the image is embedded, so the hidden
+		// popup holds no chosen field. Pick the first compatible binary field
+		// for the conversion (the now-visible Field popup lets the user change
+		// it afterwards); only refuse when no binary field exists in the query.
+		if (targetField == nil) {
+			for (RptqQueryField *qf in [self allQueryFields]) {
+				MADDataType type = (MADDataType)qf.databaseSchemaField.dataType;
+				if (type == MADDataTypeBlob || type == MADDataTypeImage) {
+					targetField = qf;
+					break;
+				}
+			}
+		}
 		MADDataType fieldType = (MADDataType)targetField.databaseSchemaField.dataType;
 		if (targetField == nil || (fieldType != MADDataTypeBlob && fieldType != MADDataTypeImage)) {
 			NSAlert *alert = [[NSAlert alloc] init];

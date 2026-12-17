@@ -3433,14 +3433,18 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 #if !defined(_WIN32)
 	__block dispatch_source_t interruptSource = nil;
 	__block dispatch_source_t terminateSource = nil;
-	__block int receivedSignal = 0;
+	int receivedSignalStorage = 0;
+	int *receivedSignalPointer = &receivedSignalStorage;
+	dispatch_queue_t signalQueue = dispatch_queue_create("com.everydayapps.mad.cli.export-signal",
+														 DISPATCH_QUEUE_SERIAL);
 	sig_t previousInterrupt = signal(SIGINT, SIG_IGN);
 	if (previousInterrupt != SIG_ERR) {
-		interruptSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0,
-			dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+		interruptSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, signalQueue);
 		if (interruptSource != nil) {
 			dispatch_source_set_event_handler(interruptSource, ^{
-				if (receivedSignal == 0) receivedSignal = SIGINT;
+				int expected = 0;
+				__atomic_compare_exchange_n(receivedSignalPointer, &expected, SIGINT, 0,
+											__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 				[exportCancellation cancel];
 			});
 			dispatch_resume(interruptSource);
@@ -3448,11 +3452,12 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	}
 	sig_t previousTerminate = signal(SIGTERM, SIG_IGN);
 	if (previousTerminate != SIG_ERR) {
-		terminateSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0,
-			dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+		terminateSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, signalQueue);
 		if (terminateSource != nil) {
 			dispatch_source_set_event_handler(terminateSource, ^{
-				if (receivedSignal == 0) receivedSignal = SIGTERM;
+				int expected = 0;
+				__atomic_compare_exchange_n(receivedSignalPointer, &expected, SIGTERM, 0,
+											__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 				[exportCancellation cancel];
 			});
 			dispatch_resume(terminateSource);
@@ -3493,15 +3498,28 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	} @finally {
 		[MADReportExportCancellation popCurrentCancellation];
 #if !defined(_WIN32)
+		// Block new SIGINT/SIGTERM deliveries, drain any signal event handler
+		// already queued for this operation, then restore dispositions. Pending
+		// signals delivered after unblocking retain their default signal-death
+		// semantics; no signal notification is read unsynchronized.
+		sigset_t signalMask;
+		sigset_t previousMask;
+		sigemptyset(&signalMask);
+		sigaddset(&signalMask, SIGINT);
+		sigaddset(&signalMask, SIGTERM);
+		BOOL masked = sigprocmask(SIG_BLOCK, &signalMask, &previousMask) == 0;
+		if (signalQueue != nil) dispatch_sync(signalQueue, ^{});
 		if (interruptSource != nil) dispatch_source_cancel(interruptSource);
 		if (terminateSource != nil) dispatch_source_cancel(terminateSource);
 		if (previousInterrupt != SIG_ERR) signal(SIGINT, previousInterrupt);
 		if (previousTerminate != SIG_ERR) signal(SIGTERM, previousTerminate);
+		if (masked) sigprocmask(SIG_SETMASK, &previousMask, NULL);
 #endif
 	}
 #if !defined(_WIN32)
-	if (receivedSignal != 0) {
-		MADCLIReraiseExportInterrupt(receivedSignal);
+	int receivedSignalValue = __atomic_load_n(receivedSignalPointer, __ATOMIC_SEQ_CST);
+	if (receivedSignalValue != 0) {
+		MADCLIReraiseExportInterrupt(receivedSignalValue);
 	}
 #endif
 	if (!exported) {

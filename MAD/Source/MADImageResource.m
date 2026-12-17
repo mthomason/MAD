@@ -108,6 +108,7 @@ static BOOL MADPNGChannelCountAllowed(uint8_t colorType, uint8_t bitDepth) {
 static BOOL MADInspectPNGData(NSData *data,
 							  NSUInteger *outWidth,
 							  NSUInteger *outHeight,
+							  NSUInteger *outBytesPerPixel,
 							  NSError * _Nullable __autoreleasing *error) {
 	const uint8_t *bytes = data.bytes;
 	NSUInteger length = data.length;
@@ -127,6 +128,7 @@ static BOOL MADInspectPNGData(NSData *data,
 	BOOL sawIEND = NO;
 	NSUInteger width = 0;
 	NSUInteger height = 0;
+	NSUInteger sourceBytesPerPixel = 4;
 	while (offset < length) {
 		if (length - offset < 12) {
 			if (error != NULL) {
@@ -183,6 +185,10 @@ static BOOL MADInspectPNGData(NSData *data,
 				}
 				return NO;
 			}
+			// ImageIO may preserve 16-bit channels (6 bytes/pixel for RGB,
+			// 8 for RGBA); plan conservatively at 8 bytes/pixel for any
+			// 16-bit PNG and 4 bytes/pixel for 8-bit and lower depths.
+			sourceBytesPerPixel = bitDepth > 8 ? 8u : 4u;
 			if (!MADPNGChannelCountAllowed(colorType, bitDepth) || compression != 0 || filter != 0 || interlace > 1) {
 				if (error != NULL) {
 					*error = MADImageResourceError(MADImageResourceErrorMalformedData,
@@ -277,6 +283,7 @@ static BOOL MADInspectPNGData(NSData *data,
 	}
 	if (outWidth != NULL) *outWidth = width;
 	if (outHeight != NULL) *outHeight = height;
+	if (outBytesPerPixel != NULL) *outBytesPerPixel = sourceBytesPerPixel;
 	return YES;
 }
 
@@ -289,11 +296,13 @@ static BOOL MADInspectPNGData(NSData *data,
 // (2 * stride*height), so the combined planned bytes count both simultaneous
 // buffers.
 static BOOL MADPlanPixelBuffers(NSUInteger width, NSUInteger height,
+								NSUInteger bytesPerPixel,
 								NSUInteger *outStride,
 								NSUInteger *outSingleBytes,
 								NSUInteger *outCombinedBytes) {
-	if (width == 0 || height == 0 || width > (NSUInteger)SIZE_MAX / 4u) return NO;
-	NSUInteger stride = width * 4u;
+	if (width == 0 || height == 0 || bytesPerPixel < 4u ||
+		width > (NSUInteger)SIZE_MAX / bytesPerPixel) return NO;
+	NSUInteger stride = width * bytesPerPixel;
 #if defined(__APPLE__)
 	// ImageIO's decoded rows may be padded; plan conservatively at 64-byte
 	// alignment and count the decoded image buffer plus the complete-pixel
@@ -554,6 +563,7 @@ static BOOL MADDecodeAppleResource(NSData *data,
 @property (nonatomic) NSUInteger encodedBytes;
 @property (nonatomic) NSUInteger metadataBytes;
 @property (nonatomic) NSUInteger indexBytes;
+@property (nonatomic) NSUInteger plannedPixelBufferBytes;
 @property (nonatomic) NSUInteger retainedDecodedBytes;
 @property (nonatomic) NSUInteger lruTick;
 @property (nonatomic, strong, nullable) MADReferenceImage *nativeImage;
@@ -824,8 +834,23 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 		return nil;
 	}
 	// Identity fast path: O(1) against the live retained canonical payloads.
+	// Field admission checks the planned-pixel ceiling on a hit too: the same
+	// bytes may have entered through the static path with different limits.
 	MADStaticImageResource *identityHit = _resourcesByPointer[MADImageResourcePointerKey(data)];
 	if (identityHit != nil) {
+		if (fieldAdmission && identityHit.plannedPixelBufferBytes > _fieldPixelBufferByteLimit) {
+			_decodeFailureCount++;
+			if (error != NULL) {
+				*error = MADImageResourceError(MADImageResourceErrorResourceLimitExceeded,
+					NSLocalizedString(@"The field image exceeds the allowed size.", @"Error when a cached field image's planned pixel buffers exceed the admission ceiling."),
+					[NSString stringWithFormat:
+						NSLocalizedString(@"The image plans %1$lu bytes of pixel buffers (%2$lux%3$lu); the field image limit is %4$lu bytes.", @"Failure reason giving planned pixel-buffer bytes, dimensions and the field limit."),
+						(unsigned long)identityHit.plannedPixelBufferBytes,
+						(unsigned long)identityHit.pixelWidth, (unsigned long)identityHit.pixelHeight,
+						(unsigned long)_fieldPixelBufferByteLimit]);
+			}
+			return nil;
+		}
 		identityHit.lruTick = ++_accessCounter;
 		_hitCount++;
 		return identityHit;
@@ -842,18 +867,32 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 	NSData *digest = [MADSHA256 digestOfData: immutable];
 	MADStaticImageResource *digestHit = _resourcesByDigest[digest];
 	if (digestHit != nil && [digestHit isEqualToResourceBytes: immutable]) {
+		if (fieldAdmission && digestHit.plannedPixelBufferBytes > _fieldPixelBufferByteLimit) {
+			_decodeFailureCount++;
+			if (error != NULL) {
+				*error = MADImageResourceError(MADImageResourceErrorResourceLimitExceeded,
+					NSLocalizedString(@"The field image exceeds the allowed size.", @"Error when a cached field image's planned pixel buffers exceed the admission ceiling."),
+					[NSString stringWithFormat:
+						NSLocalizedString(@"The image plans %1$lu bytes of pixel buffers (%2$lux%3$lu); the field image limit is %4$lu bytes.", @"Failure reason giving planned pixel-buffer bytes, dimensions and the field limit."),
+						(unsigned long)digestHit.plannedPixelBufferBytes,
+						(unsigned long)digestHit.pixelWidth, (unsigned long)digestHit.pixelHeight,
+						(unsigned long)_fieldPixelBufferByteLimit]);
+			}
+			return nil;
+		}
 		digestHit.lruTick = ++_accessCounter;
 		_hitCount++;
 		return digestHit;
 	}
 	_missCount++;
-	NSUInteger expectedWidth = 0, expectedHeight = 0;
-	if (!MADInspectPNGData(immutable, &expectedWidth, &expectedHeight, error)) {
+	NSUInteger expectedWidth = 0, expectedHeight = 0, sourceBytesPerPixel = 4;
+	if (!MADInspectPNGData(immutable, &expectedWidth, &expectedHeight, &sourceBytesPerPixel, error)) {
 		_decodeFailureCount++;
 		return nil;
 	}
 	NSUInteger plannedStride = 0, plannedSingle = 0, plannedCombined = 0;
-	if (!MADPlanPixelBuffers(expectedWidth, expectedHeight, &plannedStride, &plannedSingle, &plannedCombined)) {
+	if (!MADPlanPixelBuffers(expectedWidth, expectedHeight, sourceBytesPerPixel,
+							 &plannedStride, &plannedSingle, &plannedCombined)) {
 		_decodeFailureCount++;
 		if (error != NULL) {
 			*error = MADImageResourceError(MADImageResourceErrorUnsafeDimensions,
@@ -949,6 +988,7 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 											 cairoSurface:(_backend == MADImageResourceBackendCairo ? surface : NULL)
 #endif
 		];
+	resource.plannedPixelBufferBytes = plannedCombined;
 	resource.lruTick = ++_accessCounter;
 	BOOL fits = _entryLimit > 0 &&
 				retainedDecoded <= _decodedByteLimit &&
