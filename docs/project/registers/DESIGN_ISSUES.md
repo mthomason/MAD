@@ -7,26 +7,26 @@ owner retains the decision.
 
 **Status key:** **Open** · **Pending owner decision** · **Resolved** · **Closed**.
 Completed entries stay in a concise `## Resolved` section with links; follow
-`mad-engineering-review` when the file or resolved section needs archiving (`*_ARCHIVE.md`
-with a one-line index left here). New structured entries use `DESIGN-NNN` IDs and the
-fields below; legacy text without an ID is valid legacy material. Search existing IDs
-and run `python3 -I scripts/docs/check_registers.py`.
+`mad-engineering-review` when the file or resolved section needs archiving
+(`DESIGN_ISSUES_ARCHIVE.md` with a one-line index left here). New structured entries
+use `DESIGN-NNN` IDs and the fields below; legacy text without an ID is valid legacy
+material. Search existing IDs and run `python3 -I scripts/docs/check_registers.py`.
 
 ## Open
 
 ### DESIGN-001 — Barcode payload mode for existing and new documents
 - **Component:** MAD barcode element / payload conversion and compatibility policy
 - **Status:** Pending owner decision
-- **Where:** `MAD/Source/MADDocumentObjectDataReferenceBarcode.m -formattedStringForValue1/2:`, `MAD/Source/MADPrintPageElementBarcode.m`, `Linux/Tests/MADBarcodeExportTests.m testBarcodePayloadCharacterization`, and `docs/project/design/MAD_ELEMENTS_AND_EXTENSIONS.md` ("Barcode payload characterization (decision pending)").
-- **Evidence:** `BUG-004` records the confirmed behavior: `DECIMAL(38,2)` value `10.50` reaches the encoder as `11`; string `10.50` and leading zeros survive; enabling numeric formatting makes locale symbols part of the payload. The existing private prototype exercises canonical decimal text and refusal cases, but is test-target-only and ships nothing.
+- **Where:** `MAD/Source/MADDocumentObjectDataReferenceBarcode.m -formattedStringForValue1/2:`, `MAD/Source/MADPrintPageElementBarcode.m`, `Linux/Tests/MADBarcodeExportTests.m testBarcodePayloadCharacterization`, and `docs/project/design/MAD_ELEMENTS_AND_EXTENSIONS.md` ("Barcode payload characterization (decision pending)" and [Stage 3E.2 barcode prototype and policy proposal](../design/MAD_ELEMENTS_AND_EXTENSIONS.md#barcode-canonical-payload-prototype-private-test-target-only)).
+- **Evidence:** `BUG-004` records the confirmed behavior: `DECIMAL(38,2)` value `10.50` reaches the encoder as `11`; string `10.50` and leading zeros survive; enabling numeric formatting makes locale symbols part of the payload. Merged PR #119 (`6ba0385f5`) added the private `MADBarcodePrototypeFormat` test-target prototype and its [policy proposal](../design/MAD_ELEMENTS_AND_EXTENSIONS.md#barcode-canonical-payload-prototype-private-test-target-only), exercising canonical decimal text and refusal cases; it ships nothing and leaves production barcode formatting unchanged.
 - **Impact:** Choosing a mode affects every encoded barcode: existing documents must not silently change payloads, machine identifiers need declared-scale exact decimals and locale independence, and unsupported/lossy values need explicit policies rather than rounding or blanking.
 - **Next decision / missing proof:** Owner selects among: keep current formatting (A0); add an explicitly selected canonical machine-payload contract for new/selected elements (A1); change the global formatter (A2, breaking unless migrated); or version per-document legacy migration (A3). A1 requires declared scale, typed exact conversion, NULL/absent policy, capacity validation and refusal tests; A2/A3 need migration and compatibility costs. No preference is approved; primary behavior evidence is `BUG-004`.
 
 ### DESIGN-002 — Database BLOB interpretation and presentation boundary
 - **Component:** Database drivers, query/cache value resolution, future binary presentation
 - **Status:** Pending owner decision
-- **Where:** `MADSqlite3/Source/MADDatabaseSqlite3.m`, `MAD/Source/MADDatabaseResultValue.m`, `MAD/Source/MADReportExportSource.m`, `MADSqlite3/MADSqlite3Tests/MADDatabaseSqlite3ResultValueTests.m`, `docs/project/design/MAD_ELEMENTS_AND_EXTENSIONS.md`.
-- **Evidence:** Existing tests preserve exact BLOB bytes, NULL versus zero-length BLOB and embedded NULs (`testUntypedAndCastFactoriesPreserveEmbeddedNulTextEmptyBlobAndZeroBytes`, `testUntypedFactoryKeepsNullDistinctFromEmptyTextAndBlob`); there is no automatic image/BLOB interpreter in drivers, query execution, cache or value resolution. PR #119 includes design-only feasibility notes; no database-backed image runtime is implemented.
+- **Where:** `MADSqlite3/Source/MADDatabaseSqlite3.m`, `MAD/Source/MADDatabaseResultValue.m`, `MAD/Source/MADReportExportSource.m`, `MADSqlite3/MADSqlite3Tests/MADDatabaseSqlite3ResultValueTests.m`, and `docs/project/design/MAD_ELEMENTS_AND_EXTENSIONS.md` ([Stage 3E.2 database BLOB feasibility](../design/MAD_ELEMENTS_AND_EXTENSIONS.md#database-blob-image-feasibility-design-only-no-implementation)).
+- **Evidence:** Existing tests preserve exact BLOB bytes, NULL versus zero-length BLOB and embedded NULs (`testUntypedAndCastFactoriesPreserveEmbeddedNulTextEmptyBlobAndZeroBytes`, `testUntypedFactoryKeepsNullDistinctFromEmptyTextAndBlob`); there is no automatic image/BLOB interpreter in drivers, query execution, cache or value resolution. Merged PR #119 (`6ba0385f5`) includes the [design-only feasibility notes](../design/MAD_ELEMENTS_AND_EXTENSIONS.md#database-blob-image-feasibility-design-only-no-implementation) and synthetic trace; no database-backed image runtime is implemented and BLOBs remain opaque.
 - **Impact:** Treating a BLOB as an image by default would silently reinterpret opaque data, couple storage to presentation and add validation/allocation costs; leaving it opaque preserves data fidelity but means image/GIS/document presentation needs an explicit future contract and cannot infer intent.
 - **Next decision / missing proof:** Decide whether future database-backed images use an explicit fixed declaration (B1), a companion MIME selector field (B2) or automatic format detection only inside an explicitly selected image presentation (B3), while keeping storage/query/cache opaque and preserving NULL versus empty semantics; decide how future GIS/raster/document interpreters plug into presentation without per-row wrappers. Add explicit tests for NULL/empty, mismatched MIME/bytes, unselected-column pruning and refusal paths before implementation; owner approval required for any feature.
 
