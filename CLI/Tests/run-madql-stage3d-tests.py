@@ -65,6 +65,41 @@ def keys_of(payload: dict) -> list[str]:
     return [c.get("key") for c in payload.get("columns") or []]
 
 
+def valid_generation_token(value: object) -> bool:
+    """True only for a non-empty, non-placeholder generation identifier."""
+    if not isinstance(value, str):
+        return False
+    token = value.strip()
+    if len(token) < 8 or token.lower() in ("none", "null", "undefined", "pending"):
+        return False
+    return any(ch.isalnum() for ch in token) and any(ch.isdigit() for ch in token)
+
+
+def pinned_retention_verdict(returncode: int, error_code: object, destination_bytes: bytes | None,
+                             original_bytes: bytes, sentinel_bytes: bytes) -> bool:
+    """Evaluate a retained pinned export against deterministic bytes or refusal.
+
+    A success must reproduce the original pinned bytes exactly (never the
+    preexisting sentinel or refreshed content).  A refusal must be an explicit
+    E_GENERATION with the preexisting sentinel left byte-identical.
+    """
+    if returncode == 0:
+        return (isinstance(destination_bytes, bytes) and destination_bytes == original_bytes
+                and destination_bytes != sentinel_bytes)
+    return (error_code == "E_GENERATION" and destination_bytes == sentinel_bytes
+            and sentinel_bytes != original_bytes)
+
+
+def retry_publication_verdict(first_published: object, first_generation: object,
+                              retry_ok: object, retry_published: object,
+                              retry_generation: object) -> bool:
+    """Retry must publish a valid, distinct generation (missing tokens never pass)."""
+    return (first_published is True and retry_ok is True and retry_published is True
+            and valid_generation_token(first_generation)
+            and valid_generation_token(retry_generation)
+            and first_generation != retry_generation)
+
+
 def sqlite_exec(path: Path, script: str) -> None:
     connection = sqlite3.connect(str(path))
     try:
@@ -508,13 +543,35 @@ def main() -> int:
               and not leaked and "CustomerId" in internal_keys,
               {"outputs": return_outputs, "internal": sorted(str(k) for k in internal_keys), "leaked": leaked})
 
+        # --- Negative controls for deterministic generation/retention oracles ---
+        check("Negative control: missing, empty or placeholder generation tokens are rejected",
+              not any(valid_generation_token(v) for v in (None, "", "   ", 0, "None", "null", "short"))
+              and valid_generation_token("12345678-ABCD-4ABC-8ABC-1234567890AB"))
+        sentinel_probe = b"sentinel\n"
+        original_probe = b"original\n"
+        check("Negative control: pinned export verdict rejects substitution or sentinel loss",
+              pinned_retention_verdict(0, None, original_probe, original_probe, sentinel_probe)
+              and pinned_retention_verdict(1, "E_GENERATION", sentinel_probe, original_probe, sentinel_probe)
+              and not pinned_retention_verdict(0, None, b"Updated\n", original_probe, sentinel_probe)
+              and not pinned_retention_verdict(0, None, sentinel_probe, original_probe, sentinel_probe)
+              and not pinned_retention_verdict(1, "E_GENERATION", original_probe, original_probe, sentinel_probe)
+              and not pinned_retention_verdict(1, "E_SOURCE", sentinel_probe, original_probe, sentinel_probe))
+        check("Negative control: retry publication verdict rejects missing tokens and missing publication",
+              retry_publication_verdict(True, "12345678-AAAA", True, True, "12345678-BBBB")
+              and not retry_publication_verdict(True, None, True, True, "12345678-BBBB")
+              and not retry_publication_verdict(True, "12345678-AAAA", True, True, None)
+              and not retry_publication_verdict(True, "12345678-AAAA", True, False, "12345678-BBBB")
+              and not retry_publication_verdict(True, "12345678-AAAA", True, True, "12345678-AAAA"))
+
         # --- Acceptance A document lifecycle and pinned export ---
         run_json("A document save", mad, ["madql", "save", "a1.madql", "--bindings", str(bind_a), "--live",
                                           "--out", "a1.mad", "--json"], work)
         run_json("A document validate", mad, ["validate", "a1.mad", "--json"], work)
         _, refresh1 = run_json("A document refresh 1", mad, ["refresh", "a1.mad", "--json"], work)
         gen1 = (refresh1.get("available") or {}).get("generation")
-        check("A document refreshed generation token", bool(gen1), refresh1)
+        check("A document refreshed generation token",
+              refresh1.get("ok") is True and refresh1.get("published") is True
+              and valid_generation_token(gen1), refresh1)
         _, res1 = run_json("A document result 1", mad, ["result", "a1.mad", "--json"], work)
         check("A document result matches standalone rows and columns",
               rows_of(res1) == A_ROWS and keys_of(res1) ==
@@ -532,8 +589,11 @@ def main() -> int:
         run_json("A pinned export", mad, ["export", "a1.mad", "--format", "csv", "--generation", gen1,
                                           "--out", str(pinned), "--json"], work)
         pinned_text = pinned.read_text(encoding="utf-8") if pinned.exists() else ""
+        pinned_bytes_before = pinned.read_bytes() if pinned.exists() else None
+        pinned_hash_before = hashlib.sha256(pinned_bytes_before).hexdigest() if pinned_bytes_before is not None else None
         check("A pinned CSV has Again before source change",
-              "Again" in pinned_text and "one@example.test" in pinned_text and "two@example.test" in pinned_text, pinned_text[:400])
+              pinned_bytes_before is not None and "Again" in pinned_text
+              and "one@example.test" in pinned_text and "two@example.test" in pinned_text, pinned_text[:400])
         original_doc_hash = hashlib.sha256((work / "a1.mad").read_bytes()).hexdigest()
         connection = sqlite3.connect(str(fixtures["web"]))
         try:
@@ -544,23 +604,33 @@ def main() -> int:
         try:
             _, refresh2 = run_json("A document refresh 2", mad, ["refresh", "a1.mad", "--json"], work)
             gen2 = (refresh2.get("available") or {}).get("generation")
-            check("A refresh after review change publishes a new generation", gen2 and gen2 != gen1, refresh2)
+            check("A refresh after review change publishes a new generation",
+                  refresh2.get("ok") is True and refresh2.get("published") is True
+                  and valid_generation_token(gen1) and valid_generation_token(gen2) and gen2 != gen1, refresh2)
             _, res2 = run_json("A document result 2", mad, ["result", "a1.mad", "--json", "--generation", gen2], work)
             flat2 = [str(cell) for row in res2.get("rows", []) for cell in row]
             check("A refreshed rows reflect Updated and not Again",
                   any("Updated" in v for v in flat2) and not any(v == "Again" for v in flat2), res2.get("rows"))
             pinned2 = work / "a1-pinned-old.csv"
+            sentinel_bytes = b"preexisting pinned destination sentinel - must survive refusal\n"
+            pinned2.write_bytes(sentinel_bytes)
             retained_proc, retained = run_json("A retained pinned export", mad, ["export", "a1.mad", "--format", "csv",
                                                                                   "--generation", gen1, "--out", str(pinned2), "--json"],
                                                work, expect_exit=None)
-            pinned2_text = pinned2.read_text(encoding="utf-8") if pinned2.exists() else ""
-            retained_ok = (retained_proc.returncode == 0 and "Again" in pinned2_text and "Updated" not in pinned2_text)
-            explicit_refusal = (retained_proc.returncode != 0 and retained.get("error", {}).get("code") == "E_GENERATION"
-                                and not pinned2.exists())
-            check("A retained pinned export keeps earlier rows or explicitly refuses with E_GENERATION",
-                  retained_ok or explicit_refusal, {"stdout": retained_proc.stdout[:300], "csv": pinned2_text[:200]})
-            check("The earlier exported pinned file is unchanged by the refresh",
-                  "Again" in pinned_text and "Updated" not in pinned_text and pinned.is_file())
+            pinned2_bytes = pinned2.read_bytes() if pinned2.exists() else None
+            retained_verdict = pinned_retention_verdict(
+                retained_proc.returncode, retained.get("error", {}).get("code"),
+                pinned2_bytes, pinned_bytes_before, sentinel_bytes)
+            check("A retained pinned export reproduces original bytes or refuses E_GENERATION preserving sentinel",
+                  retained_verdict,
+                  {"rc": retained_proc.returncode, "stdout": retained_proc.stdout[:300],
+                   "destination": (pinned2_bytes or b"")[:200], "error": retained.get("error")})
+            pinned_after_bytes = pinned.read_bytes() if pinned.exists() else None
+            pinned_after_hash = hashlib.sha256(pinned_after_bytes).hexdigest() if pinned_after_bytes is not None else None
+            check("The earlier exported pinned file is byte- and SHA-256-unchanged by the refresh",
+                  pinned_after_bytes is not None and pinned_after_bytes == pinned_bytes_before
+                  and pinned_after_hash == pinned_hash_before,
+                  {"before": pinned_hash_before, "after": pinned_after_hash})
         finally:
             connection = sqlite3.connect(str(fixtures["web"]))
             try:
@@ -662,21 +732,25 @@ def main() -> int:
                                                "--out", "b-union-all.mad", "--json"], work)
         run_json("B root compound refresh", mad, ["refresh", "b-union-all.mad", "--json"], work)
         _, bdoc = run_json("B root compound result", mad, ["result", "b-union-all.mad", "--json"], work)
+        expected_union_all = [(1, 1000), (1, 1000), (2, 2000), (2, 2000),
+                              (3, None), (3, None), (4, 500), (5, 0), (6, -250)]
         check("B compound document rows equal standalone",
-              len(rows_of(bdoc)) == 9 and sum(r[1] for r in rows_of(bdoc) if r[1] is not None) == 6250, rows_of(bdoc))
+              rows_of(bdoc) == expected_union_all and rows_of(bdoc) == rows_of(ball), rows_of(bdoc))
         run_json("B root compound emit", mad, ["madql", "emit", "b-union-all.mad", "--out", "b-union-all.emitted.madql", "--json"], work)
         emitted = (work / "b-union-all.emitted.madql").read_text(encoding="utf-8")
         check("B compound canonical text keeps UNION ALL", "UNION ALL" in emitted and emitted.strip().endswith(";"), emitted)
         run_json("B compound apply no-op", mad, ["madql", "apply", "b-union-all.emitted.madql", "--against",
                                                  "b-union-all.mad", "--out", "b-union-all-applied.mad", "--json"], work)
         run_json("B compound applied emit", mad, ["madql", "emit", "b-union-all-applied.mad", "--out", "b-union-all.applied.madql", "--json"], work)
+        applied_text = (work / "b-union-all.applied.madql").read_text(encoding="utf-8")
         check("B compound emit stable through apply",
-              emitted == (work / "b-union-all.applied.madql").read_text(encoding="utf-8"))
+              bool(emitted.strip()) and emitted == applied_text)
         run_json("B derived compound save", mad, ["madql", "save", "b-derived.madql", "--bindings", str(bind_b), "--live",
                                                   "--out", "b-derived.mad", "--json"], work)
         run_json("B derived compound refresh", mad, ["refresh", "b-derived.mad", "--json"], work)
         _, bderived = run_json("B derived compound result", mad, ["result", "b-derived.mad", "--json"], work)
-        check("B derived compound document rows", len(rows_of(bderived)) == 3, rows_of(bderived))
+        check("B derived compound document rows",
+              rows_of(bderived) == [(1, "1000"), (2, "2000"), (3, None)], rows_of(bderived))
         run_json("B WITH compound save", mad, ["madql", "save", "b-with.madql", "--bindings", str(bind_b), "--live",
                                                "--out", "b-with.mad", "--json"], work)
         run_json("B WITH compound refresh", mad, ["refresh", "b-with.mad", "--json"], work)
@@ -695,27 +769,49 @@ def main() -> int:
                                          "--out", str(doc_b.name), "--json"], work)
         _, b_ref1 = run_json("B durable refresh 1", mad, ["refresh", doc_b.name, "--json"], work)
         b_gen1 = (b_ref1.get("available") or {}).get("generation")
-        hash_before_fail = hashlib.sha256(doc_b.read_bytes()).hexdigest()
+        check("B durable refresh 1 publishes a valid generation token",
+              b_ref1.get("ok") is True and b_ref1.get("published") is True
+              and valid_generation_token(b_gen1), b_ref1)
+        b_before_proc, b_before_payload = run_json("B durable result before failure", mad,
+                                                   ["result", doc_b.name, "--json", "--generation", b_gen1], work)
+        expected_grouped = [("North", 3, 2, "3000"), ("South", 3, 2, "1500"), ("West", 3, 3, "1750")]
+        check("B durable prior result has exact grouped rows and generation",
+              rows_of(b_before_payload) == expected_grouped
+              and b_before_payload.get("generation") == b_gen1, b_before_payload)
+        doc_b_bytes_before = doc_b.read_bytes()
+        hash_before_fail = hashlib.sha256(doc_b_bytes_before).hexdigest()
         west = work / "west.sqlite"
         hidden = work / "west.hidden"
         west.rename(hidden)
         try:
             _, b_ref_fail = run_json("B durable refresh failure", mad, ["refresh", doc_b.name, "--json"], work, expect_exit=None)
-            check("B failed refresh reports failure and publishes nothing",
-                  b_ref_fail.get("ok") is False and b_ref_fail.get("published") is False, b_ref_fail)
-            _, still = run_json("B vanished source result", mad, ["result", doc_b.name, "--json", "--generation", b_gen1], work, expect_exit=None)
-            check("B prior published result remains readable after failed refresh",
-                  still.get("ok") is True and len(rows_of(still)) == 3, still)
-            check("B failed refresh leaves document bytes unchanged",
-                  hashlib.sha256(doc_b.read_bytes()).hexdigest() == hash_before_fail)
+            available_fail_gen = (b_ref_fail.get("available") or {}).get("generation")
+            check("B failed refresh reports failure, publishes nothing and never substitutes a new token",
+                  b_ref_fail.get("ok") is False and b_ref_fail.get("published") is False
+                  and (available_fail_gen is None or available_fail_gen == b_gen1), b_ref_fail)
+            still_proc, still = run_json("B vanished source result", mad, ["result", doc_b.name, "--json", "--generation", b_gen1], work, expect_exit=None)
+            check("B prior published result remains readable with exact rows, generation and bytes after failed refresh",
+                  still.get("ok") is True and rows_of(still) == expected_grouped
+                  and still.get("generation") == b_gen1
+                  and still_proc.stdout == b_before_proc.stdout, still)
+            check("B failed refresh leaves document bytes byte-identical and SHA-256 unchanged",
+                  doc_b.read_bytes() == doc_b_bytes_before
+                  and hashlib.sha256(doc_b.read_bytes()).hexdigest() == hash_before_fail)
         finally:
             empty = work / "west.sqlite"
             if empty.exists():
                 empty.unlink()
             hidden.rename(west)
         _, b_retry = run_json("B durable retry", mad, ["refresh", doc_b.name, "--json"], work)
-        check("B successful retry publishes a new generation",
-              b_retry.get("ok") is True and (b_retry.get("available") or {}).get("generation") != b_gen1, b_retry)
+        b_gen2 = (b_retry.get("available") or {}).get("generation")
+        check("B successful retry publishes a new valid generation token",
+              retry_publication_verdict(b_ref1.get("published"), b_gen1,
+                                        b_retry.get("ok"), b_retry.get("published"), b_gen2), b_retry)
+        _, b_retry_res = run_json("B durable retry result", mad,
+                                  ["result", doc_b.name, "--json", "--generation", b_gen2], work)
+        check("B retry result restores exact grouped rows and new generation",
+              rows_of(b_retry_res) == expected_grouped and b_retry_res.get("generation") == b_gen2,
+              b_retry_res)
 
         # --- Acceptance C1 and typed parameter ---
         _, c0 = run_json("C1 minimumProfit=0", mad, ["run", "c1.madql", "--bindings", str(bind_c1), "--json",

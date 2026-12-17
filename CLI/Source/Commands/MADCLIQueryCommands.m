@@ -1111,6 +1111,7 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 			dispatch_resume(interruptSource);
 		}
 	}
+	MADCLITestTraceEvent(@"run-execute", @"run");
 #endif
 	@try {
 		result = [executor executeWithError: error];

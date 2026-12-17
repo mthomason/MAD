@@ -283,6 +283,10 @@ benchmarks are part of ordinary PR CI.  Large fixtures live under
   strict/dev policy for benchmarks.
 * `lib/test_payroll_bench_provenance.py` — synthetic provenance regression
   tests (no Docker or live databases).
+* `lib/test_payroll_harness_events.py` — deterministic unit tests for the K
+  late-credential gate event/order detector; run without Docker or live
+  databases with
+  `python3 -I TestDatabase/payroll/lib/test_payroll_harness_events.py`.
 * `Tools/MADPayrollSampleMaker.m` — production-API document authoring tool.
 * `Tools/MADPayrollLabHarness.m` — in-process credential/timing harness.
 * `fixtures/employees-1000.tsv` — pinned 1000-employee lab subset (34.5 KB);
