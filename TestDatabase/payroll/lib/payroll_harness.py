@@ -62,6 +62,77 @@ def _domain(scale: str, label: str) -> str:
     return f"payroll:{recipe.RECIPE_ID}:{scale}:{label}"
 
 
+def validate_k_late_gate_events(events: list[dict]) -> tuple[bool, str]:
+    """Validate the K late-credential gate ordering, identity and release reason.
+
+    Returns (ok, detail) without raising so negative controls can exercise the
+    detector.  The event log order must match monotonic timestamps; the release
+    event for B must appear in the log before A's gate-exit.
+    """
+    def find(event_type: str, **criteria) -> list[dict]:
+        return [e for e in events if e.get("event") == event_type
+                and all(e.get(k) == v for k, v in criteria.items())]
+
+    enters = find("gate-enter", alias="a_late", point="credential")
+    exits = find("gate-exit", alias="a_late", point="credential")
+    b_starts = find("operation-start", alias="b_new")
+    b_ends = find("operation-end", alias="b_new")
+    a_starts = find("operation-start", alias="a_late")
+    a_ends = find("operation-end", alias="a_late")
+    counts = {"gate-enter": len(enters), "gate-exit": len(exits),
+              "b-start": len(b_starts), "b-end": len(b_ends),
+              "a-start": len(a_starts), "a-end": len(a_ends)}
+    if any(value != 1 for value in counts.values()):
+        return False, f"duplicate or missing lifecycle events: {counts}"
+    enter, exit_ = enters[0], exits[0]
+    b_start, b_end = b_starts[0], b_ends[0]
+    a_start, a_end = a_starts[0], a_ends[0]
+    try:
+        a_start_idx = events.index(a_start)
+        enter_idx = events.index(enter)
+        b_start_idx = events.index(b_start)
+        b_end_idx = events.index(b_end)
+        exit_idx = events.index(exit_)
+        a_end_idx = events.index(a_end)
+    except ValueError as exc:
+        return False, f"event identity lookup failed: {exc}"
+    if not (a_start_idx < enter_idx < b_start_idx < b_end_idx < exit_idx < a_end_idx):
+        return False, (f"file order aStart={a_start_idx} enter={enter_idx} bStart={b_start_idx} "
+                       f"bEnd={b_end_idx} exit={exit_idx} aEnd={a_end_idx} "
+                       f"(expected a_late start < enter < b_new start < b_new end < exit < a_late end)")
+    gate_id = enter.get("gateId")
+    if not isinstance(gate_id, str) or not gate_id.strip() or gate_id != exit_.get("gateId"):
+        return False, f"missing or mismatched gateId enter={gate_id!r} exit={exit_.get('gateId')!r}"
+    if exit_.get("timedOut") is not False:
+        return False, f"timedOut={exit_.get('timedOut')!r} expected false"
+    reason = exit_.get("releaseReason")
+    if reason != "releaseOnEvent":
+        return False, f"releaseReason={reason!r} expected 'releaseOnEvent'"
+    if exit_.get("releaseEvent") != "operation-end" or exit_.get("releaseEventAlias") != "b_new":
+        return False, (f"release event={exit_.get('releaseEvent')!r}/"
+                       f"{exit_.get('releaseEventAlias')!r} expected operation-end/b_new")
+    if exit_.get("cancelIssued") is not True:
+        return False, f"cancelIssued={exit_.get('cancelIssued')!r} expected true"
+    try:
+        t_enter = float(enter["ts"])
+        t_b_end = float(b_end["ts"])
+        t_exit = float(exit_["ts"])
+        t_release = float(exit_["releaseEventTs"])
+        elapsed_ms = float(exit_["elapsedMs"])
+    except (KeyError, TypeError, ValueError) as exc:
+        return False, f"missing or non-numeric monotonic timing: {exc}"
+    if not (t_enter <= t_b_end <= t_exit):
+        return False, f"non-monotonic timestamps enter={t_enter} bEnd={t_b_end} exit={t_exit}"
+    if abs(t_release - t_b_end) > 1e-6:
+        return False, f"releaseEventTs={t_release} does not match b_new operation-end ts={t_b_end}"
+    delta_ms = (t_exit - t_enter) * 1000.0
+    if elapsed_ms < 0 or elapsed_ms > delta_ms + 5.0:
+        return False, f"elapsedMs={elapsed_ms:.3f} inconsistent with monotonic delta={delta_ms:.3f}"
+    return True, (f"gate {enter.get('gateId')}: enter[{enter_idx}] ts={t_enter:.6f} < "
+                  f"b_new-end[{b_end_idx}] ts={t_b_end:.6f} < exit[{exit_idx}] ts={t_exit:.6f}, "
+                  f"reason={reason}, elapsedMs={elapsed_ms:.3f}")
+
+
 def _private_write(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -2282,7 +2353,6 @@ class HarnessRunner:
         self.check("K.lateNoExecuteAfterCancel",
                    not execute_events_after_cancel,
                    f"late executes {execute_events_after_cancel}")
-        gate_exit = self._find_event(events, "gate-exit", alias="a_late", point="credential")
         switch_events = self._find_event(events, "document-switch")
         b_new = ops["b_new"]
         self.check("K.bNewSuccess", b_new.get("success") is True,
@@ -2299,16 +2369,8 @@ class HarnessRunner:
                    any(e.get("to") == "docB" for e in switch_events)
                    and (b_new.get("publicationAfter") or {}).get("generation") == b_g2,
                    f"switches {switch_events}")
-        self.check("K.bNewCompletedWhileALate",
-                   len(self._find_event(events, "gate-enter", alias="a_late",
-                                        point="credential")) == 1
-                   and len(self._find_event(events, "operation-end", alias="b_new")) == 1
-                   and events.index(self._find_event(events, "gate-enter", alias="a_late",
-                                                     point="credential")[0])
-                   < events.index(self._find_event(events, "operation-end", alias="b_new")[0])
-                   and (not gate_exit or events.index(self._find_event(
-                       events, "operation-end", alias="b_new")[0]) < events.index(gate_exit[0])),
-                   "B did not complete while A's credential wait was late")
+        order_ok, order_detail = validate_k_late_gate_events(events)
+        self.check("K.bNewCompletedWhileALate", order_ok, order_detail)
         self.check("K.lateVisibleIsB",
                    late.get("visibleDocumentAlias") == "docB"
                    and late.get("visibleGeneration") == b_g2,

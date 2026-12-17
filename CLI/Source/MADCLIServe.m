@@ -1794,10 +1794,16 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 		if (error) *error = parameterError;
 		return NO;
 	}
-	if (entry.sessionCacheURL != nil && entry.normalizedParameterValues != nil &&
+	// A session has one fixed parameter binding, whether it was set at open or
+	// when a result was selected/reviewed (not only for a private session-preview
+	// cache).  A caller supplying the binding of a later on-disk publication must
+	// be refused here; otherwise the load below would adopt that new binding while
+	// still serving previously installed rows, misreporting the binding that
+	// produced them.
+	if (entry.normalizedParameterValues != nil &&
 		![normalizedValues isEqualToDictionary: entry.normalizedParameterValues]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
-			@"The session result was produced with different parameter values; refresh it or supply the matching values.",
+			@"The session is bound to different parameter values; refresh it or supply the matching values.",
 			@"read", nil, nil);
 		return NO;
 	}

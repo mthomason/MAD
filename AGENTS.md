@@ -10,13 +10,22 @@ Work only on the user's authorized scope. `docs/project/registers/BUGS.md` and `
 
 ## Required skills and references
 
-Read the relevant skill before work begins (and before declaring completion). If the agent cannot invoke skills, read the `SKILL.md` directly; repository policy still applies. Do not automatically import all references into context.
+Use the relevant skills before starting the work they govern. Prefer native invocation when available. Otherwise read the corresponding `SKILL.md` directly. Recheck applicable requirements before declaring completion. Reuse loaded guidance and open only the references needed. In the handoff briefly identify skills used and any manual fallback.
 
 - `.claude/skills/mad-verify/SKILL.md`: choose the cheapest verification that can actually fail because of the change; use for every change. This governs test routing, not publication or merge authority.
 - `.claude/skills/mad-headless-port/SKILL.md`: adding, moving or deleting portable Objective-C/C sources, or resolving cross-platform build differences.
 - `.claude/skills/mad-performance/SKILL.md`: engine, CLI, graph, database, cache, rendering or other changes that could affect performance; establish a baseline before editing.
 - `.claude/skills/mad-pr-workflow/SKILL.md`: before any commit, push, PR, review or merge; use alongside the official `gh-pr-artifact` skill.
 - `.claude/skills/mad-docs/SKILL.md`: documentation, localization, site changes and register maintenance. Its `references/project-map.md` provides the original framework inventory, platform entry points, report workflow and design-document map.
+
+Choose additional guides by task. Start with the narrowest match and follow cross-references only when the work crosses that boundary.
+
+- Ownership across platforms → `mad-architecture`. Command and serve contracts → `mad-cli`.
+- Archives and recovery → `mad-document`. Published generations and offline results → `mad-cache`. Layout and rendering → `mad-reporting`.
+- Graph and generated SQL → `mad-query-engine`. Language and round trips → `mad-madql`.
+- Provider integration → `mad-driver`. Exact values and conversions → `mad-types`. Payroll fixtures and mixed-source races → `mad-test-lab`.
+
+Treat guides as navigation. Check the current implementation and relevant tests before relying on a claim. Report discrepancies and follow the approval policy below for instruction changes.
 
 Read applicable nested `AGENTS.md` files and referenced design contracts before changing their surfaces. This root file governs repository-wide invariants; skills elaborate procedures and cannot waive approval, security or verification requirements.
 

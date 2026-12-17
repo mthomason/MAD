@@ -112,6 +112,12 @@ def reviewed_manifest_check(mad: str, work: str) -> None:
         assert refreshed.returncode == 0, (refreshed.stdout, refreshed.stderr)
         bad = client.request("node-result", {"handle": handle, "params": {"minimum": 3}})
         assert bad.get("ok") is False, bad
+        # The newly published disk binding must not be adopted while this session
+        # still holds the previously reviewed rows: asking for minimum=2 after the
+        # external refresh has to fail closed rather than return the old rows under
+        # the new binding.
+        disk_binding = client.request("node-result", {"handle": handle, "params": {"minimum": 2}})
+        assert disk_binding.get("ok") is False and (disk_binding.get("error") or {}).get("code") == 4, disk_binding
         reviewed = client.request("node-result", {"handle": handle, "params": {"minimum": 1}})
         assert reviewed.get("ok") is True and reviewed["result"]["rowCount"] == 3, reviewed
     finally:

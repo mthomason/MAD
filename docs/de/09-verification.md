@@ -57,3 +57,5 @@ Stabilität von kanonischem Emit/Apply sowie Parameter-/Redaktionsprüfungen.
 §5 ist der Teil ohne ein solches Fixture – die Begleitdateien werden hier
 anhand von Messungen beschrieben, und nichts schlägt fehl, wenn die Messung nicht
 mehr stimmt.
+
+Stage 3D ergänzt gemeinsame MADQL-Prüfungen für direkte quellübergreifende Joins, Verbundabfragen (`UNION ALL`, `UNION`, `INTERSECT`, `EXCEPT`), Skalarfunktionen, `CAST` und Rest; Persistenztests für Revision-5-Sprachversion-2-Erweiterungszeilen und die Fähigkeitsablehnung durch alte Leser; die Prozessabnahme `CLI/Tests/run-madql-stage3d-tests.py` über tragbare SQLite-Fixtures; sowie Live-Abnahmebelege für SQL Server 2022, PostgreSQL 17 und MySQL 8.4 für die Szenarien A, B und C1 mit anschließend entfernten testeigenen Datenbanken und Rollen.

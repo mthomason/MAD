@@ -61,3 +61,5 @@ StoreContent/analyitics: SQLite 3.x database, last written using SQLite version 
 | `inDatabase_identifier` | INTEGER | `RptqDatabase`への外部キー |
 
 これらのカラムはリビジョン5で変わりません。ブリッジ行はこれまでどおりにこれらを使用します。`sqlSourceText`は貼り付けられたSQL入力文の来歴であり、格納されたMADQL定義とは無関係です。
+
+**Stage 3Dの言語バージョン。** リビジョン5は`languageVersion` 1または2を受け入れます。バージョン2は`RptqMADQLQueryExtension`（集合演算子とオペランド辺）および`RptqMADQLExpressionExtension`（スカラー関数と`CAST`メタデータ）を追加し、バージョン2ドキュメントのみで必要とされ、機能`madql-extended`で宣言されます。バージョン1ドキュメントには拡張行がありません。リビジョン5ライターは両方の新しい拡張テーブルをバージョン1では空で作成し（古いリーダーはこれらの空テーブルを許容します）、正規テキストの期待を維持します。バージョン2構造がバージョン1を主張したり必須拡張テーブルを欠いたりする場合は、部分的なオープンではなく`MADStoreErrorInvalidMADQLDefinition`で失敗します。複合ノードはクエリ拡張にオペランドを保存し、アームノードをスコープ子として保持します。

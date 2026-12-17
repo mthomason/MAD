@@ -216,6 +216,10 @@ static void MADQLAuthoringCollectQueries(MADQLSelectQuery *query, NSMutableArray
 	for (MADQLWithDefinition *definition in query.withDefinitions) {
 		MADQLAuthoringCollectQueries(definition.query, out);
 	}
+	if (query.isSetQuery) {
+		if (query.setLeft != nil) MADQLAuthoringCollectQueries(query.setLeft, out);
+		if (query.setRight != nil) MADQLAuthoringCollectQueries(query.setRight, out);
+	}
 	MADQLRelation *root = query.fromRelation;
 	if (root != nil) {
 		NSMutableArray<MADQLRelation *> *stack = [NSMutableArray arrayWithObject: root];
@@ -295,6 +299,10 @@ static NSArray<MADQLAuthoringNode *> * _Nullable MADQLAuthoringNodesForProgram(M
 		[nodes addObject: node];
 		for (MADQLWithDefinition *definition in query.withDefinitions) {
 			walk(definition.query, nodeID, YES, definition.name);
+		}
+		if (query.isSetQuery) {
+			if (query.setLeft != nil) walk(query.setLeft, nodeID, NO, nil);
+			if (query.setRight != nil) walk(query.setRight, nodeID, NO, nil);
 		}
 		NSMutableArray<MADQLRelation *> *leaves = [NSMutableArray array];
 		NSMutableArray<MADQLRelation *> *stack = [NSMutableArray array];
@@ -1331,6 +1339,13 @@ static NSString *MADQLApplySignatureForExpression(MADQLExpression *expression,
 			return [NSString stringWithFormat: @"ca(%@;el:%@)",
 				MADQLApplySignatureForArguments(expression.arguments, inputIndexByAlias, @";"),
 				MADQLApplySignatureForExpression(expression.elseExpression, inputIndexByAlias)];
+		case MADQLExpressionKindFunction:
+			return [NSString stringWithFormat: @"fn%ld(%@)", (long)expression.scalarFunction,
+				MADQLApplySignatureForArguments(expression.arguments, inputIndexByAlias, @",")];
+		case MADQLExpressionKindCast:
+			return [NSString stringWithFormat: @"cast%ld/%lu/%lu(%@)", (long)expression.castTypeKind,
+				(unsigned long)expression.castPrecision, (unsigned long)expression.castScale,
+				MADQLApplySignatureForExpression(expression.operand, inputIndexByAlias)];
 	}
 	return @"?";
 }
@@ -1346,6 +1361,14 @@ static void MADQLApplyCollectStructuralKeys(MADQLSelectQuery *query, NSString *k
 		MADQLWithDefinition *definition = query.withDefinitions[index];
 		MADQLApplyCollectStructuralKeys(definition.query,
 			[key stringByAppendingFormat: @"/w%lu", (unsigned long)index], keyByPointer, error);
+	}
+	if (query.isSetQuery) {
+		if (query.setLeft != nil) {
+			MADQLApplyCollectStructuralKeys(query.setLeft, [key stringByAppendingString: @"/s0"], keyByPointer, error);
+		}
+		if (query.setRight != nil) {
+			MADQLApplyCollectStructuralKeys(query.setRight, [key stringByAppendingString: @"/s1"], keyByPointer, error);
+		}
 	}
 	NSUInteger leafIndex = 0;
 	MADQLRelation *root = query.fromRelation;
@@ -1398,6 +1421,26 @@ static NSArray<NSString *> *MADQLApplyPhysicalTableRefs(MADQLBoundNode *node) {
 	return refs;
 }
 
+static NSString *MADQLApplyOutputBaseSignature(MADQLBoundStatement *bound,
+											  MADQLBoundNode *node,
+											  NSUInteger ordinal,
+											  NSDictionary<NSValue *, NSString *> *keys) {
+	if (node == nil || ordinal >= node.outputs.count) return @"_";
+	NSString *key = keys[[NSValue valueWithPointer: (__bridge const void *)node.query]] ?: @"?";
+	if (node.query.isSetQuery) {
+		MADQLBoundNode *operand = node.setLeftNodeID.length > 0 ? bound.nodesByID[node.setLeftNodeID] : nil;
+		if (operand == nil) return [NSString stringWithFormat: @"%@|set(_)", key];
+		NSString *inner = MADQLApplyOutputBaseSignature(bound, operand, ordinal, keys);
+		NSRange bar = [inner rangeOfString: @"|"];
+		if (bar.location != NSNotFound) inner = [inner substringFromIndex: bar.location + 1];
+		return [NSString stringWithFormat: @"%@|set(%@)", key, inner];
+	}
+	MADQLBoundOutput *output = node.outputs[ordinal];
+	NSDictionary<NSString *, NSNumber *> *aliases = MADQLApplyInputAliases(node);
+	return [NSString stringWithFormat: @"%@|%@", key,
+			MADQLApplySignatureForExpression(output.expression, aliases)];
+}
+
 static NSArray<MADQLApplyNodeIdentity *> * _Nullable MADQLApplyNodesForBoundStatement(MADQLBoundStatement *bound,
 																					   NSError **error) {
 	NSMutableDictionary<NSValue *, NSString *> *keys = [NSMutableDictionary dictionary];
@@ -1420,9 +1463,9 @@ static NSArray<MADQLApplyNodeIdentity *> * _Nullable MADQLApplyNodesForBoundStat
 		identity.key = key;
 		identity.nodeID = boundNode.nodeID;
 		identity.boundNode = boundNode;
-		NSDictionary<NSString *, NSNumber *> *aliases = MADQLApplyInputAliases(boundNode);
 		NSMutableArray<MADQLApplyOutputIdentity *> *outputs = [NSMutableArray array];
-		for (MADQLBoundOutput *output in boundNode.outputs) {
+		for (NSUInteger ordinal = 0; ordinal < boundNode.outputs.count; ordinal++) {
+			MADQLBoundOutput *output = boundNode.outputs[ordinal];
 			MADQLApplyOutputIdentity *out = [[MADQLApplyOutputIdentity alloc] init];
 			out.identifier = output.identifier;
 			out.key = output.key;
@@ -1431,8 +1474,7 @@ static NSArray<MADQLApplyNodeIdentity *> * _Nullable MADQLApplyNodesForBoundStat
 			out.scale = output.scale;
 			out.nullable = output.nullable;
 			out.output = output;
-			out.baseSignature = [NSString stringWithFormat: @"%@|%@", key,
-				MADQLApplySignatureForExpression(output.expression, aliases)];
+			out.baseSignature = MADQLApplyOutputBaseSignature(bound, boundNode, ordinal, keys);
 			[outputs addObject: out];
 		}
 		identity.outputs = outputs;
@@ -1543,6 +1585,106 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 		*dependentElementOut = (dependents.count == 1 && formulaIDs.count == 1) ? formulaIDs.firstObject : nil;
 	}
 	return dependents.count > 0;
+}
+
+/// Renames bound nodes so nodes with the same structural key keep the stored
+/// document's stable node IDs.  Canonical text can omit redundant parentheses
+/// that originally changed span order; adopting stored IDs keeps bridge rows,
+/// output identifiers and field identities stable across such applies.
+static BOOL MADQLApplyAdoptStableNodeIDs(MADQLBoundStatement *bound,
+										 NSDictionary<NSString *, MADQLApplyNodeIdentity *> *oldNodeByKey,
+										 NSError **error) {
+	NSMutableDictionary<NSValue *, NSString *> *keys = [NSMutableDictionary dictionary];
+	NSError *keyError = nil;
+	MADQLApplyCollectStructuralKeys(bound.statement.rootQuery, @"root", keys, &keyError);
+	if (keyError != nil) {
+		if (error) *error = keyError;
+		return NO;
+	}
+	NSMutableDictionary<NSString *, NSString *> *stableIDByNodeID = [NSMutableDictionary dictionary];
+	for (MADQLBoundNode *node in bound.nodesByID.allValues) {
+		if (node.isSynthetic || node.query == nil) continue;
+		NSString *key = keys[[NSValue valueWithPointer: (__bridge const void *)node.query]];
+		MADQLApplyNodeIdentity *oldNode = key.length > 0 ? oldNodeByKey[key] : nil;
+		if (oldNode != nil && oldNode.nodeID.length > 0 && ![oldNode.nodeID isEqualToString: node.nodeID]) {
+			stableIDByNodeID[node.nodeID] = oldNode.nodeID;
+		}
+	}
+	if (stableIDByNodeID.count == 0) return YES;
+	// Synthetic scan nodes derive their ID from the owning node's ID.
+	NSArray<NSString *> *changedIDs = [stableIDByNodeID.allKeys sortedArrayUsingSelector: @selector(compare:)];
+	NSArray<MADQLBoundNode *> *allNodes = [bound.nodesByID.allValues copy];
+	for (MADQLBoundNode *node in allNodes) {
+		if (!node.isSynthetic) continue;
+		for (NSString *changed in changedIDs) {
+			NSString *prefix = [changed stringByAppendingString: @"#"];
+			if ([node.nodeID hasPrefix: prefix]) {
+				stableIDByNodeID[node.nodeID] = [stableIDByNodeID[changed] stringByAppendingString:
+					[node.nodeID substringFromIndex: changed.length]];
+				break;
+			}
+		}
+	}
+	NSMutableDictionary<NSString *, MADQLBoundNode *> *nodesByID = [NSMutableDictionary dictionary];
+	for (MADQLBoundNode *node in allNodes) {
+		NSString *oldID = node.nodeID;
+		NSString *newID = stableIDByNodeID[oldID] ?: oldID;
+		if (![newID isEqualToString: oldID]) {
+			node.nodeID = newID;
+			NSMutableArray<NSString *> *dependencies = [NSMutableArray arrayWithCapacity: node.dependencies.count];
+			for (NSString *dependency in node.dependencies) {
+				[dependencies addObject: stableIDByNodeID[dependency] ?: dependency];
+			}
+			node.dependencies = dependencies;
+			if (node.setLeftNodeID.length > 0) node.setLeftNodeID = stableIDByNodeID[node.setLeftNodeID] ?: node.setLeftNodeID;
+			if (node.setRightNodeID.length > 0) node.setRightNodeID = stableIDByNodeID[node.setRightNodeID] ?: node.setRightNodeID;
+			for (MADQLBoundInput *input in node.inputs) {
+				if (input.upstreamNodeID.length > 0) input.upstreamNodeID = stableIDByNodeID[input.upstreamNodeID] ?: input.upstreamNodeID;
+			}
+			for (MADQLBoundOrderKey *orderKey in node.orderKeys) {
+				if (orderKey.ownerNodeID.length > 0) orderKey.ownerNodeID = stableIDByNodeID[orderKey.ownerNodeID] ?: orderKey.ownerNodeID;
+			}
+			NSMutableArray<MADQLBoundOutput *> *outputs = [NSMutableArray arrayWithCapacity: node.outputs.count];
+			for (NSUInteger ordinal = 0; ordinal < node.outputs.count; ordinal++) {
+				MADQLBoundOutput *output = node.outputs[ordinal];
+				NSString *prefix = [oldID stringByAppendingString: @"."];
+				if ([output.identifier hasPrefix: prefix]) {
+					output.identifier = [newID stringByAppendingFormat: @".%@", [output.identifier substringFromIndex: prefix.length]];
+				}
+				if ([output.lineage isKindOfClass: [NSArray class]]) {
+					NSMutableArray<NSString *> *lineage = [NSMutableArray arrayWithCapacity: output.lineage.count];
+					for (id entry in output.lineage) {
+						if (![entry isKindOfClass: [NSString class]]) { [lineage addObject: entry]; continue; }
+						NSString *text = entry;
+						NSRange dot = [text rangeOfString: @"."];
+						if (dot.location != NSNotFound) {
+							NSString *head = [text substringToIndex: dot.location];
+							NSString *mapped = stableIDByNodeID[head];
+							if (mapped != nil) text = [mapped stringByAppendingString: [text substringFromIndex: dot.location]];
+						} else if (stableIDByNodeID[text] != nil) {
+							text = stableIDByNodeID[text];
+						}
+						[lineage addObject: text];
+					}
+					output.lineage = lineage;
+				}
+				[outputs addObject: output];
+			}
+			node.outputs = outputs;
+			if (node.query != nil) node.query.nodeID = newID;
+		}
+		nodesByID[newID] = node;
+	}
+	bound.nodesByID = nodesByID;
+	if (stableIDByNodeID[bound.rootNodeID] != nil) bound.rootNodeID = stableIDByNodeID[bound.rootNodeID];
+	if (bound.columnsByNodeID.count > 0) {
+		NSMutableDictionary<NSString *, NSArray<MADQueryColumn *> *> *columns = [NSMutableDictionary dictionary];
+		for (NSString *nodeID in bound.columnsByNodeID) {
+			[columns setObject: bound.columnsByNodeID[nodeID] forKey: stableIDByNodeID[nodeID] ?: nodeID];
+		}
+		bound.columnsByNodeID = columns;
+	}
+	return YES;
 }
 
 @implementation MADQLDocumentAuthoring
@@ -1953,15 +2095,16 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 		return NO;
 	}
 
-	// Bind the stored program's canonical text for semantic output matching.
-	MADQLStatementParseResult *oldStructureParse = MADQLParseStatement(oldProgram.canonicalText);
-	MADQLStatementParseResult *oldBindingParse = MADQLParseStatement(oldProgram.canonicalText);
-	if (!oldStructureParse.succeeded || !oldBindingParse.succeeded) {
+	// Bind the stored reconstructed statement (with its stored spans and node IDs)
+	// for semantic output matching; canonical text may omit redundant parentheses
+	// that would otherwise reorder node IDs.
+	MADQLStatement *oldStatement = oldProgram.statement;
+	if (oldStatement == nil) {
 		if (error) *error = MADQLAuthoringError(@"E_INVALID", @"stored_program_invalid",
-			@"The document's stored MADQL definition could not be re-parsed for apply.", @"validate");
+			@"The document's stored MADQL definition is unavailable for apply.", @"validate");
 		return NO;
 	}
-	MADQLBoundStatement *oldBound = [MADQLBinder bindStatement: oldBindingParse.statement
+	MADQLBoundStatement *oldBound = [MADQLBinder bindStatement: oldStatement
 													   bindings: descriptors
 														catalog: catalog];
 	if (!oldBound.succeeded) {
@@ -1987,10 +2130,16 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 	}
 
 	NSArray<MADQLApplyNodeIdentity *> *oldNodes = MADQLApplyNodesForBoundStatement(oldBound, error);
-	NSArray<MADQLApplyNodeIdentity *> *newNodes = MADQLApplyNodesForBoundStatement(newBound, error);
-	if (oldNodes == nil || newNodes == nil) return NO;
+	if (oldNodes == nil) return NO;
 	NSMutableDictionary<NSString *, MADQLApplyNodeIdentity *> *oldNodeByKey = [NSMutableDictionary dictionary];
 	for (MADQLApplyNodeIdentity *node in oldNodes) oldNodeByKey[node.key] = node;
+	NSError *stableIDError = nil;
+	if (!MADQLApplyAdoptStableNodeIDs(newBound, oldNodeByKey, &stableIDError)) {
+		if (error) *error = stableIDError;
+		return NO;
+	}
+	NSArray<MADQLApplyNodeIdentity *> *newNodes = MADQLApplyNodesForBoundStatement(newBound, error);
+	if (newNodes == nil) return NO;
 	NSMutableDictionary<NSString *, MADQLApplyNodeIdentity *> *newNodeByKey = [NSMutableDictionary dictionary];
 	for (MADQLApplyNodeIdentity *node in newNodes) newNodeByKey[node.key] = node;
 	if (![[NSSet setWithArray: oldNodeByKey.allKeys] isEqualToSet: [NSSet setWithArray: newNodeByKey.allKeys]]) {

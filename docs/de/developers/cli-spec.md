@@ -40,6 +40,8 @@ fest, an denen die Schnittstelle gemessen wird.
 
 ---
 
+**Stage-3D-Ergänzungen.** Dokumente mit Verbundabfragen (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`), Skalarfunktionen, `CAST` oder `%` schreiben Sprachversion 2 und deklarieren `madql-extended` (in `mad capabilities` aufgeführt); Basisprogramme bleiben Sprachversion 1 mit `madql-definition`. `mad credentials template DOC` leitet dieselben Quellbezeichner wie der Dokument-Refresh ab (einschließlich der gespeicherten MADQL-Quellsymbole) und akzeptiert explizite Optionen `--transport`, `--server-name`, `--trust` und `--ca` wie `credentials add`. Transport- oder Endpunkt-Überschreibungen je Aufruf bei `mad refresh` bleiben sitzungsbezogen und veröffentlichen nie eine Generation.
+
 ## 1. Was heute existiert
 
 **Historische Basislinie.** Die Abschnitte §1, §8 und §12 dokumentieren die CLI mit acht Kommandos, die an `a84df882f` gemessen wurde; das `CLI/Source` dieses Commits entspricht dem stabilen Tag `v0.8.0`. Die registry-basierte Oberfläche des aktuellen Masters ist in [`cli.md`](cli.html) dokumentiert; Aussagen unten, dass keine JSON-Ausgabe, native macOS-CLI, kein eigenständiger MADQL-Lauf und kein Einmal-Authoring existiert, werden durch die Status-Tabelle oben überschrieben.

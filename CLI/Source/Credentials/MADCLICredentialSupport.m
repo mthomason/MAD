@@ -10,6 +10,14 @@
 #import "MADCLIKit.h"
 
 #import <MAD/MADQLError.h>
+#import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADQLDocumentPersistence.h>
+#import <MAD/MADStoreObject.h>
+#import <MAD/RptqDocument.h>
+#import <MAD/RptqQuery.h>
+#import <MAD/RptqQuery+Extras.h>
+#import <MAD/RptqDatabase.h>
+#import <MAD/RptqStoreContext.h>
 #import <MADFoundation/MADCredentialIndex.h>
 #import <MADFoundation/MADCredentialIndexStore.h>
 #import <MADFoundation/MADCredentialMapProvider.h>
@@ -25,6 +33,64 @@
 
 @implementation MADCLICredentialRequest
 @end
+
+NSDictionary<NSNumber *, NSString *> * _Nullable
+MADCLIQueryIdentifiersForMADQLSources(id<MADDocumentDataProtocol> document,
+									  MADQLDocumentStoredProgram *program,
+									  NSArray<RptqQuery *> * _Nullable * _Nullable outRepresentatives,
+									  NSError * _Nullable * _Nullable error) {
+	if (document == nil || document.storeContext == nil || program == nil) {
+		if (error) *error = MADCLICredentialFailure(@"missing",
+			@"The document's MADQL sources could not be read.", nil, @"bind");
+		return nil;
+	}
+	NSMutableArray<RptqQuery *> *leaves = [NSMutableArray array];
+	NSMutableDictionary<NSString *, NSNumber *> *nameForQuery = [NSMutableDictionary dictionary];
+	NSMutableSet<NSNumber *> *usedQueryIDs = [NSMutableSet set];
+	NSMutableArray<NSArray *> *entries = [NSMutableArray array];
+	for (NSString *nodeID in program.queryIDByNodeID) {
+		NSNumber *queryID = program.queryIDByNodeID[nodeID];
+		if (queryID != nil) [entries addObject: @[ queryID, nodeID ]];
+	}
+	[entries sortUsingComparator: ^NSComparisonResult(NSArray *a, NSArray *b) {
+		NSComparisonResult byID = [(NSNumber *)a[0] compare: (NSNumber *)b[0]];
+		if (byID != NSOrderedSame) return byID;
+		return [(NSString *)a[1] compare: (NSString *)b[1] options: NSNumericSearch];
+	}];
+	NSUInteger sourceIndex = 0;
+	for (MADQLDocumentSource *source in program.sources) {
+		RptqQuery *representative = nil;
+		for (NSArray *entry in entries) {
+			NSNumber *queryID = entry[0];
+			if ([usedQueryIDs containsObject: queryID]) continue;
+			RptqQuery *query = (RptqQuery *)[document.storeContext objectForEntity: @"RptqQuery"
+																		 identifier: queryID.longLongValue];
+			if (query == nil) continue;
+			if (query.inDatabase == nil || query.inDatabase.identifier != source.databaseIdentifier) continue;
+			representative = query;
+			[usedQueryIDs addObject: queryID];
+			break;
+		}
+		if (representative == nil) {
+			// A source used by a node that does not have its own bridge query
+			// row (for example a single SELECT joining two sources) still needs
+			// a stable positive identifier for credential and endpoint mapping.
+			int64_t syntheticID = ((int64_t)(source.databaseIdentifier & 0x7FFFFFFFLL) << 32) |
+				(int64_t)(sourceIndex + 1);
+			while ([usedQueryIDs containsObject: @(syntheticID)]) syntheticID += 1;
+			MADStoreObject *row = [MADStoreObject objectWithEntity: @"RptqQuery" identifier: syntheticID];
+			[row setAttributeValue: source.logicalName forName: @"name"];
+			[row setReference: @(source.databaseIdentifier) forName: @"inDatabase"];
+			representative = [RptqQuery objectWithBackingObject: row storeContext: document.storeContext];
+			[usedQueryIDs addObject: @(syntheticID)];
+		}
+		[leaves addObject: representative];
+		nameForQuery[@(representative.identifier)] = source.logicalName;
+		sourceIndex++;
+	}
+	if (outRepresentatives != NULL) *outRepresentatives = leaves;
+	return nameForQuery;
+}
 
 static NSError *MADCLICredentialError(NSString *reason, NSString *message, NSString *sourceName, NSString *phase);
 

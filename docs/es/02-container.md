@@ -94,3 +94,5 @@ contenedor no cambia. Las constantes de versión son
 capacidad son `MADDocumentCapabilityQueryComposition` y
 `MADDocumentCapabilityMADQL` en `MAD/Source/MADConstants.m`; el archivo
 escribe y comprueba el registro en `MADArchiveManager.m`.
+
+**Capacidad de Stage 3D.** Los documentos de revisión 5 de versión de lenguaje 2 (consultas compuestas, funciones escalares, `CAST`, resto) declaran además `madql-extended` (`MADDocumentCapabilityMADQLExtended` en `MADConstants.m`). Estos documentos enumeran `madql-definition`, `madql-extended` y, si están compuestos, `query-composition`; los documentos MADQL base conservan solo `madql-definition` y versión de lenguaje 1. Los lectores anteriores rechazan `madql-extended` antes de extraer o escribir.

@@ -373,3 +373,12 @@ this environment.
   MONEY/SMALLMONEY precision migration; SQLite legacy NUMERIC mapping policy; and physical
   iOS historical performance comparison. Existing explicit refusals and supported
   behaviors remain unchanged.
+
+> **Stage 3D status note (2026-12-16):** direct cross-source joins, compound
+> queries, scalar functions/CAST/remainder and revision-5 language version 2
+> persistence are implemented and documented in `MADQL_STAGE3D.md` and
+> `madql-spec.md` §0.1.1. The conservative source-local ordering refusal for
+> non-SQLite/PostgreSQL single-source queries remains; cross-source/compound
+> queries order locally. Deferred items listed below remain historical status
+> for their stage except those superseded by `MADQL_STAGE3B.md`,
+> `MADQL_STAGE3B1.md`, `MADQL_STAGE3C` records and `MADQL_STAGE3D.md`.

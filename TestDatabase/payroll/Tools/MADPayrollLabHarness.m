@@ -260,7 +260,7 @@ static NSError *PSHarnessError(NSString *message) {
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *triggerFired;
 @property (nonatomic, strong) dispatch_queue_t controllerQueue;
 @property (nonatomic, strong) NSCondition *condition;
-@property (nonatomic, strong) NSLock *eventLock;
+@property (nonatomic, strong) NSLock *eventLogLock;
 @property (nonatomic, strong) NSFileHandle *eventsHandle;
 @property (nonatomic, assign) BOOL timedOut;
 @property (nonatomic, assign) BOOL identityEnabled;
@@ -314,55 +314,59 @@ static BOOL PSEventMatchesCriteria(NSDictionary *event, NSDictionary *criteria) 
 
 @implementation PSRun
 
-- (void)recordEvent:(NSDictionary *)record {
-	if (record == nil) return;
-	[self.condition lock];
-	[self.eventHistory addObject:record];
-	[self.condition broadcast];
-	[self.condition unlock];
-}
-
-- (BOOL)hasEventMatching:(NSDictionary *)criteria {
-	if (criteria.count == 0) return YES;
-	BOOL found = NO;
+- (NSDictionary *)eventMatching:(NSDictionary *)criteria {
+	if (criteria.count == 0) return nil;
+	NSDictionary *found = nil;
 	[self.condition lock];
 	for (NSDictionary *event in self.eventHistory) {
-		if (PSEventMatchesCriteria(event, criteria)) { found = YES; break; }
+		if (PSEventMatchesCriteria(event, criteria)) { found = event; break; }
 	}
 	[self.condition unlock];
 	return found;
 }
 
-- (void)emitEvent:(NSString *)event fields:(NSDictionary *)fields {
+- (BOOL)hasEventMatching:(NSDictionary *)criteria {
+	if (criteria.count == 0) return YES;
+	return [self eventMatching:criteria] != nil;
+}
+
+- (NSDictionary *)emitEvent:(NSString *)event fields:(NSDictionary *)fields {
+	NSDictionary *record = nil;
+	// Serialize event timestamps, history publication and log writes on a
+	// dedicated lock, and add to history only after the write/fsync.  Waiters
+	// scan history under the condition lock, so any event they observe is
+	// already in the file and cannot be overtaken by a gate-exit; the condition
+	// lock itself is not held during disk I/O, so polling and wakeups continue.
+	[self.eventLogLock lock];
 	NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithDictionary:fields ?: @{}];
 	payload[@"event"] = event;
 	payload[@"ts"] = PSMonotonicNow();
 	payload[@"runId"] = self.runId ?: @"";
 	id clean = PSSanitizeJSON(payload);
-	NSDictionary *record = [clean isKindOfClass:[NSDictionary class]] ? clean : nil;
-	if (record != nil) [self recordEvent:record];
-	NSData *data = nil;
-	@try {
-		data = [NSJSONSerialization dataWithJSONObject:clean ?: payload options:0 error:NULL];
-	} @catch (__unused NSException *exception) {
-		data = nil;
+	if ([clean isKindOfClass:[NSDictionary class]]) {
+		record = clean;
 	}
-	if (data != nil && self.eventsHandle != nil) {
-		[self.eventLock lock];
-		@try {
+	@try {
+		NSData *data = [NSJSONSerialization dataWithJSONObject:clean ?: payload options:0 error:NULL];
+		if (data != nil && self.eventsHandle != nil) {
 			[self.eventsHandle writeData:data];
 			[self.eventsHandle writeData:[NSData dataWithBytes:"\n" length:1]];
 			[self.eventsHandle synchronizeFile];
-		} @catch (__unused NSException *exception) {
-			// An observation write must not alter the operation being observed.
 		}
-		[self.eventLock unlock];
+	} @catch (__unused NSException *exception) {
+		// An observation write must not alter the operation being observed.
 	}
+	[self.condition lock];
+	if (record != nil) [self.eventHistory addObject:record];
+	[self.condition broadcast];
+	[self.condition unlock];
+	[self.eventLogLock unlock];
 	if (record != nil && self.triggers.count > 0 && self.controllerQueue != nil) {
 		dispatch_async(self.controllerQueue, ^{
 			[self evaluateTriggersForEvent:record];
 		});
 	}
+	return record;
 }
 
 - (void)evaluateTriggersForEvent:(NSDictionary *)event {
@@ -846,8 +850,11 @@ static void PSWaitAtGate(PSRun *run, PSOpState *state, NSString *point,
 			if (gate.fired) continue;
 			gate.fired = YES;
 		}
-		[run emitEvent:@"gate-enter" fields:@{
+		NSString *gateId = [NSString stringWithFormat:@"%@:%@:%ld:%lld",
+							state.alias ?: @"", point ?: @"", (long)gate.index, (long long)nodeId];
+		NSDictionary *enterRecord = [run emitEvent:@"gate-enter" fields:@{
 			@"alias": state.alias,
+			@"gateId": gateId,
 			@"point": point,
 			@"configuredPoint": gate.point ?: @"",
 			@"gateIndex": @(gate.index),
@@ -855,6 +862,12 @@ static void PSWaitAtGate(PSRun *run, PSOpState *state, NSString *point,
 			@"nodeName": nodeName ?: @"",
 			@"source": source ?: @""
 		}];
+		NSNumber *enterTs = [enterRecord[@"ts"] isKindOfClass:[NSNumber class]]
+			? enterRecord[@"ts"] : nil;
+		// Measure from the timestamp actually recorded for gate-enter, not from
+		// before the lock wait inside emitEvent, so a busy log writer cannot make
+		// elapsedMs exceed the recorded enter-to-exit delta.
+		double gateEnteredAt = enterTs != nil ? enterTs.doubleValue : PSMonotonicNow().doubleValue;
 		if (gate.signalFile.length > 0) {
 			PSSignalFile(gate.signalFile, [NSString stringWithFormat:@"%@\n", point]);
 		}
@@ -889,51 +902,93 @@ static void PSWaitAtGate(PSRun *run, PSOpState *state, NSString *point,
 			gate.holdMilliseconds > 0;
 		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:MAX(run.watchdogSeconds, 1.0)];
 		NSDate *holdStarted = nil;
+		NSString *releaseReason = nil;
+		NSDictionary *releaseEvent = nil;
+		BOOL cancelIssuedSeen = NO;
 		while (!run.timedOut && [deadline timeIntervalSinceNow] > 0) {
 			BOOL release = YES;
-			if (gate.releaseAfter.length > 0 && release) {
+			NSMutableArray<NSString *> *reasons = [NSMutableArray array];
+			if (gate.releaseAfter.length > 0) {
 				[run.condition lock];
 				PSOpState *prior = run.operations[gate.releaseAfter];
-				release = (prior == nil) || prior.finished || prior.released || gate.released;
+				BOOL priorDone = (prior == nil) || prior.finished || prior.released || gate.released;
 				[run.condition unlock];
+				if (!priorDone) release = NO;
+				else [reasons addObject:@"releaseAfter"];
 			}
 			if (release && gate.releaseOnEvent.count > 0) {
-				release = [run hasEventMatching:gate.releaseOnEvent];
+				NSDictionary *matched = [run eventMatching:gate.releaseOnEvent];
+				if (matched == nil) release = NO;
+				else {
+					releaseEvent = matched;
+					[reasons addObject:@"releaseOnEvent"];
+				}
 			}
 			if (release && gate.releaseFile.length > 0) {
-				release = [[NSFileManager defaultManager] fileExistsAtPath:gate.releaseFile];
+				if (![[NSFileManager defaultManager] fileExistsAtPath:gate.releaseFile]) release = NO;
+				else [reasons addObject:@"releaseFile"];
 			}
 			if (release && gate.holdMilliseconds > 0) {
 				NSDate *now = [NSDate date];
 				if (holdStarted == nil) holdStarted = now;
-				release = ([now timeIntervalSinceDate:holdStarted] * 1000.0 >= gate.holdMilliseconds);
+				if (([now timeIntervalSinceDate:holdStarted] * 1000.0 >= gate.holdMilliseconds)) {
+					[reasons addObject:@"holdMilliseconds"];
+				} else {
+					release = NO;
+				}
 			}
-			if (gate.cancelWhileHeld && !hasReleaseCondition && release) {
-				@synchronized (gate) { release = gate.cancelIssued; }
+			if (gate.cancelWhileHeld && !hasReleaseCondition) {
+				BOOL issued = NO;
+				@synchronized (gate) { issued = gate.cancelIssued; }
+				if (issued) {
+					cancelIssuedSeen = YES;
+					[reasons addObject:@"cancelIssued"];
+				} else {
+					release = NO;
+				}
 			}
-			if (release) break;
+			if (release) {
+				releaseReason = reasons.count > 0 ? [reasons componentsJoinedByString:@"+"] : @"unconditional";
+				break;
+			}
 			[run.condition lock];
 			[run.condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 			[run.condition unlock];
+		}
+		if (releaseReason == nil) {
+			releaseReason = run.timedOut ? @"timeout" : @"deadline";
 		}
 		if (gate.cancelWhileHeld) {
 			while (!run.timedOut && [deadline timeIntervalSinceNow] > 0) {
 				BOOL issued = NO;
 				@synchronized (gate) { issued = gate.cancelIssued; }
-				if (issued) break;
+				if (issued) { cancelIssuedSeen = YES; break; }
 				[run.condition lock];
 				[run.condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
 				[run.condition unlock];
 			}
 		}
-		[run emitEvent:@"gate-exit" fields:@{
+		double gateExitedAt = PSMonotonicNow().doubleValue;
+		NSMutableDictionary *exitFields = [NSMutableDictionary dictionaryWithDictionary:@{
 			@"alias": state.alias,
+			@"gateId": gateId,
 			@"point": point,
 			@"configuredPoint": gate.point ?: @"",
 			@"gateIndex": @(gate.index),
 			@"nodeId": @(nodeId),
-			@"nodeName": nodeName ?: @""
+			@"nodeName": nodeName ?: @"",
+			@"releaseReason": releaseReason ?: @"unknown",
+			@"elapsedMs": @((gateExitedAt - gateEnteredAt) * 1000.0),
+			@"cancelIssued": @(cancelIssuedSeen),
+			@"timedOut": @(run.timedOut)
 		}];
+		if (releaseEvent != nil) {
+			exitFields[@"releaseEvent"] = releaseEvent[@"event"] ?: @"";
+			exitFields[@"releaseEventAlias"] = releaseEvent[@"alias"] ?: @"";
+			if (releaseEvent[@"ts"] != nil) exitFields[@"releaseEventTs"] = releaseEvent[@"ts"];
+			if (releaseEvent[@"point"] != nil) exitFields[@"releaseEventPoint"] = releaseEvent[@"point"];
+		}
+		[run emitEvent:@"gate-exit" fields:exitFields];
 	}
 }
 
@@ -2170,7 +2225,7 @@ int main(int argc, const char *argv[]) {
 		run.operations = [NSMutableDictionary dictionary];
 		run.operationOrder = [NSMutableArray array];
 		run.condition = [[NSCondition alloc] init];
-		run.eventLock = [[NSLock alloc] init];
+		run.eventLogLock = [[NSLock alloc] init];
 		run.eventHistory = [NSMutableArray array];
 		run.triggers = [NSMutableArray array];
 		run.triggerFired = [NSMutableArray array];

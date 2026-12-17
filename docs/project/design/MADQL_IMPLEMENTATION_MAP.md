@@ -665,3 +665,32 @@ for credentials, source data rows and cache tables.
   tests. Stage 3C adds the revision-5 MADQL persistence, container capability
   and parameter-identity contracts without changing the command-contract version;
   final publication-service integration updates the inventory rows above.
+
+### Stage 3D additions (direct joins, compounds, expressions, language version 2)
+
+- **AST/parser/printer (`MADQLStatement.h/.m`)** carries compound query nodes
+  (`isSetQuery`, `setOperation`, `setLeft`/`setRight`), scalar function and
+  `CAST` expression kinds, remainder `%` and contextual words; precedence and
+  canonical parentheses follow `docs/developers/madql-spec.md` §0.1.1.
+- **Binder (`MADQLBinding.h/.m`)** binds compound operands recursively, creates
+  `MADQLBoundNodeKindSetOperation`, reconciles positional common types, exposes
+  hidden keys through plan `internalColumns`, resolves unqualified SQL
+  Server/PostgreSQL default-schema catalog names, and validates final compound
+  ORDER/REPORT keys against visible outputs.
+- **Executor (`MADQLExecutor.m`)** registers exact scalar/text/CAST/remainder
+  SQLite UDFs on the private workspace, forces local evaluation for those
+  expressions, and executes set operations with typed materialized operand
+  tables, exact decimal collation, bounded budgets/cancellation and existing
+  streaming result handling. `MADQLDecimalFormatNumber` normalizes exact zero
+  at every declared scale for GNUstep parity.
+- **Persistence (`MADQLDocumentPersistence.h/.m`)** adds language version 2
+  (`MADQLDocumentLanguageVersionExtended`) with
+  `RptqMADQLQueryExtension`/`RptqMADQLExpressionExtension`, version-aware read
+  validation and capability `madql-extended`; baseline programs stay version 1.
+  Authoring (`MADQLDocumentAuthoring.m`) adds `/s0`/`/s1` structural keys and
+  node-key-wrapped compound signatures.
+- **CLI (`CLI/Source/...`)** exposes the capability, resolves MADQL document
+  source identifiers for refresh and `credentials template`, accepts explicit
+  transport policy on `credentials template`, and preserves session-only
+  behavior for invocation transport overrides.
+- Design record and formula boundary: `MADQL_STAGE3D.md`.

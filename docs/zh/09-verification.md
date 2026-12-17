@@ -35,3 +35,5 @@ ls -la ~/Library/Developer/CoreSimulator/Devices/<UDID>/data/Library/Caches/<dat
 `CLI/Tests/run-madql-document-tests.sh` 和 `CLI/Tests/run-modern-payroll-tests.py`
 增加了容器/存储检查、规范 emit/apply 稳定性以及参数/脱敏检查。
 §5 是目前没有此类夹具的部分——这里的伴随文件是根据测量描述的，如果测量不再成立，也不会有任何测试失败。
+
+Stage 3D 增加了共享 MADQL 检查，覆盖直接跨源 JOIN、复合查询（`UNION ALL`、`UNION`、`INTERSECT`、`EXCEPT`）、标量函数、`CAST` 和余数；针对修订 5 语言版本 2 扩展行和旧读者能力拒绝的持久化测试；基于可移植 SQLite 夹具的进程验收 `CLI/Tests/run-madql-stage3d-tests.py`；以及 A、B、C1 场景在 SQL Server 2022、PostgreSQL 17 和 MySQL 8.4 上的实时验收证据，可丢弃的测试专用数据库和角色随后删除。

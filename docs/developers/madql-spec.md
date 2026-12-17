@@ -19,7 +19,7 @@ unsupported shapes with a coded diagnostic rather than approximating them. Typed
 parameters are implemented for standalone programs and for modern document
 `refresh`/`export`; values are validated before credentials, connections, publication or
 artifact creation and are never stored in `.mad`, caches, receipts or logs. Capability
-`madql-definition` declares the container dependency (§2.1).
+`madql-definition` declares the container dependency (§2.1); documents using Stage 3D language extensions also declare `madql-extended` and store language version 2.
 
 **Stage 3A/3B foundations.** The modern grammar supports nested `SELECT` relations, `WITH`
 definitions, scoped aliases, expressions, joins, grouping, aggregates, `DISTINCT`, report
@@ -55,6 +55,9 @@ program, its grammar, its static semantics, its canonical text, its mapping onto
 document's query graph and revision-5 extension, and the persistence, representability and
 preservation rules. `MUST` and `MUST NOT` describe behavior required of the implemented
 profiles; §8 records remaining limits and decisions only.
+
+
+**Stage 3D implementation note.** Current `master` adds direct joins across named sources at parity with the explicit nested and `WITH` forms, compound queries (`UNION ALL`, `UNION`/`UNION DISTINCT`, `INTERSECT`, `EXCEPT`), exact scalar functions, `CAST` and signed integer remainder `%`. Documents using these new constructs write document language version 2 and declare capability `madql-extended`; language-version-1 programs (including direct joins, nesting, `WITH`, aggregates and parameters) continue to write version 1 with `madql-definition`, so existing readers interpret them unchanged and refuse extended documents before any write. `INTERSECT ALL` and `EXCEPT ALL` are refused with `E_UNSUPPORTED · unsupported_set_variant`. The new words are contextual and not reserved; previously valid persisted identifiers remain valid.
 
 ---
 
@@ -142,45 +145,78 @@ declarations, `WITH`, or `SELECT`. A construct outside the grammar is a diagnost
 silent approximation.
 
 ```ebnf
-program     = { parameter }, query, [ ";" ] ;
-parameter   = "PARAMETER", name, type, [ "NULL" ], ";" ;
-type        = "INTEGER" | "DECIMAL", "(", digits, ",", digits, ")"
-            | "TEXT" | "BOOLEAN" | "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ;
-query       = [ with ], "SELECT", [ "DISTINCT" ], select_item, { ",", select_item },
-              "FROM", relation, { join }, [ "WHERE", expr ],
-              [ "GROUP", "BY", expr, { ",", expr } ], [ "HAVING", expr ],
-              [ "REPORT", "GROUP", "BY", order_key, { ",", order_key } ],
-              [ "ORDER", "BY", order_key, { ",", order_key } ] ;
-with        = "WITH", name, "AS", "(", query, ")", { ",", name, "AS", "(", query, ")" } ;
-select_item = "*" | name, ".*" | expr, [ [ "AS" ], name ] ;
-relation    = table_path, [ [ "AS" ], name ]
-            | "(", query, ")", "AS", name
-            | "(", relation, ")" ;
-join        = [ "INNER" ] "JOIN", relation, "ON", expr
-            | ( "LEFT" | "RIGHT" | "FULL" ), [ "OUTER" ], "JOIN", relation, "ON", expr ;
-table_path  = name, { ".", name } ;
-expr        = or_expr ;
-or_expr     = and_expr, { "OR", and_expr } ;
-and_expr    = not_expr, { "AND", not_expr } ;
-not_expr    = "NOT", not_expr | predicate ;
-predicate   = additive, [ comparison_op, additive
-            | "IS", [ "NOT" ], "NULL"
-            | [ "NOT" ], "IN", "(", expr, { ",", expr }, ")"
-            | [ "NOT" ], "BETWEEN", additive, "AND", additive
-            | [ "NOT" ], "LIKE", additive ] ;
-additive    = multiplicative, { ( "+" | "-" ), multiplicative } ;
-multiplicative = unary, { ( "*" | "/" ), unary } ;
-unary       = { "+" | "-" }, primary ;
-primary     = table_path | ":" parameter_name | literal | aggregate
-            | "COALESCE", "(", expr, ",", expr, { ",", expr }, ")"
-            | "CASE", { "WHEN", expr, "THEN", expr }, "ELSE", expr, "END"
-            | "(", expr, ")" ;
-aggregate   = "COUNT", "(", "*", ")"
-            | ( "COUNT" | "SUM" | "MIN" | "MAX" | "AVG" ), "(", [ "DISTINCT" ], expr, ")" ;
-literal     = "NULL" | "TRUE" | "FALSE" | integer | decimal | string
-            | ( "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ), string ;
-comparison_op = "=" | "<>" | "<" | "<=" | ">" | ">=" ;
+program        = { parameter }, query, [ ";" ] ;
+parameter      = "PARAMETER", name, type, [ "NULL" ], ";" ;
+type           = "INTEGER" | "DECIMAL", "(", digits, ",", digits, ")"
+               | "TEXT" | "BOOLEAN" | "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ;
+query          = [ with ], union_expr, [ report_order ], [ result_order ] ;
+with           = "WITH", definition, { ",", definition } ;
+definition     = name, "AS", "(", query, ")" ;
+union_expr     = intersect_expr, { union_op, intersect_expr } ;
+union_op       = "UNION", [ "ALL" | "DISTINCT" ]
+               | "EXCEPT", [ "DISTINCT" ] ;
+intersect_expr = operand, { "INTERSECT", [ "DISTINCT" ], operand } ;
+operand        = select_core | "(", query, ")" ;
+select_core    = "SELECT", [ "DISTINCT" ], select_item, { ",", select_item },
+                 "FROM", relation, { join }, [ "WHERE", expr ],
+                 [ "GROUP", "BY", expr, { ",", expr } ], [ "HAVING", expr ] ;
+select_item    = "*" | name, ".*" | expr, [ [ "AS" ], name ] ;
+report_order   = "REPORT", "GROUP", "BY", order_key, { ",", order_key } ;
+result_order   = "ORDER", "BY", order_key, { ",", order_key } ;
+order_key      = table_path, [ "ASC" | "DESC" ],
+                 [ "NULLS", ( "FIRST" | "LAST" ) ] ;
+relation       = table_path, [ [ "AS" ], name ]
+               | "(", query, ")", [ "AS" ], name
+               | "(", relation, ")" ;
+join           = [ "INNER" ] "JOIN", relation, "ON", expr
+               | ( "LEFT" | "RIGHT" | "FULL" ), [ "OUTER" ], "JOIN", relation, "ON", expr ;
+table_path     = name, { ".", name } ;
+expr           = or_expr ;
+or_expr        = and_expr, { "OR", and_expr } ;
+and_expr       = not_expr, { "AND", not_expr } ;
+not_expr       = "NOT", not_expr | predicate ;
+predicate      = additive, [ comparison_op, additive
+               | "IS", [ "NOT" ], "NULL"
+               | [ "NOT" ], "IN", "(", expr, { ",", expr }, ")"
+               | [ "NOT" ], "BETWEEN", additive, "AND", additive
+               | [ "NOT" ], "LIKE", additive ] ;
+additive       = multiplicative, { ( "+" | "-" ), multiplicative } ;
+multiplicative = unary, { ( "*" | "/" | "%" ), unary } ;
+unary          = { "+" | "-" }, primary ;
+primary        = table_path | ":", parameter_name | literal | aggregate
+               | coalesce | searched_case | scalar | cast
+               | "(", expr, ")" ;
+coalesce       = "COALESCE", "(", expr, ",", expr, { ",", expr }, ")" ;
+searched_case  = "CASE", when_arm, { when_arm }, "ELSE", expr, "END" ;
+when_arm       = "WHEN", expr, "THEN", expr ;
+scalar         = unary_fn, "(", expr, ")"
+               | "NULLIF", "(", expr, ",", expr, ")"
+               | "ROUND", "(", expr, [ ",", expr ], ")"
+               | "SUBSTRING", "(", expr, ",", expr, [ ",", expr ], ")" ;
+unary_fn       = "ABS" | "CEILING" | "FLOOR" | "UPPER" | "LOWER" | "TRIM" | "LENGTH" ;
+cast           = "CAST", "(", expr, "AS", type, ")" ;
+aggregate      = "COUNT", "(", "*", ")"
+               | ( "COUNT" | "SUM" | "MIN" | "MAX" | "AVG" ), "(", [ "DISTINCT" ], expr, ")" ;
+literal        = "NULL" | "TRUE" | "FALSE" | integer | decimal | string
+               | ( "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ), string ;
+comparison_op  = "=" | "<>" | "<" | "<=" | ">" | ">=" ;
 ```
+
+| Target | Allowed source kinds and checks |
+| --- | --- |
+| `INTEGER` | Integer or Boolean (0/1); exact integral Decimal; strict decimal text within signed 64-bit range |
+| `DECIMAL(p,s)` | Integer or Boolean; exact Decimal; strict decimal text; value must fit precision and scale exactly (padding only, no lossy rounding) |
+| `TEXT` | Text (identity); Integer; Boolean (`TRUE`/`FALSE`); Decimal at its declared scale; Date/Time/Timestamp canonical text |
+| `BOOLEAN` | Boolean; Integer 0 or 1 only; text `TRUE`/`FALSE` (ASCII case-insensitive) |
+| `DATE` | Date identity; strict calendar-valid `YYYY-MM-DD` text |
+| `TIME` | Time identity; strict `HH:MM:SS[.fraction]` text |
+| `TIMESTAMP` | Offset-unaware Timestamp identity; canonical offset-unaware text |
+| `TIMESTAMPTZ` | Offset-aware Timestamp identity; canonical offset-bearing text |
+
+CAST keeps NULL typed as NULL. Approximate floating-point and binary operands are never converted; an unsupported source/target pair is `E_TYPE · unsupported_cast`, and a value that cannot be represented exactly or is invalid for the target is `E_UNREPRESENTABLE` (`invalid_conversion` or `numeric_loss`).
+
+- Contextual words and compound queries. `UNION`, `ALL`, `EXCEPT`, `INTERSECT`, `CAST`, `ABS`, `CEILING`, `FLOOR`, `ROUND`, `NULLIF`, `UPPER`, `LOWER`, `TRIM`, `LENGTH` and `SUBSTRING` are recognized contextually and are not added to the reserved set, so previously valid persisted identifiers with those spellings remain valid and canonical unchanged. `UNION ALL` concatenates bags; `UNION`/`UNION DISTINCT` and `INTERSECT`/`EXCEPT` return distinct rows; `INTERSECT` binds more tightly than `UNION`/`EXCEPT`, equal precedence is left-associative, and parentheses override. `INTERSECT ALL` and `EXCEPT ALL` are refused (`E_UNSUPPORTED · unsupported_set_variant`). Operands must have equal column counts; output names and keys come from the first operand; each position uses a common exact type (integer plus decimal becomes a lossless decimal at the maximum scale; a NULL literal adopts a known compatible type; incompatible kinds, all-NULL untyped positions and incompatible temporal offset-awareness are `E_TYPE`). Duplicate detection compares converted projected values with SQL NULL equal for membership, decimals by numeric value and text by exact Unicode code points without trimming, normalization or case folding. A compound's final `ORDER BY` may reference only its visible output names (`E_FIELD · unknown_output`).
+- Exact scalar functions, CAST and remainder. `%` is integer-only (truncation toward zero, signed remainder, zero divisor refused). `ABS`, `CEILING`, `FLOOR` and `ROUND` operate on exact integers and decimals; `ROUND` rounds half away from zero, accepts an optional integer digit count and preserves the operand scale. `UPPER`/`LOWER` fold ASCII A–Z/a–z only; `TRIM` removes U+0020 only; `LENGTH` counts Unicode scalar values; `SUBSTRING` uses one-based scalar positions with optional length (zero start or negative length is `E_TYPE`). `NULLIF` returns typed NULL on exact equality (numeric by value) and otherwise its first argument. `CAST` keeps NULL typed and supports the published conversion matrix; partial numeric parses, lossy narrowing, overflow, non-boolean-to-BOOLEAN and invalid temporal text are `E_UNREPRESENTABLE` (`numeric_loss`/`invalid_conversion`). `CASE` evaluates only the selected result and `COALESCE` stops at its first non-NULL argument.
 
 Rules:
 
@@ -375,7 +411,7 @@ declared in `MAD/Source/rptq/store/MADStoreSchema.m`; join types are in
 
 A **revision-5 modern MADQL document** keeps that portable store and adds the normalized
 `RptqMADQL*` extension tables. `RptqMADQLProgram` has one marker row with `formatVersion`
-(1), `languageVersion` (1), `definitionDigest` (`sha256:` plus 64 lowercase hex digits of
+(1), `languageVersion` (1, or 2 with the Stage 3D extension tables and `madql-extended` capability), `definitionDigest` (`sha256:` plus 64 lowercase hex digits of
 the canonical text), `rootNodeID`, and retained canonical text. The normalized tree stores
 ordered `RptqMADQLSource` symbols (each pointing at a non-secret `RptqDatabase` row),
 `RptqMADQLParameter` declarations, `RptqMADQLQueryNode` rows with stable node IDs (`q0`,
@@ -388,9 +424,14 @@ ordered public outputs to stable `RptqQueryField` bridge rows; each query node a
 regenerated from the rows and verified against the retained text and digest on every read.
 No credentials, runtime parameter values, defaults or result rows are stored.
 
-The container writes header minor 1 and `requirements.plist` declaring `madql-definition`
-and `query-composition` (see the [container chapter](../02-container.html)); an older
-reader refuses it before opening the store. Opening, validating or emitting never rewrites
+The container writes header minor 1 and `requirements.plist` declaring `madql-definition`,
+`query-composition`, and (for language version 2: compound queries, scalar functions,
+`CAST`, or remainder) `madql-extended` (see the [container chapter](../02-container.html));
+an older reader refuses an unrecognized required capability before opening the store.
+Language-version-2 documents store the `RptqMADQLQueryExtension` and
+`RptqMADQLExpressionExtension` rows and are refused by older readers; baseline programs
+remain language version 1 with no extension rows (the two extension tables exist empty
+and are tolerated by older readers) and keep their capability list. Opening, validating or emitting never rewrites
 the archive. A damaged, partial, missing, duplicate, unknown-version or mismatched
 definition fails with `MADStoreErrorInvalidMADQLDefinition` and `reason` (`missing_program_marker`,
 `missing_extension_table`, `unsupported_format_version`, `unsupported_language_version`,
@@ -663,7 +704,11 @@ by §0.1.1 and persisted by the normalized extension: `PARAMETER` declarations a
 references; `WITH`/nested derived queries and shared nodes; ordered public outputs,
 aliases, `SELECT *`, `DISTINCT`; expressions, `CASE`, `COALESCE`, aggregates, `GROUP BY`,
 `HAVING`, `REPORT GROUP BY`; typed literals; `INNER`/`LEFT`/`RIGHT`/`FULL` joins with
-arbitrary `ON`; `ORDER BY` with `NULLS FIRST`/`LAST`; and multiple source symbols. `save`
+arbitrary `ON`; `ORDER BY` with `NULLS FIRST`/`LAST`; and multiple source symbols. Stage
+3D extends the same revision-5 definition with language version 2 for compound queries
+(`UNION ALL`, `UNION`/`UNION DISTINCT`, `INTERSECT`, `EXCEPT`), scalar functions, `CAST`
+and remainder, persisted in `RptqMADQLQueryExtension`/`RptqMADQLExpressionExtension` and
+gated by capability `madql-extended`; direct cross-source joins keep language version 1. `save`
 requires source bindings and a schema from `--snapshot` or live capture; the resulting
 document is container 1.1 with `madql-definition` and `query-composition` and store revision
 5. The extension refuses a program whose plan has no bound physical source table
@@ -1202,14 +1247,15 @@ implemented claims.
 | Local comparison `E_TYPE`, join-uniqueness warning, independent-source warning, row ceiling `E_LIMIT`, paging | `MAD/MADTests/MADQLTests.m` (row ceiling, paging, nonzero warnings) and built `mad` binary (`E_TYPE`, warning text) | Checked-in test + manual verification |
 | Missing binding `E_SOURCE`, bad syntax `E_SYNTAX`, offset without root `ORDER BY` `E_UNSUPPORTED` | `CLI/Tests/run-cli-tests.sh` | Checked-in test |
 | Typed runtime parameters (all types), pre-connection validation, local/source binding, trace redaction | `CLI/Tests/run-madql-select-tests.sh` and `MAD/MADTests/MADQLTests.m` | Checked-in test |
-| Revision 2/3/4 open/save preservation, transactional revision-5 migration and rollback, marker/version/digest/structure/canonical-text refusals, archive 1.1 capabilities and unknown-capability refusal, canonical round-trip, authoring alias/reorder/predicate/layout preservation, refresh/parameter failures | `MAD/MADTests/MADQLDocumentPersistenceTests.m` (identical Linux/Windows copies) | Checked-in test (Apple/Linux/Windows) |
+| Revision 2/3/4 open/save preservation, transactional revision-5 migration and rollback, marker/version/digest/structure/canonical-text refusals, archive 1.1 capabilities and unknown-capability refusal, canonical round-trip, authoring alias/reorder/predicate/layout preservation, refresh/parameter failures; Stage 3D version-2 extension documents, compound/expression apply and version/missing-extension refusals | `MAD/MADTests/MADQLDocumentPersistenceTests.m` (identical Linux/Windows copies) and `CLI/Tests/run-madql-stage3d-tests.py` | Checked-in test (Apple/Linux/Windows) |
 | Complete modern document lifecycle on two SQLite sources: check/save/container-store inspection, validate/describe/query/inspect, refresh/result oracle, HTML/CSV export, canonical emit/apply/re-emit, alias/reorder/predicate edits with layout preservation, destructive/type/source refusals, `--if-match`/conflict, report groups, shared `WITH` + relational `GROUP BY`, typed parameters and redaction scans | `CLI/Tests/run-madql-document-tests.sh` | Checked-in test |
 | Four modern payroll report families and the six-source/four-level ledger: standalone/document result equality, exact 1,000-row totals, grouped reports, canonical apply, relocation into spaces/Unicode, distributed legacy sample refresh/validate/export | `CLI/Tests/run-modern-payroll-tests.py` | Checked-in test |
 | Legacy `MADQL 1;` authoring round trips, refusals, layout identity and no-output atomicity | `CLI/Tests/run-authoring-tests.sh`, `run-sales-first-report-tests.sh` | Checked-in test |
 | Parameterized document refresh/export receipt identity (`parameterDeclarationDigest`, keyed `parameterValueFingerprint`, version-2 refusal, missing/mismatched key, no plaintext values) | Publication integrity suites and `CLI/Tests/run-madql-document-tests.sh` | Checked-in test / Stage 3C evidence |
 | One-shot `mad describe` active columns vs `serve` `describe` per-table columns, node export vs result | built `mad` binary | Manual verification (no dedicated checked-in test) |
 | Legacy predicate emission, leaf alias refusal, stored `EQUI`/`NATURAL`/`CROSS`, structural apply limits | built `mad` binary and legacy authoring suites | Checked-in test / manual verification |
-| Cross-platform live MySQL/PostgreSQL/SQL Server execution and collation parity; physical iOS performance | Stage 3C evidence / remaining verification | Remaining |
+| Stage 3D direct/nested/WITH joins, compound queries, scalar/CAST/remainder matrix, C1 parameters, portable documents and old-reader refusal | `MAD/MADTests/MADQLTests.m`, `CLI/Tests/run-madql-stage3d-tests.py`, shared persistence tests | Checked-in test |
+| Cross-platform live MySQL/PostgreSQL/SQL Server execution and collation parity (A/B/C1 live acceptance verified in Stage 3D evidence); physical iOS performance | Stage 3C/3D evidence / remaining verification | Checked-in test / live evidence; physical iOS performance remains unmeasured |
 
 The document corpus runs on the same engine revision on Linux, Windows, and native macOS
 where the engine is built. A build that only parses is not conformant: it must save, emit,
@@ -1229,8 +1275,8 @@ apply, reopen, validate and preserve the layout as §6.3 requires.
 | 6 | Literal typing, NULL, collation | Resolved for modern documents | Typed literals, NULL, IN/BETWEEN/LIKE, expressions, CASE/COALESCE and temporal forms round-trip; local comparisons refuse lossy kinds |
 | 7 | Schema and catalog qualification | Resolved | Qualified source/table paths and decoded components/quote flags are persisted in `RptqMADQLNamePath`; SQLite legacy declared types remain as documented |
 | 8 | Layout interchange | Separate | Layout stays outside MADQL; layout interchange protects field identities and refuses orphaned references |
-| 9 | Cross-driver equality | Explicit failure | Local comparisons use materialized SQLite values and refuse exact decimal/binary lossy comparisons; live driver parity remains to verify |
-| 10 | Language/version naming | Resolved | Revision-5 extension carries format 1/language 1; unknown values refused; `MADQL 1;` remains a legacy-only grammar |
+| 9 | Cross-driver equality | Resolved for local set/expression paths | Local comparisons use materialized SQLite values and refuse exact decimal/binary lossy comparisons; Stage 3D live A/B/C1 acceptance verified SQL Server 2022, PostgreSQL 17 and MySQL 8.4 parity for the documented matrix |
+| 10 | Language/version naming | Resolved | Revision-5 extension carries format 1/language 1 or 2 (`madql-extended`); unknown values refused; `MADQL 1;` remains a legacy-only grammar |
 | 11 | Public schema surface | Resolved for revision 5 | Public outputs only; describe/query/validate/result report the public schema or actual result; hidden fields are not addressable |
 | 12 | Projection-mode opt-in | Resolved | Revision 5 stores projection mode 1 per node; legacy documents stay on their revision and are never migrated implicitly |
 | 13 | Source binding and authorization | Resolved | Bindings and credentials stay outside program text on every interface; source symbols persist independently of query names |
@@ -1239,11 +1285,18 @@ apply, reopen, validate and preserve the layout as §6.3 requires.
 
 Remaining limits and open product decisions: legacy `MADQL 1;` retirement after legacy
 authoring coverage is migrated; explicit typed temporal/currency SQLite schema migration;
-type-aware exact-decimal pushdown for SQLite source-local SQL; cross-driver live
-collation/padding/type equivalence evidence; serve exposing modern MADQL persistence or
-parameters as session methods; and physical iOS performance measurement.
+type-aware exact-decimal pushdown for SQLite source-local SQL; broader cross-driver
+collation/padding equivalence beyond the verified Stage 3D matrix; `INTERSECT ALL`/`EXCEPT
+ALL` multiplicity variants (refused with `E_UNSUPPORTED · unsupported_set_variant`);
+source-local ordering on MySQL/SQL Server single-source queries (conservative refusal for
+NULL placement; local ordering is available through cross-source/compound/derived forms);
+serve exposing modern MADQL persistence, parameters or the new expression/set constructs
+as session methods; formula print-time evaluation (Stage 3E); and physical iOS performance
+measurement.
 
 ---
+
+**Stage 3D boundary.** Direct cross-source joins, compound queries (`UNION ALL`, `UNION`/`UNION DISTINCT`, `INTERSECT`, `EXCEPT`), exact scalar functions, `CAST` and `%` are implemented and tested in the standalone and revision-5 document profiles. Document language version 2 (capability `madql-extended`) holds these constructs; language-version-1 documents and older readers remain compatible, and old readers refuse version-2 documents before any write. `INTERSECT ALL`/`EXCEPT ALL` stay refused. Formula elements remain stored text: references are preserved/rewritten on compatible apply, arithmetic is evaluated only by MADQL queries, and print-time evaluation belongs to Stage 3E. Source-local ordering on MySQL/SQL Server single-source queries remains conservatively refused for NULL-placement equivalence; cross-source, compound and derived queries order locally. Network documents do not persist transport or trust downgrades; invocation transport overrides are session-only and never publish. Recursive CTEs, window functions, correlated subqueries, DML, stored procedures, executable user functions, ODBC, scheduling and MCP remain out of scope.
 
 ## 9. Handoff summary
 

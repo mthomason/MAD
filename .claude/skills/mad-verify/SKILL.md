@@ -42,6 +42,8 @@ working tree. An edit reaches the image only through a rebuild — see
 
 ### Tier 0 — static checks
 
+For changes to project skills, their routing or their checker run `python3 scripts/dev/check_mad_skills.py` from the repository root. Inspect affected claims against the surrounding code and tests. A literal match alone cannot prove the procedure works. If a product change moves a referenced symbol, report stale guidance and respect the instruction-change approval rule.
+
 ```sh
 python3 -I scripts/docs/check_links.py
 python3 -I scripts/docs/check_site_facts.py --docs docs --repo .

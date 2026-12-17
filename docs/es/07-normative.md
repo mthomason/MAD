@@ -71,3 +71,5 @@ requiere ninguna capacidad, y versión menor 1 con `requirements.plist` (un plis
 enumera exactamente las capacidades que requiere en caso contrario; nunca emite
 `requirements.plist` sin una capacidad requerida. `meta.plist` no cambia. Un lector detecta
 v0 por la ausencia de los bytes mágicos.
+
+La lista de capacidades también puede contener `madql-extended` para un documento de revisión 5 de versión de lenguaje 2 (consultas compuestas, funciones escalares, `CAST`, resto). Un lector debe reconocer cada capacidad enumerada antes de abrir el almacén y rechaza las desconocidas antes de extraer.

@@ -83,3 +83,5 @@ MADQL 定义对应 `madql-definition`，两者都需要时同时列出；没有 
 （两个 1.1 能力共用后者），能力名称是
 `MADDocumentCapabilityQueryComposition` 和 `MADDocumentCapabilityMADQL`；
 归档在 `MADArchiveManager.m` 中写入并检查该记录。
+
+**Stage 3D 能力。** 语言版本 2 的修订 5 文档（复合查询、标量函数、`CAST`、余数）还会列出 `madql-extended`（`MADConstants.m` 中的 `MADDocumentCapabilityMADQLExtended`）。此类文档列出 `madql-definition`、`madql-extended`，组合时还包括 `query-composition`；基线 MADQL 文档仅保留 `madql-definition` 和语言版本 1。旧读者在提取或任何写入前拒绝 `madql-extended`。

@@ -572,7 +572,7 @@ static NSArray<MADQLSyntaxToken *> *MADQLTokenizeBytes(const uint8_t *bytes, NSU
 		token.text = @"";
 
 		if (byte == '(' || byte == ')' || byte == ';' || byte == ',' || byte == '.' ||
-			byte == '+' || byte == '-' || byte == '*' || byte == '/' || byte == '=') {
+			byte == '+' || byte == '-' || byte == '*' || byte == '/' || byte == '%' || byte == '=') {
 			MADQLSyntaxTokenKind kind;
 			NSString *text;
 			switch (byte) {
@@ -585,6 +585,7 @@ static NSArray<MADQLSyntaxToken *> *MADQLTokenizeBytes(const uint8_t *bytes, NSU
 				case '-': kind = MADQLSyntaxTokenKindMinus; text = @"-"; break;
 				case '*': kind = MADQLSyntaxTokenKindStar; text = @"*"; break;
 				case '/': kind = MADQLSyntaxTokenKindSlash; text = @"/"; break;
+				case '%': kind = MADQLSyntaxTokenKindPercent; text = @"%"; break;
 				default: kind = MADQLSyntaxTokenKindEqual; text = @"="; break;
 			}
 			MADQLLexAdvance(&cursor);
@@ -891,6 +892,8 @@ static MADQLRelation *MADQLParseRelation(MADQLParseState *state);
 static MADQLRelation *MADQLParseJoined(MADQLParseState *state);
 static MADQLSelectQuery *MADQLParseQuery(MADQLParseState *state);
 static MADQLWithDefinition *MADQLParseWithDefinition(MADQLParseState *state);
+static BOOL MADQLTokenIsSetStart(MADQLSyntaxToken *token);
+static BOOL MADQLTokenStartsSetOperatorAt(MADQLParseState *state, NSUInteger offset);
 
 static MADQLSyntaxToken *MADQLTokenAt(MADQLParseState *state, NSUInteger offset) {
 	if (state.tokens.count == 0) {
@@ -993,6 +996,234 @@ static MADQLName *MADQLParsePath(MADQLParseState *state) {
 	}
 	MADQLSpan *span = MADQLMakeSpan(first.startByte, last.endByte);
 	return [[MADQLName alloc] initWithComponents: components span: span];
+}
+
+static BOOL MADQLTokenIsBareWord(MADQLSyntaxToken *token, NSString *word) {
+	return token.kind == MADQLSyntaxTokenKindIdentifier && !token.quoted &&
+		   MADQLASCIIIdentifierEqual(token.text, word);
+}
+
+static MADQLScalarFunctionKind MADQLScalarFunctionForToken(MADQLSyntaxToken *token) {
+	if (token.kind != MADQLSyntaxTokenKindIdentifier || token.quoted) return MADQLScalarFunctionNone;
+	struct { const char *name; MADQLScalarFunctionKind kind; } table[] = {
+		{ "ABS", MADQLScalarFunctionAbs },
+		{ "CEILING", MADQLScalarFunctionCeiling },
+		{ "FLOOR", MADQLScalarFunctionFloor },
+		{ "ROUND", MADQLScalarFunctionRound },
+		{ "NULLIF", MADQLScalarFunctionNullIf },
+		{ "UPPER", MADQLScalarFunctionUpper },
+		{ "LOWER", MADQLScalarFunctionLower },
+		{ "TRIM", MADQLScalarFunctionTrim },
+		{ "LENGTH", MADQLScalarFunctionLength },
+		{ "SUBSTRING", MADQLScalarFunctionSubstring },
+	};
+	for (NSUInteger index = 0; index < sizeof(table) / sizeof(table[0]); index++) {
+		if (MADQLWordMatchesASCIIKeyword(token.text, table[index].name)) return table[index].kind;
+	}
+	return MADQLScalarFunctionNone;
+}
+
+static NSString *MADQLScalarFunctionName(MADQLScalarFunctionKind kind) {
+	switch (kind) {
+		case MADQLScalarFunctionAbs: return @"ABS";
+		case MADQLScalarFunctionCeiling: return @"CEILING";
+		case MADQLScalarFunctionFloor: return @"FLOOR";
+		case MADQLScalarFunctionRound: return @"ROUND";
+		case MADQLScalarFunctionNullIf: return @"NULLIF";
+		case MADQLScalarFunctionUpper: return @"UPPER";
+		case MADQLScalarFunctionLower: return @"LOWER";
+		case MADQLScalarFunctionTrim: return @"TRIM";
+		case MADQLScalarFunctionLength: return @"LENGTH";
+		case MADQLScalarFunctionSubstring: return @"SUBSTRING";
+		case MADQLScalarFunctionNone: break;
+	}
+	return @"";
+}
+
+static NSString *MADQLTypeTextForCast(MADQLParameterTypeKind typeKind, NSUInteger precision, NSUInteger scale) {
+	switch (typeKind) {
+		case MADQLParameterTypeKindInteger: return @"INTEGER";
+		case MADQLParameterTypeKindDecimal:
+			return [NSString stringWithFormat: @"DECIMAL(%lu, %lu)",
+				(unsigned long)precision, (unsigned long)scale];
+		case MADQLParameterTypeKindText: return @"TEXT";
+		case MADQLParameterTypeKindBoolean: return @"BOOLEAN";
+		case MADQLParameterTypeKindDate: return @"DATE";
+		case MADQLParameterTypeKindTime: return @"TIME";
+		case MADQLParameterTypeKindTimestamp: return @"TIMESTAMP";
+		case MADQLParameterTypeKindTimestamptz: return @"TIMESTAMPTZ";
+	}
+	return @"TEXT";
+}
+
+static BOOL MADQLParseSignedTypeSpec(MADQLParseState *state,
+									 MADQLParameterTypeKind *outTypeKind,
+									 NSUInteger *outPrecision,
+									 NSUInteger *outScale) {
+	MADQLSyntaxToken *token = MADQLCurrentToken(state);
+	if (token.kind != MADQLSyntaxTokenKindKeyword) {
+		MADQLParserFailCurrent(state, @"Expected a type name.");
+		return NO;
+	}
+	NSString *keyword = token.keyword;
+	if ([keyword isEqualToString: @"INTEGER"]) {
+		*outTypeKind = MADQLParameterTypeKindInteger;
+		*outPrecision = 0; *outScale = 0;
+		MADQLConsumeToken(state);
+		return YES;
+	}
+	if ([keyword isEqualToString: @"DECIMAL"]) {
+		MADQLConsumeToken(state);
+		if (MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindLeftParen) {
+			MADQLParserFailCurrent(state, @"Expected '(' after DECIMAL.");
+			return NO;
+		}
+		MADQLConsumeToken(state);
+		if (MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindInteger) {
+			MADQLParserFailCurrent(state, @"Expected a DECIMAL precision.");
+			return NO;
+		}
+		NSUInteger precision = MADQLParseUnsignedIntegerText(MADQLCurrentToken(state).text);
+		MADQLConsumeToken(state);
+		if (MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindComma) {
+			MADQLParserFailCurrent(state, @"Expected ',' after the DECIMAL precision.");
+			return NO;
+		}
+		MADQLConsumeToken(state);
+		if (MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindInteger) {
+			MADQLParserFailCurrent(state, @"Expected a DECIMAL scale.");
+			return NO;
+		}
+		NSUInteger scale = MADQLParseUnsignedIntegerText(MADQLCurrentToken(state).text);
+		MADQLConsumeToken(state);
+		if (MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindRightParen) {
+			MADQLParserFailCurrent(state, @"Expected ')' after the DECIMAL scale.");
+			return NO;
+		}
+		MADQLConsumeToken(state);
+		*outTypeKind = MADQLParameterTypeKindDecimal;
+		*outPrecision = precision; *outScale = scale;
+		return YES;
+	}
+	*outPrecision = 0; *outScale = 0;
+	if ([keyword isEqualToString: @"TEXT"]) *outTypeKind = MADQLParameterTypeKindText;
+	else if ([keyword isEqualToString: @"BOOLEAN"]) *outTypeKind = MADQLParameterTypeKindBoolean;
+	else if ([keyword isEqualToString: @"DATE"]) *outTypeKind = MADQLParameterTypeKindDate;
+	else if ([keyword isEqualToString: @"TIME"]) *outTypeKind = MADQLParameterTypeKindTime;
+	else if ([keyword isEqualToString: @"TIMESTAMP"]) *outTypeKind = MADQLParameterTypeKindTimestamp;
+	else if ([keyword isEqualToString: @"TIMESTAMPTZ"]) *outTypeKind = MADQLParameterTypeKindTimestamptz;
+	else {
+		MADQLParserFailCurrent(state, @"Expected a type name.");
+		return NO;
+	}
+	MADQLConsumeToken(state);
+	return YES;
+}
+
+static MADQLExpression *MADQLParseScalarFunction(MADQLParseState *state,
+												 MADQLScalarFunctionKind functionKind,
+												 MADQLSyntaxToken *nameToken) {
+	NSString *functionName = MADQLScalarFunctionName(functionKind);
+	MADQLConsumeToken(state);
+	if (MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindLeftParen) {
+		MADQLParserFailCurrent(state, [NSString stringWithFormat: @"Expected '(' after %@.", functionName]);
+		return nil;
+	}
+	MADQLConsumeToken(state);
+	NSMutableArray<MADQLExpression *> *arguments = [NSMutableArray array];
+	if (MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindRightParen) {
+		for (;;) {
+			MADQLExpression *argument = MADQLParseExpression(state);
+			if (argument == nil) return nil;
+			[arguments addObject: argument];
+			if (MADQLCurrentToken(state).kind == MADQLSyntaxTokenKindComma) {
+				MADQLConsumeToken(state);
+				continue;
+			}
+			break;
+		}
+	}
+	if (MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindRightParen) {
+		MADQLParserFailCurrent(state, [NSString stringWithFormat: @"Expected ')' after the %@ arguments.", functionName]);
+		return nil;
+	}
+	MADQLSyntaxToken *rightParen = MADQLCurrentToken(state);
+	MADQLConsumeToken(state);
+	NSUInteger count = arguments.count;
+	BOOL valid = NO;
+	NSString *expected = nil;
+	switch (functionKind) {
+		case MADQLScalarFunctionAbs:
+		case MADQLScalarFunctionCeiling:
+		case MADQLScalarFunctionFloor:
+		case MADQLScalarFunctionUpper:
+		case MADQLScalarFunctionLower:
+		case MADQLScalarFunctionTrim:
+		case MADQLScalarFunctionLength:
+			valid = (count == 1);
+			expected = [NSString stringWithFormat: @"%@ takes one argument.", functionName];
+			break;
+		case MADQLScalarFunctionRound:
+			valid = (count == 1 || count == 2);
+			expected = @"ROUND takes one or two arguments.";
+			break;
+		case MADQLScalarFunctionNullIf:
+			valid = (count == 2);
+			expected = @"NULLIF takes two arguments.";
+			break;
+		case MADQLScalarFunctionSubstring:
+			valid = (count == 2 || count == 3);
+			expected = @"SUBSTRING takes two or three arguments.";
+			break;
+		case MADQLScalarFunctionNone:
+			break;
+	}
+	if (!valid) {
+		MADQLParserFail(state, @"E_SYNTAX", @"expected_token", expected ?: @"Wrong function arity.",
+						MADQLMakeSpan(nameToken.startByte, rightParen.endByte));
+		return nil;
+	}
+	MADQLExpression *expression = [[MADQLExpression alloc] init];
+	expression.kind = MADQLExpressionKindFunction;
+	expression.scalarFunction = functionKind;
+	expression.arguments = arguments;
+	expression.span = MADQLMakeSpan(nameToken.startByte, rightParen.endByte);
+	return expression;
+}
+
+static MADQLExpression *MADQLParseCast(MADQLParseState *state) {
+	MADQLSyntaxToken *castToken = MADQLCurrentToken(state);
+	MADQLConsumeToken(state);
+	if (MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindLeftParen) {
+		MADQLParserFailCurrent(state, @"Expected '(' after CAST.");
+		return nil;
+	}
+	MADQLConsumeToken(state);
+	MADQLExpression *operand = MADQLParseExpression(state);
+	if (operand == nil) return nil;
+	if (!MADQLTokenIsKeyword(MADQLCurrentToken(state), @"AS")) {
+		MADQLParserFailCurrent(state, @"Expected AS in CAST.");
+		return nil;
+	}
+	MADQLConsumeToken(state);
+	MADQLParameterTypeKind typeKind = MADQLParameterTypeKindInteger;
+	NSUInteger precision = 0;
+	NSUInteger scale = 0;
+	if (!MADQLParseSignedTypeSpec(state, &typeKind, &precision, &scale)) return nil;
+	if (MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindRightParen) {
+		MADQLParserFailCurrent(state, @"Expected ')' after the CAST target type.");
+		return nil;
+	}
+	MADQLSyntaxToken *rightParen = MADQLCurrentToken(state);
+	MADQLConsumeToken(state);
+	MADQLExpression *expression = [[MADQLExpression alloc] init];
+	expression.kind = MADQLExpressionKindCast;
+	expression.operand = operand;
+	expression.castTypeKind = typeKind;
+	expression.castPrecision = precision;
+	expression.castScale = scale;
+	expression.span = MADQLMakeSpan(castToken.startByte, rightParen.endByte);
+	return expression;
 }
 
 static MADQLExpression *MADQLParseAggregate(MADQLParseState *state) {
@@ -1198,6 +1429,15 @@ static MADQLExpression *MADQLParseAtom(MADQLParseState *state) {
 		return inner;
 	}
 	if (token.kind == MADQLSyntaxTokenKindIdentifier) {
+		if (MADQLTokenAt(state, 1).kind == MADQLSyntaxTokenKindLeftParen) {
+			MADQLScalarFunctionKind functionKind = MADQLScalarFunctionForToken(token);
+			if (functionKind != MADQLScalarFunctionNone) {
+				return MADQLParseScalarFunction(state, functionKind, token);
+			}
+			if (MADQLTokenIsBareWord(token, @"CAST")) {
+				return MADQLParseCast(state);
+			}
+		}
 		MADQLName *name = MADQLParsePath(state);
 		if (name == nil) return nil;
 		if (MADQLCurrentToken(state).kind == MADQLSyntaxTokenKindLeftParen) {
@@ -1296,15 +1536,17 @@ static MADQLExpression *MADQLParseProduct(MADQLParseState *state) {
 	MADQLExpression *left = MADQLParseUnary(state);
 	if (left == nil) return nil;
 	while (MADQLCurrentToken(state).kind == MADQLSyntaxTokenKindStar ||
-		   MADQLCurrentToken(state).kind == MADQLSyntaxTokenKindSlash) {
+		   MADQLCurrentToken(state).kind == MADQLSyntaxTokenKindSlash ||
+		   MADQLCurrentToken(state).kind == MADQLSyntaxTokenKindPercent) {
 		MADQLSyntaxToken *operatorToken = MADQLCurrentToken(state);
 		MADQLConsumeToken(state);
 		MADQLExpression *right = MADQLParseUnary(state);
 		if (right == nil) return nil;
 		MADQLExpression *expression = [[MADQLExpression alloc] init];
 		expression.kind = MADQLExpressionKindBinary;
-		expression.operation = (operatorToken.kind == MADQLSyntaxTokenKindStar)
-			? MADQLExpressionOperatorMultiply : MADQLExpressionOperatorDivide;
+		if (operatorToken.kind == MADQLSyntaxTokenKindStar) expression.operation = MADQLExpressionOperatorMultiply;
+		else if (operatorToken.kind == MADQLSyntaxTokenKindSlash) expression.operation = MADQLExpressionOperatorDivide;
+		else expression.operation = MADQLExpressionOperatorRemainder;
 		expression.left = left;
 		expression.right = right;
 		expression.span = MADQLMakeSpan(left.span.startByte, right.span.endByte);
@@ -1574,7 +1816,8 @@ static MADQLSelectItem *MADQLParseSelectItem(MADQLParseState *state) {
 		item.alias = MADQLIdentifierFromToken(aliasToken);
 		item.aliasWasExplicitAS = YES;
 		endByte = aliasToken.endByte;
-	} else if (MADQLTokenIsIdentifier(MADQLCurrentToken(state))) {
+	} else if (MADQLTokenIsIdentifier(MADQLCurrentToken(state)) &&
+			   !MADQLTokenStartsSetOperatorAt(state, 0)) {
 		MADQLSyntaxToken *aliasToken = MADQLCurrentToken(state);
 		MADQLConsumeToken(state);
 		item.alias = MADQLIdentifierFromToken(aliasToken);
@@ -1615,7 +1858,8 @@ static MADQLRelation *MADQLParseRelationInner(MADQLParseState *state) {
 				}
 				alias = MADQLIdentifierFromToken(MADQLCurrentToken(state));
 				MADQLConsumeToken(state);
-			} else if (MADQLTokenIsIdentifier(MADQLCurrentToken(state))) {
+			} else if (MADQLTokenIsIdentifier(MADQLCurrentToken(state)) &&
+					   !MADQLTokenStartsSetOperatorAt(state, 0)) {
 				alias = MADQLIdentifierFromToken(MADQLCurrentToken(state));
 				MADQLConsumeToken(state);
 			} else {
@@ -1660,7 +1904,8 @@ static MADQLRelation *MADQLParseRelationInner(MADQLParseState *state) {
 		relation.alias = MADQLIdentifierFromToken(aliasToken);
 		relation.aliasWasExplicit = YES;
 		endByte = aliasToken.endByte;
-	} else if (MADQLTokenIsIdentifier(MADQLCurrentToken(state))) {
+	} else if (MADQLTokenIsIdentifier(MADQLCurrentToken(state)) &&
+			   !MADQLTokenStartsSetOperatorAt(state, 0)) {
 		MADQLSyntaxToken *aliasToken = MADQLCurrentToken(state);
 		if (!aliasToken.quoted &&
 			(MADQLASCIIIdentifierEqual(aliasToken.text, @"NATURAL") ||
@@ -1843,26 +2088,32 @@ static NSArray<MADQLOrderKey *> *MADQLParseKeysList(MADQLParseState *state) {
 	return keys;
 }
 
-static MADQLSelectQuery *MADQLParseQueryInner(MADQLParseState *state) {
+static BOOL MADQLTokenIsSetStart(MADQLSyntaxToken *token) {
+	return MADQLTokenIsBareWord(token, @"UNION") ||
+		   MADQLTokenIsBareWord(token, @"EXCEPT") ||
+		   MADQLTokenIsBareWord(token, @"INTERSECT");
+}
+
+/// YES only when the current bare word begins a real set operator (followed by
+/// an operand start).  In alias positions an unquoted identifier spelled
+/// `union`/`except`/`intersect` remains a valid shorthand alias when no operand
+/// follows it (for example `FROM t union` or `SELECT a union FROM t`).
+static BOOL MADQLTokenStartsSetOperatorAt(MADQLParseState *state, NSUInteger offset) {
+	MADQLSyntaxToken *token = MADQLTokenAt(state, offset);
+	if (!MADQLTokenIsSetStart(token)) return NO;
+	NSUInteger next = offset + 1;
+	MADQLSyntaxToken *candidate = MADQLTokenAt(state, next);
+	if (MADQLTokenIsBareWord(candidate, @"ALL") || MADQLTokenIsKeyword(candidate, @"DISTINCT")) {
+		next++;
+		candidate = MADQLTokenAt(state, next);
+	}
+	return MADQLTokenIsKeyword(candidate, @"SELECT") ||
+		   candidate.kind == MADQLSyntaxTokenKindLeftParen;
+}
+
+static MADQLSelectQuery *MADQLParseSelectCore(MADQLParseState *state) {
 	NSUInteger startIndex = state.index;
 	MADQLSelectQuery *query = [[MADQLSelectQuery alloc] init];
-
-	if (MADQLTokenIsKeyword(MADQLCurrentToken(state), @"WITH")) {
-		MADQLConsumeToken(state);
-		NSMutableArray<MADQLWithDefinition *> *definitions = [NSMutableArray array];
-		for (;;) {
-			MADQLWithDefinition *definition = MADQLParseWithDefinition(state);
-			if (definition == nil) return nil;
-			[definitions addObject: definition];
-			if (MADQLCurrentToken(state).kind == MADQLSyntaxTokenKindComma) {
-				MADQLConsumeToken(state);
-				continue;
-			}
-			break;
-		}
-		query.withDefinitions = definitions;
-	}
-
 	if (!MADQLTokenIsKeyword(MADQLCurrentToken(state), @"SELECT")) {
 		MADQLParserFailCurrent(state, @"Expected SELECT.");
 		return nil;
@@ -1925,7 +2176,134 @@ static MADQLSelectQuery *MADQLParseQueryInner(MADQLParseState *state) {
 		if (havingExpression == nil) return nil;
 		query.havingExpression = havingExpression;
 	}
+	NSUInteger endIndex = state.index;
+	if (endIndex > startIndex) {
+		MADQLSyntaxToken *firstToken = state.tokens[startIndex];
+		MADQLSyntaxToken *lastToken = state.tokens[endIndex - 1];
+		query.span = MADQLMakeSpan(firstToken.startByte, lastToken.endByte);
+	}
+	return query;
+}
 
+static MADQLSelectQuery *MADQLParseQueryOperand(MADQLParseState *state, BOOL *outParenthesized) {
+	if (outParenthesized) *outParenthesized = NO;
+	if (MADQLCurrentToken(state).kind == MADQLSyntaxTokenKindLeftParen) {
+		MADQLConsumeToken(state);
+		MADQLSelectQuery *inner = MADQLParseQuery(state);
+		if (inner == nil) return nil;
+		if (MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindRightParen) {
+			MADQLParserFailCurrent(state, @"Expected ')' after the parenthesized query.");
+			return nil;
+		}
+		MADQLConsumeToken(state);
+		if (outParenthesized) *outParenthesized = YES;
+		return inner;
+	}
+	return MADQLParseSelectCore(state);
+}
+
+static MADQLSpan *MADQLQuerySpan(MADQLSelectQuery *query, MADQLSpan *fallback) {
+	if (query != nil && query.span != nil) return query.span;
+	return fallback;
+}
+
+static MADQLSelectQuery *MADQLParseIntersectExpr(MADQLParseState *state, BOOL *outSingleParenthesized) {
+	BOOL parenthesized = NO;
+	MADQLSelectQuery *left = MADQLParseQueryOperand(state, &parenthesized);
+	if (left == nil) return nil;
+	BOOL isCompound = NO;
+	while (MADQLTokenIsBareWord(MADQLCurrentToken(state), @"INTERSECT")) {
+		MADQLSyntaxToken *operatorToken = MADQLCurrentToken(state);
+		MADQLConsumeToken(state);
+		if (MADQLTokenIsBareWord(MADQLCurrentToken(state), @"ALL")) {
+			MADQLParserFail(state, @"E_UNSUPPORTED", @"unsupported_set_variant",
+							@"INTERSECT ALL is not supported.", MADQLSpanForSyntaxToken(MADQLCurrentToken(state)));
+			return nil;
+		}
+		if (MADQLTokenIsKeyword(MADQLCurrentToken(state), @"DISTINCT")) MADQLConsumeToken(state);
+		BOOL rightParenthesized = NO;
+		MADQLSelectQuery *right = MADQLParseQueryOperand(state, &rightParenthesized);
+		if (right == nil) return nil;
+		MADQLSelectQuery *combined = [[MADQLSelectQuery alloc] init];
+		combined.isSetQuery = YES;
+		combined.setOperation = MADQLSetOperationIntersect;
+		combined.setLeft = left;
+		combined.setRight = right;
+		MADQLSpan *leftSpan = MADQLQuerySpan(left, MADQLSpanForSyntaxToken(operatorToken));
+		MADQLSpan *rightSpan = MADQLQuerySpan(right, leftSpan);
+		combined.span = MADQLMakeSpan(leftSpan.startByte, rightSpan.endByte);
+		left = combined;
+		isCompound = YES;
+	}
+	if (outSingleParenthesized) *outSingleParenthesized = (!isCompound && parenthesized);
+	return left;
+}
+
+static MADQLSelectQuery *MADQLParseUnionExpr(MADQLParseState *state, BOOL *outSingleParenthesized) {
+	BOOL parenthesized = NO;
+	MADQLSelectQuery *left = MADQLParseIntersectExpr(state, &parenthesized);
+	if (left == nil) return nil;
+	BOOL isCompound = NO;
+	while (MADQLTokenIsBareWord(MADQLCurrentToken(state), @"UNION") ||
+		   MADQLTokenIsBareWord(MADQLCurrentToken(state), @"EXCEPT")) {
+		MADQLSyntaxToken *operatorToken = MADQLCurrentToken(state);
+		BOOL isUnion = MADQLTokenIsBareWord(operatorToken, @"UNION");
+		MADQLConsumeToken(state);
+		MADQLSetOperationKind operation = isUnion ? MADQLSetOperationUnionDistinct : MADQLSetOperationExcept;
+		if (MADQLTokenIsBareWord(MADQLCurrentToken(state), @"ALL")) {
+			if (isUnion) {
+				MADQLConsumeToken(state);
+				operation = MADQLSetOperationUnionAll;
+			} else {
+				MADQLParserFail(state, @"E_UNSUPPORTED", @"unsupported_set_variant",
+								@"EXCEPT ALL is not supported.", MADQLSpanForSyntaxToken(MADQLCurrentToken(state)));
+				return nil;
+			}
+		} else if (MADQLTokenIsKeyword(MADQLCurrentToken(state), @"DISTINCT")) {
+			MADQLConsumeToken(state);
+			operation = isUnion ? MADQLSetOperationUnionDistinct : MADQLSetOperationExcept;
+		}
+		BOOL rightParenthesized = NO;
+		MADQLSelectQuery *right = MADQLParseIntersectExpr(state, &rightParenthesized);
+		if (right == nil) return nil;
+		MADQLSelectQuery *combined = [[MADQLSelectQuery alloc] init];
+		combined.isSetQuery = YES;
+		combined.setOperation = operation;
+		combined.setLeft = left;
+		combined.setRight = right;
+		MADQLSpan *leftSpan = MADQLQuerySpan(left, MADQLSpanForSyntaxToken(operatorToken));
+		MADQLSpan *rightSpan = MADQLQuerySpan(right, leftSpan);
+		combined.span = MADQLMakeSpan(leftSpan.startByte, rightSpan.endByte);
+		left = combined;
+		isCompound = YES;
+	}
+	if (outSingleParenthesized) *outSingleParenthesized = (!isCompound && parenthesized);
+	return left;
+}
+
+static MADQLSelectQuery *MADQLParseQueryInner(MADQLParseState *state) {
+	NSUInteger startIndex = state.index;
+	NSMutableArray<MADQLWithDefinition *> *definitions = [NSMutableArray array];
+	if (MADQLTokenIsKeyword(MADQLCurrentToken(state), @"WITH")) {
+		MADQLConsumeToken(state);
+		for (;;) {
+			MADQLWithDefinition *definition = MADQLParseWithDefinition(state);
+			if (definition == nil) return nil;
+			[definitions addObject: definition];
+			if (MADQLCurrentToken(state).kind == MADQLSyntaxTokenKindComma) {
+				MADQLConsumeToken(state);
+				continue;
+			}
+			break;
+		}
+	}
+
+	BOOL singleParenthesized = NO;
+	MADQLSelectQuery *query = MADQLParseUnionExpr(state, &singleParenthesized);
+	if (query == nil) return nil;
+
+	NSArray<MADQLOrderKey *> *reportKeys = @[];
+	NSArray<MADQLOrderKey *> *orderKeys = @[];
 	if (MADQLTokenIsKeyword(MADQLCurrentToken(state), @"REPORT")) {
 		MADQLConsumeToken(state);
 		if (!MADQLTokenIsKeyword(MADQLCurrentToken(state), @"GROUP")) {
@@ -1940,9 +2318,8 @@ static MADQLSelectQuery *MADQLParseQueryInner(MADQLParseState *state) {
 		MADQLConsumeToken(state);
 		NSArray<MADQLOrderKey *> *keys = MADQLParseKeysList(state);
 		if (keys == nil) return nil;
-		query.reportGroupByKeys = keys;
+		reportKeys = keys;
 	}
-
 	if (MADQLTokenIsKeyword(MADQLCurrentToken(state), @"ORDER")) {
 		MADQLConsumeToken(state);
 		if (!MADQLTokenIsKeyword(MADQLCurrentToken(state), @"BY")) {
@@ -1952,7 +2329,34 @@ static MADQLSelectQuery *MADQLParseQueryInner(MADQLParseState *state) {
 		MADQLConsumeToken(state);
 		NSArray<MADQLOrderKey *> *keys = MADQLParseKeysList(state);
 		if (keys == nil) return nil;
-		query.orderByKeys = keys;
+		orderKeys = keys;
+	}
+	BOOL hasOuterClauses = (definitions.count > 0 || reportKeys.count > 0 || orderKeys.count > 0);
+	if (singleParenthesized) {
+		BOOL innerHasClauses = (query.withDefinitions.count > 0 ||
+								query.reportGroupByKeys.count > 0 || query.orderByKeys.count > 0);
+		if (hasOuterClauses && innerHasClauses) {
+			MADQLSelectQuery *wrapper = [[MADQLSelectQuery alloc] init];
+			wrapper.isSetQuery = YES;
+			wrapper.setOperation = MADQLSetOperationNone;
+			wrapper.setLeft = query;
+			wrapper.withDefinitions = definitions;
+			wrapper.reportGroupByKeys = reportKeys;
+			wrapper.orderByKeys = orderKeys;
+			query = wrapper;
+		} else if (hasOuterClauses) {
+			query.withDefinitions = definitions;
+			query.reportGroupByKeys = reportKeys;
+			query.orderByKeys = orderKeys;
+		}
+	} else if (query.isSetQuery) {
+		query.withDefinitions = definitions;
+		query.reportGroupByKeys = reportKeys;
+		query.orderByKeys = orderKeys;
+	} else {
+		query.withDefinitions = definitions;
+		query.reportGroupByKeys = reportKeys;
+		query.orderByKeys = orderKeys;
 	}
 
 	NSUInteger endIndex = state.index;
@@ -2112,7 +2516,8 @@ MADQLStatementParseResult *MADQLParseStatement(NSString *text) {
 	}
 
 	if (!MADQLTokenIsKeyword(MADQLCurrentToken(state), @"SELECT") &&
-		!MADQLTokenIsKeyword(MADQLCurrentToken(state), @"WITH")) {
+		!MADQLTokenIsKeyword(MADQLCurrentToken(state), @"WITH") &&
+		MADQLCurrentToken(state).kind != MADQLSyntaxTokenKindLeftParen) {
 		MADQLParserFailCurrent(state, @"Expected SELECT, WITH or PARAMETER.");
 		result.diagnostics = [state.diagnostics copy];
 		return result;
@@ -2295,7 +2700,10 @@ static MADQLPrintScope *MADQLBuildPrintScope(MADQLSelectQuery *query) {
 	scope.inputs = inputs;
 
 	NSMutableArray<MADQLPrintOutputKey *> *outputKeys = [NSMutableArray array];
-	for (MADQLSelectItem *item in query.selectItems) {
+	MADQLSelectQuery *selectOwner = query;
+	while (selectOwner.isSetQuery && selectOwner.setLeft != nil) selectOwner = selectOwner.setLeft;
+	NSArray<MADQLSelectItem *> *scopeItems = query.selectItems.count > 0 ? query.selectItems : selectOwner.selectItems;
+	for (MADQLSelectItem *item in scopeItems) {
 		if (item.kind != MADQLSelectItemKindExpression) continue;
 		MADQLIdentifier *itemAlias = item.alias;
 		if (itemAlias != nil) {
@@ -2499,7 +2907,8 @@ static NSUInteger MADQLExpressionPrecedence(MADQLExpression *expression) {
 			return 4;
 		case MADQLExpressionKindBinary:
 			if (expression.operation == MADQLExpressionOperatorMultiply ||
-				expression.operation == MADQLExpressionOperatorDivide) return 6;
+				expression.operation == MADQLExpressionOperatorDivide ||
+				expression.operation == MADQLExpressionOperatorRemainder) return 6;
 			return 5;
 		case MADQLExpressionKindUnary:
 			return 7;
@@ -2627,6 +3036,7 @@ static NSString *MADQLExpressionText(MADQLExpression *expression, MADQLPrintScop
 				case MADQLExpressionOperatorSubtract: symbol = @"-"; break;
 				case MADQLExpressionOperatorMultiply: symbol = @"*"; break;
 				case MADQLExpressionOperatorDivide: symbol = @"/"; break;
+				case MADQLExpressionOperatorRemainder: symbol = @"%"; break;
 				default: break;
 			}
 			return [NSString stringWithFormat: @"%@ %@ %@", left, symbol, right];
@@ -2712,6 +3122,20 @@ static NSString *MADQLExpressionText(MADQLExpression *expression, MADQLPrintScop
 			}
 			[text appendString: @" END"];
 			return [text copy];
+		}
+		case MADQLExpressionKindFunction: {
+			NSMutableArray<NSString *> *arguments = [NSMutableArray array];
+			for (MADQLExpression *argument in expression.arguments) {
+				[arguments addObject: MADQLExpressionText(argument, scope)];
+			}
+			return [NSString stringWithFormat: @"%@(%@)",
+				MADQLScalarFunctionName(expression.scalarFunction),
+				[arguments componentsJoinedByString: @", "]];
+		}
+		case MADQLExpressionKindCast: {
+			NSString *operand = MADQLExpressionText(expression.operand, scope);
+			return [NSString stringWithFormat: @"CAST(%@ AS %@)", operand,
+				MADQLTypeTextForCast(expression.castTypeKind, expression.castPrecision, expression.castScale)];
 		}
 	}
 	return @"";
@@ -2880,24 +3304,112 @@ static void MADQLEmitFromClause(MADQLRelation *relation, MADQLPrintScope *scope,
 	}
 }
 
+static void MADQLEmitWithDefinitions(MADQLSelectQuery *query, NSUInteger indent, NSMutableArray<NSString *> *lines) {
+	if (query.withDefinitions.count == 0) return;
+	NSUInteger index = 0;
+	NSUInteger count = query.withDefinitions.count;
+	for (MADQLWithDefinition *definition in query.withDefinitions) {
+		NSString *name = MADQLCanonicalIdentifier(definition.name.text, definition.name.quoted);
+		NSString *firstLine = (index == 0)
+			? [NSString stringWithFormat: @"WITH %@ AS", name]
+			: [NSString stringWithFormat: @"%@ AS", name];
+		MADQLAddLine(lines, indent, firstLine);
+		MADQLAddLine(lines, indent, @"(");
+		if (definition.query != nil) MADQLEmitSelectQuery(definition.query, indent + 4, lines);
+		MADQLAddLine(lines, indent, (index + 1 < count) ? @")," : @")");
+		index += 1;
+	}
+}
+
+static void MADQLEmitQueryOrderAndReportKeys(MADQLSelectQuery *query, MADQLPrintScope *scope,
+											 NSUInteger indent, NSMutableArray<NSString *> *lines) {
+	if (query.reportGroupByKeys.count > 0) {
+		NSMutableArray<NSString *> *keys = [NSMutableArray array];
+		for (MADQLOrderKey *key in query.reportGroupByKeys) {
+			[keys addObject: MADQLOrderKeyText(key, scope)];
+		}
+		MADQLAddLine(lines, indent, [@"REPORT GROUP BY " stringByAppendingString:
+			[keys componentsJoinedByString: @", "]]);
+	}
+	if (query.orderByKeys.count == 1) {
+		MADQLAddLine(lines, indent, @"ORDER BY");
+		MADQLAddLine(lines, indent + 4, MADQLOrderKeyText(query.orderByKeys.firstObject, scope));
+	} else if (query.orderByKeys.count > 1) {
+		NSMutableArray<NSString *> *keys = [NSMutableArray array];
+		for (MADQLOrderKey *key in query.orderByKeys) {
+			[keys addObject: MADQLOrderKeyText(key, scope)];
+		}
+		MADQLAddLine(lines, indent, [@"ORDER BY " stringByAppendingString:
+			[keys componentsJoinedByString: @", "]]);
+	}
+}
+
+static NSUInteger MADQLSetOperationPrecedence(MADQLSetOperationKind operation) {
+	return operation == MADQLSetOperationIntersect ? 2 : 1;
+}
+
+static NSString *MADQLSetOperationText(MADQLSetOperationKind operation) {
+	switch (operation) {
+		case MADQLSetOperationUnionAll: return @"UNION ALL";
+		case MADQLSetOperationUnionDistinct: return @"UNION";
+		case MADQLSetOperationIntersect: return @"INTERSECT";
+		case MADQLSetOperationExcept: return @"EXCEPT";
+		case MADQLSetOperationNone: break;
+	}
+	return @"UNION";
+}
+
+static BOOL MADQLQueryHasOwnClauses(MADQLSelectQuery *query) {
+	return query.withDefinitions.count > 0 ||
+		   query.reportGroupByKeys.count > 0 || query.orderByKeys.count > 0;
+}
+
+static void MADQLEmitSetOperand(MADQLSelectQuery *operand, MADQLSetOperationKind parentOperation,
+								BOOL isRight, NSUInteger indent, NSMutableArray<NSString *> *lines) {
+	if (operand == nil) return;
+	BOOL parentheses = NO;
+	if (operand.isSetQuery && operand.setOperation == MADQLSetOperationNone) {
+		parentheses = YES;
+	} else if (operand.isSetQuery && operand.setOperation != MADQLSetOperationNone) {
+		NSUInteger own = MADQLSetOperationPrecedence(operand.setOperation);
+		NSUInteger parent = MADQLSetOperationPrecedence(parentOperation);
+		if (own < parent) parentheses = YES;
+		else if (isRight && own <= parent) parentheses = YES;
+		if (MADQLQueryHasOwnClauses(operand)) parentheses = YES;
+	} else if (MADQLQueryHasOwnClauses(operand)) {
+		parentheses = YES;
+	}
+	if (parentheses) {
+		MADQLAddLine(lines, indent, @"(");
+		MADQLEmitSelectQuery(operand, indent + 4, lines);
+		MADQLAddLine(lines, indent, @")");
+	} else {
+		MADQLEmitSelectQuery(operand, indent, lines);
+	}
+}
+
+static void MADQLEmitSetExpression(MADQLSelectQuery *query, NSUInteger indent, NSMutableArray<NSString *> *lines) {
+	if (query.isSetQuery && query.setOperation == MADQLSetOperationNone) {
+		MADQLAddLine(lines, indent, @"(");
+		if (query.setLeft != nil) MADQLEmitSelectQuery(query.setLeft, indent + 4, lines);
+		MADQLAddLine(lines, indent, @")");
+		return;
+	}
+	MADQLEmitSetOperand(query.setLeft, query.setOperation, NO, indent, lines);
+	MADQLAddLine(lines, indent, MADQLSetOperationText(query.setOperation));
+	MADQLEmitSetOperand(query.setRight, query.setOperation, YES, indent, lines);
+}
+
 static void MADQLEmitSelectQuery(MADQLSelectQuery *query, NSUInteger indent, NSMutableArray<NSString *> *lines) {
 	if (query == nil) return;
 	MADQLPrintScope *scope = MADQLBuildPrintScope(query);
 
-	if (query.withDefinitions.count > 0) {
-		NSUInteger index = 0;
-		NSUInteger count = query.withDefinitions.count;
-		for (MADQLWithDefinition *definition in query.withDefinitions) {
-			NSString *name = MADQLCanonicalIdentifier(definition.name.text, definition.name.quoted);
-			NSString *firstLine = (index == 0)
-				? [NSString stringWithFormat: @"WITH %@ AS", name]
-				: [NSString stringWithFormat: @"%@ AS", name];
-			MADQLAddLine(lines, indent, firstLine);
-			MADQLAddLine(lines, indent, @"(");
-			if (definition.query != nil) MADQLEmitSelectQuery(definition.query, indent + 4, lines);
-			MADQLAddLine(lines, indent, (index + 1 < count) ? @")," : @")");
-			index += 1;
-		}
+	MADQLEmitWithDefinitions(query, indent, lines);
+
+	if (query.isSetQuery) {
+		MADQLEmitSetExpression(query, indent, lines);
+		MADQLEmitQueryOrderAndReportKeys(query, scope, indent, lines);
+		return;
 	}
 
 	NSMutableArray<NSString *> *itemTexts = [NSMutableArray array];
@@ -2951,25 +3463,7 @@ static void MADQLEmitSelectQuery(MADQLSelectQuery *query, NSUInteger indent, NSM
 		MADQLAddLine(lines, indent, [@"HAVING " stringByAppendingString:
 			MADQLExpressionText(query.havingExpression, scope)]);
 	}
-	if (query.reportGroupByKeys.count > 0) {
-		NSMutableArray<NSString *> *keys = [NSMutableArray array];
-		for (MADQLOrderKey *key in query.reportGroupByKeys) {
-			[keys addObject: MADQLOrderKeyText(key, scope)];
-		}
-		MADQLAddLine(lines, indent, [@"REPORT GROUP BY " stringByAppendingString:
-			[keys componentsJoinedByString: @", "]]);
-	}
-	if (query.orderByKeys.count == 1) {
-		MADQLAddLine(lines, indent, @"ORDER BY");
-		MADQLAddLine(lines, indent + 4, MADQLOrderKeyText(query.orderByKeys.firstObject, scope));
-	} else if (query.orderByKeys.count > 1) {
-		NSMutableArray<NSString *> *keys = [NSMutableArray array];
-		for (MADQLOrderKey *key in query.orderByKeys) {
-			[keys addObject: MADQLOrderKeyText(key, scope)];
-		}
-		MADQLAddLine(lines, indent, [@"ORDER BY " stringByAppendingString:
-			[keys componentsJoinedByString: @", "]]);
-	}
+	MADQLEmitQueryOrderAndReportKeys(query, scope, indent, lines);
 }
 
 static NSString *MADQLParameterTypeText(MADQLParameterDeclaration *declaration) {

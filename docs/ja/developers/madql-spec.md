@@ -17,6 +17,9 @@ lang: ja-JP
 
 対になる[`cli.md`](cli.html)と[`cli-spec.md`](cli-spec.html)はコマンド、プロセス契約、認証情報、出力エンベロープ、プラットフォームアダプタを扱います。本ファイルはプログラム、文法、静的意味論、正規テキスト、ドキュメントのクエリグラフとリビジョン5拡張へのマッピング、永続化・表現可能性・保持の規則を扱います。`MUST`と`MUST NOT`は実装済みプロファイルに要求される動作を表します。§8は残る制限と決定のみを記録します。
 
+
+**Stage 3D 実装ノート。** 現在の`master`は、明示的なネスト形式および`WITH`形式と同等の結果で名前付きソースを横断する直接結合、複合クエリ（`UNION ALL`、`UNION`/`UNION DISTINCT`、`INTERSECT`、`EXCEPT`）、正確なスカラー関数、`CAST`、符号付き整数剰余`%`を追加します。これらの新しい構文を含むドキュメントは言語バージョン2を書き込み、機能`madql-extended`を宣言します。言語バージョン1のみのプログラム（直接結合、ネスト、`WITH`、集計、パラメータを含む）は引き続きバージョン1と`madql-definition`を書き込み、古いリーダーは変更なく解釈し、拡張ドキュメントは書き込み前に拒否します。`INTERSECT ALL`と`EXCEPT ALL`は`E_UNSUPPORTED · unsupported_set_variant`で拒否されます。新しい語は文脈依存で予約語ではなく、既存の永続化された識別子は有効なままです。
+
 ---
 
 ## 0. スタンドアロンプロファイル
@@ -81,45 +84,78 @@ CLIが結果エンベロープとコマンド契約を所有します（[`cli-sp
 現代の候補2文法は`MADQL 1;`ヘッダーを持ちません。プログラムは`PARAMETER`宣言、`WITH`、または`SELECT`で始まります。文法外の構文は黙った近似ではなく診断です。
 
 ```ebnf
-program     = { parameter }, query, [ ";" ] ;
-parameter   = "PARAMETER", name, type, [ "NULL" ], ";" ;
-type        = "INTEGER" | "DECIMAL", "(", digits, ",", digits, ")"
-            | "TEXT" | "BOOLEAN" | "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ;
-query       = [ with ], "SELECT", [ "DISTINCT" ], select_item, { ",", select_item },
-              "FROM", relation, { join }, [ "WHERE", expr ],
-              [ "GROUP", "BY", expr, { ",", expr } ], [ "HAVING", expr ],
-              [ "REPORT", "GROUP", "BY", order_key, { ",", order_key } ],
-              [ "ORDER", "BY", order_key, { ",", order_key } ] ;
-with        = "WITH", name, "AS", "(", query, ")", { ",", name, "AS", "(", query, ")" } ;
-select_item = "*" | name, ".*" | expr, [ [ "AS" ], name ] ;
-relation    = table_path, [ [ "AS" ], name ]
-            | "(", query, ")", "AS", name
-            | "(", relation, ")" ;
-join        = [ "INNER" ] "JOIN", relation, "ON", expr
-            | ( "LEFT" | "RIGHT" | "FULL" ), [ "OUTER" ], "JOIN", relation, "ON", expr ;
-table_path  = name, { ".", name } ;
-expr        = or_expr ;
-or_expr     = and_expr, { "OR", and_expr } ;
-and_expr    = not_expr, { "AND", not_expr } ;
-not_expr    = "NOT", not_expr | predicate ;
-predicate   = additive, [ comparison_op, additive
-            | "IS", [ "NOT" ], "NULL"
-            | [ "NOT" ], "IN", "(", expr, { ",", expr }, ")"
-            | [ "NOT" ], "BETWEEN", additive, "AND", additive
-            | [ "NOT" ], "LIKE", additive ] ;
-additive    = multiplicative, { ( "+" | "-" ), multiplicative } ;
-multiplicative = unary, { ( "*" | "/" ), unary } ;
-unary       = { "+" | "-" }, primary ;
-primary     = table_path | ":" parameter_name | literal | aggregate
-            | "COALESCE", "(", expr, ",", expr, { ",", expr }, ")"
-            | "CASE", { "WHEN", expr, "THEN", expr }, "ELSE", expr, "END"
-            | "(", expr, ")" ;
-aggregate   = "COUNT", "(", "*", ")"
-            | ( "COUNT" | "SUM" | "MIN" | "MAX" | "AVG" ), "(", [ "DISTINCT" ], expr, ")" ;
-literal     = "NULL" | "TRUE" | "FALSE" | integer | decimal | string
-            | ( "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ), string ;
-comparison_op = "=" | "<>" | "<" | "<=" | ">" | ">=" ;
+program        = { parameter }, query, [ ";" ] ;
+parameter      = "PARAMETER", name, type, [ "NULL" ], ";" ;
+type           = "INTEGER" | "DECIMAL", "(", digits, ",", digits, ")"
+               | "TEXT" | "BOOLEAN" | "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ;
+query          = [ with ], union_expr, [ report_order ], [ result_order ] ;
+with           = "WITH", definition, { ",", definition } ;
+definition     = name, "AS", "(", query, ")" ;
+union_expr     = intersect_expr, { union_op, intersect_expr } ;
+union_op       = "UNION", [ "ALL" | "DISTINCT" ]
+               | "EXCEPT", [ "DISTINCT" ] ;
+intersect_expr = operand, { "INTERSECT", [ "DISTINCT" ], operand } ;
+operand        = select_core | "(", query, ")" ;
+select_core    = "SELECT", [ "DISTINCT" ], select_item, { ",", select_item },
+                 "FROM", relation, { join }, [ "WHERE", expr ],
+                 [ "GROUP", "BY", expr, { ",", expr } ], [ "HAVING", expr ] ;
+select_item    = "*" | name, ".*" | expr, [ [ "AS" ], name ] ;
+report_order   = "REPORT", "GROUP", "BY", order_key, { ",", order_key } ;
+result_order   = "ORDER", "BY", order_key, { ",", order_key } ;
+order_key      = table_path, [ "ASC" | "DESC" ],
+                 [ "NULLS", ( "FIRST" | "LAST" ) ] ;
+relation       = table_path, [ [ "AS" ], name ]
+               | "(", query, ")", [ "AS" ], name
+               | "(", relation, ")" ;
+join           = [ "INNER" ] "JOIN", relation, "ON", expr
+               | ( "LEFT" | "RIGHT" | "FULL" ), [ "OUTER" ], "JOIN", relation, "ON", expr ;
+table_path     = name, { ".", name } ;
+expr           = or_expr ;
+or_expr        = and_expr, { "OR", and_expr } ;
+and_expr       = not_expr, { "AND", not_expr } ;
+not_expr       = "NOT", not_expr | predicate ;
+predicate      = additive, [ comparison_op, additive
+               | "IS", [ "NOT" ], "NULL"
+               | [ "NOT" ], "IN", "(", expr, { ",", expr }, ")"
+               | [ "NOT" ], "BETWEEN", additive, "AND", additive
+               | [ "NOT" ], "LIKE", additive ] ;
+additive       = multiplicative, { ( "+" | "-" ), multiplicative } ;
+multiplicative = unary, { ( "*" | "/" | "%" ), unary } ;
+unary          = { "+" | "-" }, primary ;
+primary        = table_path | ":", parameter_name | literal | aggregate
+               | coalesce | searched_case | scalar | cast
+               | "(", expr, ")" ;
+coalesce       = "COALESCE", "(", expr, ",", expr, { ",", expr }, ")" ;
+searched_case  = "CASE", when_arm, { when_arm }, "ELSE", expr, "END" ;
+when_arm       = "WHEN", expr, "THEN", expr ;
+scalar         = unary_fn, "(", expr, ")"
+               | "NULLIF", "(", expr, ",", expr, ")"
+               | "ROUND", "(", expr, [ ",", expr ], ")"
+               | "SUBSTRING", "(", expr, ",", expr, [ ",", expr ], ")" ;
+unary_fn       = "ABS" | "CEILING" | "FLOOR" | "UPPER" | "LOWER" | "TRIM" | "LENGTH" ;
+cast           = "CAST", "(", expr, "AS", type, ")" ;
+aggregate      = "COUNT", "(", "*", ")"
+               | ( "COUNT" | "SUM" | "MIN" | "MAX" | "AVG" ), "(", [ "DISTINCT" ], expr, ")" ;
+literal        = "NULL" | "TRUE" | "FALSE" | integer | decimal | string
+               | ( "DATE" | "TIME" | "TIMESTAMP" | "TIMESTAMPTZ" ), string ;
+comparison_op  = "=" | "<>" | "<" | "<=" | ">" | ">=" ;
 ```
+
+| 変換先 | 許可される変換元の種類と検証 |
+| --- | --- |
+| `INTEGER` | Integer または Boolean（0/1）、正確な整数 Decimal、符号付き64ビット範囲内の厳密な小数テキスト |
+| `DECIMAL(p,s)` | Integer または Boolean、正確な Decimal、厳密な小数テキスト。精度とスケールに正確に収まること（ゼロ埋めのみ、損失を伴う丸め不可） |
+| `TEXT` | Text（同一値）、Integer、Boolean（`TRUE`/`FALSE`）、宣言スケールの Decimal、正規の Date/Time/Timestamp テキスト |
+| `BOOLEAN` | Boolean、Integer は 0 または 1 のみ、テキスト `TRUE`/`FALSE`（ASCII 大文字小文字無視） |
+| `DATE` | Date の同一値、厳密で暦として有効な `YYYY-MM-DD` テキスト |
+| `TIME` | Time の同一値、厳密な `HH:MM:SS[.fraction]` テキスト |
+| `TIMESTAMP` | オフセット非対応 Timestamp の同一値、正規のオフセット非対応テキスト |
+| `TIMESTAMPTZ` | オフセット対応 Timestamp の同一値、正規のオフセット付きテキスト |
+
+CAST は NULL を型付き NULL のまま保持します。近似浮動小数点やバイナリのオペランドは変換されません。未対応の変換元/変換先の組み合わせは `E_TYPE · unsupported_cast`、正確に表現できない値や変換先に無効な値は `E_UNREPRESENTABLE`（`invalid_conversion` または `numeric_loss`）です。
+
+- 文脈依存語と複合クエリ。`UNION`、`ALL`、`EXCEPT`、`INTERSECT`、`CAST`、`ABS`、`CEILING`、`FLOOR`、`ROUND`、`NULLIF`、`UPPER`、`LOWER`、`TRIM`、`LENGTH`、`SUBSTRING`は文脈依存で認識され予約語に追加されないため、既存の永続化された識別子は有効かつ正規形が変わりません。`UNION ALL`はバッグを連結し、`UNION`/`UNION DISTINCT`と`INTERSECT`/`EXCEPT`は重複を除いた行を返します。`INTERSECT`は`UNION`/`EXCEPT`より強く結合し、同順位は左結合、括弧が優先します。`INTERSECT ALL`/`EXCEPT ALL`は拒否されます（`E_UNSUPPORTED · unsupported_set_variant`）。オペランドは列数が一致する必要があり、出力名とキーは最初のオペランドから取ります。位置ごとに共通の正確な型を推論します（整数と小数は最大スケールの損失なし小数、NULLリテラルは既知の互換型を採用、非互換種別・全NULLの型なし位置・非互換のタイムゾーン認識は`E_TYPE`）。重複判定は変換後の値を比較し、NULLは集合所属で等しいものとし、小数は数値、テキストはトリム・正規化・大小文字変換なしの正確なUnicodeコードポイントで比較します。複合クエリの最終`ORDER BY`は可視出力名のみを参照できます（`E_FIELD · unknown_output`）。
+- 正確なスカラー関数、CAST、剰余。`%`は整数専用です（ゼロ方向への切捨て、符号付き剰余、ゼロ除算は拒否）。`ABS`、`CEILING`、`FLOOR`、`ROUND`は整数・小数で正確に演算し、`ROUND`はゼロから遠い方へ丸め、省略可能な整数桁数を受け取り、オペランドのスケールを保持します。`UPPER`/`LOWER`はASCIIのみ変換し、`TRIM`はU+0020のみ除去、`LENGTH`はUnicodeスカラー値を数え、`SUBSTRING`は1始まりの位置と省略可能な長さを使います（開始0や負の長さは`E_TYPE`）。`NULLIF`は正確な等価（数値は値で比較）で型付きNULLを返し、それ以外は最初の引数を返します。`CAST`はNULLを型付きのまま保持し公表済み変換表をサポートし、部分的な数値解析、損失を伴う縮小、オーバーフロー、非ブールからBOOLEAN、無効な時間テキストは`E_UNREPRESENTABLE`（`numeric_loss`/`invalid_conversion`）です。`CASE`は選択された結果のみを評価し、`COALESCE`は最初の非NULL引数で停止します。
 
 規則：
 
@@ -611,6 +647,7 @@ ORDER BY
 | パラメータ化ドキュメントの更新/エクスポートレシートID（`parameterDeclarationDigest`、キー付き`parameterValueFingerprint`、バージョン2拒否、キーの欠落/不一致、平文値なし） | 公開整合性スイートと`CLI/Tests/run-madql-document-tests.sh` | チェックイン済みテスト/ステージ3Cエビデンス |
 | 単発`mad describe`のアクティブ列と`serve` `describe`のテーブルごとの列、ノードエクスポートと結果 | ビルド済み`mad`バイナリ | 手動検証（専用のチェックイン済みテストなし） |
 | レガシー述語出力、リーフ別名拒否、保存された`EQUI`/`NATURAL`/`CROSS`、構造的apply制限 | ビルド済み`mad`バイナリとレガシーオーサリングスイート | チェックイン済みテスト/手動検証 |
+| Stage 3Dの直接/ネスト/`WITH`結合、複合クエリ、スカラー/`CAST`/剰余行列、C1パラメータ、ポータブルドキュメント、旧リーダーによる拒否 | `MAD/MADTests/MADQLTests.m`、`CLI/Tests/run-madql-stage3d-tests.py`、共有永続化テスト | チェックイン済みテスト |
 | クロスプラットフォームのライブMySQL/PostgreSQL/SQL Server実行と照合順序パリティ；物理iOSパフォーマンス | ステージ3Cエビデンス/残る検証 | 残る |
 
 ドキュメントコーパスはエンジンがビルドされるLinux、Windows、ネイティブmacOSで同じエンジンリビジョン上で実行されます。パースするだけのビルドは適合しません：§6.3が要求するとおり保存、出力、適用、再オープン、検証、レイアウト保持を行わなければなりません。
@@ -640,6 +677,8 @@ ORDER BY
 残る制限と未解決の製品決定：レガシーオーサリングカバレッジの移行後のレガシー`MADQL 1;`の退場、明示的な型付き時間/通貨のSQLiteスキーマ移行、SQLiteソースローカルSQL向けの型認識の正確な小数プッシュダウン、クロスドライバのライブ照合順序/パディング/型等価性エビデンス、serveが現代MADQL永続化やパラメータをセッションメソッドとして公開すること、物理iOSパフォーマンス測定。
 
 ---
+
+**Stage 3D の境界。** 名前付きソースを横断する直接結合、複合クエリ（`UNION ALL`、`UNION`/`UNION DISTINCT`、`INTERSECT`、`EXCEPT`）、正確なスカラー関数、`CAST`、`%`はスタンドアロンおよびリビジョン5ドキュメントプロファイルで実装・検証されています。これらの構文はドキュメント言語バージョン2（機能`madql-extended`）に格納され、バージョン1ドキュメントと古いリーダーは互換性を保ち、古いリーダーはバージョン2ドキュメントを書き込み前に拒否します。`INTERSECT ALL`/`EXCEPT ALL`は引き続き拒否されます。数式要素は保存されたテキストのままで、互換適用時に参照が保持・書き換えされ、算術はMADQLクエリのみが評価し、印刷時評価はStage 3Eの範囲です。MySQL/SQL Serverの単一ソースクエリでのソースローカル順序はNULL配置の等価性のため保守的に拒否され、ソース横断・複合・派生クエリはローカルで順序付けます。ネットワークドキュメントはトランスポートや信頼のダウングレードを保存せず、呼び出しごとのトランスポート上書きはセッション限定で出版されません。再帰CTE、ウィンドウ関数、相関サブクエリ、DML、ストアドプロシージャ、実行可能なユーザー関数、ODBC、スケジューリング、MCPは対象外です。
 
 ## 9. 引き継ぎサマリ
 

@@ -1111,6 +1111,7 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 			dispatch_resume(interruptSource);
 		}
 	}
+	MADCLITestTraceEvent(@"run-execute", @"run");
 #endif
 	@try {
 		result = [executor executeWithError: error];
@@ -1203,7 +1204,10 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 															 typeName: typeName
 																 kind: kind]];
 		}
-		[tables addObject: [[MADQLTableInfo alloc] initWithName: table.name.lastObject ?: table.displayName
+		NSString *tableName = table.name.count > 0
+			? [table.name componentsJoinedByString: @"."]
+			: (table.displayName ?: @"");
+		[tables addObject: [[MADQLTableInfo alloc] initWithName: tableName
 														fields: fields]];
 	}
 	return tables;

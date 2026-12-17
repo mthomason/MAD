@@ -32,6 +32,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// semantics those rows carry.  Unknown values are an explicit refusal.
 FOUNDATION_EXPORT NSInteger const MADQLDocumentFormatVersion;
 FOUNDATION_EXPORT NSInteger const MADQLDocumentLanguageVersion;
+/// Language version 2 adds set operations, scalar functions, CAST and the
+/// integer remainder operator through extension rows.  It is written only when
+/// the program uses one of those features; readers accept versions 1 and 2.
+/// Older readers refuse language version 2 at the program marker, and archives
+/// carrying such a document declare the `madql-extended` capability.
+FOUNDATION_EXPORT NSInteger const MADQLDocumentLanguageVersionExtended;
 
 /// The definition digest algorithm tag: `sha256:` + 64 lowercase hex digits of
 /// the canonical MADQL text.
@@ -136,6 +142,13 @@ FOUNDATION_EXPORT NSString * const MADQLDocumentErrorReasonKey;
 /// A revision-5 store with an invalid marker is refused at open, so a NO here
 /// means the document is a legacy revision 2–4 document.
 + (BOOL)storeHasMADQLDefinition:(MADStore *)store;
+
+/// YES when `statement` uses set operations, scalar functions, CAST or the
+/// remainder operator and therefore requires language version 2.
++ (BOOL)statementUsesExtendedLanguage:(MADQLStatement *)statement;
+
+/// Reads the stored program marker's language version (0 when unreadable).
++ (NSInteger)languageVersionInDatabase:(void *)database;
 
 /// Reads and fully validates the revision-5 definition: marker, version pair,
 /// tree integrity, references, bridge field/query/layout mappings, output

@@ -108,3 +108,5 @@ The `RptqQuery` table's fields:
 These columns are unchanged at revision 5: bridge rows use them as before.  `sqlSourceText`
 remains the provenance of a pasted SQL-entry statement and is unrelated to a stored MADQL
 definition.
+
+**Stage 3D language versions.** Revision 5 accepts `languageVersion` 1 or 2. Version 2 adds `RptqMADQLQueryExtension` (set operator and operand node edges) and `RptqMADQLExpressionExtension` (scalar function and `CAST` metadata), required only by version-2 documents and declared through capability `madql-extended`; language-version-1 documents have no extension rows; the revision-5 writer creates both new extension tables empty for version 1 (older readers tolerate those empty tables) and keeps the canonical-text expectations. A version-2 structure claiming version 1 or missing a required extension table fails with `MADStoreErrorInvalidMADQLDefinition` rather than opening partially. Compound nodes store operands through the query extension and keep their arm nodes as scope children.

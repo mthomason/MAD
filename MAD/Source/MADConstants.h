@@ -30,6 +30,9 @@ extern NSString * const MADDocumentCapabilityQueryComposition;
 /// document before opening the store, so an older reader can never ignore or
 /// strip the extension.
 extern NSString * const MADDocumentCapabilityMADQL;
+/// Required by documents whose revision-5 MADQL definition uses language
+/// version 2 features (set operations, scalar functions, CAST, remainder).
+extern NSString * const MADDocumentCapabilityMADQLExtended;
 
 // The `.mad` v1 header, per docs/project/MAD_FORMAT.md section 7.1: a fixed 16 bytes ahead of the
 // bzip2 stream, so a document is identified by content rather than by its extension.

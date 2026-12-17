@@ -17,6 +17,8 @@
 #import "MADCLIDocument.h"
 
 #import <MAD/MADQLError.h>
+#import <MAD/MADQLDocumentPersistence.h>
+#import <MAD/MADQLDocumentAuthoring.h>
 #import <MAD/RptqDocument.h>
 #import <MAD/RptqDatabase.h>
 #import <MAD/RptqQuery.h>
@@ -87,6 +89,48 @@
 	if (document == nil) return nil;
 	RptqDocument *model = document.document.activeDocumentModel;
 	NSURL *documentURL = [NSURL fileURLWithPath: documentPath];
+	if (document.document.storeContext.store.isMADQLStore) {
+		NSError *readError = nil;
+		MADQLDocumentStoredProgram *program =
+			[MADQLDocumentPersistence readProgramFromStore: document.document.storeContext.store error: &readError];
+		if (program == nil) {
+			if (error) *error = readError ?: MADCLICredentialFailure(@"missing",
+				@"The document's MADQL definition could not be read.", nil, @"bind");
+			return nil;
+		}
+		NSDictionary<NSString *, MADQLSourceDescriptor *> *descriptors =
+			[MADQLDocumentAuthoring sourceDescriptorsForModel: model
+													 sources: program.sources
+												 documentURL: documentURL
+													   error: &readError];
+		if (descriptors == nil) {
+			if (error) *error = readError ?: MADCLICredentialFailure(@"missing",
+				@"The document's stored MADQL sources could not be read.", nil, @"bind");
+			return nil;
+		}
+		NSDictionary<NSString *, NSNumber *> *sourceIdentifiers =
+			MADCLIQueryIdentifiersForMADQLSources(document.document, program, NULL, &readError);
+		if (sourceIdentifiers == nil) {
+			if (error) *error = readError ?: MADCLICredentialFailure(@"missing",
+				@"The document's MADQL source identifiers could not be read.", nil, @"bind");
+			return nil;
+		}
+		if (descriptors.count == 0) {
+			if (error) *error = MADCLICredentialFailure(@"missing", @"The document has no source.", nil, @"bind");
+			return nil;
+		}
+		NSMutableDictionary<NSString *, NSNumber *> *identifiers = [NSMutableDictionary dictionary];
+		for (NSNumber *queryIdentifier in sourceIdentifiers) {
+			NSString *sourceName = sourceIdentifiers[queryIdentifier];
+			if (sourceName.length > 0) identifiers[sourceName] = queryIdentifier;
+		}
+		MADCLICredentialTarget *target = [[MADCLICredentialTarget alloc] init];
+		target.kind = MADCLICredentialContextKindDocument;
+		target.canonicalPath = MADCLICanonicalExistingPath(documentPath);
+		target.sources = descriptors;
+		target.queryIdentifiers = identifiers;
+		return target;
+	}
 	NSMutableDictionary *sources = [NSMutableDictionary dictionary];
 	NSMutableDictionary *identifiers = [NSMutableDictionary dictionary];
 	for (RptqDatabase *database in model.hasDatabaseSchemas) {
@@ -995,6 +1039,14 @@ static MADCLIOutcome *MADCLIDeleteCommand(MADCLIContext *context, NSError **erro
 static MADCLIOutcome *MADCLITemplateCommand(MADCLIContext *context, NSError **error) {
 	MADCLICredentialTarget *target = [MADCLICredentialTarget targetWithContext: context error: error];
 	if (target == nil) return nil;
+	if ([context.options hasOptionNamed: @"transport"] ||
+		[context.options hasOptionNamed: @"server-name"] ||
+		[context.options hasOptionNamed: @"trust"] ||
+		[context.options hasOptionNamed: @"ca"]) {
+		NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *overridden = [target.sources mutableCopy];
+		if (!MADCLIApplyTransportOverrides(context, overridden, nil, error)) return nil;
+		target.sources = overridden;
+	}
 	NSString *outPath = [context.options stringForOptionNamed: @"out"];
 	if (outPath.length == 0) {
 		if (error) *error = MADCLIUsageError(@"credentials template needs --out PATH.");
@@ -1194,7 +1246,12 @@ void MADCLIRegisterCredentialCommands(MADCLICommandRegistry *registry) {
 	spec.path = @"credentials template"; spec.group = @"Credentials"; spec.summary = @"Emit a disabled service map without secrets";
 	spec.summaryId = @"cli.command.credentials.template.summary"; spec.effect = @"create";
 	spec.operandNames = @[ @"DOC" ]; spec.maximumOperands = 1;
-	spec.options = @[ MADCLIBindingsOption(), [MADCLIOptionSpec value: @"out" summary: @"Destination map file"] ];
+	spec.options = @[ MADCLIBindingsOption(),
+					  [MADCLIOptionSpec value: @"out" summary: @"Destination map file"],
+					  [MADCLIOptionSpec value: @"transport" summary: @"TLS policy to bind: verify-full, verify-ca, require, prefer, allow or disable"],
+					  [MADCLIOptionSpec value: @"server-name" summary: @"The server name the certificate must match"],
+					  [MADCLIOptionSpec value: @"trust" summary: @"The certificate trust policy (system)"],
+					  [MADCLIOptionSpec value: @"ca" summary: @"A CA bundle file to trust"] ];
 	spec.requiredOptions = @[ @"out" ];
 	spec.function = MADCLITemplateCommand;
 	[registry registerSpec: spec];

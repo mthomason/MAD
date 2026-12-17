@@ -59,6 +59,7 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 /// that only the composition migration adds.
 @property (nonatomic, assign) NSInteger storeVersion;
 @property (nonatomic, assign, getter=isMADQLStore) BOOL madqlStore;
+@property (nonatomic, assign, getter=isMADQLExtendedStore) BOOL madqlExtendedStore;
 @end
 
 @implementation MADStore
@@ -132,6 +133,8 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 			return NO;
 		}
 		self.madqlStore = YES;
+		NSInteger languageVersion = [MADQLDocumentPersistence languageVersionInDatabase: (void *)self.database];
+		self.madqlExtendedStore = (languageVersion == MADQLDocumentLanguageVersionExtended);
 	} else if (![MADQLDocumentStoreAccess validateLegacyStoreInDatabase: self.database error: error]) {
 		[self close];
 		return NO;
@@ -342,6 +345,8 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 	}
 	self.storeVersion = MADStoreMADQLVersion;
 	self.madqlStore = YES;
+	NSInteger languageVersion = [MADQLDocumentPersistence languageVersionInDatabase: (void *)self.database];
+	self.madqlExtendedStore = (languageVersion == MADQLDocumentLanguageVersionExtended);
 	return YES;
 }
 

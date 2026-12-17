@@ -45,7 +45,8 @@ static NSString * const MADRequirementsRecordName = @"requirements.plist";
 /// record names and consistent with `engine-info`.
 static BOOL MADEngineSupportsCapability(NSString *capability) {
 	return [capability isEqualToString: MADDocumentCapabilityQueryComposition] ||
-		[capability isEqualToString: MADDocumentCapabilityMADQL];
+		[capability isEqualToString: MADDocumentCapabilityMADQL] ||
+		[capability isEqualToString: MADDocumentCapabilityMADQLExtended];
 }
 
 static void MADArchiveAssignError(NSError * __autoreleasing *error, NSInteger code,
@@ -807,6 +808,7 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	NSMutableArray *requiredCapabilities = [NSMutableArray array];
 	if (self.composed) [requiredCapabilities addObject: MADDocumentCapabilityQueryComposition];
 	if (self.madql) [requiredCapabilities addObject: MADDocumentCapabilityMADQL];
+	if (self.madqlExtended) [requiredCapabilities addObject: MADDocumentCapabilityMADQLExtended];
 	NSDictionary *record = @{ @"format": @1,
 							  @"requiredCapabilities": [requiredCapabilities copy] };
 	NSURL *url = [NSURL fileURLWithPath:
@@ -878,7 +880,7 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	// ordinary one is 1.0 and must not carry a stale record left from an earlier
 	// composed save.
 	NSString *requirementsPath = [wrapperPath stringByAppendingPathComponent: MADRequirementsRecordName];
-	if (self.composed || self.madql) {
+	if (self.composed || self.madql || self.madqlExtended) {
 		NSError *requirementsError = nil;
 		if (![self writeRequirementsRecordWithError: &requirementsError]) {
 			if (error != NULL) *error = requirementsError;
@@ -912,7 +914,7 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 		return NO;
 	}
 
-	uint16_t minorVersion = (self.composed || self.madql)
+	uint16_t minorVersion = (self.composed || self.madql || self.madqlExtended)
 		? MADFileFormatCompositionMinorVersion : MADFileFormatMinorVersion;
 	NSData *header = MADFileFormatHeader(self.checkpointed, minorVersion);
 	char *archiveC = MADCopySourcePath(archivePath);

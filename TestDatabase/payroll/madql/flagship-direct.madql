@@ -1,0 +1,23 @@
+SELECT
+    p.PostingId AS PostingId,
+    p.EmployeeId AS EmployeeId,
+    p.PayPeriod AS PayPeriod,
+    p.GrossCents AS GrossCents,
+    p.GrossAmount AS GrossAmount,
+    e.FullName AS FullName,
+    e.HireDate AS HireDate,
+    a.CostCenterId AS CostCenterId,
+    c.CenterName AS CenterName,
+    c.RegionId AS RegionId,
+    c.RegionName AS RegionName
+FROM payroll.PayrollPostings AS p
+LEFT OUTER JOIN employees.EmployeeDirectory AS e
+    ON p.EmployeeId = e.EmployeeId
+LEFT OUTER JOIN assignments.EmployeeAssignment AS a
+    ON e.EmployeeId = a.EmployeeId
+LEFT OUTER JOIN centers.CostCenter AS c
+    ON a.CostCenterId = c.CostCenterId
+ORDER BY
+    c.RegionId ASC NULLS LAST,
+    a.CostCenterId ASC NULLS LAST,
+    p.PostingId ASC;

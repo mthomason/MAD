@@ -13,6 +13,8 @@ Derselbe Baum `CLI/Source` baut eine native macOS-Binärdatei (`./Mac/build.sh -
 
 ---
 
+**Stage-3D-Ergänzungen.** Dokumente mit Verbundabfragen (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`), Skalarfunktionen, `CAST` oder `%` schreiben Sprachversion 2 und deklarieren `madql-extended` (in `mad capabilities` aufgeführt); Basisprogramme bleiben Sprachversion 1 mit `madql-definition`. `mad credentials template DOC` leitet dieselben Quellbezeichner wie der Dokument-Refresh ab (einschließlich der gespeicherten MADQL-Quellsymbole) und akzeptiert explizite Optionen `--transport`, `--server-name`, `--trust` und `--ca` wie `credentials add`. Transport- oder Endpunkt-Überschreibungen je Aufruf bei `mad refresh` bleiben sitzungsbezogen und veröffentlichen nie eine Generation.
+
 ## 1. Umfang
 
 **Stage 2 und Stage 3C auf `master`.** Eine Binärdatei, `mad`, mit einer registerbasierten Kommandooberfläche:

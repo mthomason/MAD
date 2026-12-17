@@ -16,6 +16,7 @@ NSString *MADQLStringForPlanStageKind(MADQLPlanStageKind kind) {
 		case MADQLPlanStageKindReturn:			return @"return";
 		case MADQLPlanStageKindLocalEvaluate:	return @"local-evaluate";
 		case MADQLPlanStageKindSyntheticScan:	return @"synthetic-scan";
+		case MADQLPlanStageKindSetOperation:	return @"set-operation";
 	}
 	return @"source-read";
 }

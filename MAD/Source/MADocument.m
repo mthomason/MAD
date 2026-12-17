@@ -1037,6 +1037,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	archiveManager.checkpointed = YES;
 	archiveManager.composed = composed;
 	archiveManager.madql = self.storeContext.store.isMADQLStore;
+	archiveManager.madqlExtended = self.storeContext.store.isMADQLExtendedStore;
 	NSError *archiveError = nil;
 	if (![archiveManager archive:YES error:&archiveError]) {
 		if (outError != nil) {
