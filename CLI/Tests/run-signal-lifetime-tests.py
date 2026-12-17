@@ -75,8 +75,13 @@ def scratch_paths(tmp: Path) -> list[Path]:
             pass
     paths: list[Path] = []
     for root in roots:
-        if root.exists():
-            paths.extend(sorted(p for p in root.glob("mad-report-*") if p.is_dir()))
+        if not root.exists():
+            continue
+        candidates = list(root.glob("mad-report-*"))
+        for secure in root.glob("GNUstepSecure*"):
+            if secure.is_dir():
+                candidates.extend(secure.glob("mad-report-*"))
+        paths.extend(sorted(p for p in candidates if p.is_dir()))
     return paths
 
 
