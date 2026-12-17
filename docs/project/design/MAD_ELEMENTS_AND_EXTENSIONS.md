@@ -127,9 +127,14 @@ decision package; no shared descriptor or registry is adopted here.
   overload and `MADDocumentObjectDataReferenceBarcode.fieldKey1/2` do not check
   `outputKey`; those are current boundaries, not desired contract.
 - **Formula source vs evaluation:** the persisted `source`/name/type fields and
-  the optional `includedInAggregateObject` relation are preserved by the store
-  and layout emit (`MADCLILayoutInterchange` writes `formula.source`), and
-  `MADCLIEditingProfile` renames field references in formula tokens. No formula
+  the optional `includedInAggregateObject` relation are preserved by the store;
+  layout emit writes only `formula.name` and `formula.source` (not the result/
+  function/input types or the aggregate relation). Formula field-reference
+  tokenization and replacement live in `MAD/Source/MADQL/MADQLDocumentAuthoring.m`
+  (`MADQLFormulaTokenize`, `MADQLFormulaReplacementForNewKey`, apply-path
+  reconciliation), and `CLI/Source/Commands/MADCLISourceMigration.m` has a
+  `rewriteSource:errorCode:errorDetail:` resolver; `MADCLIEditingProfile` only
+  imports the formula header and has no formula-token logic. No formula
   evaluator is linked into this tree; formula/chart/label-link have no drawing
   object and are refused for creation/editing by `layout kinds`/`layout apply`
   (`unsupported-element`), while their definitions stay in the document and
