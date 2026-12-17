@@ -9,6 +9,10 @@ Read root `AGENTS.md` first, including approval, ownership, evidence, performanc
 
 For long assignments keep a compact evidence index outside the checkout. Record each claim, command, actual tested SHA and dirty state, outcome, limitations and evidence path as you go. Before publication compare the tested revision with the PR head. Distinguish a pinned CI engine from a branch build. Reuse verified results where applicable and identify exactly which checks still need a rerun. Include only reviewed public material in artifacts.
 
+## Focus the review
+
+Assign one integrated reviewer a concrete risk list unless independent scopes justify additional reviewers. Ask for source locations, a reproducer, severity and a way to disprove each finding. Consolidate verification by cause. Avoid chains of agents rereading the same diff. Follow explicit review requirements. Label inherited, dirty-tree and clean evidence separately. Use a unique output path per revision, configuration and scale. Verify that the trace table names tests present in the attached evidence.
+
 ## 1. Establish scope and ownership
 
 - Inspect `git status --short --branch`, `git worktree list`, current branch, remotes and current base. Identify existing work; never discard or absorb unrelated edits. Fetch `origin/master` when preparing a fresh branch; use it as the base unless an authorized task continues an existing branch. Do not reset a user's checkout to update it.

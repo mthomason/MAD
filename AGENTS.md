@@ -18,12 +18,15 @@ Use the relevant skills before starting the work they govern. Prefer native invo
 - `.claude/skills/mad-pr-workflow/SKILL.md`: before any commit, push, PR, review or merge; use alongside the official `gh-pr-artifact` skill.
 - `.claude/skills/mad-docs/SKILL.md`: documentation, localization, site changes and register maintenance. Its `references/project-map.md` provides the original framework inventory, platform entry points, report workflow and design-document map.
 
+Prefer one lead for routine discovery and integration. When delegation is authorized, give specialists distinct questions or file ownership. Require a concrete reason before recursive delegation. Preserve independent review and all applicable checks.
+
 Choose additional guides by task. Start with the narrowest match and follow cross-references only when the work crosses that boundary.
 
 - Ownership across platforms → `mad-architecture`. Command and serve contracts → `mad-cli`.
 - Archives and recovery → `mad-document`. Published generations and offline results → `mad-cache`. Layout and rendering → `mad-reporting`.
 - Graph and generated SQL → `mad-query-engine`. Language and round trips → `mad-madql`.
 - Provider integration → `mad-driver`. Exact values and conversions → `mad-types`. Payroll fixtures and mixed-source races → `mad-test-lab`.
+- Source authorization, templates and trust → `mad-credentials`. Format implementations → `mad-exporter`. Individual visual objects → `mad-report-element`.
 
 Treat guides as navigation. Check the current implementation and relevant tests before relying on a claim. Report discrepancies and follow the approval policy below for instruction changes.
 
@@ -49,6 +52,8 @@ Read applicable nested `AGENTS.md` files and referenced design contracts before 
 - Shared business logic, query execution, document operations, credential policy, publication integrity and validation belong in the engine/shared service layer. Native apps, CLI, shells, automation and future MCP integrations invoke the same operations. Separate interface parsing, interaction and presentation from semantics; use platform adapters only for genuine platform needs.
 - The CLI registry is authoritative for command discovery and argument semantics; keep parsing, help, capabilities, completion, machine contracts, documentation and validation aligned. Explicitly version machine interfaces and test affected consumers. Human output, JSON and NDJSON must not change validation, credentials, transport, effects or operation semantics.
 - Non-interactive operation must work without a terminal, GUI, interactive shell, MCP server or optional package. Optional interfaces remain optional; do not impair minimal/unattended installations. None of these policies waive the approval gate.
+
+- Preserve four extension boundaries when working on them. Drivers acquire typed data, exporters write representations, report elements present individual content, and result views present a selected result. Reuse existing contracts. Keep provider, format and element specifics out of common row and pagination loops. A new presentation must respect reviewed result identity and mobile resource limits.
 
 ## Document lifecycle and ownership
 

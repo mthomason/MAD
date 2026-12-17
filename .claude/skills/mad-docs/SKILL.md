@@ -7,6 +7,8 @@ description: Maintain MAD documentation, site exclusion boundaries, translations
 
 Follow the root `AGENTS.md`, including scope, approval and protected instruction files. Documentation changes that alter architecture, security policy or acceptance criteria are not routine editorial changes. A documentation task does not authorize acting on a roadmap or bug entry.
 
+For an extension guide, follow one real implementation from discovery to failure. Include a positive test, a refusal, affected targets and unsupported surfaces. Verify example commands on the intended executable. Keep stable identifiers and placeholders consistent across translated pages and distinguish product UI strings from developer diagnostics.
+
 ## Public documentation and localization
 
 - `https://docs.everydayapps.com` is served by GitHub Pages/Jekyll from `docs/`; inspect `_config.yml`, `docs/CNAME` and `docs/robots.txt` as applicable. `docs/project/`, `docs/archive/`, `docs/superpowers/` are excluded from the built site. They are working records, archived designs, and plans/specs respectively, **not private storage** in this public repository. Public pages must not link to these trees. `scripts/docs/check_site_facts.py` enforces site facts and exclusions.

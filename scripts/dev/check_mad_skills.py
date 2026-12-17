@@ -6,7 +6,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
 skills = root / ".claude/skills"
-guides = "architecture cache cli document driver madql query-engine reporting test-lab types"
+guides = "architecture cache cli credentials document driver exporter madql query-engine report-element reporting test-lab types"
 errors = []
 count = 0
 seen = set()

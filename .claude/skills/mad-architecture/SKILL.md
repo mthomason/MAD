@@ -16,6 +16,10 @@ Start with the user's observable operation. Locate one real entry point, one sha
 | Stored definition vs displayed result | Separate the saved archive, edited working copy, published result and rendered pages. Choose mad-document, mad-cache or mad-reporting. |
 | Driver or SQL | MADAPI declares MADDatabase. Provider implementations and the report engine have separate responsibilities. Choose mad-driver, mad-query-engine or mad-madql. |
 
+## Extending MAD
+
+Trace a comparable implementation from registration or construction to the consuming surface and a failure test. Use mad-driver for acquisition, mad-credentials for authorization, mad-exporter for file formats and mad-report-element for a single visual object. A new view should first demonstrate bounded, offline reuse of the selected result without a refresh or a changed generation. Verify the actual interfaces before assuming a view registry exists.
+
 ## Trace and prove
 
 1. Compare the same minimal input through affected consumers. If the typed rows agree but the page differs, inspect the renderer and selected layout. If only one client fails, compare request, endpoint, document, node, generation and error handling first.

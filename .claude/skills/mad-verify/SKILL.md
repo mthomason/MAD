@@ -131,6 +131,8 @@ edit or commit. The first run includes a 15–25 minute toolchain stage; Docker
 caches that layer, so a source-only rebuild is shorter than the cold CI figure
 of about an hour.
 
+When sharing a regression across platforms, check test discovery as well as compilation. Find the named Apple test, relevant headless registration and actual per-target result. Confirm a failing control reaches the changed assertion. Check on-disk bytes again after a competing operation and require explicit, nonempty identities before comparing them. Count a session-only refresh separately from durable publication.
+
 ## Route by what changed
 
 | Changed | Run |
