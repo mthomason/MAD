@@ -889,12 +889,16 @@ flowchart TB
   in the private evidence.
 - Apple: `xcodebuild test -workspace Reports.xcworkspace -scheme MAD
   -destination "platform=iOS Simulator,id=<available UDID>"
-  -derivedDataPath /tmp/mad-3e2-dd` — full `MADTests.xctest`: **953 tests, 0
-  failures** (log `logs/apple-full-simulator.log`). Focused macOS native
-  `-destination 'platform=macOS,arch=arm64'` image tests are recorded in
-  `logs/apple-native-macos-focused.log`. Apple coverage includes validated
-  original bytes, placeholders/malformed codes, native image reuse, low-limit
-  eviction/teardown, HTML data URIs/json-report tokens, and mixed exports.
+  -derivedDataPath /tmp/mad-3e2-dd` — full `MADTests.xctest`: **956 tests, 0
+  failures** (log `logs/apple-full-simulator-corrected.log`). Focused macOS
+  native `-destination 'platform=macOS,arch=arm64'` image tests (13 image
+  tests plus exporter placement = 14 tests, 0 failures) are recorded in
+  `logs/apple-native-macos-focused-corrected.log`. Apple coverage includes
+  validated original bytes, placeholders/malformed codes, native image reuse,
+  low-limit eviction/teardown, equal-alias ownership/supported-path tests,
+  environment-diagnostics isolation, HTML data URIs/json-report tokens, and
+  mixed exports. Native macOS app build and `./Mac/build.sh --smoke-test`
+  passed 31 checks/0 failures (`logs/mac-smoke-test-corrected.log`).
 - Windows native engine (isolated archive on `ssh mad`: source archive SHA-256
   `82184c2c05161478d6903ef71ce5cc76db5540b345c35d20c8e86b50edc03701`;
   `Windows/Engine/build.ps1 -SkipToolchain`): see `logs/windows-build-2.log`
@@ -1117,50 +1121,62 @@ storage itself stays opaque SQLite BLOB and no such change is made here.
 
 ### Platform summary and remaining risks
 
-- Linux full build/tests (clean head `d9c4b0b0c`,
-  `logs/linux-full-build-final.log`): `./Linux/build.sh` exited 0 with 135/135
-  test executables passed, 9 needs, 0 failures; affected suites
-  `MADImageElementTests` 10, `MADReportExporterTests` 69,
-  `MADBarcodeExportTests` 8. Runtime `./Linux/build.sh --verify` exited 0
-  (`MADSERVE 399 passed, 0 failed`; `MADVERIFY 53 passed, 0 failed`;
-  `logs/linux-verify-final.log`). The earlier intermediate build logs are kept
-  privately as historical records; the only later commit is a documentation
-  table-label correction.
-- Apple simulator: full `MADTests.xctest` 953 tests, 0 failures
-  (`logs/apple-full-simulator-final.log`); macOS native focused image tests
-  passed (10 image tests + exporter draw-placement test,
-  `logs/apple-native-macos-focused.log`; initial macOS compile failure caused
-  by a UIKit-only `NSValue` API in the test was fixed and retained as
-  `logs/apple-native-macos-focused-initial-failure.log`). Clean macOS
-  frameworks/CLI build and smoke test: `./Mac/build.sh --cli`,
-  `--cli --no-frameworks` and `--smoke-test --no-frameworks` with isolated
-  DerivedData passed (`logs/mac-clean-cli-build.log`,
-  `logs/mac-cli-build-noframeworks.log`, `logs/mac-smoke-test.log`). Physical-device
-  memory and UI were not measured; SIMD/GPU backend differences are not
-  claimed.
-- Windows native engine: isolated archive (SHA-256
-  `82184c2c05161478d6903ef71ce5cc76db5540b345c35d20c8e86b50edc03701`) on
-  `ssh mad`, `Windows/Engine/build.ps1 -SkipToolchain`, exited 0 with
-  `BUILD OK - 135 executable(s), 0 failures`: 134 `MADTEST` suites, 1,572
+- Linux: `./Linux/build.sh` on clean corrected head `8c8c90689` passed
+  135/135 test executables (9 existing needs, 0 failures; affected suites
+  `MADImageElementTests` 14 tests/447 checks, `MADReportExporterTests`
+  70/1468, `MADPDFExportTests` 6/1480, `MADBarcodeExportTests` 8/106);
+  `./Linux/build.sh --verify` passed `MADSERVE 399 passed, 0 failed` and
+  `MADVERIFY 53 passed, 0 failed` (`logs/linux-full-build-corrected.log`,
+  `logs/linux-verify-corrected.log`). Final code commit `e45579e2a` also
+  passed full `./Linux/build.sh` (135/135, 9 needs, 0 failures) and
+  `./Linux/build.sh --verify` (`MADSERVE 399/0`, `MADVERIFY 53/0`), plus the
+  focused image/PDF/exporter suites
+  (`logs/linux-full-build-final-commit.log`,
+  `logs/linux-verify-final-commit.log`,
+  `logs/linux-focused-final-commit.log`).
+- Apple: final code commit `e45579e2a` full iOS Simulator `MADTests.xctest`
+  passed 956 tests, 0 failures (`logs/apple-full-simulator-final-commit.log`;
+  same result at `8c8c90689` in `logs/apple-full-simulator-corrected.log`).
+  Focused native macOS image tests (13 image tests plus exporter placement =
+  14 tests, 0 failures) passed at `8c8c90689`
+  (`logs/apple-native-macos-focused-corrected.log`) and at final code commit
+  `e45579e2a` (`logs/apple-native-macos-focused-final-commit.log`). Native
+  macOS app build and `./Mac/build.sh --smoke-test` passed 31 checks/0 failures
+  (`logs/mac-smoke-test-corrected.log`; final-commit rerun in
+  `logs/mac-smoke-test-final-commit.log`). Physical-device memory and UI were
+  not measured; SIMD/GPU backend differences are not claimed.
+- Windows: isolated clean archive of `8c8c90689` (SHA-256
+  `e0c3eb6368a137d1b7d67381b918359e04f5fa02b67bacc8001c1780a2ecbc2b`) on
+  `ssh mad` built with cached pinned dependency libraries and
+  `Windows/Engine/build.ps1 -SkipToolchain`, exiting 0 with
+  `BUILD OK — 135 executable(s), 0 failures`: 134 `MADTEST` suites, 1,572
   tests, 13 needs, 118 skips (no live servers), 0 failures
-  (`windows/test-summary.json`, `windows/build.log`). Affected suites:
-  `MADReportExporterTests` 58/0 needs/0 failed (including
-  `testComposedBarcodeUsesExplicitOutputKeys`,
-  `testImageValidationFailurePreservesDestinationAndReusesResources`),
-  `MADImageElementTests` 7/0/0 (`testImagePlaceholdersAndMalformedPayloads`,
-  `testImageResourceStoreReuseLimitsAndBypass`), and
-  `MADDocumentObjectDataReferenceLabelDynamicTests` 6/0/0
-  (`testDynamicValueProviderResolvesTypedValuesOutputKeysAndErrors`,
-  `testDynamicValueProviderMissingKeyNeverReachesStrictDatasource`). Built
-  `mad.exe` SHA-256
-  `9a63806e94749f5fa69817b8d2589087f5dff3dfde69463dbc5ec9b7677a3fa2`;
-  affected test executable SHA-256 values are in
-  `windows/binary-hashes.txt`. `C:\dev\MAD` was not modified.
-- Known limits/risks: rotating content above the retention budget re-decodes
-  and embeds per placement (bounded, eviction is efficiency-only); validation
-  adds decode cost to HTML/json-report/html-flow; Apple native memory was
-  exercised on simulator/macOS, not a physical device; baseline PDF sizing
-  defect is fixed by this change and therefore baseline/candidate PDF image
-  pages are not byte-identical; barcode production payload canonicalization
-  remains an owner decision; database BLOBs remain opaque with no field-backed
-  image feature.
+  (`windows/build-8c8c90689.log`, `windows/test-summary-8c8c90689.json`).
+  Final code commit `e45579e2a` (archive SHA-256
+  `1dba3e4abf24f49015268022f989e5310cd992cb82878d2187de67e8128e30e9`, internal
+  declaration warning fix only) also built with cached pinned dependency
+  libraries via `Windows/Engine/build.ps1 -SkipToolchain`, exiting 0 with
+  `BUILD OK — 135 executable(s), 0 failures`: 134 `MADTEST` suites, 1,572
+  tests, 13 needs, 118 skips, 0 failures (`windows/build.log`,
+  `windows/test-summary.json`); affected suites `MADReportExporterTests`
+  58/0, `MADImageElementTests` 7/0, `MADPDFExportTests` 6/0,
+  `MADBarcodeExportTests` 2/0,
+  `MADDocumentObjectDataReferenceLabelDynamicTests` 6/0. Built `mad.exe`
+  SHA-256 `52ce83c61ad96a219126e893bfdc8b388fa54d1cef17ababa37a8b6703ea5bd9`;
+  affected test executable hashes are in `windows/binary-hashes.txt`.
+  `C:\dev\MAD` was not modified.
+- Known limits/risks: the 8 MiB/32-entry/256-byte-metadata limits bound the
+  retained operation cache, not process memory; oversized/bypassed and evicted
+  resources can remain alive through page-line references until the page pool
+  drains, and Apple performs a transient complete-pixel validation copy separate
+  from retained accounting (documented privately). Rotating content above the
+  retention budget re-decodes and embeds per placement (bounded, eviction is
+  efficiency-only; 32 entries/32,768 B retained decoded high-water); validation
+  adds transient decode cost to HTML/json-report/html-flow (including ~6–7 MB
+  RSS on the 1600×1400 oversized fixture); baseline PDF sizing defect is fixed
+  and baseline/candidate PDF image pages are therefore not byte-identical.
+  SIGINT termination leaves a `.mad-pdf-*.part` staging file because native
+  process termination bypasses cleanup (in-process cancellation tests remain
+  green; sentinel/diagnostics behavior unaffected). Production barcode payload
+  canonicalization remains an owner decision; database BLOBs remain opaque with
+  no field-backed image feature.
