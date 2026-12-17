@@ -41,6 +41,10 @@ import os
 import platform
 import re
 import shutil
+try:
+    import resource
+except ImportError:  # POSIX-only file-size limiter; non-POSIX still checks after exit
+    resource = None
 import signal
 import sqlite3
 import statistics
@@ -286,6 +290,8 @@ def generate_fixtures(runner, root, row_counts):
     if fixtures.exists():
         shutil.rmtree(fixtures)
     fixtures.mkdir(parents=True)
+    generation_root = root / ("generation-%d-%s" % (os.getpid(), uuid.uuid4().hex))
+    generation_root.mkdir()
     manifest = {
         "image_width": IMAGE_WIDTH,
         "image_height": IMAGE_HEIGHT,
@@ -293,29 +299,41 @@ def generate_fixtures(runner, root, row_counts):
         "modes": list(MODES),
         "cells": {},
     }
-    for rows in row_counts:
-        for mode in MODES:
-            cell_dir = fixtures / ("%s-%d" % (mode, rows))
-            cell_dir.mkdir()
-            builder = MadRunner(runner.mad, root / "fixture-home" / ("%s-%d" % (mode, rows)))
-            pngs = layout_model(builder, cell_dir, rows, mode)
-            png_hashes = [sha256_bytes(png) for png in pngs]
-            (cell_dir / "items.schema.json").unlink()
-            (cell_dir / "layout.json").unlink()
-            manifest["cells"]["%s-%d" % (mode, rows)] = {
-                "mode": mode,
-                "rows": rows,
-                "template": "%s-%d/Template.mad" % (mode, rows),
-                "sqlite": "%s-%d/items.sqlite3" % (mode, rows),
-                "template_sha256": sha256_file(cell_dir / "Template.mad"),
-                "sqlite_sha256": sha256_file(cell_dir / "items.sqlite3"),
-                "template_bytes": (cell_dir / "Template.mad").stat().st_size,
-                "png_count": 5,
-                "png_width": IMAGE_WIDTH,
-                "png_height": IMAGE_HEIGHT,
-                "png_sha256": png_hashes,
-                "png_total_bytes": sum(len(png) for png in pngs),
-            }
+    try:
+        for rows in row_counts:
+            for mode in MODES:
+                cell_key = "%s-%d" % (mode, rows)
+                generated = generation_root / cell_key
+                generated.mkdir()
+                builder = MadRunner(runner.mad, root / "fixture-home" / cell_key)
+                pngs = layout_model(builder, generated, rows, mode)
+                png_hashes = [sha256_bytes(png) for png in pngs]
+                (generated / "items.schema.json").unlink()
+                (generated / "layout.json").unlink()
+                # The template records an absolute source path inside the
+                # transient generation directory.  Remove that directory after
+                # copying, so resolution falls back to the per-sample sibling
+                # items.sqlite3 rather than sharing the fixture source.
+                cell_dir = fixtures / cell_key
+                cell_dir.mkdir()
+                shutil.copy2(generated / "Template.mad", cell_dir / "Template.mad")
+                shutil.copy2(generated / "items.sqlite3", cell_dir / "source.sqlite3")
+                manifest["cells"][cell_key] = {
+                    "mode": mode,
+                    "rows": rows,
+                    "template": "%s-%d/Template.mad" % (mode, rows),
+                    "sqlite": "%s-%d/source.sqlite3" % (mode, rows),
+                    "template_sha256": sha256_file(cell_dir / "Template.mad"),
+                    "sqlite_sha256": sha256_file(cell_dir / "source.sqlite3"),
+                    "template_bytes": (cell_dir / "Template.mad").stat().st_size,
+                    "png_count": 5,
+                    "png_width": IMAGE_WIDTH,
+                    "png_height": IMAGE_HEIGHT,
+                    "png_sha256": png_hashes,
+                    "png_total_bytes": sum(len(png) for png in pngs),
+                }
+    finally:
+        shutil.rmtree(generation_root, ignore_errors=True)
     (fixtures / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -354,7 +372,12 @@ class StorageSampler(threading.Thread):
             self.peak = total
 
 
-def measure_child(argv, cwd, env, stdout_path, stderr_path, timeout):
+def measure_child(argv, cwd, env, stdout_path, stderr_path, timeout,
+                  max_file_bytes=None, child_started=None):
+    def limit_file_size():
+        if resource is not None and max_file_bytes is not None:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (max_file_bytes, max_file_bytes))
+
     with open(stdout_path, "wb") as stdout_handle, open(stderr_path, "wb") as stderr_handle:
         start = time.perf_counter_ns()
         process = subprocess.Popen(
@@ -364,7 +387,10 @@ def measure_child(argv, cwd, env, stdout_path, stderr_path, timeout):
             stdin=subprocess.DEVNULL,
             stdout=stdout_handle,
             stderr=stderr_handle,
+            preexec_fn=limit_file_size if max_file_bytes is not None and resource is not None else None,
         )
+        if child_started is not None:
+            child_started()
         timed_out = threading.Event()
 
         def kill():
@@ -438,26 +464,30 @@ def validate_csv(path, expected, rows):
     id_index = leaf("id")
     amount_index = leaf("amount")
     name_index = leaf("name")
-    by_id = {}
-    for row in reader[1:]:
-        by_id[int(row[id_index])] = row
-    if sorted(by_id) != [row[0] for row in expected]:
-        raise ValidationError("CSV id ordering differs")
+    region_index = leaf("region")
     total = Decimal("0")
-    for identifier, name, amount, _ in expected:
-        row = by_id[identifier]
-        if total is not None and amount is not None:
-            total += Decimal(amount)
+    for expected_row, row in zip(expected, reader[1:]):
+        identifier, name, amount, region = expected_row
+        if len(row) != len(header):
+            raise ValidationError("CSV row width %d != %d" % (len(row), len(header)))
+        if int(row[id_index]) != identifier:
+            raise ValidationError(
+                "CSV row id %r != expected %r (ordering differs)" % (row[id_index], identifier)
+            )
+        got_name = row[name_index]
+        if (name or "") != got_name:
+            raise ValidationError("CSV name %r != %r" % (got_name, name or ""))
+        got_region = row[region_index]
+        if got_region != region:
+            raise ValidationError("CSV region %r != %r" % (got_region, region))
         got_amount = row[amount_index]
         if amount is None:
             if got_amount != "":
                 raise ValidationError("CSV NULL amount %r" % got_amount)
         else:
-            if Decimal(got_amount) != Decimal(amount):
-                raise ValidationError("CSV amount %r != %r" % (got_amount, amount))
-        got_name = row[name_index]
-        if (name or "") != got_name:
-            raise ValidationError("CSV name %r != %r" % (got_name, name or ""))
+            if got_amount != amount:
+                raise ValidationError("CSV amount token %r != %r" % (got_amount, amount))
+            total += Decimal(got_amount)
     return {"row_count": rows, "amount_sum": str(total)}
 
 
@@ -526,6 +556,47 @@ def validate_html(path, expected, rows, mode, page_count, pngs):
     return {"page_count": count, "html_image_count": len(payloads), "html_bytes": len(data)}
 
 
+def validate_pdf(path, expected, rows, mode, page_count):
+    data = Path(path).read_bytes()
+    count = page_count_pdf(data)
+    if count != page_count:
+        raise ValidationError("PDF pages %d != %d" % (count, page_count))
+    header_images = 0 if mode == "none" else 1
+    detail_images = 0 if mode == "none" else 4
+    expected_images = header_images * page_count + detail_images * rows
+    objects = re.findall(rb"\d+\s+0\s+obj\b(.*?)endobj", data, re.S)
+    image_objects = [body for body in objects if re.search(rb"/Subtype\s*/Image\b", body)]
+    if len(image_objects) != expected_images:
+        raise ValidationError(
+            "PDF image objects %d != %d" % (len(image_objects), expected_images)
+        )
+    decoded_hashes = set()
+    for body in image_objects:
+        match = re.search(rb"stream\r?\n(.*?)\r?\nendstream", body, re.S)
+        if match is None:
+            raise ValidationError("PDF image object has no stream")
+        try:
+            raw = zlib.decompress(match.group(1))
+        except zlib.error as error:
+            raise ValidationError("PDF image stream does not decompress: %s" % error)
+        if len(raw) != IMAGE_WIDTH * IMAGE_HEIGHT * 3:
+            raise ValidationError(
+                "PDF image stream bytes %d != %d" % (len(raw), IMAGE_WIDTH * IMAGE_HEIGHT * 3)
+            )
+        decoded_hashes.add(sha256_bytes(raw))
+    expected_unique = {"none": 0, "repeated": 1, "distinct": 5}[mode]
+    if len(decoded_hashes) != expected_unique:
+        raise ValidationError(
+            "PDF unique images %d != %d" % (len(decoded_hashes), expected_unique)
+        )
+    return {
+        "page_count": count,
+        "pdf_bytes": len(data),
+        "pdf_images": len(image_objects),
+        "pdf_unique_images": len(decoded_hashes),
+    }
+
+
 def validate_output(operation, artifact, stdout_path, expected, rows, mode, pngs, page_count):
     if operation == "refresh":
         return verify_refresh(stdout_path, rows)
@@ -536,11 +607,7 @@ def validate_output(operation, artifact, stdout_path, expected, rows, mode, pngs
     if operation == "export_html":
         return validate_html(artifact, expected, rows, mode, page_count, pngs)
     if operation == "export_pdf":
-        data = Path(artifact).read_bytes()
-        count = page_count_pdf(data)
-        if count != page_count:
-            raise ValidationError("PDF pages %d != %d" % (count, page_count))
-        return {"page_count": count, "pdf_bytes": len(data)}
+        return validate_pdf(artifact, expected, rows, mode, page_count)
     raise ValidationError("unknown operation %s" % operation)
 
 
@@ -550,7 +617,9 @@ def prepare_workdir(cell_dir, manifest_cell, workdir, op, mad, home, tmpdir):
     doc = run_dir / "Template.mad"
     sqlite_file = run_dir / "items.sqlite3"
     shutil.copy2(cell_dir / "Template.mad", doc)
-    shutil.copy2(cell_dir / "items.sqlite3", sqlite_file)
+    shutil.copy2(cell_dir / "source.sqlite3", sqlite_file)
+    if (cell_dir / "items.sqlite3").exists():
+        raise ValidationError("fixture directory exposes a shared items.sqlite3 source")
     if sha256_file(doc) != manifest_cell["template_sha256"]:
         raise ValidationError("copied template digest differs")
     if sha256_file(sqlite_file) != manifest_cell["sqlite_sha256"]:
@@ -613,15 +682,24 @@ def run_sample(mad, cell_dir, manifest_cell, cell_key, operation, run_index, war
     initial_bytes = file_bytes(run_dir)
     sampler = StorageSampler([workdir])
     tmp_sampler = StorageSampler([tmpdir])
-    sampler.start()
-    tmp_sampler.start()
+    samplers_started = False
+
+    def start_samplers():
+        nonlocal samplers_started
+        samplers_started = True
+        sampler.start()
+        tmp_sampler.start()
+
     try:
-        timing = measure_child(argv, run_dir, env, stdout_path, stderr_path, timeout)
+        timing = measure_child(argv, run_dir, env, stdout_path, stderr_path, timeout,
+                               max_file_bytes=max_output_bytes,
+                               child_started=start_samplers)
     finally:
         sampler.stop_event.set()
         tmp_sampler.stop_event.set()
-        sampler.join(timeout=1)
-        tmp_sampler.join(timeout=1)
+        if samplers_started:
+            sampler.join(timeout=1)
+            tmp_sampler.join(timeout=1)
     final_workdir_bytes = file_bytes(workdir)
     tmp_peak = max(tmp_sampler.peak, file_bytes(tmpdir))
     # File totals were sampled over the whole work tree; report the maximum observed.
@@ -630,6 +708,11 @@ def run_sample(mad, cell_dir, manifest_cell, cell_key, operation, run_index, war
         raise ValidationError(
             "operation %s %s exceeded %ss timeout and was killed"
             % (cell_key, operation, timeout)
+        )
+    if timing["exit_code"] == -signal.SIGXFSZ:
+        raise ValidationError(
+            "operation %s %s exceeded --max-output-bytes safety limit %d during execution; stopped"
+            % (cell_key, operation, max_output_bytes)
         )
     if timing["exit_code"] != 0:
         raise ValidationError(
@@ -704,13 +787,26 @@ def main(argv=None):
     row_counts = [int(item) for item in args.rows.split(",") if item.strip()]
     if len(row_counts) < 2 or any(rows <= 0 for rows in row_counts):
         raise SystemExit("--rows needs at least two positive row counts")
+    if args.runs < 1:
+        raise SystemExit("--runs must be at least 1")
+    if args.warmup < 0:
+        raise SystemExit("--warmup must be non-negative")
+    if args.timeout <= 0:
+        raise SystemExit("--timeout must be positive")
+    if args.max_output_bytes <= 0:
+        raise SystemExit("--max-output-bytes must be positive")
     if row_counts != sorted(row_counts):
         row_counts = sorted(row_counts)
     operations = [item.strip() for item in args.operations.split(",") if item.strip()]
+    if not operations:
+        raise SystemExit("--operations needs at least one operation")
     for operation in operations:
         if operation not in OPERATIONS:
             raise SystemExit("unknown operation %s" % operation)
     out = Path(args.out).resolve()
+    repo_root = REPO_ROOT.resolve()
+    if out == repo_root or repo_root in out.parents:
+        raise SystemExit("--out must be outside the repository: %s" % out)
     if out.exists() and any(out.iterdir()):
         raise SystemExit("--out must be a fresh or empty directory: %s" % out)
     out.mkdir(parents=True, exist_ok=True)
