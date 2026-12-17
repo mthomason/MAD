@@ -45,7 +45,6 @@ const NSUInteger MADImageResourceMetadataBytes = 256;
 static const NSUInteger MADImageResourceDefaultDecodedByteLimit = 8 * 1024 * 1024;
 static const NSUInteger MADImageResourceDefaultEncodedByteLimit = 8 * 1024 * 1024;
 static const NSUInteger MADImageResourceDefaultEntryLimit = 32;
-static const NSUInteger MADImageResourceMaxSourceIdentities = 16;
 
 #pragma mark - Errors
 
@@ -515,9 +514,7 @@ static BOOL MADDecodeAppleResource(NSData *data,
 @property (nonatomic) NSUInteger metadataBytes;
 @property (nonatomic) NSUInteger retainedDecodedBytes;
 @property (nonatomic, strong, nullable) MADReferenceImage *nativeImage;
-@property (nonatomic, strong) NSMutableArray<NSData *> *sourceIdentities;
 - (BOOL)isEqualToResourceBytes:(NSData *)bytes;
-- (void)rememberSourceIdentity:(nullable NSData *)data;
 @end
 
 @implementation MADStaticImageResource
@@ -547,7 +544,6 @@ static BOOL MADDecodeAppleResource(NSData *data,
 		_metadataBytes = MADImageResourceMetadataBytes;
 		_retainedDecodedBytes = retainedDecodedBytes;
 		_nativeImage = nativeImage;
-		_sourceIdentities = [NSMutableArray arrayWithCapacity:2];
 #if !defined(__APPLE__)
 		_cairoSurface = surface;
 #endif
@@ -578,20 +574,11 @@ static BOOL MADDecodeAppleResource(NSData *data,
 	return memcmp(bytes.bytes, self.encodedData.bytes, bytes.length) == 0;
 }
 
-- (void)rememberSourceIdentity:(nullable NSData *)data {
-	if (data == nil) return;
-	if ([data isKindOfClass:[NSMutableData class]]) return;
-	for (NSData *existing in self.sourceIdentities) {
-		if (existing == data) return;
-	}
-	if (self.sourceIdentities.count >= MADImageResourceMaxSourceIdentities) return;
-	[self.sourceIdentities addObject:data];
-}
-
 @end
 
 #pragma mark - Store
 
+#if defined(MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS)
 static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 	switch (backend) {
 		case MADImageResourceBackendCairo: return @"cairo";
@@ -600,10 +587,13 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 	}
 	return @"unknown";
 }
+#endif
 
 @implementation MADImageResourceStore {
 	NSMutableArray<MADStaticImageResource *> *_resources; // most recently used first
+#if defined(MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS)
 	BOOL _diagnosticsPending;
+#endif
 }
 
 - (instancetype)initWithBackend:(MADImageResourceBackend)backend {
@@ -623,16 +613,21 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 		_encodedByteLimit = encodedByteLimit;
 		_entryLimit = entryLimit;
 		_resources = [NSMutableArray array];
+#if defined(MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS)
 		_diagnosticsPending = YES;
+#endif
 	}
 	return self;
 }
 
 - (void)dealloc {
+#if defined(MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS)
 	if (_diagnosticsPending) [self writeDiagnosticsIfRequested];
+#endif
 	[self removeAllResources];
 }
 
+#if defined(MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS)
 - (void)writeDiagnosticsIfRequested {
 	const char *environmentPath = getenv("MAD_IMAGE_RESOURCE_STATS");
 	if (environmentPath == NULL || *environmentPath == '\0') return;
@@ -663,6 +658,7 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 	NSData *data = [NSJSONSerialization dataWithJSONObject:dictionary options:0 error:&error];
 	if (data != nil) [data writeToFile:path options:NSDataWritingAtomic error:NULL];
 }
+#endif
 
 - (NSUInteger)entryCount { return _resources.count; }
 
@@ -702,17 +698,16 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 		}
 		return nil;
 	}
-	// Fast identity hit: the same immutable data object already maps to a live
-	// entry.  Retaining the source object keeps the pointer from being reused
-	// for different content while the entry lives.
+	// Fast identity hit only against each live resource's retained canonical
+	// immutable payload.  No caller-supplied alias is retained: equal bytes in
+	// independently allocated objects go through the digest + equality path,
+	// and an evicted resource is no longer in the LRU to be matched.
 	for (NSUInteger index = 0; index < _resources.count; index++) {
 		MADStaticImageResource *resource = _resources[index];
-		for (NSData *identity in resource.sourceIdentities) {
-			if (identity == data) {
-				[self promoteResourceToFront:index];
-				_hitCount++;
-				return resource;
-			}
+		if (resource.encodedData == data) {
+			[self promoteResourceToFront:index];
+			_hitCount++;
+			return resource;
 		}
 	}
 	NSData *immutable = [data copy];
@@ -734,7 +729,6 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 		if (![resource.contentDigest isEqualToData:digest]) continue;
 		if (![resource isEqualToResourceBytes:immutable]) continue;
 		[self promoteResourceToFront:index];
-		[self resourceForLoggingSourceIdentity:resource data:data immutable:immutable];
 		_hitCount++;
 		return resource;
 	}
@@ -817,7 +811,6 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 											 cairoSurface:(_backend == MADImageResourceBackendCairo ? surface : NULL)
 #endif
 		];
-	[resource rememberSourceIdentity:data];
 	BOOL fits = _entryLimit > 0 &&
 				retainedDecoded <= _decodedByteLimit &&
 				resource.encodedBytes <= _encodedByteLimit;
@@ -846,13 +839,6 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 	if (_retainedEncodedBytes > _retainedEncodedHighWaterBytes) _retainedEncodedHighWaterBytes = _retainedEncodedBytes;
 	if (_retainedBytes > _retainedHighWaterBytes) _retainedHighWaterBytes = _retainedBytes;
 	return resource;
-}
-
-- (void)resourceForLoggingSourceIdentity:(MADStaticImageResource *)resource
-									data:(NSData *)data
-							   immutable:(NSData *)immutable {
-	[resource rememberSourceIdentity:data];
-	if (immutable != data) [resource rememberSourceIdentity:immutable];
 }
 
 @end

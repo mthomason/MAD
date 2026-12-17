@@ -36,7 +36,61 @@
 #import "RptqStoreContext.h"
 #import "RptqDocumentElementImage.h"
 #import "RptqDocumentElementImage+Extras.h"
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #import "RptqDocumentElement+Extras.h"
+
+static volatile int32_t MADReviewTrackedDataLive = 0;
+static volatile int32_t MADReviewTrackedDataDeallocated = 0;
+
+/// An immutable NSData with independently allocated backing storage whose
+/// lifetime is tracked independently of the resource store's accounting.
+@interface MADReviewTrackedData : NSData
+- (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)length;
+@end
+
+@implementation MADReviewTrackedData {
+	uint8_t *_storage;
+	NSUInteger _length;
+}
+
+- (instancetype)initWithBytes:(const void *)bytes length:(NSUInteger)length {
+	if (self != nil) {
+		_length = length;
+		_storage = malloc(length > 0 ? length : 1);
+		if (bytes != NULL && length > 0) memcpy(_storage, bytes, length);
+		__atomic_add_fetch(&MADReviewTrackedDataLive, 1, __ATOMIC_SEQ_CST);
+	}
+	return self;
+}
+
+- (NSUInteger)length { return _length; }
+- (const void *)bytes { return _storage; }
+- (id)copyWithZone:(NSZone *)zone {
+	(void)zone;
+	return self;
+}
+
+- (void)dealloc {
+	__atomic_sub_fetch(&MADReviewTrackedDataLive, 1, __ATOMIC_SEQ_CST);
+	__atomic_add_fetch(&MADReviewTrackedDataDeallocated, 1, __ATOMIC_SEQ_CST);
+	free(_storage);
+	_storage = NULL;
+}
+
+@end
+
+/// A minimal image-element item double with a controlled pngData object.
+@interface MADReviewImageSourceItem : NSObject
+@property (nonatomic, assign) int16_t type;
+@property (nonatomic, assign) long long identifier;
+@property (nonatomic, weak) NSData *sourceData;
+@end
+@implementation MADReviewImageSourceItem
+- (MADPrintPageElementType)documentObjectType { return (MADPrintPageElementType)self.type; }
+- (NSData *)pngData { return self.sourceData; }
+@end
 
 @interface MADDocumentObjectDataReferenceImageTests : XCTestCase
 @property (nonatomic, strong) NSURL *directory;
@@ -437,6 +491,174 @@
 	XCTAssertNotNil(keptAfterEviction, @"an evicted resource held by its caller remains valid");
 	XCTAssertNotNil(keptAfterEviction.nativeImage);
 	XCTAssertNil(releasedResource, @"resources are released when their operation owner and callers tear down");
+}
+
+- (void)testResourceStoreDoesNotRetainEqualSourceAliases {
+	NSData *templatePNG = [self onePixelPNG];
+	const void *bytes = templatePNG.bytes;
+	NSUInteger length = templatePNG.length;
+	XCTAssertGreaterThan(length, (NSUInteger)0);
+
+	NSData *plainA = [[NSData alloc] initWithBytes:bytes length:length];
+	NSData *plainB = [[NSData alloc] initWithBytes:bytes length:length];
+	XCTAssertNotEqual(plainA, plainB);
+	XCTAssertNotEqual(plainA.bytes, plainB.bytes);
+	uintptr_t aStart = (uintptr_t)plainA.bytes, aEnd = aStart + plainA.length;
+	uintptr_t bStart = (uintptr_t)plainB.bytes, bEnd = bStart + plainB.length;
+	XCTAssertFalse(aStart < bEnd && bStart < aEnd, @"independent backing ranges are disjoint");
+	XCTAssertEqual([plainA copy], plainA, @"an ordinary immutable NSData copy returns the same object");
+
+	int32_t liveBefore = __atomic_load_n(&MADReviewTrackedDataLive, __ATOMIC_SEQ_CST);
+	int32_t deallocBefore = __atomic_load_n(&MADReviewTrackedDataDeallocated, __ATOMIC_SEQ_CST);
+	@autoreleasepool {
+		MADImageResourceStore *store = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple
+																		decodedByteLimit:1024 * 1024
+																		encodedByteLimit:1024 * 1024
+																			  entryLimit:32];
+		MADStaticImageResource *first = nil;
+		@autoreleasepool {
+			MADReviewTrackedData *a = [[MADReviewTrackedData alloc] initWithBytes:bytes length:length];
+			MADReviewTrackedData *b = [[MADReviewTrackedData alloc] initWithBytes:bytes length:length];
+			MADReviewTrackedData *c = [[MADReviewTrackedData alloc] initWithBytes:bytes length:length];
+			MADReviewTrackedData *d = [[MADReviewTrackedData alloc] initWithBytes:bytes length:length];
+			BOOL distinct = a != b && b != c && c != d && a.bytes != b.bytes && b.bytes != c.bytes && c.bytes != d.bytes;
+			XCTAssertTrue(distinct);
+			MADReviewTrackedData *copyOfA = [a copy];
+			XCTAssertTrue(copyOfA == a, @"a tracked immutable copy returns itself");
+			copyOfA = nil;
+			NSError *error = nil;
+			first = [store resourceForPNGData:a error:&error];
+			MADStaticImageResource *second = [store resourceForPNGData:b error:&error];
+			MADStaticImageResource *third = [store resourceForPNGData:c error:&error];
+			MADStaticImageResource *fourth = [store resourceForPNGData:d error:&error];
+			XCTAssertNotNil(first);
+			XCTAssertNil(error);
+			XCTAssertEqual(second, first);
+			XCTAssertEqual(third, first);
+			XCTAssertEqual(fourth, first);
+			XCTAssertEqual(store.decodeCount, (NSUInteger)1);
+			XCTAssertEqual(store.missCount, (NSUInteger)1);
+			XCTAssertEqual(store.hitCount, (NSUInteger)3);
+			XCTAssertEqual(store.retainedEncodedBytes, length);
+
+			NSMutableData *mutable = [NSMutableData dataWithBytes:bytes length:length];
+			XCTAssertEqual([store resourceForPNGData:mutable error:&error], first);
+			mutable.length = 4;
+			XCTAssertNil([store resourceForPNGData:mutable error:&error], @"a mutated buffer never becomes an identity hit");
+		}
+		XCTAssertEqual(__atomic_load_n(&MADReviewTrackedDataLive, __ATOMIC_SEQ_CST), liveBefore + 1,
+					   @"distinct equal source aliases must be released; only the canonical payload remains");
+		XCTAssertTrue([first.encodedData isEqualToData:templatePNG]);
+		first = nil;
+		[store removeAllResources];
+	}
+	XCTAssertEqual(__atomic_load_n(&MADReviewTrackedDataLive, __ATOMIC_SEQ_CST), liveBefore,
+				   @"pool drain and operation teardown release the canonical payload");
+	XCTAssertEqual(__atomic_load_n(&MADReviewTrackedDataDeallocated, __ATOMIC_SEQ_CST), deallocBefore + 4,
+				   @"each tracked buffer deallocates exactly once");
+}
+
+- (void)testSupportedImagePathDoesNotRetainEqualSourceAliases {
+	NSData *templatePNG = [self onePixelPNG];
+	const void *bytes = templatePNG.bytes;
+	NSUInteger length = templatePNG.length;
+	int32_t liveBefore = __atomic_load_n(&MADReviewTrackedDataLive, __ATOMIC_SEQ_CST);
+	int32_t deallocBefore = __atomic_load_n(&MADReviewTrackedDataDeallocated, __ATOMIC_SEQ_CST);
+	@autoreleasepool {
+		MADImageResourceStore *store = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple];
+		MADReportLineRepresentation *lineA = nil;
+		MADReportLineRepresentation *lineB = nil;
+		@autoreleasepool {
+			MADReviewTrackedData *firstData = [[MADReviewTrackedData alloc] initWithBytes:bytes length:length];
+			MADReviewTrackedData *secondData = [[MADReviewTrackedData alloc] initWithBytes:bytes length:length];
+			MADReviewImageSourceItem *itemA = [[MADReviewImageSourceItem alloc] init];
+			itemA.type = (int16_t)MADPrintPageElementTypeImage;
+			itemA.identifier = 41;
+			itemA.sourceData = firstData;
+			MADReviewImageSourceItem *itemB = [[MADReviewImageSourceItem alloc] init];
+			itemB.type = (int16_t)MADPrintPageElementTypeImage;
+			itemB.identifier = 42;
+			itemB.sourceData = secondData;
+			MADDocumentObjectDataReference *refA = [MADDocumentObjectDataReference newDocumentObjectDataReference:nil
+																										delegate:nil
+																											page:0
+																											item:(id)itemA
+																										itemID:41];
+			MADDocumentObjectDataReference *refB = [MADDocumentObjectDataReference newDocumentObjectDataReference:nil
+																										delegate:nil
+																											page:0
+																											item:(id)itemB
+																										itemID:42];
+			[refA setImageResourceStore:store];
+			[refB setImageResourceStore:store];
+			MADPrintPageElementImage *drawingA = (MADPrintPageElementImage *)[MADPrintPageElement newDocumentObject:refA];
+			MADPrintPageElementImage *drawingB = (MADPrintPageElementImage *)[MADPrintPageElement newDocumentObject:refB];
+			lineA = [[MADReportLineRepresentation alloc] initWithObject:drawingA
+																  type:MADPrintPageElementTypeImage
+																 frame:CGRectMake(0.0, 0.0, 20.0, 20.0)];
+			lineB = [[MADReportLineRepresentation alloc] initWithObject:drawingB
+																  type:MADPrintPageElementTypeImage
+																 frame:CGRectMake(0.0, 0.0, 20.0, 20.0)];
+			XCTAssertNil(drawingA.renderError);
+			XCTAssertNil(drawingB.renderError);
+			XCTAssertEqualObjects([lineA imageData], templatePNG);
+			XCTAssertEqualObjects([lineB imageData], templatePNG);
+			XCTAssertNotNil([lineA staticImageResource]);
+			XCTAssertEqual([lineA staticImageResource], [lineB staticImageResource]);
+			XCTAssertEqual(store.decodeCount, (NSUInteger)1);
+			XCTAssertEqual(store.hitCount, (NSUInteger)1);
+			XCTAssertEqual(store.retainedEncodedBytes, length);
+		}
+		XCTAssertEqual(__atomic_load_n(&MADReviewTrackedDataLive, __ATOMIC_SEQ_CST), liveBefore + 1,
+					   @"the second element's equal source buffer must not be retained as an alias");
+		XCTAssertEqual([lineA staticImageResource].encodedData.length, length);
+		lineA = nil;
+		lineB = nil;
+		[store removeAllResources];
+	}
+	XCTAssertEqual(__atomic_load_n(&MADReviewTrackedDataLive, __ATOMIC_SEQ_CST), liveBefore,
+				   @"page/line/store teardown releases every tracked image buffer");
+	XCTAssertEqual(__atomic_load_n(&MADReviewTrackedDataDeallocated, __ATOMIC_SEQ_CST), deallocBefore + 2,
+				   @"both tracked source buffers deallocate exactly once after teardown");
+}
+
+- (void)testResourceStoreDoesNotWriteEnvironmentDiagnostics {
+	NSString *directory = NSTemporaryDirectory();
+	NSString *missingPath = [directory stringByAppendingPathComponent:
+							 [NSString stringWithFormat:@"missing-stats-%@.json", NSUUID.UUID.UUIDString]];
+	NSString *sentinelPath = [directory stringByAppendingPathComponent:
+							  [NSString stringWithFormat:@"sentinel-stats-%@.json", NSUUID.UUID.UUIDString]];
+	NSData *sentinel = [@"disposable sentinel bytes" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sentinel writeToFile:sentinelPath options:NSDataWritingAtomic error:NULL]);
+	NSData *png = [self onePixelPNG];
+	NSError *error = nil;
+
+	setenv("MAD_IMAGE_RESOURCE_STATS", missingPath.fileSystemRepresentation, 1);
+	@autoreleasepool {
+		MADImageResourceStore *store = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple];
+		MADStaticImageResource *resource = [store resourceForPNGData:png error:&error];
+		XCTAssertNotNil(resource);
+		XCTAssertNil(error);
+	}
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:missingPath],
+				   @"a normal build creates no file named by MAD_IMAGE_RESOURCE_STATS");
+
+	setenv("MAD_IMAGE_RESOURCE_STATS", sentinelPath.fileSystemRepresentation, 1);
+	@autoreleasepool {
+		MADImageResourceStore *store = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple];
+		MADStaticImageResource *resource = [store resourceForPNGData:png error:&error];
+		XCTAssertNotNil(resource);
+		XCTAssertEqual([store resourceForPNGData:png error:&error], resource);
+		XCTAssertEqual(store.decodeCount, (NSUInteger)1);
+		MADImageResourceStore *failing = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple];
+		NSError *failure = nil;
+		XCTAssertNil([failing resourceForPNGData:[@"not png" dataUsingEncoding:NSUTF8StringEncoding] error:&failure]);
+		XCTAssertNotNil(failure);
+	}
+	unsetenv("MAD_IMAGE_RESOURCE_STATS");
+	XCTAssertEqualObjects([NSData dataWithContentsOfFile:sentinelPath], sentinel,
+						  @"normal builds ignore MAD_IMAGE_RESOURCE_STATS and leave an existing sentinel byte-identical");
+	[[NSFileManager defaultManager] removeItemAtPath:sentinelPath error:NULL];
 }
 
 @end

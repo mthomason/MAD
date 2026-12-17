@@ -112,5 +112,38 @@ python3 -I scripts/bench/test_bench_pdf.py
 ```
 
 `--check-efficiency` keeps embedded-resource assertions separate from
-correctness; candidate runs also accept the private `MAD_IMAGE_RESOURCE_STATS`
-file to record decode/hit/miss/eviction/bypass/retained high-water counters.
+correctness.  Normal/production builds contain **no** environment-triggered
+diagnostics writer: setting `MAD_IMAGE_RESOURCE_STATS` has no effect.  To
+collect operation-scoped decode/hit/miss/eviction/bypass/retained high-water
+counters, build a separate explicit Linux benchmark binary (never enable this
+option for a normal or production build):
+
+```sh
+# Run inside the Linux toolchain image (the repo is mounted at /repo and the
+# build/counter directories are host-owned or bind-mounted):
+docker run --rm -v "$PWD":/repo -v /tmp/mad-bench-build:/tmp/mad-bench-build \
+  -w /repo mad-linux:phase-b bash -c '
+    cmake -S /repo/Linux -B /tmp/mad-bench-build -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
+      -DMAD_BENCHMARK_IMAGE_RESOURCE_DIAGNOSTICS=ON &&
+    cmake --build /tmp/mad-bench-build -j"$(nproc)" --target mad-cli
+  '
+docker run --rm -v "$PWD":/repo:ro -v /tmp/mad-bench-build:/cand:ro \
+  -v /tmp/image-counters:/out -w /repo mad-linux:phase-b bash -c '
+    python3 -I /repo/scripts/bench/image_workload.py --mad /cand/mad \
+      --out /out --rows 100,1000 --runs 1 --warmup 0 \
+      --modes none,repeated,distinct,photo,transparent,sizes,rotating,oversized \
+      --operations export_pdf,export_html,export_json_report --resource-stats \
+      --check-efficiency --keep-pdf
+  '
+```
+
+Report production timing from the normal Release binary in a separate run
+without `--resource-stats`; record both binary SHA-256 identities and verify
+the instrumented and production outputs match byte-for-byte for each cell and
+operation before presenting counters.  The compile-time option adds
+`MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS=1` only to the `mad` library target;
+the benchmark process writes one JSON file per operation when
+`MAD_IMAGE_RESOURCE_STATS` names it.  A process-level sentinel check (missing
+path remains absent; an existing file stays byte-identical across success,
+failure, cancellation and repeated exports) belongs with production evidence.

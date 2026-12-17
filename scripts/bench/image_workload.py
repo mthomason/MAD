@@ -1471,7 +1471,7 @@ def check_no_staging(run_dir):
 def run_sample(mad, cell_dir, manifest_cell, cell_key, operation, run_index, warmup,
                workdir_root, timeout, max_output_bytes, expected, pngs, page_count,
                assignments=None, pdf_keep_dir=None, binary_label="mad", check_efficiency=False,
-               check_geometry=True, side=None):
+               check_geometry=True, side=None, collect_resource_stats=False):
     workdir = workdir_root / ("%s-%s-%d-%s" % (cell_key, operation, os.getpid(), uuid.uuid4().hex))
     home = workdir / "home"
     tmpdir = workdir / "tmp"
@@ -1495,7 +1495,10 @@ def run_sample(mad, cell_dir, manifest_cell, cell_key, operation, run_index, war
     stderr_path = workdir / "stderr.txt"
     stats_path = workdir / "resource-stats.json"
     env = dict(env)
-    env["MAD_IMAGE_RESOURCE_STATS"] = str(stats_path)
+    if collect_resource_stats:
+        # Set only for an explicit benchmark-instrumented build. Normal
+        # production builds have no environment-triggered file writer.
+        env["MAD_IMAGE_RESOURCE_STATS"] = str(stats_path)
     initial_bytes = file_bytes(run_dir)
     sampler = StorageSampler([workdir])
     tmp_sampler = StorageSampler([tmpdir])
@@ -1564,7 +1567,7 @@ def run_sample(mad, cell_dir, manifest_cell, cell_key, operation, run_index, war
         check_geometry=check_geometry
     )
     resource_stats = None
-    if stats_path.exists():
+    if collect_resource_stats and stats_path.exists():
         try:
             resource_stats = json.loads(stats_path.read_text(encoding="utf-8"))
         except (ValueError, OSError):
@@ -1627,6 +1630,9 @@ def main(argv=None):
                         help="keep the measured PDF per cell under <out>/pdf-artifacts")
     parser.add_argument("--check-efficiency", action="store_true",
                         help="also assert embedded resource reuse (separate from correctness)")
+    parser.add_argument("--resource-stats", action="store_true",
+                        help="collect operation resource counters from an explicit benchmark-instrumented build "
+                             "(normal production builds never write the counter file)")
     args = parser.parse_args(argv)
     mad = Path(args.mad).resolve()
     if not mad.is_file() or not os.access(mad, os.X_OK):
@@ -1690,7 +1696,11 @@ def main(argv=None):
         "maxrss_units": "bytes (Linux ru_maxrss KiB normalized; macOS ru_maxrss bytes)",
         "maxrss_method": "tiny fork/wait4 helper child (rss_exec.c) so measured ru_maxrss excludes the Python benchmark parent; direct fallback marked in each sample timing.rss_method",
         "storage_sampling": "5 ms polling of the working tree and TMPDIR; short transient spikes may be missed; CLI staging files are checked for leftovers",
-        "resource_stats_channel": "private MAD_IMAGE_RESOURCE_STATS diagnostic file per sample; candidate-only, absent for baseline",
+        "resource_stats_channel": (
+            "explicit MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS build writes per-sample JSON to "
+            "MAD_IMAGE_RESOURCE_STATS; normal production builds have no writer and ignore the variable"
+            if args.resource_stats else
+            "not collected (production timing mode; no environment diagnostics file is set or read)"),
         "limitation": (
             "Headless CLI process metrics (includes startup/teardown); "
             "no Core Graphics drawing on Linux and no physical iOS measurement. "
@@ -1807,6 +1817,7 @@ def main(argv=None):
                             assignments=assignments, pdf_keep_dir=None,
                             binary_label=side["label"], check_efficiency=side["check_efficiency"],
                             check_geometry=side["check_geometry"], side=side["name"],
+                            collect_resource_stats=args.resource_stats,
                         )
                         raw.write(json.dumps(sample, sort_keys=True) + "\n")
                         raw.flush()
@@ -1822,6 +1833,7 @@ def main(argv=None):
                                 assignments=assignments, pdf_keep_dir=pdf_keep_dir,
                                 binary_label=side["label"], check_efficiency=side["check_efficiency"],
                                 check_geometry=side["check_geometry"], side=side["name"],
+                                collect_resource_stats=args.resource_stats,
                             )
                             measured_by_side.setdefault(side["name"], []).append(sample)
                             raw.write(json.dumps(sample, sort_keys=True) + "\n")
