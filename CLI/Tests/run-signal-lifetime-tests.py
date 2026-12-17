@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+# Copyright © 2026 Michael Thomason. SPDX-License-Identifier: MIT
+"""Signal-handler lifetime and cancellation-vs-commit process tests.
+
+Exercises the CLI export signal monitor beyond the basic SIGINT staging path:
+operation-owned handler state and synchronized completion with a delayed
+in-flight handler (SIGINT and SIGTERM, ASan-friendly), SIGTERM near staging,
+repeated delivery, early/startup delivery, failed source creation (signal
+never left ignored), and normal exit/disposition restoration.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+PASS = 0
+FAIL = 0
+RESULTS: list[dict] = []
+REPO_ROOT = Path(__file__).resolve().parents[2]
+MESSAGES = REPO_ROOT / "CLI" / "Resources" / "Messages.json"
+STAGING_RE = re.compile(r"^\.mad-(?:pdf|export)-.*\.part$")
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    global PASS, FAIL
+    ok = bool(condition)
+    RESULTS.append({"name": name, "ok": ok, "detail": str(detail)[:1200]})
+    if ok:
+        PASS += 1
+        print(f"ok   {name}")
+    else:
+        FAIL += 1
+        print(f"FAIL {name}: {detail}")
+
+
+def base_env(home: Path, tmp: Path) -> dict:
+    home.mkdir(parents=True, exist_ok=True)
+    tmp.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    for key in ("MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", "MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS",
+                "MAD_CLI_TEST_SIGNAL_HANDLER_MARKER"):
+        env.pop(key, None)
+    env.update({"CFFIXED_USER_HOME": str(home), "TMPDIR": str(tmp), "TMP": str(tmp),
+                "TEMP": str(tmp), "NO_COLOR": "1", "MAD_LOCALE": "en"})
+    if MESSAGES.exists():
+        env["MAD_CLI_MESSAGES"] = str(MESSAGES)
+    return env
+
+
+def run(mad: Path, args: list[str], cwd: Path, env: dict, timeout: int = 120) -> subprocess.CompletedProcess:
+    return subprocess.run([str(mad), *args], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def staging_files(directory: Path) -> list[Path]:
+    return [p for p in directory.iterdir()
+            if p.is_file() and STAGING_RE.match(p.name) and "unrelated" not in p.name]
+
+
+def wait_for_staging(process: subprocess.Popen, directory: Path, timeout: float = 30.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if staging_files(directory):
+            return True
+        if process.poll() is not None:
+            return False
+        time.sleep(0.002)
+    return False
+
+
+def wait_for_file(path: Path, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return True
+        time.sleep(0.002)
+    return False
+
+
+def make_fixture(mad: Path, root: Path, env: dict, name: str, rows: int) -> Path:
+    work = root / name
+    work.mkdir(parents=True, exist_ok=True)
+    db = work / "items.sqlite3"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, amount TEXT, region TEXT)")
+    conn.executemany("INSERT INTO items VALUES (?,?,?,?)",
+                     [(i, f"Item {i:06d} has a moderately long description", f"{i}.25",
+                       ("North", "South", "East", "West")[i % 4]) for i in range(1, rows + 1)])
+    conn.commit(); conn.close()
+    (work / "bindings.json").write_text(json.dumps({"items": {"driver": "sqlite3", "file": db.name}}))
+    (work / "items.madql").write_text(
+        "MADQL 1;\nSOURCE items;\nQUERY items ON items AS\n"
+        "  SELECT i.id, i.name, i.amount, i.region FROM items AS i ORDER BY i.id ASC;\n"
+        "ROOT items;\n")
+    for args in (["sources", "capture", "--bindings", "bindings.json", "--source", "items",
+                  "--out", "schema.json", "--json"],
+                 ["madql", "save", "items.madql", "--bindings", "bindings.json", "--snapshot", "schema.json",
+                  "--out", "Base.mad", "--json"],
+                 ["layout", "init", "Base.mad", "--style", "table", "--out", "layout.json", "--json"]):
+        p = run(mad, args, work, env)
+        if p.returncode != 0:
+            raise RuntimeError(f"fixture step failed {args}: {p.stderr[:400]}")
+    p = run(mad, ["layout", "apply", "layout.json", "--against", "Base.mad", "--out", "Template.mad", "--json"],
+            work, env)
+    if p.returncode != 0:
+        raise RuntimeError(f"layout apply failed: {p.stderr[:400]}")
+    doc = work / "Template.mad"
+    p = run(mad, ["refresh", str(doc), "--json"], work, env)
+    if p.returncode != 0:
+        raise RuntimeError(f"refresh failed: {p.stderr[:400]}")
+    return doc
+
+
+def export_args(doc: Path, fmt: str, dest: Path) -> list[str]:
+    return ["export", str(doc), "--cached", "--format", fmt, "--out", str(dest),
+            "--deterministic", "--json"]
+
+
+def valid_pdf(path: Path) -> bool:
+    if not path.exists():
+        return False
+    data = path.read_bytes()
+    return data.startswith(b"%PDF-") and b"%%EOF" in data[-4096:]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mad", required=True, type=Path)
+    parser.add_argument("--rows", type=int, default=3000)
+    parser.add_argument("--report", type=Path, default=None)
+    args = parser.parse_args()
+    mad = args.mad.resolve()
+    root = Path(tempfile.mkdtemp(prefix="mad-signal-lifetime-"))
+    try:
+        env = base_env(root / "home", root / "tmp")
+        small_doc = make_fixture(mad, root, env, "small", 20)
+        long_doc = make_fixture(mad, root, env, "long", args.rows)
+        out = root / "out"; out.mkdir()
+        sentinel = b"existing destination sentinel"
+        unrelated = out / ".mad-pdf-unrelated.part"; unrelated.write_bytes(b"keep")
+
+        # Normal export succeeds without signal and leaves dispositions usable
+        # for subsequent commands (separate process).
+        normal = out / "normal.pdf"
+        p = run(mad, export_args(small_doc, "pdf", normal), root, env)
+        oracle_small = normal.read_bytes() if p.returncode == 0 else b""
+        check("normal PDF export succeeds and is complete", p.returncode == 0 and valid_pdf(normal),
+              f"rc={p.returncode} {p.stderr[:300]}")
+
+        # Delayed in-flight handler: commit won while the handler is still
+        # delayed; teardown must wait for handler completion, read the signal
+        # and re-raise it, leaving the complete destination intact (SIGINT and
+        # SIGTERM; survives under ASan if available).
+        for sig, name in ((signal.SIGINT, "SIGINT"), (signal.SIGTERM, "SIGTERM")):
+            marker = root / f"handler-{name}.marker"
+            if marker.exists():
+                marker.unlink()
+            dest = out / f"commit-won-{name}.pdf"
+            if dest.exists():
+                dest.unlink()
+            delayed_env = dict(env,
+                               MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS="350",
+                               MAD_CLI_TEST_SIGNAL_HANDLER_MARKER=str(marker))
+            proc = subprocess.Popen([str(mad), *export_args(small_doc, "pdf", dest)], cwd=str(root),
+                                    env=delayed_env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            observed = wait_for_staging(proc, out)
+            check(f"delayed {name}: export reaches staging", observed, proc.poll())
+            if observed and proc.poll() is None:
+                proc.send_signal(sig)
+            marker_seen = wait_for_file(marker, 3.0)
+            try:
+                so, se = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill(); so, se = proc.communicate()
+            check(f"delayed {name}: handler entered and state outlived export completion",
+                  observed and marker_seen, f"observed={observed} marker={marker_seen}")
+            check(f"delayed {name}: process still terminates by signal",
+                  proc.returncode == -sig, f"rc={proc.returncode} out={so[-200:]} err={se[-300:]}")
+            check(f"delayed {name}: committed destination is complete and unstaged",
+                  dest.exists() and dest.read_bytes() == oracle_small and not staging_files(out),
+                  f"exists={dest.exists()} bytes={dest.stat().st_size if dest.exists() else 0} "
+                  f"oracle={len(oracle_small)} staging={[p.name for p in staging_files(out)]}")
+            if dest.exists():
+                dest.unlink()
+
+        # SIGTERM near staging cancels cooperatively, preserves existing
+        # destination, removes staging, and retry publishes the complete PDF.
+        long_pdf = out / "long-oracle.pdf"
+        p = run(mad, export_args(long_doc, "pdf", long_pdf), root, env)
+        oracle_long = long_pdf.read_bytes() if p.returncode == 0 else b""
+        check("long PDF oracle exports", p.returncode == 0 and valid_pdf(long_pdf),
+              f"rc={p.returncode} {p.stderr[:300]}")
+        term_dest = out / "term.pdf"
+        term_dest.write_bytes(sentinel)
+        proc = subprocess.Popen([str(mad), *export_args(long_doc, "pdf", term_dest)], cwd=str(root),
+                                env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        observed = wait_for_staging(proc, out)
+        check("SIGTERM near staging: staging appeared", observed, proc.poll())
+        if observed and proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+        try:
+            so, se = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill(); so, se = proc.communicate()
+        check("SIGTERM near staging: signal death preserves exit semantics",
+              proc.returncode == -signal.SIGTERM, f"rc={proc.returncode} err={se[-300:]}")
+        check("SIGTERM near staging: existing destination preserved and staging removed",
+              term_dest.read_bytes() == sentinel and not staging_files(out) and
+              unrelated.read_bytes() == b"keep",
+              f"dest_ok={term_dest.read_bytes() == sentinel} staging={[p.name for p in staging_files(out)]}")
+        retry = run(mad, export_args(long_doc, "pdf", term_dest), root, env)
+        check("SIGTERM retry publishes the complete PDF",
+              retry.returncode == 0 and term_dest.read_bytes() == oracle_long,
+              f"rc={retry.returncode}")
+
+        # Repeated delivery near staging: first signal wins and still unwinds.
+        repeat_dest = out / "repeat.pdf"
+        repeat_dest.write_bytes(sentinel)
+        proc = subprocess.Popen([str(mad), *export_args(long_doc, "pdf", repeat_dest)], cwd=str(root),
+                                env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        observed = wait_for_staging(proc, out)
+        if observed and proc.poll() is None:
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGINT):
+                try:
+                    proc.send_signal(sig)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.002)
+        try:
+            so, se = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill(); so, se = proc.communicate()
+        check("repeated delivery terminates by a delivered signal and preserves destination",
+              observed and proc.returncode in (-signal.SIGINT, -signal.SIGTERM) and
+              repeat_dest.read_bytes() == sentinel and not staging_files(out),
+              f"observed={observed} rc={proc.returncode} dest_ok={repeat_dest.read_bytes() == sentinel} "
+              f"staging={[p.name for p in staging_files(out)]}")
+
+        # Startup delivery: signal sent immediately when the process starts is
+        # never swallowed (either default death or monitored cancellation).
+        early_dest = out / "early.pdf"
+        early_dest.write_bytes(sentinel)
+        proc = subprocess.Popen([str(mad), *export_args(long_doc, "pdf", early_dest)], cwd=str(root),
+                                env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            proc.send_signal(signal.SIGINT)
+        except ProcessLookupError:
+            pass
+        try:
+            so, se = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill(); so, se = proc.communicate()
+        check("startup signal is not swallowed",
+              proc.returncode == -signal.SIGINT and early_dest.read_bytes() == sentinel,
+              f"rc={proc.returncode} dest_ok={early_dest.read_bytes() == sentinel} err={se[-300:]}")
+
+        # Failed source creation must restore SIGINT/SIGTERM (not leave ignored).
+        for hook, sig, label in (("interrupt", signal.SIGINT, "SIGINT"),
+                                 ("terminate", signal.SIGTERM, "SIGTERM"),
+                                 ("both", signal.SIGTERM, "both/SIGTERM")):
+            fail_dest = out / f"fail-{hook}.pdf"
+            fail_dest.write_bytes(sentinel)
+            fail_env = dict(env, MAD_CLI_TEST_FAIL_SIGNAL_SOURCE=hook)
+            proc = subprocess.Popen([str(mad), *export_args(long_doc, "pdf", fail_dest)], cwd=str(root),
+                                    env=fail_env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            observed = wait_for_staging(proc, out)
+            if observed and proc.poll() is None:
+                proc.send_signal(sig)
+            try:
+                so, se = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill(); so, se = proc.communicate()
+            check(f"failed source creation ({label}) does not swallow the signal",
+                  observed and proc.returncode == -sig and fail_dest.read_bytes() == sentinel,
+                  f"observed={observed} rc={proc.returncode} dest_ok={fail_dest.read_bytes() == sentinel}")
+            for leftover in staging_files(out):
+                leftover.unlink()
+        # With both sources unavailable, ordinary export still succeeds and
+        # restores dispositions.
+        fail_normal = out / "fail-normal.pdf"
+        p = run(mad, export_args(small_doc, "pdf", fail_normal), root,
+                dict(env, MAD_CLI_TEST_FAIL_SIGNAL_SOURCE="both"))
+        check("failed source creation does not break ordinary export",
+              p.returncode == 0 and valid_pdf(fail_normal), f"rc={p.returncode} {p.stderr[:200]}")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+        if args.report:
+            args.report.write_text(json.dumps({"checks": RESULTS}, indent=2) + "\n")
+    print(f"\nSIGNALLIFETIME {PASS} passed, {FAIL} failed")
+    return 0 if FAIL == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

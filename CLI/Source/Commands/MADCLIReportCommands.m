@@ -97,6 +97,168 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 	raise(signalNumber);
 	_exit(128 + signalNumber);
 }
+
+/// Operation-owned signal state shared by the two dispatch source handlers.
+/// The handlers retain this object (not a stack pointer), the monitor owns the
+/// state and both sources, and teardown cancels both sources then waits on a
+/// completion group whose cancel handlers leave after the serial target queue
+/// has drained any in-flight event handler.  No signal work happens in raw
+/// signal context; libdispatch invokes these handlers on a normal queue.
+@interface MADCLIExportSignalState : NSObject
+@property (nonatomic, strong, readonly) MADReportExportCancellation *cancellation;
+- (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation;
+- (void)handleSignal:(int)signalNumber;
+- (int)receivedSignal;
+@end
+
+@implementation MADCLIExportSignalState {
+	int _receivedSignal;
+}
+- (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation {
+	if (self = [super init]) {
+		_cancellation = cancellation;
+		_receivedSignal = 0;
+	}
+	return self;
+}
+- (void)handleSignal:(int)signalNumber {
+	// Test-only fault injection hooks (inert unless explicitly set).
+	const char *marker = getenv("MAD_CLI_TEST_SIGNAL_HANDLER_MARKER");
+	if (marker != NULL && marker[0] != '\0') {
+		NSString *path = [NSString stringWithUTF8String: marker];
+		if (path.length > 0) {
+			[[NSData data] writeToFile: path atomically: YES];
+		}
+	}
+	const char *delay = getenv("MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS");
+	if (delay != NULL && delay[0] != '\0') {
+		long milliseconds = strtol(delay, NULL, 10);
+		if (milliseconds > 0 && milliseconds <= 60000) {
+			usleep((useconds_t)milliseconds * 1000u);
+		}
+	}
+	@synchronized (self) {
+		if (_receivedSignal == 0) _receivedSignal = signalNumber;
+	}
+	[self.cancellation cancel];
+}
+- (int)receivedSignal {
+	@synchronized (self) {
+		return _receivedSignal;
+	}
+}
+@end
+
+@interface MADCLIExportSignalMonitor : NSObject
+- (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation;
+- (void)start;
+- (int)finish;
+@end
+
+@implementation MADCLIExportSignalMonitor {
+	MADReportExportCancellation *_cancellation;
+	MADCLIExportSignalState *_state;
+	dispatch_queue_t _queue;
+	dispatch_group_t _completionGroup;
+	dispatch_source_t _interruptSource;
+	dispatch_source_t _terminateSource;
+	sig_t _previousInterrupt;
+	sig_t _previousTerminate;
+	BOOL _hasPreviousInterrupt;
+	BOOL _hasPreviousTerminate;
+	BOOL _finished;
+	int _finalSignal;
+}
+- (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation {
+	if (self = [super init]) {
+		_cancellation = cancellation;
+		_state = [[MADCLIExportSignalState alloc] initWithCancellation: cancellation];
+		_previousInterrupt = SIG_DFL;
+		_previousTerminate = SIG_DFL;
+	}
+	return self;
+}
+static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
+	const char *hook = getenv("MAD_CLI_TEST_FAIL_SIGNAL_SOURCE");
+	if (hook == NULL || hook[0] == '\0') return NO;
+	if (strstr(hook, "both") != NULL) return YES;
+	if (signalNumber == SIGINT && strstr(hook, "interrupt") != NULL) return YES;
+	if (signalNumber == SIGTERM && strstr(hook, "terminate") != NULL) return YES;
+	return NO;
+}
+- (dispatch_source_t)makeSourceForSignal:(int)signalNumber {
+	if (MADCLISignalSourceFailureHooked(signalNumber)) return NULL;
+	dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, signalNumber, 0, _queue);
+	if (source == NULL) return NULL;
+	MADCLIExportSignalState *state = _state;
+	dispatch_group_t completion = _completionGroup;
+	dispatch_source_set_event_handler(source, ^{
+		[state handleSignal: signalNumber];
+	});
+	dispatch_source_set_cancel_handler(source, ^{
+		dispatch_group_leave(completion);
+	});
+	dispatch_group_enter(completion);
+	dispatch_resume(source);
+	return source;
+}
+- (void)installSignal:(int)signalNumber {
+	sig_t previous = signal(signalNumber, SIG_IGN);
+	if (previous == SIG_ERR) return;
+	dispatch_source_t source = [self makeSourceForSignal: signalNumber];
+	if (source == NULL) {
+		// Never leave SIGINT/SIGTERM ignored when its source could not be created.
+		signal(signalNumber, previous);
+		return;
+	}
+	if (signalNumber == SIGINT) {
+		_previousInterrupt = previous;
+		_hasPreviousInterrupt = YES;
+		_interruptSource = source;
+	} else {
+		_previousTerminate = previous;
+		_hasPreviousTerminate = YES;
+		_terminateSource = source;
+	}
+}
+- (void)start {
+	if (_queue != NULL) return;
+	_queue = dispatch_queue_create("com.everydayapps.mad.cli.export-signal", DISPATCH_QUEUE_SERIAL);
+	_completionGroup = dispatch_group_create();
+	if (_queue != NULL && _completionGroup != NULL) {
+		[self installSignal: SIGINT];
+		[self installSignal: SIGTERM];
+	}
+}
+- (int)finish {
+	if (_finished) return _finalSignal;
+	_finished = YES;
+	// Cancel both sources first; restore dispositions immediately so a signal
+	// arriving during teardown keeps its normal disposition (default signal
+	// death) instead of being swallowed.  Then wait for both cancel handlers
+	// on the completion group: the group completes only after the serial target
+	// queue has drained any in-flight event handler, so the final signal read
+	// and state release are synchronized without dispatching onto the target
+	// queue from itself.
+	if (_interruptSource != NULL) dispatch_source_cancel(_interruptSource);
+	if (_terminateSource != NULL) dispatch_source_cancel(_terminateSource);
+	if (_hasPreviousInterrupt) {
+		signal(SIGINT, _previousInterrupt);
+		_hasPreviousInterrupt = NO;
+	}
+	if (_hasPreviousTerminate) {
+		signal(SIGTERM, _previousTerminate);
+		_hasPreviousTerminate = NO;
+	}
+	if (_completionGroup != NULL) {
+		dispatch_group_wait(_completionGroup, DISPATCH_TIME_FOREVER);
+	}
+	_finalSignal = [_state receivedSignal];
+	_interruptSource = NULL;
+	_terminateSource = NULL;
+	return _finalSignal;
+}
+@end
 #endif
 
 NS_ASSUME_NONNULL_BEGIN
@@ -3432,38 +3594,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	// then re-raises the signal to preserve the base termination semantics.
 	MADReportExportCancellation *exportCancellation = [[MADReportExportCancellation alloc] init];
 #if !defined(_WIN32)
-	__block dispatch_source_t interruptSource = nil;
-	__block dispatch_source_t terminateSource = nil;
-	int receivedSignalStorage = 0;
-	int *receivedSignalPointer = &receivedSignalStorage;
-	dispatch_queue_t signalQueue = dispatch_queue_create("com.everydayapps.mad.cli.export-signal",
-														 DISPATCH_QUEUE_SERIAL);
-	sig_t previousInterrupt = signal(SIGINT, SIG_IGN);
-	if (previousInterrupt != SIG_ERR) {
-		interruptSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, signalQueue);
-		if (interruptSource != nil) {
-			dispatch_source_set_event_handler(interruptSource, ^{
-				int expected = 0;
-				__atomic_compare_exchange_n(receivedSignalPointer, &expected, SIGINT, 0,
-											__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-				[exportCancellation cancel];
-			});
-			dispatch_resume(interruptSource);
-		}
-	}
-	sig_t previousTerminate = signal(SIGTERM, SIG_IGN);
-	if (previousTerminate != SIG_ERR) {
-		terminateSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, signalQueue);
-		if (terminateSource != nil) {
-			dispatch_source_set_event_handler(terminateSource, ^{
-				int expected = 0;
-				__atomic_compare_exchange_n(receivedSignalPointer, &expected, SIGTERM, 0,
-											__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-				[exportCancellation cancel];
-			});
-			dispatch_resume(terminateSource);
-		}
-	}
+	MADCLIExportSignalMonitor *signalMonitor =
+		[[MADCLIExportSignalMonitor alloc] initWithCancellation: exportCancellation];
+	[signalMonitor start];
+	int receivedSignalValue = 0;
 #endif
 	[MADReportExportCancellation pushCurrentCancellation: exportCancellation];
 	@try {
@@ -3503,26 +3637,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 			[formatter discardScratchCaches];
 		}
 #if !defined(_WIN32)
-		// Block new SIGINT/SIGTERM deliveries, drain any signal event handler
-		// already queued for this operation, then restore dispositions. Pending
-		// signals delivered after unblocking retain their default signal-death
-		// semantics; no signal notification is read unsynchronized.
-		sigset_t signalMask;
-		sigset_t previousMask;
-		sigemptyset(&signalMask);
-		sigaddset(&signalMask, SIGINT);
-		sigaddset(&signalMask, SIGTERM);
-		BOOL masked = sigprocmask(SIG_BLOCK, &signalMask, &previousMask) == 0;
-		if (signalQueue != nil) dispatch_sync(signalQueue, ^{});
-		if (interruptSource != nil) dispatch_source_cancel(interruptSource);
-		if (terminateSource != nil) dispatch_source_cancel(terminateSource);
-		if (previousInterrupt != SIG_ERR) signal(SIGINT, previousInterrupt);
-		if (previousTerminate != SIG_ERR) signal(SIGTERM, previousTerminate);
-		if (masked) sigprocmask(SIG_SETMASK, &previousMask, NULL);
+		receivedSignalValue = [signalMonitor finish];
 #endif
 	}
 #if !defined(_WIN32)
-	int receivedSignalValue = __atomic_load_n(receivedSignalPointer, __ATOMIC_SEQ_CST);
 	if (receivedSignalValue != 0) {
 		MADCLIReraiseExportInterrupt(receivedSignalValue);
 	}

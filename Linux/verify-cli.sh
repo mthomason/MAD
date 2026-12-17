@@ -570,6 +570,18 @@ else
 	fail "Stage 3E.2B concurrent export (test script missing)"
 fi
 
+if [[ -f /repo/CLI/Tests/run-signal-lifetime-tests.py ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		python3 -I /repo/CLI/Tests/run-signal-lifetime-tests.py --mad /usr/local/bin/mad > "${WORK}/signal-lifetime.txt" 2>&1; then
+		pass "Stage 3E.2B signal lifetime"
+	else
+		cat "${WORK}/signal-lifetime.txt"
+		fail "Stage 3E.2B signal lifetime"
+	fi
+else
+	fail "Stage 3E.2B signal lifetime (test script missing)"
+fi
+
 # --- summary --------------------------------------------------------------
 
 rm -rf "${WORK}"
