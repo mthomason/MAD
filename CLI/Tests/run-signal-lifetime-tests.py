@@ -63,6 +63,23 @@ def run(mad: Path, args: list[str], cwd: Path, env: dict, timeout: int = 120) ->
                           capture_output=True, text=True, timeout=timeout)
 
 
+def scratch_paths(tmp: Path) -> list[Path]:
+    roots = [tmp]
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"],
+                                  capture_output=True, text=True, timeout=5)
+            if proc.returncode == 0 and proc.stdout.strip():
+                roots.append(Path(proc.stdout.strip()))
+        except Exception:
+            pass
+    paths: list[Path] = []
+    for root in roots:
+        if root.exists():
+            paths.extend(sorted(p for p in root.glob("mad-report-*") if p.is_dir()))
+    return paths
+
+
 def staging_files(directory: Path) -> list[Path]:
     return [p for p in directory.iterdir()
             if p.is_file() and STAGING_RE.match(p.name) and "unrelated" not in p.name]
@@ -142,8 +159,10 @@ def main() -> int:
     args = parser.parse_args()
     mad = args.mad.resolve()
     root = Path(tempfile.mkdtemp(prefix="mad-signal-lifetime-"))
+    baseline_scratch: set[str] = set()
     try:
         env = base_env(root / "home", root / "tmp")
+        baseline_scratch.update(str(p) for p in scratch_paths(root / "tmp"))
         small_doc = make_fixture(mad, root, env, "small", 20)
         long_doc = make_fixture(mad, root, env, "long", args.rows)
         out = root / "out"; out.mkdir()
@@ -326,6 +345,14 @@ def main() -> int:
         check("failed source creation does not break ordinary export",
               p.returncode == 0 and valid_pdf(fail_normal), f"rc={p.returncode} {p.stderr[:200]}")
     finally:
+        try:
+            # Remove only scratch directories created during this run; default
+            # signal-death hook cases cannot run process cleanup themselves.
+            for path in scratch_paths(Path(root) / "tmp"):
+                if str(path) not in baseline_scratch:
+                    shutil.rmtree(path, ignore_errors=True)
+        except Exception:
+            pass
         shutil.rmtree(root, ignore_errors=True)
         if args.report:
             args.report.write_text(json.dumps({"checks": RESULTS}, indent=2) + "\n")

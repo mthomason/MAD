@@ -151,8 +151,25 @@ def valid_pdf(path: Path) -> bool:
     return data.startswith(b"%PDF-") and b"%%EOF" in data[-4096:]
 
 
+def scratch_paths(tmp: Path) -> list[Path]:
+    roots = [tmp]
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"],
+                                  capture_output=True, text=True, timeout=5)
+            if proc.returncode == 0 and proc.stdout.strip():
+                roots.append(Path(proc.stdout.strip()))
+        except Exception:
+            pass
+    paths: list[Path] = []
+    for root in roots:
+        if root.exists():
+            paths.extend(sorted(p for p in root.glob("mad-report-*") if p.is_dir()))
+    return paths
+
+
 def scratch_dirs(tmp: Path) -> list[str]:
-    return [str(p.relative_to(tmp)) for p in tmp.rglob("mad-report-*")]
+    return [str(p) for p in scratch_paths(tmp)]
 
 
 def main() -> int:
@@ -166,6 +183,7 @@ def main() -> int:
         print(f"ERROR: mad binary not found: {mad}")
         return 2
     root = Path(tempfile.mkdtemp(prefix="mad-concurrent-export-"))
+    baseline_scratch: set[str] = set()
     try:
         home, tmp = root / "home", root / "tmp"
         env = base_env(home, tmp)
@@ -173,6 +191,9 @@ def main() -> int:
         long_doc, long_db = make_fixture(mad, root, env, "long", args.rows, "Alpha")
         out = root / "out"
         out.mkdir()
+        baseline_scratch.update(str(p) for p in scratch_paths(tmp))
+        def new_scratch() -> list[Path]:
+            return [p for p in scratch_paths(tmp) if str(p) not in baseline_scratch]
         sentinel = b"destination sentinel bytes"
         unrelated = out / ".mad-pdf-unrelated.part"
         unrelated.write_bytes(b"unrelated")
@@ -216,8 +237,8 @@ def main() -> int:
         check("90 concurrent same-document HTML exports all match serial oracle",
               len(failures) == 0, failures[:3])
         check("concurrent exports leave no staging or scratch directories",
-              not staging_files(out) and not scratch_dirs(tmp),
-              (staging_files(out), scratch_dirs(tmp)))
+              not staging_files(out) and not new_scratch(),
+              (staging_files(out), [str(p) for p in new_scratch()]))
 
         # Serial PDF oracle on the long document.
         serial_pdf = out / "serial-oracle.pdf"
@@ -238,10 +259,10 @@ def main() -> int:
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         observed, names = wait_for_staging_count([proc_a, proc_b], out, 2)
         check("two same-document PDF exports both stage before commit", observed, names)
-        active_scratch = [p for p in tmp.rglob("mad-report-*") if p.is_dir()]
+        active_scratch = new_scratch()
         check("active formatter scratch directories are private 0700",
               bool(active_scratch) and all((p.stat().st_mode & 0o777) == 0o700 for p in active_scratch),
-              [(str(p.relative_to(tmp)), oct(p.stat().st_mode & 0o777)) for p in active_scratch])
+              [(str(p), oct(p.stat().st_mode & 0o777)) for p in active_scratch])
         if observed and proc_a.poll() is None:
             proc_a.send_signal(signal.SIGINT)
         try:
@@ -338,9 +359,15 @@ def main() -> int:
         if pinned_dest.exists():
             pinned_dest.unlink()
         check("publication race leaves no staging or scratch directories",
-              not staging_files(out) and not scratch_dirs(tmp),
-              (staging_files(out), scratch_dirs(tmp)))
+              not staging_files(out) and not new_scratch(),
+              (staging_files(out), [str(p) for p in new_scratch()]))
     finally:
+        try:
+            for path in scratch_paths(Path(root) / "tmp"):
+                if str(path) not in baseline_scratch:
+                    shutil.rmtree(path, ignore_errors=True)
+        except Exception:
+            pass
         shutil.rmtree(root, ignore_errors=True)
         if args.report:
             args.report.write_text(json.dumps({"checks": RESULTS}, indent=2) + "\n")
