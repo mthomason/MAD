@@ -58,7 +58,17 @@
 #import <MAD/RptqDocumentElementLabelDataField.h>
 #import <MAD/RptqDocumentElementLabel.h>
 #import <MAD/RptqDocumentElementAggregate.h>
+#import <MAD/RptqDocumentElementGroupKey.h>
+#import <MAD/RptqDocumentElementImage.h>
+#import "RptqDocumentElementImage+Extras.h"
+#import <MAD/RptqDocumentElementFormula.h>
+#import <MAD/RptqDocumentElementLabelLink.h>
+#import <MAD/RptqTextStyle.h>
+#import "MADDocumentObjectDataReference.h"
+#import "MADPrintPageElement.h"
+#import "MADPrintPageElement+Constructor.h"
 #import <MAD/RptqDocumentSectionRows.h>
+#import <MAD/RptqDocumentSectionRows+Extras.h>
 #import <MAD/RptqDocumentElement+Extras.h>
 #import <MAD/MADDocumentObjectType.h>
 #import <MAD/RptqQueryField+Extras.h>
@@ -4660,6 +4670,750 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 		XCTAssertEqualObjects(exportError.userInfo[MADReportRenderAggregateFunctionErrorKey], @"SUM", @"%@", format);
 		XCTAssertEqualObjects([NSData dataWithContentsOfURL:badURL], sentinel, @"%@ preserved destination", format);
 	}
+}
+
+#pragma mark - Element baseline
+
+static RptqQueryGroup *MADGroupedAddGroup(RptqStoreContext *context, RptqQuery *query, RptqQueryField *field) {
+	RptqQueryGroup *group = [RptqQueryGroup newQueryGroupQueryWithSortOrder:MADSortOrderAccending
+												   andManagedObjectContext:context];
+	group.hasField = field;
+	group.inQuery = query;
+	[query addHasQueryGroupsObject:group];
+	return group;
+}
+
+static RptqDocumentSection *MADGroupedAddBand(RptqStoreContext *context, RptqQueryGroup *group,
+											  MADDocumentSectionType type) {
+	RptqDocumentSection *section = [RptqDocumentSection newDocumentSectionOfType:type
+													  forManagedObjectContext:context];
+	section.inGroup = group;
+	RptqDocumentSectionRows *row = [RptqDocumentSectionRows newDocumentSectionRowsForManagedObjectContext:context];
+	row.inSection = section;
+	[section addHasRowsFixed:row];
+	[group addHasSectionObject:section];
+	[section setInterfaceHeight:30.0];
+	return section;
+}
+
+static RptqDocumentElementAggregate *MADGroupedAggregate(RptqStoreContext *context, RptqQueryField *field,
+														MTAggregateFunctionType function,
+														MTAggregateGroupByType groupType, int32_t groupNumber) {
+	RptqDocumentElementAggregate *aggregate =
+		(RptqDocumentElementAggregate *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementAggregate class]) identifier:0];
+	aggregate.type = MADPrintPageElementTypeAggregate;
+	aggregate.aggregateField = field;
+	aggregate.functionType = function;
+	aggregate.groupType = groupType;
+	aggregate.groupNumber = groupNumber;
+	return aggregate;
+}
+
+static void AppleBaselineAddElement(RptqStoreContext *context, RptqDocumentSection *section,
+									RptqDocumentElement *element, CGFloat x, CGFloat y,
+									CGFloat width, CGFloat height) {
+	[element setSizeWidth:(float)width height:(float)height];
+	[section addDocumentObject:element withDropPoint:CGPointMake(x, y) managedObjectContext:context];
+	[element setOriginPoint:CGPointMake(x, y)];
+	element.inSectionRow = section.hasRows.firstObject;
+}
+
+static RptqDocumentElementLabel *AppleBaselineAddStaticLabel(RptqStoreContext *context,
+															 RptqDocumentSection *section,
+															 NSString *text, CGFloat x, CGFloat y,
+															 CGFloat width, CGFloat height) {
+	RptqDocumentElementLabel *label =
+		(RptqDocumentElementLabel *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabel class]) identifier:0];
+	label.type = MADPrintPageElementTypeLabelStatic;
+	label.text = text;
+	AppleBaselineAddElement(context, section, label, x, y, width, height);
+	return label;
+}
+
+static RptqDocumentElementLabelDataField *AppleBaselineDataField(RptqStoreContext *context,
+																 RptqQueryField *field) {
+	RptqDocumentElementLabelDataField *element =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	element.type = MADPrintPageElementTypeLabelDynamic;
+	element.referencesQueryField = field;
+	return element;
+}
+
+static NSData *AppleBaselineExportData(id document, Class <MADReportExporting> exporterClass,
+									   NSString *name, MADReportExportOptions options) {
+	NSURL *url = MADReportExporterOutputURL(name);
+	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+	NSError *error = nil;
+	if (![exporter exportDocument:document toURL:url options:options error:&error]) {
+		XCTFail(@"the %@ export failed: %@", name, error);
+		return nil;
+	}
+	return [NSData dataWithContentsOfURL:url];
+}
+
+static NSDictionary *AppleBaselineExportJSON(id document, Class <MADReportExporting> exporterClass,
+											 NSString *name) {
+	NSData *data = AppleBaselineExportData(document, exporterClass, name, MADReportExportOptionsDeterministic);
+	return data != nil ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+}
+
+static NSArray<NSDictionary *> *AppleBaselineLines(NSDictionary *reportRoot) {
+	NSMutableArray<NSDictionary *> *lines = [NSMutableArray array];
+	NSArray *pages = reportRoot[@"report"][@"pages"];
+	if (![pages isKindOfClass:[NSArray class]]) return lines;
+	for (NSDictionary *page in pages) {
+		for (NSDictionary *section in page[@"sections"]) {
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					NSMutableDictionary *decorated = [line mutableCopy];
+					decorated[@"_sectionType"] = section[@"type"] ?: @"";
+					decorated[@"_groupLevel"] = section[@"groupLevel"] ?: [NSNull null];
+					decorated[@"_page"] = page[@"index"] ?: @0;
+					[lines addObject:decorated];
+				}
+			}
+		}
+	}
+	return lines;
+}
+
+static NSString *AppleBaselineLineText(NSDictionary *line) {
+	id text = line[@"text"];
+	return [text isKindOfClass:[NSString class]] ? text : nil;
+}
+
+static NSString *AppleBaselineColumnKeyForName(NSArray *columns, NSString *name) {
+	for (NSDictionary *column in columns) {
+		NSString *key = column[@"key"];
+		if (![key isKindOfClass:[NSString class]]) continue;
+		NSString *leaf = key;
+		NSRange dot = [key rangeOfString:@"." options:NSBackwardsSearch];
+		if (dot.location != NSNotFound) leaf = [key substringFromIndex:dot.location + 1];
+		leaf = [leaf stringByReplacingOccurrencesOfString:@"\"" withString:@""];
+		if ([leaf isEqualToString:name]) return key;
+	}
+	return nil;
+}
+
+static NSUInteger AppleBaselineCountOccurrences(NSString *haystack, NSString *needle) {
+	if (haystack.length == 0 || needle.length == 0) return 0;
+	NSUInteger count = 0;
+	NSRange search = NSMakeRange(0, haystack.length);
+	while (search.length > 0) {
+		NSRange found = [haystack rangeOfString:needle options:0 range:search];
+		if (found.location == NSNotFound) break;
+		count++;
+		NSUInteger next = found.location + found.length;
+		search = NSMakeRange(next, haystack.length - next);
+	}
+	return count;
+}
+
+static NSData *AppleBaselinePNGTransparent(void) {
+	return [[NSData alloc] initWithBase64EncodedString:
+			@"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+											   options: 0];
+}
+
+static NSData *AppleBaselinePNGRed(void) {
+	return [[NSData alloc] initWithBase64EncodedString:
+			@"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC"
+											   options: 0];
+}
+
+- (void)testElementBaselineTextValuesFormattingStyleAndRepeatedExports {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"values.sqlite"]];
+	XCTAssertTrue(MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT, amount \"TEXT MAD_DECIMAL(38,2)\", qty INTEGER, note TEXT);",
+		@"INSERT INTO items VALUES (1, 'Alpha', '9007199254740992.01', 0, NULL);",
+		@"INSERT INTO items VALUES (2, 'Alpha', '0.10', 0, '');",
+		@"INSERT INTO items VALUES (3, '', '0.00', 7, 'x');",
+		@"INSERT INTO items VALUES (4, NULL, NULL, 0, 'x');"]), @"the value source is written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Values.mad", sourceURL, @"items",
+														   @[@"id", @"name", @"amount", @"qty", @"note"],
+														   &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *idField = query ? MADCompositionFieldNamed(query, @"id") : nil;
+	RptqQueryField *nameField = query ? MADCompositionFieldNamed(query, @"name") : nil;
+	RptqQueryField *amountField = query ? MADCompositionFieldNamed(query, @"amount") : nil;
+	RptqQueryField *qtyField = query ? MADCompositionFieldNamed(query, @"qty") : nil;
+	RptqQueryField *noteField = query ? MADCompositionFieldNamed(query, @"note") : nil;
+	RptqDocumentSection *header = model.hasPageHeaderSection;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	XCTAssertTrue(idField && nameField && amountField && qtyField && noteField && header && detail);
+	if (!(idField && nameField && amountField && qtyField && noteField && header && detail)) return;
+
+	AppleBaselineAddStaticLabel(context, header, @"REPORT TITLE", 8, 2, 120, 16);
+	AppleBaselineAddStaticLabel(context, detail, @"ROW", 8, 2, 24, 14);
+	AppleBaselineAddElement(context, detail, AppleBaselineDataField(context, idField), 36, 2, 24, 14);
+	RptqDocumentElementLabelDataField *nameElement = AppleBaselineDataField(context, nameField);
+	AppleBaselineAddElement(context, detail, nameElement, 64, 2, 70, 14);
+	RptqDocumentElementLabelDataField *boldNameElement = AppleBaselineDataField(context, nameField);
+	boldNameElement.fontsize = 18.0;
+	if (boldNameElement.textStyle != nil) boldNameElement.textStyle.bold = YES;
+	AppleBaselineAddElement(context, detail, boldNameElement, 140, 2, 70, 14);
+	AppleBaselineAddElement(context, detail, AppleBaselineDataField(context, noteField), 220, 2, 70, 14);
+	AppleBaselineAddElement(context, detail, AppleBaselineDataField(context, qtyField), 300, 2, 70, 14);
+	AppleBaselineAddElement(context, detail, AppleBaselineDataField(context, amountField), 380, 2, 120, 14);
+
+	NSError *error = nil;
+	XCTAssertTrue([context save:&error], @"%@", error);
+	[document invalidateQueryAndModelCaches];
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+
+	NSData *rawData = AppleBaselineExportData(document, [MADReportExporterJSON class], @"values-raw.json",
+											  MADReportExportOptionsDeterministic);
+	XCTAssertNotNil(rawData);
+	if (rawData == nil) return;
+	NSString *rawText = [[NSString alloc] initWithData:rawData encoding:NSUTF8StringEncoding];
+	NSDictionary *raw = [NSJSONSerialization JSONObjectWithData:rawData options:0 error:NULL];
+	XCTAssertTrue([raw isKindOfClass:[NSDictionary class]]);
+	if (![raw isKindOfClass:[NSDictionary class]]) return;
+	NSString *idKey = AppleBaselineColumnKeyForName(raw[@"columns"], @"id");
+	NSString *nameKey = AppleBaselineColumnKeyForName(raw[@"columns"], @"name");
+	NSString *amountKey = AppleBaselineColumnKeyForName(raw[@"columns"], @"amount");
+	NSString *qtyKey = AppleBaselineColumnKeyForName(raw[@"columns"], @"qty");
+	NSString *noteKey = AppleBaselineColumnKeyForName(raw[@"columns"], @"note");
+	XCTAssertTrue(idKey && nameKey && amountKey && qtyKey && noteKey);
+	NSMutableDictionary<NSString *, NSDictionary *> *rawByID = [NSMutableDictionary dictionary];
+	for (NSDictionary *row in raw[@"rows"]) rawByID[[NSString stringWithFormat:@"%@", row[idKey]]] = row;
+	XCTAssertEqual(rawByID.count, (NSUInteger)4);
+	XCTAssertEqualObjects(rawByID[@"2"][noteKey], @"");
+	XCTAssertEqual(rawByID[@"1"][noteKey], [NSNull null]);
+	XCTAssertEqualObjects(rawByID[@"3"][nameKey], @"");
+	XCTAssertEqual(rawByID[@"4"][nameKey], [NSNull null]);
+	XCTAssertEqual(rawByID[@"4"][amountKey], [NSNull null]);
+	XCTAssertEqualObjects([rawByID[@"1"][qtyKey] stringValue], @"0");
+	XCTAssertEqualObjects([rawByID[@"3"][qtyKey] stringValue], @"7");
+	XCTAssertTrue([rawText rangeOfString:@"9007199254740992.01"].location != NSNotFound);
+	XCTAssertTrue([rawText rangeOfString:@"0.10"].location != NSNotFound);
+	XCTAssertTrue([rawText rangeOfString:@"0.00"].location != NSNotFound);
+
+	NSDictionary *reportRoot = AppleBaselineExportJSON(document, [MADReportExporterJSONReport class], @"values.report.json");
+	XCTAssertTrue([reportRoot isKindOfClass:[NSDictionary class]]);
+	if (![reportRoot isKindOfClass:[NSDictionary class]]) return;
+	NSMutableArray<NSArray<NSString *> *> *bodyRows = [NSMutableArray array];
+	BOOL literalHeader = NO;
+	for (NSDictionary *line in AppleBaselineLines(reportRoot)) {
+		if ([line[@"kind"] isEqualToString:@"LabelStatic"] &&
+			[AppleBaselineLineText(line) isEqualToString:@"REPORT TITLE"]) literalHeader = YES;
+	}
+	for (NSDictionary *page in reportRoot[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			if (![section[@"type"] isEqualToString:@"Body"]) continue;
+			for (NSDictionary *row in section[@"rows"]) {
+				NSArray *rowLines = [row[@"lines"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+					double ax = [a[@"frame"][0] doubleValue], bx = [b[@"frame"][0] doubleValue];
+					return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+				}];
+				NSMutableArray<NSString *> *texts = [NSMutableArray array];
+				for (NSDictionary *line in rowLines) {
+					if ([line[@"kind"] isEqualToString:@"LabelStatic"] || [line[@"kind"] isEqualToString:@"LabelDynamic"]) {
+						[texts addObject: AppleBaselineLineText(line) ?: @""];
+					}
+				}
+				[bodyRows addObject: texts];
+			}
+		}
+	}
+	XCTAssertTrue(literalHeader, @"the literal header label renders");
+	NSArray<NSArray<NSString *> *> *expectedRows = @[
+		@[ @"ROW", @"1", @"Alpha", @"Alpha", @"", @"0", @"9007199254740992.01" ],
+		@[ @"ROW", @"2", @"Alpha", @"Alpha", @"", @"0", @"0.10" ],
+		@[ @"ROW", @"3", @"", @"", @"x", @"7", @"0.00" ],
+		@[ @"ROW", @"4", @"", @"", @"x", @"0", @"" ],
+	];
+	XCTAssertEqualObjects(bodyRows, expectedRows, @"literal, bound, repeated, NULL, empty, zero and exact decimals render");
+	XCTAssertEqualObjects(nameElement.referencesQueryField, nameField);
+	XCTAssertEqualObjects(boldNameElement.referencesQueryField, nameField);
+	XCTAssertTrue(boldNameElement.fontsize == 18.0 && boldNameElement.textStyle.bold);
+
+	NSData *htmlData = AppleBaselineExportData(document, [MADReportExporterHTML class], @"values.html",
+											   MADReportExportOptionsDeterministic);
+	XCTAssertNotNil(htmlData);
+	if (htmlData == nil) return;
+	NSString *html = [[NSString alloc] initWithData:htmlData encoding:NSUTF8StringEncoding];
+	XCTAssertTrue([html rangeOfString:@"font-weight:bold"].location != NSNotFound);
+	XCTAssertTrue([html rangeOfString:@"font-size:18pt"].location != NSNotFound);
+	XCTAssertEqual(AppleBaselineCountOccurrences(html, @">Alpha<"), (NSUInteger)4);
+	NSData *reportAgain = AppleBaselineExportData(document, [MADReportExporterJSONReport class],
+												  @"repeat.report.json", MADReportExportOptionsDeterministic);
+	NSData *reportAgain2 = AppleBaselineExportData(document, [MADReportExporterJSONReport class],
+												   @"repeat2.report.json", MADReportExportOptionsDeterministic);
+	XCTAssertTrue(reportAgain != nil && [reportAgain isEqualToData:reportAgain2]);
+	NSData *htmlAgain = AppleBaselineExportData(document, [MADReportExporterHTML class],
+												@"values-again.html", MADReportExportOptionsDeterministic);
+	XCTAssertTrue(htmlAgain != nil && [htmlAgain isEqualToData:htmlData]);
+	XCTAssertEqualObjects(nameElement.referencesQueryField, nameField);
+}
+
+- (void)testElementBaselineSaveReopenAndUnsupportedPreservation {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite"]];
+	XCTAssertTrue(MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT);",
+		@"INSERT INTO items VALUES (1, 'one');",
+		@"INSERT INTO items VALUES (2, 'two');"]));
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Reopen.mad", sourceURL, @"items", @[@"id", @"name"], &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *nameField = query ? MADCompositionFieldNamed(query, @"name") : nil;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	RptqDocumentSection *header = model.hasPageHeaderSection;
+	XCTAssertTrue(nameField && detail && header);
+	if (!(nameField && detail && header)) return;
+
+	AppleBaselineAddStaticLabel(context, header, @"KEEP HEADER", 8, 2, 120, 16);
+	AppleBaselineAddStaticLabel(context, detail, @"KEEP DETAIL", 8, 2, 120, 16);
+	RptqDocumentElementLabelDataField *nameElement = AppleBaselineDataField(context, nameField);
+	nameElement.fontsize = 11.0;
+	if (nameElement.textStyle != nil) nameElement.textStyle.bold = YES;
+	AppleBaselineAddElement(context, detail, nameElement, 140, 2, 80, 16);
+	RptqDocumentElementFormula *formula = (RptqDocumentElementFormula *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementFormula class]) identifier:0];
+	formula.type = MADPrintPageElementTypeFormula;
+	formula.name = @"Margin";
+	formula.source = @"amount * 2";
+	AppleBaselineAddElement(context, detail, formula, 8, 24, 80, 16);
+	RptqDocumentElementLabelLink *link = (RptqDocumentElementLabelLink *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementLabelLink class]) identifier:0];
+	link.type = MADPrintPageElementTypeLabelLink;
+	link.text = @"Open report";
+	link.url = @"https://example.invalid/report";
+	AppleBaselineAddElement(context, detail, link, 100, 24, 100, 16);
+
+	NSError *error = nil;
+	XCTAssertTrue([context save:&error], @"%@", error);
+	[document invalidateQueryAndModelCaches];
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	NSURL *savedURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"Saved.mad"]];
+	XCTAssertTrue([document writeToURL:savedURL reproducible:NO error:&error], @"%@", error);
+	MADHeadlessDocument *reopened = [MADHeadlessDocument documentWithContentsOfURL:savedURL error:&error];
+	XCTAssertNotNil(reopened, @"%@", error);
+	if (reopened == nil) return;
+	XCTAssertTrue(MADReportExporterRefreshDocument(reopened, &error), @"%@", error);
+
+	RptqDocumentElementFormula *reopenedFormula = nil;
+	for (id object in [reopened.storeContext objectsForEntity:NSStringFromClass([RptqDocumentElementFormula class])]) {
+		if ([object isKindOfClass:[RptqDocumentElementFormula class]]) { reopenedFormula = object; break; }
+	}
+	RptqDocumentElementLabelLink *reopenedLink = nil;
+	for (id object in [reopened.storeContext objectsForEntity:NSStringFromClass([RptqDocumentElementLabelLink class])]) {
+		if ([object isKindOfClass:[RptqDocumentElementLabelLink class]]) { reopenedLink = object; break; }
+	}
+	XCTAssertEqualObjects(reopenedFormula.source, @"amount * 2");
+	XCTAssertEqualObjects(reopenedFormula.name, @"Margin");
+	XCTAssertEqualObjects(reopenedLink.text, @"Open report");
+	XCTAssertEqualObjects(reopenedLink.url, @"https://example.invalid/report");
+	BOOL foundStyle = NO;
+	for (id object in [reopened.storeContext objectsForEntity:NSStringFromClass([RptqDocumentElementLabelDataField class])]) {
+		if (![object isKindOfClass:[RptqDocumentElementLabelDataField class]]) continue;
+		RptqDocumentElementLabelDataField *candidate = object;
+		if (candidate.fontsize == 11.0 && candidate.textStyle != nil && candidate.textStyle.bold) foundStyle = YES;
+	}
+	XCTAssertTrue(foundStyle, @"the bound label's style survives save and reopen");
+
+	MADDocumentObjectDataReference *pathFormula = [MADDocumentObjectDataReference newDocumentObjectDataReference:nil delegate:nil page:0 item:formula itemID:0];
+	MADDocumentObjectDataReference *pathLink = [MADDocumentObjectDataReference newDocumentObjectDataReference:nil delegate:nil page:0 item:link itemID:0];
+	XCTAssertNil([MADPrintPageElement newDocumentObject:pathFormula]);
+	XCTAssertNil([MADPrintPageElement newDocumentObject:pathLink]);
+
+	NSDictionary *root = AppleBaselineExportJSON(reopened, [MADReportExporterJSONReport class], @"reopen.report.json");
+	XCTAssertTrue([root isKindOfClass:[NSDictionary class]]);
+	if (![root isKindOfClass:[NSDictionary class]]) return;
+	NSMutableArray<NSArray<NSString *> *> *bodyRows = [NSMutableArray array];
+	BOOL sawFormula = NO, sawLink = NO, sawHeader = NO;
+	for (NSDictionary *line in AppleBaselineLines(root)) {
+		if ([line[@"kind"] isEqualToString:@"LabelStatic"] &&
+			[AppleBaselineLineText(line) isEqualToString:@"KEEP HEADER"]) sawHeader = YES;
+	}
+	for (NSDictionary *page in root[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			if (![section[@"type"] isEqualToString:@"Body"]) continue;
+			for (NSDictionary *row in section[@"rows"]) {
+				NSArray *rowLines = [row[@"lines"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+					double ax = [a[@"frame"][0] doubleValue], bx = [b[@"frame"][0] doubleValue];
+					return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+				}];
+				NSMutableArray<NSString *> *texts = [NSMutableArray array];
+				for (NSDictionary *line in rowLines) {
+					NSString *kind = line[@"kind"];
+					if ([kind isEqualToString:@"Formula"]) {
+						sawFormula = YES;
+						XCTAssertNil(line[@"text"]);
+					} else if ([kind isEqualToString:@"LabelLink"]) {
+						sawLink = YES;
+						XCTAssertNil(line[@"text"]);
+					} else if ([kind isEqualToString:@"LabelStatic"] || [kind isEqualToString:@"LabelDynamic"]) {
+						[texts addObject: AppleBaselineLineText(line) ?: @""];
+					}
+				}
+				if (texts.count > 0) [bodyRows addObject: texts];
+			}
+		}
+	}
+	XCTAssertTrue(sawFormula && sawLink && sawHeader);
+	XCTAssertEqualObjects(bodyRows, (@[ @[ @"KEEP DETAIL", @"one" ], @[ @"KEEP DETAIL", @"two" ] ]));
+}
+
+- (void)testElementBaselineGroupedPaginationAndTotals {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"sales.sqlite"]];
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:
+		@"CREATE TABLE sales (id INTEGER, region TEXT, amount \"TEXT MAD_DECIMAL(38,2)\");"];
+	[statements addObject: @"INSERT INTO sales VALUES (1, 'A', '12.50');"];
+	for (int identifier = 2; identifier <= 39; identifier++) {
+		[statements addObject: [NSString stringWithFormat:@"INSERT INTO sales VALUES (%d, 'A', '0.01');", identifier]];
+	}
+	[statements addObject: @"INSERT INTO sales VALUES (40, 'A', '0.05');"];
+	NSArray<NSArray<NSString *> *> *bRows = @[
+		@[ @"41", @"1.00" ], @[ @"42", @"2.00" ], @[ @"43", @"0.00" ], @[ @"44", @"3.50" ], @[ @"45", @"4.50" ],
+	];
+	for (NSArray<NSString *> *row in bRows) {
+		[statements addObject: [NSString stringWithFormat:@"INSERT INTO sales VALUES (%@, 'B', '%@');", row[0], row[1]]];
+	}
+	XCTAssertTrue(MADCompositionCreateSource(sourceURL, statements));
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Paged.mad", sourceURL, @"sales",
+														   @[@"id", @"region", @"amount"], &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *regionField = query ? MADCompositionFieldNamed(query, @"region") : nil;
+	RptqQueryField *idField = query ? MADCompositionFieldNamed(query, @"id") : nil;
+	RptqQueryField *amountField = query ? MADCompositionFieldNamed(query, @"amount") : nil;
+	XCTAssertTrue(regionField && idField && amountField && model.hasDetailSection && model.hasReportFooterSection);
+	if (!(regionField && idField && amountField && model.hasDetailSection && model.hasReportFooterSection)) return;
+
+	RptqQueryGroup *group = MADGroupedAddGroup(context, query, regionField);
+	RptqDocumentSection *groupHeader = MADGroupedAddBand(context, group, MADDocumentSectionTypeGroupHeader);
+	RptqDocumentSection *groupFooter = MADGroupedAddBand(context, group, MADDocumentSectionTypeGroupFooter);
+	RptqDocumentElementGroupKey *keyElement = (RptqDocumentElementGroupKey *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementGroupKey class]) identifier:0];
+	keyElement.type = MADPrintPageElementTypeGroupKey;
+	keyElement.groupNumber = 0;
+	AppleBaselineAddElement(context, groupHeader, keyElement, 8, 2, 120, 18);
+	AppleBaselineAddElement(context, groupFooter,
+		MADGroupedAggregate(context, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0), 8, 2, 140, 18);
+	AppleBaselineAddElement(context, groupFooter,
+		MADGroupedAggregate(context, amountField, MTAggregateFunctionTypeFirst, MTAggregateGroupByTypeSection, 0), 160, 2, 140, 18);
+	AppleBaselineAddElement(context, groupFooter,
+		MADGroupedAggregate(context, amountField, MTAggregateFunctionTypeLast, MTAggregateGroupByTypeSection, 0), 300, 2, 140, 18);
+	AppleBaselineAddElement(context, model.hasReportFooterSection,
+		MADGroupedAggregate(context, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeReport, 0), 8, 2, 140, 18);
+	AppleBaselineAddStaticLabel(context, model.hasDetailSection, @"D", 220, 2, 24, 40);
+	AppleBaselineAddElement(context, model.hasDetailSection, AppleBaselineDataField(context, idField), 8, 2, 40, 40);
+	AppleBaselineAddElement(context, model.hasDetailSection, AppleBaselineDataField(context, amountField), 80, 2, 110, 40);
+	[model.hasDetailSection setInterfaceHeight:30.0];
+
+	NSError *error = nil;
+	XCTAssertTrue([context save:&error], @"%@", error);
+	[document invalidateQueryAndModelCaches];
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	NSData *data = AppleBaselineExportData(document, [MADReportExporterJSONReport class],
+										   @"paged.report.json", MADReportExportOptionsDeterministic);
+	XCTAssertNotNil(data);
+	if (data == nil) return;
+	NSDictionary *root = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+	XCTAssertTrue([root isKindOfClass:[NSDictionary class]]);
+	if (![root isKindOfClass:[NSDictionary class]]) return;
+	NSArray *pages = root[@"report"][@"pages"];
+	XCTAssertGreaterThanOrEqual(pages.count, (NSUInteger)2);
+
+	NSMutableArray<NSString *> *headerKeys = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *headerPages = [NSMutableArray array];
+	NSMutableArray<NSArray<NSString *> *> *detailRows = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *detailPages = [NSMutableArray array];
+	NSMutableArray<NSArray<NSString *> *> *footerTotals = [NSMutableArray array];
+	NSMutableArray<NSArray<NSString *> *> *reportTotals = [NSMutableArray array];
+	NSUInteger pageIndex = 0;
+	for (NSDictionary *page in pages) {
+		for (NSDictionary *section in page[@"sections"]) {
+			NSString *type = section[@"type"];
+			for (NSDictionary *row in section[@"rows"]) {
+				NSArray *rowLines = [row[@"lines"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+					double ax = [a[@"frame"][0] doubleValue], bx = [b[@"frame"][0] doubleValue];
+					return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+				}];
+				if ([type isEqualToString:@"GroupHeader"]) {
+					for (NSDictionary *line in rowLines) {
+						if ([line[@"kind"] isEqualToString:@"GroupKey"]) {
+							[headerKeys addObject: AppleBaselineLineText(line) ?: @""];
+							[headerPages addObject: @(pageIndex)];
+						}
+					}
+				} else if ([type isEqualToString:@"GroupFooter"] || [type isEqualToString:@"ReportFooter"]) {
+					NSMutableArray<NSString *> *texts = [NSMutableArray array];
+					for (NSDictionary *line in rowLines) {
+						if ([line[@"kind"] isEqualToString:@"Aggregate"]) [texts addObject: AppleBaselineLineText(line) ?: @""];
+					}
+					if (texts.count > 0) {
+						if ([type isEqualToString:@"GroupFooter"]) [footerTotals addObject:texts];
+						else [reportTotals addObject:texts];
+					}
+				} else if ([type isEqualToString:@"Body"]) {
+					NSMutableArray<NSString *> *texts = [NSMutableArray array];
+					for (NSDictionary *line in rowLines) {
+						if ([line[@"kind"] isEqualToString:@"LabelStatic"] || [line[@"kind"] isEqualToString:@"LabelDynamic"]) {
+							[texts addObject: AppleBaselineLineText(line) ?: @""];
+						}
+					}
+					if (texts.count > 0) {
+						[detailRows addObject:texts];
+						[detailPages addObject: @(pageIndex)];
+					}
+				}
+			}
+		}
+		pageIndex++;
+	}
+	XCTAssertEqualObjects(headerKeys, (@[ @"A", @"B" ]));
+	XCTAssertEqual(detailRows.count, (NSUInteger)45);
+	XCTAssertEqualObjects(detailRows.firstObject, (@[ @"1", @"12.50", @"D" ]));
+	XCTAssertEqualObjects(detailRows.lastObject, (@[ @"45", @"4.50", @"D" ]));
+	NSMutableArray<NSString *> *expectedIDs = [NSMutableArray array];
+	NSMutableArray<NSString *> *expectedAmounts = [NSMutableArray array];
+	for (NSUInteger identifier = 1; identifier <= 45; identifier++) {
+		[expectedIDs addObject: [NSString stringWithFormat:@"%lu", (unsigned long)identifier]];
+		if (identifier == 1) [expectedAmounts addObject:@"12.50"];
+		else if (identifier == 40) [expectedAmounts addObject:@"0.05"];
+		else if (identifier <= 39) [expectedAmounts addObject:@"0.01"];
+		else if (identifier == 41) [expectedAmounts addObject:@"1.00"];
+		else if (identifier == 42) [expectedAmounts addObject:@"2.00"];
+		else if (identifier == 43) [expectedAmounts addObject:@"0.00"];
+		else if (identifier == 44) [expectedAmounts addObject:@"3.50"];
+		else [expectedAmounts addObject:@"4.50"];
+	}
+	NSMutableArray<NSString *> *actualIDs = [NSMutableArray array];
+	NSMutableArray<NSString *> *actualAmounts = [NSMutableArray array];
+	for (NSArray<NSString *> *texts in detailRows) {
+		if (texts.count == 3) {
+			[actualIDs addObject:texts[0]];
+			[actualAmounts addObject:texts[1]];
+		}
+	}
+	XCTAssertEqualObjects(actualIDs, expectedIDs);
+	XCTAssertEqualObjects(actualAmounts, expectedAmounts);
+	NSMutableSet<NSNumber *> *aPages = [NSMutableSet set];
+	for (NSUInteger index = 0; index < detailRows.count; index++) {
+		if ([detailRows[index][0] integerValue] <= 40) [aPages addObject:detailPages[index]];
+	}
+	XCTAssertGreaterThanOrEqual(aPages.count, (NSUInteger)2);
+	XCTAssertEqual(headerKeys.count, (NSUInteger)2);
+	XCTAssertEqualObjects(footerTotals, (@[
+		@[ @"12.93", @"12.50", @"0.05" ],
+		@[ @"11.00", @"1.00", @"4.50" ],
+	]));
+	XCTAssertEqualObjects(reportTotals, (@[ @[ @"23.93" ] ]));
+	NSData *again = AppleBaselineExportData(document, [MADReportExporterJSONReport class],
+											@"paged-again.report.json", MADReportExportOptionsDeterministic);
+	XCTAssertTrue(again != nil && [again isEqualToData:data]);
+}
+
+static BOOL AppleBaselineRenameSQLiteTable(NSURL *url, NSString *from, NSString *to) {
+	sqlite3 *handle = NULL;
+	if (sqlite3_open_v2(url.path.UTF8String, &handle, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+		if (handle != NULL) sqlite3_close(handle);
+		return NO;
+	}
+	NSString *sql = [NSString stringWithFormat:@"ALTER TABLE \"%@\" RENAME TO \"%@\";", from, to];
+	char *message = NULL;
+	int result = sqlite3_exec(handle, sql.UTF8String, NULL, NULL, &message);
+	if (message != NULL) sqlite3_free(message);
+	sqlite3_close(handle);
+	return result == SQLITE_OK;
+}
+
+- (void)testElementBaselineNodeScopedDuplicateAliases {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSArray *leaves = @[
+		@{ @"name": @"a", @"file": @"a.sqlite", @"rows": @[ @[@1, @1111], @[@2, @2222] ] },
+		@{ @"name": @"b", @"file": @"b.sqlite", @"rows": @[ @[@1, @3333], @[@3, @4444] ] },
+	];
+	NSArray *composers = @[
+		@{ @"name": @"root", @"children": @[ @"a", @"b" ],
+		   @"links": @[ @[ @"a", @"id", @"b", @"id" ] ],
+		   @"outputs": @[ @[ @"a", @"id", @"a_id" ], @[ @"a", @"value", @"a_value" ],
+						  @[ @"b", @"value", @"b_value" ] ] },
+	];
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionGraphDocument(directory, leaves, composers, @"root", &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+	XCTAssertTrue(AppleBaselineRenameSQLiteTable([NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"a.sqlite"]], @"a", @"items"));
+	XCTAssertTrue(AppleBaselineRenameSQLiteTable([NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"b.sqlite"]], @"b", @"items"));
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQuery *leafA = MADCompositionQueryNamed(model, @"a");
+	RptqQuery *leafB = MADCompositionQueryNamed(model, @"b");
+	XCTAssertNotNil(leafA);
+	XCTAssertNotNil(leafB);
+	if (leafA == nil || leafB == nil) return;
+	for (RptqQuery *leaf in @[ leafA, leafB ]) {
+		for (RptqQueryTable *table in leaf.hasQueryTables) table.databaseSchemaTable.name = @"items";
+	}
+	NSArray<RptqQuery *> *leafQueries = @[ leafA, leafB ];
+	NSArray<NSString *> *leafLabels = @[ @"LEAF A", @"LEAF B" ];
+	for (NSUInteger index = 0; index < leafQueries.count; index++) {
+		RptqQuery *leaf = leafQueries[index];
+		NSArray<RptqDocumentSection *> *sections = [RptqDocumentSection createStructuralSectionsForQuery:leaf managedObjectContext:context];
+		RptqDocumentSection *detail = nil;
+		for (RptqDocumentSection *section in sections) {
+			if (section.type == MADDocumentSectionTypeBody) { detail = section; break; }
+		}
+		XCTAssertNotNil(detail);
+		if (detail == nil) return;
+		AppleBaselineAddStaticLabel(context, detail, leafLabels[index], 8, 20, 120, 16);
+		RptqQueryField *value = MADCompositionFieldNamed(leaf, @"value");
+		XCTAssertNotNil(value);
+		if (value == nil) return;
+		AppleBaselineAddElement(context, detail, AppleBaselineDataField(context, value), 8, 2, 120, 14);
+	}
+	NSError *error = nil;
+	XCTAssertTrue([context saveComposed:&error], @"%@", error);
+	[document invalidateQueryAndModelCaches];
+	XCTAssertEqual(MADCompositionRunRefresh(document).errors.count, (NSUInteger)0);
+	MADDataResult *resultA = document.nodeResults[@(leafA.identifier)];
+	MADDataResult *resultB = document.nodeResults[@(leafB.identifier)];
+	XCTAssertNotNil(resultA);
+	XCTAssertNotNil(resultB);
+	if (resultA == nil || resultB == nil) return;
+	NSString *valueKeyA = nil, *valueKeyB = nil;
+	for (NSString *key in resultA.columnKeys) if ([key rangeOfString:@"value"].location != NSNotFound) valueKeyA = key;
+	for (NSString *key in resultB.columnKeys) if ([key rangeOfString:@"value"].location != NSNotFound) valueKeyB = key;
+	XCTAssertEqualObjects(valueKeyA, valueKeyB);
+	XCTAssertTrue([valueKeyA rangeOfString:@"items0"].location != NSNotFound);
+	NSURL *urlA = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"leaf-a.html"]];
+	NSURL *urlB = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"leaf-b.html"]];
+	MADReportExporterHTML *exporter = [[MADReportExporterHTML alloc] init];
+	XCTAssertTrue([exporter exportDocument:document query:leafA toURL:urlA options:MADReportExportOptionsDeterministic error:&error], @"%@", error);
+	XCTAssertTrue([exporter exportDocument:document query:leafB toURL:urlB options:MADReportExportOptionsDeterministic error:&error], @"%@", error);
+	NSString *htmlA = [NSString stringWithContentsOfURL:urlA encoding:NSUTF8StringEncoding error:NULL];
+	NSString *htmlB = [NSString stringWithContentsOfURL:urlB encoding:NSUTF8StringEncoding error:NULL];
+	XCTAssertNotNil(htmlA);
+	XCTAssertNotNil(htmlB);
+	if (htmlA == nil || htmlB == nil) return;
+	XCTAssertTrue([htmlA rangeOfString:@"LEAF A"].location != NSNotFound);
+	XCTAssertTrue([htmlA rangeOfString:@">1111<"].location != NSNotFound);
+	XCTAssertTrue([htmlA rangeOfString:@">2222<"].location != NSNotFound);
+	XCTAssertTrue([htmlA rangeOfString:@"3333"].location == NSNotFound);
+	XCTAssertTrue([htmlA rangeOfString:@"4444"].location == NSNotFound);
+	XCTAssertTrue([htmlB rangeOfString:@"LEAF B"].location != NSNotFound);
+	XCTAssertTrue([htmlB rangeOfString:@">3333<"].location != NSNotFound);
+	XCTAssertTrue([htmlB rangeOfString:@">4444<"].location != NSNotFound);
+	XCTAssertTrue([htmlB rangeOfString:@"1111"].location == NSNotFound);
+	XCTAssertTrue([htmlB rangeOfString:@"2222"].location == NSNotFound);
+}
+
+- (void)testElementBaselineImageDrawPlacement {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite"]];
+	XCTAssertTrue(MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT);",
+		@"INSERT INTO items VALUES (1, 'one');",
+		@"INSERT INTO items VALUES (2, 'two');",
+		@"INSERT INTO items VALUES (3, 'three');"]));
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Images.mad", sourceURL, @"items", @[@"id", @"name"], &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *nameField = query ? MADCompositionFieldNamed(query, @"name") : nil;
+	RptqDocumentSection *header = model.hasPageHeaderSection;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	XCTAssertTrue(nameField && header && detail);
+	if (!(nameField && header && detail)) return;
+	NSData *pngA = AppleBaselinePNGTransparent();
+	NSData *pngB = AppleBaselinePNGRed();
+	RptqDocumentElementImage *headerImage = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	headerImage.type = MADPrintPageElementTypeImage;
+	[headerImage setPngData:pngA];
+	AppleBaselineAddElement(context, header, headerImage, 8, 2, 20, 20);
+	RptqDocumentElementImage *detailImageA = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	detailImageA.type = MADPrintPageElementTypeImage;
+	[detailImageA setPngData:pngA];
+	AppleBaselineAddElement(context, detail, detailImageA, 40, 2, 16, 16);
+	RptqDocumentElementImage *detailImageB = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	detailImageB.type = MADPrintPageElementTypeImage;
+	[detailImageB setPngData:pngB];
+	AppleBaselineAddElement(context, detail, detailImageB, 60, 2, 16, 16);
+	RptqDocumentElementImage *missingImage = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	missingImage.type = MADPrintPageElementTypeImage;
+	AppleBaselineAddElement(context, detail, missingImage, 80, 2, 16, 16);
+	AppleBaselineAddElement(context, detail, AppleBaselineDataField(context, nameField), 120, 2, 80, 14);
+	NSError *error = nil;
+	XCTAssertTrue([context save:&error], @"%@", error);
+	[document invalidateQueryAndModelCaches];
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+
+	MADReportPageBuilder *builder = [MADReportPageBuilder builderForDocument:document];
+	CGRect trim = [MADReportPageBuilder pageTrimBoxForDocument:document];
+	NSUInteger pageCount = document.reportFormatter.numberOfPages;
+	XCTAssertGreaterThan(pageCount, (NSUInteger)0);
+	NSMutableArray<NSDictionary *> *draws = [NSMutableArray array];
+	for (NSUInteger pageIndex = 0; pageIndex < pageCount; pageIndex++) {
+		MADReportPageRepresentation *page = [builder buildPageAtIndex:pageIndex
+														   inPageRect:trim
+																 draw:^(__kindof MADPrintPageElement *element, CGRect frame) {
+			if (![element isKindOfClass:[MADPrintPageElementImage class]]) return;
+			[draws addObject:@{
+				@"page": @(pageIndex),
+				@"frame": [NSValue valueWithCGRect:frame],
+				@"image": [element valueForKey:@"image"] ?: [NSNull null],
+			}];
+		}
+																error:&error];
+		XCTAssertNotNil(page, @"%@", error);
+	}
+	XCTAssertEqual(draws.count, (NSUInteger)(pageCount + 3 * 3));
+	NSUInteger headerDraws = 0, presentDetailDraws = 0, missingDraws = 0;
+	BOOL headerPlaced = NO;
+	for (NSDictionary *draw in draws) {
+		CGRect frame = [draw[@"frame"] CGRectValue];
+		id image = draw[@"image"];
+		BOOL present = image != [NSNull null];
+		if (fabs(frame.origin.x - 9.0) < 0.001 && fabs(frame.origin.y - 3.0) < 0.001 &&
+			fabs(frame.size.width - 20.0) < 0.001 && fabs(frame.size.height - 20.0) < 0.001) {
+			headerPlaced = present;
+			headerDraws++;
+		} else if (fabs(frame.size.width - 16.0) < 0.001 && fabs(frame.size.height - 16.0) < 0.001 &&
+				   (fabs(frame.origin.x - 41.0) < 0.001 || fabs(frame.origin.x - 61.0) < 0.001 ||
+					fabs(frame.origin.x - 81.0) < 0.001)) {
+			if (present) presentDetailDraws++;
+			else missingDraws++;
+		}
+	}
+	XCTAssertTrue(headerPlaced, @"the page-header image draws at its stored frame plus the trim origin");
+	XCTAssertEqual(headerDraws, pageCount);
+	XCTAssertEqual(presentDetailDraws, (NSUInteger)6);
+	XCTAssertEqual(missingDraws, (NSUInteger)3);
 }
 
 @end
