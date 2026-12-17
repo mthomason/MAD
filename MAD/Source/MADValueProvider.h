@@ -24,6 +24,7 @@
 #import <Foundation/NSDictionary.h>
 
 #import "MADDocumentObjectDataReference.h"
+#import "MADPrintPageElement.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -91,6 +92,12 @@ extern MADValueResolutionStatus MADResolveRowValue(NSDictionary<NSString *, id> 
 extern NSError * _Nullable MADPrintPageElementDataError(NSError * _Nullable source,
 														MADDocumentObjectDataReference * _Nullable definition,
 														NSString * _Nullable fieldKey);
+
+/// The private setter for an element's renderError (readonly in the public
+/// header, readwrite in MADPrintPageElement's own class extension).
+@interface MADPrintPageElement (MADValueProviderFailure)
+- (void)setRenderError:(nullable NSError *)renderError;
+@end
 
 NS_ASSUME_NONNULL_END
 

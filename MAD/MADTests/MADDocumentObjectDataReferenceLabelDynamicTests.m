@@ -14,8 +14,16 @@
 //  for everything else.
 //
 
+#include <TargetConditionals.h>
 #import <XCTest/XCTest.h>
 #import <Foundation/NSDecimalNumber.h>
+
+#if TARGET_OS_OSX
+#import <AppKit/AppKit.h>
+#else
+#import <UIKit/UIGraphics.h>
+#import <UIKit/UIImage.h>
+#endif
 
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseField.h>
@@ -424,10 +432,24 @@
 	XCTAssertEqual(datasource.rowReads, (NSUInteger)0);
 
 	datasource.rowData = @{ @"Invoice0.Name": @"Second" };
-	[first drawInRect:CGRectMake(0.0, 0.0, 40.0, 12.0)];
-	[first drawInRect:CGRectMake(0.0, 0.0, 40.0, 12.0)];
+#if TARGET_OS_OSX
+	NSImage *canvas = [[NSImage alloc] initWithSize:NSMakeSize(60.0, 20.0)];
+	[canvas lockFocus];
+	[first drawInRect:CGRectMake(0.0, 0.0, 60.0, 20.0)];
+	[first drawInRect:CGRectMake(0.0, 0.0, 60.0, 20.0)];
+	[canvas unlockFocus];
+	XCTAssertNotNil(canvas);
+#else
+	UIGraphicsBeginImageContextWithOptions(CGSizeMake(60.0, 20.0), NO, 1.0);
+	[first drawInRect:CGRectMake(0.0, 0.0, 60.0, 20.0)];
+	[first drawInRect:CGRectMake(0.0, 0.0, 60.0, 20.0)];
+	UIImage *canvas = UIGraphicsGetImageFromCurrentImageContext();
+	UIGraphicsEndImageContext();
+	XCTAssertNotNil(canvas);
+#endif
 	XCTAssertEqualObjects([(MADPrintPageElementText *)first text], @"First");
 	XCTAssertEqual(datasource.columnReads, (NSUInteger)1);
+	XCTAssertEqual(datasource.rowReads, (NSUInteger)0);
 
 	MADDocumentObjectDataReferenceLabelDynamic *secondReference = [self referenceForField:field context:context datasource:datasource];
 	MADPrintPageElement *second = [MADPrintPageElement newDocumentObject:secondReference];

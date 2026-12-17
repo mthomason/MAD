@@ -94,6 +94,9 @@ static NSString * const MADBarcodeExportEscapedText = @"A&amp;B&lt;C&gt;D&quot;E
 @property (nonatomic, strong) MADDataTableFast *dataTable;
 @property (nonatomic, strong) MADReportFormatter *reportFormatter;
 @property (nonatomic, copy) NSDictionary *rowData;
+@property (nonatomic, strong) NSError *reportedError;
+@property (nonatomic, assign) NSUInteger rowReads;
+@property (nonatomic, assign) NSUInteger columnReads;
 
 @end
 
@@ -105,6 +108,11 @@ static NSString * const MADBarcodeExportEscapedText = @"A&amp;B&lt;C&gt;D&quot;E
 
 - (NSDictionary <NSString *, MADResult *> *)dataForRow:(NSUInteger)rowID
 													error:(NSError * __autoreleasing *)error {
+	self.rowReads++;
+	if (self.reportedError != nil) {
+		if (error != NULL) *error = self.reportedError;
+		return nil;
+	}
 	if (error != NULL) *error = nil;
 	return self.rowData;
 }
@@ -312,6 +320,137 @@ static NSString * const MADBarcodeExportEscapedText = @"A&amp;B&lt;C&gt;D&quot;E
 																	andFrame:fixture.line.frame];
 
 	XCTAssertEqualObjects(line.label, MADBarcodeExportText);
+}
+
+#pragma mark - Composed output keys and failures
+
+- (void)testBarcodeElementResolvesComposedOutputKeysForBothSlots {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *field1 = [self queryFieldNamed:@"Name" tableName:@"Invoice" context:context document:document];
+	RptqQueryField *field2 = [self queryFieldNamed:@"Code" tableName:@"Invoice" context:context document:document];
+	field1.outputKey = @"composed_name";
+	field2.outputKey = @"composed_code";
+
+	MADBarcodeExportBarcodeDouble *source = [[MADBarcodeExportBarcodeDouble alloc] init];
+	source.barcodeType = 8;
+	RptqDocumentElementBarcode *element;
+	element = (RptqDocumentElementBarcode *)[RptqDocumentElementBarcode barcodeWithMtBarcode:(MADBarcode *)source
+																			   queryFieldOne:field1
+																			   queryFieldTwo:field2];
+	XCTAssertNotNil(element);
+
+	MADBarcodeExportDataSourceDouble *datasource = [[MADBarcodeExportDataSourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	// The alias-keyed values are deliberately wrong: the explicit output keys must win.
+	datasource.rowData = @{ @"composed_name" : MADBarcodeExportInput1,
+							@"composed_code" : MADBarcodeExportInput2,
+							@"Invoice0.Name" : @"ALIAS-WRONG",
+							@"Invoice0.Code" : @"ALIAS-WRONG" };
+	MADDocumentObjectDataReference *definition =
+		[MADDocumentObjectDataReference newDocumentObjectDataReference:datasource
+															  delegate:nil
+																  page:0
+																  item:element
+																itemID:7];
+	MADPrintPageElementBarcode *drawing = (MADPrintPageElementBarcode *)[MADPrintPageElement newDocumentObject:definition];
+
+	XCTAssertNil(drawing.renderError);
+	XCTAssertEqual(datasource.rowReads, (NSUInteger)1);
+	XCTAssertEqual(datasource.columnReads, (NSUInteger)0);
+	XCTAssertEqualObjects(drawing.text, MADBarcodeExportText);
+	NSObject *barcode = [drawing valueForKey:@"_drawingObject"];
+	XCTAssertNotNil(barcode);
+	XCTAssertEqualObjects([barcode valueForKey:@"input"], MADBarcodeExportInput1);
+	XCTAssertEqualObjects([barcode valueForKey:@"primaryData"], MADBarcodeExportInput2);
+}
+
+- (void)testBarcodeElementReadErrorPropagatesBeforeEncoding {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *field1 = [self queryFieldNamed:@"Name" tableName:@"Invoice" context:context document:document];
+	RptqQueryField *field2 = [self queryFieldNamed:@"Code" tableName:@"Invoice" context:context document:document];
+	MADBarcodeExportBarcodeDouble *source = [[MADBarcodeExportBarcodeDouble alloc] init];
+	source.barcodeType = 8;
+	RptqDocumentElementBarcode *element;
+	element = (RptqDocumentElementBarcode *)[RptqDocumentElementBarcode barcodeWithMtBarcode:(MADBarcode *)source
+																			   queryFieldOne:field1
+																			   queryFieldTwo:field2];
+	MADBarcodeExportDataSourceDouble *datasource = [[MADBarcodeExportDataSourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	NSError *readError = [NSError errorWithDomain:@"MADBarcodeExportTest" code:9 userInfo:@{
+		NSLocalizedDescriptionKey: @"the result row could not be read" }];
+	datasource.reportedError = readError;
+	MADDocumentObjectDataReference *definition =
+		[MADDocumentObjectDataReference newDocumentObjectDataReference:datasource
+															  delegate:nil
+																  page:4
+																  item:element
+																itemID:7];
+	MADPrintPageElementBarcode *drawing = (MADPrintPageElementBarcode *)[MADPrintPageElement newDocumentObject:definition];
+
+	XCTAssertEqual(datasource.rowReads, (NSUInteger)1);
+	XCTAssertNil([drawing valueForKey:@"_drawingObject"], @"a read failure must not encode a barcode");
+	XCTAssertNil([drawing renderedImageData]);
+	XCTAssertEqualObjects(drawing.text, @"");
+	XCTAssertNotNil(drawing.renderError);
+	XCTAssertEqualObjects(drawing.renderError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(drawing.renderError.code, MADReportRenderErrorPageBuildFailed);
+	XCTAssertEqualObjects(drawing.renderError.userInfo[NSUnderlyingErrorKey], readError);
+	XCTAssertEqualObjects(drawing.renderError.userInfo[MADReportRenderAggregateFieldErrorKey], @"Invoice0.Name");
+	XCTAssertEqualObjects(drawing.renderError.userInfo[MADReportRenderPageIndexErrorKey], @4);
+	XCTAssertEqualObjects(drawing.renderError.userInfo[MADReportRenderOperationErrorKey], @"data");
+	XCTAssertEqualObjects(drawing.renderError.userInfo[MADReportRenderElementIdentifierErrorKey], @(element.identifier));
+}
+
+- (void)testBarcodeElementDecimalLeadingZeroAndNullPayloads {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *stringField = [self queryFieldNamed:@"Name" tableName:@"Invoice" context:context document:document];
+	RptqQueryField *decimalField = [self queryFieldNamed:@"Amount" tableName:@"Invoice" context:context document:document];
+	decimalField.databaseSchemaField.dataType = MADDataTypeDecimal;
+	decimalField.databaseSchemaField.decimals = 2;
+	MADBarcodeExportBarcodeDouble *source = [[MADBarcodeExportBarcodeDouble alloc] init];
+	source.barcodeType = 8;
+	source.barcodeHeight = 40;
+	RptqDocumentElementBarcode *element;
+	element = (RptqDocumentElementBarcode *)[RptqDocumentElementBarcode barcodeWithMtBarcode:(MADBarcode *)source
+																			   queryFieldOne:stringField
+																			   queryFieldTwo:decimalField];
+	MADBarcodeExportDataSourceDouble *datasource = [[MADBarcodeExportDataSourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	NSDecimalNumber *exact = [NSDecimalNumber decimalNumberWithString:@"10.50"];
+	datasource.rowData = @{ @"Invoice0.Name" : @"000123", @"Invoice0.Amount" : exact };
+	MADDocumentObjectDataReference *definition =
+		[MADDocumentObjectDataReference newDocumentObjectDataReference:datasource
+															  delegate:nil
+																  page:0
+																  item:element
+																itemID:7];
+	MADPrintPageElementBarcode *drawing = (MADPrintPageElementBarcode *)[MADPrintPageElement newDocumentObject:definition];
+	XCTAssertNil(drawing.renderError);
+	NSObject *barcode = [drawing valueForKey:@"_drawingObject"];
+	XCTAssertEqualObjects([barcode valueForKey:@"input"], @"000123", @"leading-zero string identifiers survive exactly");
+	// Existing barcode conversion calls formattedString:forValue: without the source
+	// scale, so a DECIMAL(10,2) 10.50 is currently rounded to 11.  This is the
+	// observed baseline; changing decimal payload rules requires a separate decision.
+	XCTAssertEqualObjects([barcode valueForKey:@"primaryData"], @"11",
+						  @"observed baseline decimal payload for 10.50 (expected 10.50, unchanged pending decision)");
+
+	// NULL and empty remain blank inputs without a render error.
+	datasource.rowData = @{ @"Invoice0.Name" : [NSNull null], @"Invoice0.Amount" : @"" };
+	MADDocumentObjectDataReference *nullDefinition =
+		[MADDocumentObjectDataReference newDocumentObjectDataReference:datasource
+															  delegate:nil
+																  page:0
+																  item:element
+																itemID:7];
+	MADPrintPageElementBarcode *nullDrawing = (MADPrintPageElementBarcode *)[MADPrintPageElement newDocumentObject:nullDefinition];
+	XCTAssertNil(nullDrawing.renderError);
+	XCTAssertEqualObjects(nullDrawing.text, @"");
+	NSObject *nullBarcode = [nullDrawing valueForKey:@"_drawingObject"];
+	XCTAssertEqualObjects([nullBarcode valueForKey:@"input"], @"");
+	XCTAssertEqualObjects([nullBarcode valueForKey:@"primaryData"], @"");
 }
 
 @end

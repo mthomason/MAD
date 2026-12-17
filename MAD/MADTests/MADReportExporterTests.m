@@ -58,6 +58,7 @@
 #import <MAD/RptqDocumentElementLabelDataField.h>
 #import <MAD/RptqDocumentElementLabel.h>
 #import <MAD/RptqDocumentElementAggregate.h>
+#import <MAD/RptqDocumentElementBarcode.h>
 #import <MAD/RptqDocumentElementGroupKey.h>
 #import <MAD/RptqDocumentElementImage.h>
 #import "RptqDocumentElementImage+Extras.h"
@@ -522,6 +523,59 @@ static void MADTestCloseDescriptor(int descriptor) {
 	close(descriptor);
 #endif
 }
+
+static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString **outError);
+
+@interface MADElementErrorInjectingDocument : MADHeadlessDocument
+@property (nonatomic, assign) NSUInteger injectAfterReads;
+@property (nonatomic, assign) NSUInteger selectedReads;
+@property (nonatomic, assign) NSUInteger rowReads;
+@property (nonatomic, assign) NSUInteger successfulReads;
+@property (nonatomic, assign) BOOL injectOnRowRead;
+@end
+
+@implementation MADElementErrorInjectingDocument
+
+- (BOOL)injectErrorAtCount:(NSUInteger)count {
+	if (self.injectAfterReads == 0 || count <= self.injectAfterReads) return NO;
+	MADDataTableFast *table = self.currentResult.dataTable;
+	if (table != nil) [table closeConnections];
+	MADDataTableFast *plainTable = self.dataTable;
+	if (plainTable != nil && plainTable != table) [plainTable closeConnections];
+	return YES;
+}
+
+- (NSDictionary *)dataForRow:(NSUInteger)rowID
+					  column:(NSString *)columnKey
+					   error:(NSError * __autoreleasing *)error {
+	if (self.injectOnRowRead) {
+		NSDictionary *result = [super dataForRow:rowID column:columnKey error:error];
+		if (error == NULL || *error == nil) self.successfulReads++;
+		return result;
+	}
+	self.selectedReads++;
+	if ([self injectErrorAtCount: self.selectedReads]) {
+		return [super dataForRow:rowID column:columnKey error:error];
+	}
+	NSDictionary *result = [super dataForRow:rowID column:columnKey error:error];
+	if (error == NULL || *error == nil) self.successfulReads++;
+	return result;
+}
+
+- (NSDictionary *)dataForRow:(NSUInteger)rowID error:(NSError * __autoreleasing *)error {
+	if (!self.injectOnRowRead) {
+		return [super dataForRow:rowID error:error];
+	}
+	self.rowReads++;
+	if ([self injectErrorAtCount: self.rowReads]) {
+		return [super dataForRow:rowID error:error];
+	}
+	NSDictionary *result = [super dataForRow:rowID error:error];
+	if (error == NULL || *error == nil) self.successfulReads++;
+	return result;
+}
+
+@end
 
 @interface MADReportExporterTests : XCTestCase
 @end
@@ -1205,18 +1259,19 @@ static BOOL MADCompositionAddQuery(MADHeadlessDocument *document,
 	return [context save: &error];
 }
 
-static MADHeadlessDocument *MADCompositionDocument(NSString *name,
-												   NSURL *sourceURL,
-												   NSString *tableName,
-												   NSArray<NSString *> *activeFields,
-												   NSString **outError) {
+static MADHeadlessDocument *MADCompositionDocumentOfClass(Class documentClass,
+														  NSString *name,
+														  NSURL *sourceURL,
+														  NSString *tableName,
+														  NSArray<NSString *> *activeFields,
+														  NSString **outError) {
 	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
 	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
 	NSURL *documentURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: name]];
 
 	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: sourceURL];
 	NSError *error = nil;
-	MADHeadlessDocument *document = [MADHeadlessDocument createDocumentAtURL: documentURL
+	MADHeadlessDocument *document = (MADHeadlessDocument *)[(id)documentClass createDocumentAtURL: documentURL
 													  withDatabaseConnection: connection
 																 credentials: nil
 																	   error: &error];
@@ -1224,6 +1279,14 @@ static MADHeadlessDocument *MADCompositionDocument(NSString *name,
 	if (!MADCompositionAddQuery(document, tableName, activeFields)) { if (outError) *outError = @"no query"; return nil; }
 	if (!MADReportExporterRefreshDocument(document, &error)) { if (outError) *outError = error.description; return nil; }
 	return document;
+}
+
+static MADHeadlessDocument *MADCompositionDocument(NSString *name,
+												   NSURL *sourceURL,
+												   NSString *tableName,
+												   NSArray<NSString *> *activeFields,
+												   NSString **outError) {
+	return MADCompositionDocumentOfClass([MADHeadlessDocument class], name, sourceURL, tableName, activeFields, outError);
 }
 
 static NSString *MADCompositionLogicalKey(MADDataResult *result, NSString *fieldName) {
@@ -5414,6 +5477,223 @@ static BOOL AppleBaselineRenameSQLiteTable(NSURL *url, NSString *from, NSString 
 	XCTAssertEqual(headerDraws, pageCount);
 	XCTAssertEqual(presentDetailDraws, (NSUInteger)6);
 	XCTAssertEqual(missingDraws, (NSUInteger)3);
+}
+
+#pragma mark - Composed barcode and failure propagation (Stage 3E.1)
+
+static void AppleElementAssertRenderDataFailure(NSError *renderError) {
+	XCTAssertNotNil(renderError, @"the failed element export reports an error");
+	XCTAssertEqualObjects(renderError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(renderError.code, MADReportRenderErrorPageBuildFailed);
+	XCTAssertNotNil(renderError.userInfo[MADReportRenderElementIdentifierErrorKey]);
+	XCTAssertNotNil(renderError.userInfo[MADReportRenderPageIndexErrorKey]);
+	NSString *field = renderError.userInfo[MADReportRenderAggregateFieldErrorKey];
+	XCTAssertTrue([field isKindOfClass:[NSString class]] && [field containsString:@"name"], @"%@", field);
+	XCTAssertEqualObjects(renderError.userInfo[MADReportRenderOperationErrorKey], @"data");
+	XCTAssertNotNil(renderError.userInfo[NSUnderlyingErrorKey]);
+}
+
+static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString **outError) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"items.sqlite"]];
+	if (!MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT);",
+		@"INSERT INTO items VALUES (1, 'one');",
+		@"INSERT INTO items VALUES (2, 'two');",
+		@"INSERT INTO items VALUES (3, 'three');"])) {
+		if (outError) *outError = @"source";
+		return nil;
+	}
+	MADHeadlessDocument *created = MADCompositionDocumentOfClass([MADElementErrorInjectingDocument class],
+																 @"Failure.mad", sourceURL, @"items",
+																 @[@"id", @"name"], outError);
+	if (created == nil) return nil;
+	RptqStoreContext *context = created.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *nameField = query ? MADCompositionFieldNamed(query, @"name") : nil;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	if (nameField == nil || detail == nil) {
+		if (outError) *outError = @"layout";
+		return nil;
+	}
+	if (barcode) {
+		RptqDocumentElementBarcode *element =
+			(RptqDocumentElementBarcode *)[context insertObjectForEntity:
+				NSStringFromClass([RptqDocumentElementBarcode class]) identifier:0];
+		element.type = MADPrintPageElementTypeBarcode;
+		element.barcodeType = (int16_t)8;	// Code 39
+		element.barcodeHeight = 40;
+		element.referencesField1 = nameField;
+		AppleBaselineAddElement(context, detail, element, 8, 2, 160, 48);
+	} else {
+		AppleBaselineAddElement(context, detail, AppleBaselineDataField(context, nameField), 8, 2, 100, 14);
+	}
+	NSError *error = nil;
+	if (![context save: &error]) {
+		if (outError) *outError = error.description ?: @"save";
+		return nil;
+	}
+	[created invalidateQueryAndModelCaches];
+	if (!MADReportExporterRefreshDocument(created, &error)) {
+		if (outError) *outError = error.description ?: @"refresh";
+		return nil;
+	}
+	return created;
+}
+
+- (void)testElementBaselineComposedBarcodeUsesExplicitOutputKeys {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSArray *leaves = @[
+		@{ @"name": @"a", @"file": @"a.sqlite", @"rows": @[ @[@1, @10], @[@2, @20] ] },
+		@{ @"name": @"b", @"file": @"b.sqlite", @"rows": @[ @[@1, @110], @[@2, @220] ] },
+	];
+	NSArray *composers = @[
+		@{ @"name": @"root", @"children": @[ @"a", @"b" ],
+		   @"links": @[ @[ @"a", @"id", @"b", @"id" ] ],
+		   @"outputs": @[ @[ @"a", @"id", @"a_id" ], @[ @"a", @"value", @"a_value" ],
+						  @[ @"b", @"value", @"b_value" ] ] },
+	];
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionGraphDocument(directory, leaves, composers, @"root", &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+	XCTAssertTrue(AppleBaselineRenameSQLiteTable([NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"a.sqlite"]], @"a", @"items"));
+	XCTAssertTrue(AppleBaselineRenameSQLiteTable([NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"b.sqlite"]], @"b", @"items"));
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQuery *root = MADCompositionQueryNamed(model, @"root");
+	RptqQuery *leafA = MADCompositionQueryNamed(model, @"a");
+	RptqQuery *leafB = MADCompositionQueryNamed(model, @"b");
+	XCTAssertNotNil(root);
+	XCTAssertNotNil(leafA);
+	XCTAssertNotNil(leafB);
+	if (root == nil || leafA == nil || leafB == nil) return;
+	for (RptqQuery *leaf in @[ leafA, leafB ]) {
+		for (RptqQueryTable *table in leaf.hasQueryTables) table.databaseSchemaTable.name = @"items";
+	}
+	RptqQueryField *aValue = MADCompositionRootOutputNamed(model, @"a_value");
+	RptqQueryField *bValue = MADCompositionRootOutputNamed(model, @"b_value");
+	RptqDocumentSection *detail = model.hasDetailSection;
+	XCTAssertNotNil(aValue);
+	XCTAssertNotNil(bValue);
+	XCTAssertNotNil(detail);
+	if (aValue == nil || bValue == nil || detail == nil) return;
+	XCTAssertEqualObjects(aValue.outputKey, @"a_value");
+	XCTAssertEqualObjects(bValue.outputKey, @"b_value");
+
+	RptqDocumentElementBarcode *barcode =
+		(RptqDocumentElementBarcode *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementBarcode class]) identifier:0];
+	barcode.type = MADPrintPageElementTypeBarcode;
+	barcode.barcodeType = (int16_t)8;	// Code 39
+	barcode.barcodeHeight = 40;
+	barcode.humanReadable = YES;
+	barcode.referencesField1 = aValue;
+	barcode.referencesField2 = bValue;
+	AppleBaselineAddElement(context, detail, barcode, 8, 4, 160, 48);
+	NSError *error = nil;
+	XCTAssertTrue([context saveComposed: &error], @"%@", error);
+	[document invalidateQueryAndModelCaches];
+	MADOperationRefreshComposed *refresh = MADCompositionRunRefresh(document);
+	XCTAssertEqual(refresh.errors.count, (NSUInteger)0, @"%@", refresh.errors);
+
+	NSDictionary *reportRoot = AppleBaselineExportJSON(document, [MADReportExporterJSONReport class],
+													   @"composed-barcode.report.json");
+	XCTAssertTrue([reportRoot isKindOfClass:[NSDictionary class]]);
+	if (![reportRoot isKindOfClass:[NSDictionary class]]) return;
+	NSMutableArray<NSString *> *texts = [NSMutableArray array];
+	for (NSDictionary *line in AppleBaselineLines(reportRoot)) {
+		if (![line[@"kind"] isEqualToString:@"Barcode"]) continue;
+		[texts addObject: AppleBaselineLineText(line) ?: @""];
+	}
+	XCTAssertEqualObjects(texts, (@[ @"10110", @"20220" ]),
+						  @"both composed output keys bind each row's own values in slot order");
+
+	NSData *htmlData = AppleBaselineExportData(document, [MADReportExporterHTML class],
+											   @"composed-barcode.html", MADReportExportOptionsDeterministic);
+	XCTAssertNotNil(htmlData);
+	if (htmlData == nil) return;
+	NSString *html = [[NSString alloc] initWithData:htmlData encoding:NSUTF8StringEncoding];
+	XCTAssertEqual(AppleBaselineCountOccurrences(html, @"data:image/png;base64,"), (NSUInteger)2);
+	XCTAssertTrue([html containsString:@"alt=\"10110\""] && [html containsString:@"alt=\"20220\""]);
+}
+
+- (void)testElementDataSourceErrorAfterGoodRowsPreservesDestination {
+	NSArray<NSString *> *formats = @[ @"json-report", @"html", @"html-flow", @"pdf" ];
+	NSData *sentinel = [@"existing destination" dataUsingEncoding:NSUTF8StringEncoding];
+	for (NSString *format in formats) {
+		NSString *errorDescription = nil;
+		MADElementErrorInjectingDocument *document =
+			(MADElementErrorInjectingDocument *)AppleElementFailureDocument(NO, &errorDescription);
+		XCTAssertNotNil(document, @"%@", errorDescription);
+		if (document == nil) return;
+		document.injectAfterReads = 2;
+		document.selectedReads = 0;
+		document.successfulReads = 0;
+		NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+		[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+		NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"existing.%@", format]]];
+		XCTAssertTrue([sentinel writeToURL:url atomically:YES]);
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		XCTAssertNotNil(exporterClass);
+		if (exporterClass == Nil) continue;
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		NSError *renderError = nil;
+		BOOL exported = [exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &renderError];
+		XCTAssertFalse(exported, @"%@ rejects a failed label read", format);
+		XCTAssertGreaterThanOrEqual(document.successfulReads, (NSUInteger)2, @"%@ fails after good rows", format);
+		XCTAssertGreaterThan(document.selectedReads, (NSUInteger)2, @"%@ attempted the failing read", format);
+		AppleElementAssertRenderDataFailure(renderError);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL: url], sentinel,
+							  @"%@ leaves the existing destination byte-for-byte unchanged", format);
+		NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL];
+		for (NSString *name in files) {
+			XCTAssertFalse([name hasPrefix:@".mad-export-"] || [name hasPrefix:@".mad-pdf-"],
+						   @"%@ left no staging file %@", format, name);
+		}
+	}
+}
+
+- (void)testElementBarcodeDataSourceErrorPreservesDestination {
+	NSArray<NSString *> *formats = @[ @"json-report", @"html", @"html-flow", @"pdf" ];
+	NSData *sentinel = [@"existing destination" dataUsingEncoding:NSUTF8StringEncoding];
+	for (NSString *format in formats) {
+		NSString *errorDescription = nil;
+		MADElementErrorInjectingDocument *document =
+			(MADElementErrorInjectingDocument *)AppleElementFailureDocument(YES, &errorDescription);
+		XCTAssertNotNil(document, @"%@", errorDescription);
+		if (document == nil) return;
+		document.injectOnRowRead = YES;
+		document.injectAfterReads = 1;
+		document.rowReads = 0;
+		document.successfulReads = 0;
+		NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+		[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+		NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"existing.%@", format]]];
+		XCTAssertTrue([sentinel writeToURL:url atomically:YES]);
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		XCTAssertNotNil(exporterClass);
+		if (exporterClass == Nil) continue;
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		NSError *renderError = nil;
+		BOOL exported = [exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &renderError];
+		XCTAssertFalse(exported, @"%@ rejects a failed barcode row read", format);
+		XCTAssertGreaterThanOrEqual(document.successfulReads, (NSUInteger)1, @"%@ barcode reads a good row first", format);
+		XCTAssertGreaterThan(document.rowReads, (NSUInteger)1, @"%@ barcode reached the failing row", format);
+		AppleElementAssertRenderDataFailure(renderError);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL: url], sentinel,
+							  @"%@ leaves the existing barcode destination byte-for-byte unchanged", format);
+		NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL];
+		for (NSString *name in files) {
+			XCTAssertFalse([name hasPrefix:@".mad-export-"] || [name hasPrefix:@".mad-pdf-"],
+						   @"%@ left no barcode staging file %@", format, name);
+		}
+	}
 }
 
 @end
