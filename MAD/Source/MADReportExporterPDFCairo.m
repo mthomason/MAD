@@ -406,6 +406,7 @@ static BOOL MADReportPDFSharedLoaded = NO;
 - (BOOL)writeDocumentUnlocked:(id <MADDocumentDataProtocol>)document
 						toURL:(NSURL *)url
 					  options:(MADReportExportOptions)options
+				  pageBuilder:(nullable MADReportPageBuilder *)pageBuilder
 						error:(NSError * _Nullable __autoreleasing *)error;
 @end
 
