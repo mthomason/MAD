@@ -718,12 +718,25 @@ nullable-field/Windows/barcode-prototype work, and database-BLOB feasibility.
 No public API, document format, schema, workflow, dependency, merge, tag or
 release change is part of this pass.
 
+**Review correction pass (2026-12-17).** Removed the source-identity alias memo
+so a resource retains only its canonical immutable payload (identity fast path
+and digest plus byte equality cover repeated/equal buffers); removed the
+production `dealloc` environment diagnostics writer so normal builds ignore
+`MAD_IMAGE_RESOURCE_STATS` and only an explicit Linux CMake benchmark build
+(`MAD_BENCHMARK_IMAGE_RESOURCE_DIAGNOSTICS=ON`, default OFF) writes counters;
+made a missing Cairo surface for a present static resource a structured
+page-build failure rather than a silent blank; corrected the shared
+contain-fit helper and pinned real barcode/picture matrices; added ownership,
+diagnostics, missing-surface, rotating-boundary and geometry regressions. The
+production timing binary and the separate benchmark-instrumented binary are
+reported with distinct SHA-256 identities and matching deterministic outputs.
+
 ### Lifecycle
 
 ```mermaid
 flowchart TB
     A["Stored PNG (RptqDocumentElementImage.pngData)"] --> B["Image reference -> page-builder element init"]
-    B --> C{"Store lookup: immutable source identity, else SHA-256 + byte equality"}
+    B --> C{"Store lookup: canonical retained payload identity, else SHA-256 + byte equality"}
     C -- hit --> S["Existing immutable MADStaticImageResource"]
     C -- miss / placeholder / bad --> V["nil or zero length => blank placeholder; else structural PNG inspector + platform decoder"]
     V -- malformed / truncated / unsupported / unsafe --> E["MADImageResourceErrorDomain wrapped as MADReportRenderErrorPageBuildFailed"]
@@ -752,11 +765,15 @@ flowchart TB
   (Cairo PNG stream + expected dimensions + pixel-buffer check),
   `MADDecodeAppleResource` (ImageIO `public.png` + CGImage dimensions +
   complete copied pixel data + native wrapper), `MADStaticImageResource`
-  (ownership, source-identity memo, immutable encoded bytes),
-  `MADImageResourceStore -resourceForPNGData:error:` (identity hit, SHA-256
-  lookup with byte equality, LRU accounting/eviction/bypass, validation-only
-  release), `-removeAllResources` and `-writeDiagnosticsIfRequested`
-  (`MAD_IMAGE_RESOURCE_STATS` private file diagnostics, not a public contract).
+  (canonical immutable encoded payload, digest, dimensions, backend handle),
+  `MADImageResourceStore -resourceForPNGData:error:` (fast identity only
+  against each live resource's retained canonical payload, SHA-256 lookup
+  verified byte-for-byte for distinct equal buffers, LRU
+  accounting/eviction/bypass, validation-only release), and
+  `-removeAllResources`. `-writeDiagnosticsIfRequested` is compiled only when
+  the explicit benchmark-only `MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS`
+  macro is set (Linux CMake option default OFF); normal and production builds
+  contain no `MAD_IMAGE_RESOURCE_STATS` file writer and ignore that variable.
 - `MAD/Source/MADReportPageBuilder.m` (`-initWithDataSource:`,
   `-imageResourceStore`, `-setImageResourceBackend:`,
   `-setImageResourceDecodedByteLimit:encodedByteLimit:entryLimit:`,
@@ -768,11 +785,14 @@ flowchart TB
   `-initWithDefinition:` resolves/validates once per element placement,
   `-renderedImageData` returns `staticImageResource.encodedData` on every
   platform) and `MAD/Source/MADPrintPageElement.h` (documented property).
-- `MAD/Source/MADReportLineRepresentation.m` (`-staticImageResource` seam);
+- `MAD/Source/MADReportLineRepresentation.m` (`-staticImageResource` and
+  `-staticImageElementIdentifier` seams);
   `MAD/Source/MADReportExporterPDFCairo.m` (`-drawImageSurface:pixelWidth:pixelHeight:frame:cr:`
-  with fit-factor `cairo_scale(cr, scale, scale)`,
-  `-drawStaticImageResource:frame:cr:` shared surface,
-  `-drawImageData:frame:cr:` isolated barcode path, `-drawPage:` dispatch).
+  with uniform contain-fit `cairo_scale(cr, scale, scale)`,
+  `-drawStaticImageResource:frame:pageIndex:line:cr:error:` shared surface with
+  a structured missing-surface error instead of a silent blank,
+  `-drawImageData:frame:cr:` isolated barcode path (also using the corrected
+  contain-fit helper), `-drawPage:trim:pageIndex:cr:error:` dispatch).
 - `MAD/Source/MADReportExporterHTML.m`, `MADReportExporterHTMLFlow.m`,
   `MADReportExporterJSONReport.m` (set `ValidationOnly` on the builder);
   existing HTML data-URI and json-report `"image": true` representations are
@@ -792,8 +812,8 @@ flowchart TB
 
 - **Private error domain** `com.everydayapps.mad.imageresource` with codes
   `UnsupportedFormat=1`, `MalformedData=2`, `TruncatedData=3`,
-  `DecodeFailed=4`, `UnsafeDimensions=5` and localized descriptions/failure
-  reasons. `MADPrintPageElementImage` wraps a validation/decoder error into
+  `DecodeFailed=4`, `UnsafeDimensions=5`, `ResourceUnavailable=6` and
+  localized descriptions/failure reasons. `MADPrintPageElementImage` wraps a validation/decoder error into
   `MADReportRenderErrorDomain` / `MADReportRenderErrorPageBuildFailed` with
   operation `"image"`, element identifier, page index, reason and
   `NSUnderlyingErrorKey`; exporters publish only after page building succeeds.
@@ -803,20 +823,32 @@ flowchart TB
   PNG (including signature-only or missing IEND), decoder failure and unsafe
   dimensions fail the affected rendered output. No error logs raw image bytes.
 - **Identity and accounting:** equal bytes in independent elements share one
-  resource; the pointer-identity memo (up to 16 immutable source objects per
-  entry) avoids re-hashing repeated placements while retaining the source
-  object to prevent pointer reuse aliasing; mutable data is never memoized and
-  is snapshotted before use. Digest hits always compare bytes. Every retained
-  resource accounts encoded bytes, decoded stride × height bytes and fixed
+  resource. The fast path compares against only each live resource's retained
+  canonical immutable payload; no caller-supplied alias is retained, so equal
+  bytes in independently allocated buffers take the SHA-256 lookup verified
+  byte-for-byte, and mutable data is snapshotted before use and never becomes
+  an identity hit. Eviction removes the entry from the LRU, so an evicted
+  payload is never served from identity. Every retained resource accounts
+  canonical encoded bytes once, decoded stride × height bytes and fixed
   256-byte metadata; default ceilings are 8 MiB retained decoded, 8 MiB
   retained encoded and 32 entries per operation, with private initializer/test
   overrides. Content that cannot fit is decoded for the caller but bypasses
-  retention (`bypassCount`), never rejected or truncated.
+  retention (`bypassCount`), never rejected or truncated; page lines that hold
+  a returned resource keep it alive until that page's teardown even if the LRU
+  evicts it or it bypassed admission. The 8 MiB ceiling bounds retained cache,
+  not total process memory or transient decoder allocations.
 - **Cairo (Linux/Windows PDF):** retains one immutable `cairo_image_surface_t`
   (ARGB32) per unique content; equal bytes reuse the surface so Cairo's PDF
   writer emits one primary image XObject per content across pages/draws.
   Transparent images produce a primary image plus a `/SMask` mask object.
+  All image drawings use the shared contain-fit helper, which computes the
+  uniform fit scale and applies it to both axes and the centered translation;
+  the corrected geometry is pinned against real barcode and picture frames.
   Validation-only uses the same Cairo PNG decoder, then destroys the surface.
+  A present static resource whose Cairo surface is NULL fails the page with a
+  structured `MADReportRenderErrorDomain` error (underlying
+  `MADImageResourceErrorResourceUnavailable`) carrying element identifier,
+  page index and operation `image`; a real blank placeholder stays blank.
 - **Apple (UIKit/AppKit):** ImageIO decodes one `CGImage` and wraps one
   `UIImage`/`NSImage` per resource; native drawing is preserved and
   `renderedImageData` now returns the validated original PNG bytes for
@@ -830,23 +862,29 @@ flowchart TB
 - **Failure, concurrency and lifecycle:** the store belongs to one page builder
   / export operation and is never a singleton, persisted element field or
   global cache. Separate exports own separate stores and decoded handles.
-  Failed page building preserves an existing destination and the reviewed
-  generation, leaves no `.mad-export-`/`.mad-pdf-` staging file, and a
-  corrected subsequent export succeeds. Store teardown (`removeAllResources`
-  or dealloc) releases retained accounting/resources; caller-held resources
-  stay valid until released.
+  Failed page building or a missing required PDF surface preserves an existing
+  destination and the reviewed generation, leaves no
+  `.mad-export-`/`.mad-pdf-` staging file, and a corrected subsequent export
+  succeeds. Store teardown (`removeAllResources` or dealloc) releases retained
+  accounting/resources; caller/page-held resources stay valid until released.
+  Normal builds write no environment diagnostics file; only an explicit
+  separate benchmark build has the compile-time diagnostics channel.
 
 ### Tests and verification commands
 
 - Linux focused (persistent Debug build `/tmp/mad-3e2-build`):
-  `MADImageElementTests` 10 tests/120 checks, `MADReportExporterTests` 69
-  tests/1449 checks, `MADBarcodeExportTests` 8 tests/106 checks; all passed
-  after the Stage 3E.2 additions (`MADImageElementTests.m` tests include
-  placeholders, malformed/truncated/corrupt CRC cases, store dedup, pointer hit,
-  collision byte equality, mutable rejection, entry/decoded/encoded limits,
-  eviction/accounting/high-water/removeAll/bypass/validation-only; exporter
-  tests add mixed sections, overlap/transparency, multi-page, save/reopen,
-  failure preservation, concurrency and public key/error contexts). The full
+  `MADImageElementTests` 14 tests/447 checks, `MADReportExporterTests` 70
+  tests/1468 checks, `MADPDFExportTests` 6 tests/1480 checks,
+  `MADBarcodeExportTests` 8 tests/106 checks; all passed after the Stage 3E.2
+  additions and review corrections (`MADImageElementTests.m` tests include
+  placeholders, malformed/truncated/corrupt CRC cases, store dedup, canonical
+  identity, equal-alias release, mutable snapshots, rotating 31/32/33/40
+  boundaries, entry/decoded/encoded limits, eviction/accounting/high-water/
+  removeAll/bypass/validation-only and environment-diagnostics isolation;
+  exporter tests add missing-surface structured failure, mixed sections,
+  overlap/transparency, multi-page, save/reopen, failure preservation,
+  concurrency and public key/error contexts; PDF tests pin barcode/picture
+  contain-fit geometry). The full
   `./Linux/build.sh` gate and runtime `./Linux/build.sh --verify` are recorded
   in the private evidence.
 - Apple: `xcodebuild test -workspace Reports.xcworkspace -scheme MAD
@@ -875,11 +913,19 @@ flowchart TB
 
 Private evidence: `perf/performance-report.md` (full 160-row paired table,
 individual wall samples, CPU, RSS, output bytes, pages, placements, resource
-counters; raw `samples.jsonl` for core, extended and larger-logo runs). Clean
-Release Linux binaries built with the same Docker toolchain image on the same
-aarch64 host: baseline clean base `786b3f4076ef5631f35325a6833f95db2bbfef50`
-SHA-256 `6d21603787ec8a3f269a77bd763d8c83049ac52abb675103983cd105ccad578b`;
-candidate Release SHA-256 `66726ae6b049e3011f8183a5a976363d8ee96f2cf62dc2d7976b085cecb5fc7f`.
+counters; raw `samples.jsonl` for core and extended runs). Release Linux
+binaries built with the same Docker toolchain image on the same aarch64 host:
+baseline clean base `786b3f4076ef5631f35325a6833f95db2bbfef50` SHA-256
+`6d21603787ec8a3f269a77bd763d8c83049ac52abb675103983cd105ccad578b`; corrected
+production candidate Release SHA-256
+`1831d63c86504fed0d39662178056b4f5b6c6490abbe3aef7ddaa1a18409e126`; separate
+explicit benchmark Instrumentation Release SHA-256
+`d53b867ea81b3f668807137493fca6a8fb5b01a7d229c9930a3eb984f54906cd`
+(`-DMAD_BENCHMARK_IMAGE_RESOURCE_DIAGNOSTICS=ON`, used only for counters).
+Production timing never sets `MAD_IMAGE_RESOURCE_STATS`; all 64 deterministic
+artifact cells/ops match byte-for-byte between production and instrumented
+candidates. This correction run supersedes the earlier candidate binary, whose
+local evidence is retained separately.
 Baseline/candidate measurements interleaved in ABBA order per cell/operation;
 wall and CPU from the tiny fork/wait4 helper (`rss_exec.c`) with true child
 peak RSS (a first harness run inherited the Python parent's `ru_maxrss` across
@@ -898,30 +944,36 @@ resources base/cand):
 
 | Cell | Op | Wall ms base → cand | RSS MB | Bytes base → cand | Pages | Placements | PDF primary cand/base |
 |---|---|---:|---:|---:|---:|---:|---:|
-| none-100 | export_pdf | 131.8 → 132.1 | 55.2/55.2 | 18,253 → 18,253 | 3 | 0 | 0/0 |
-| repeated-100 | export_pdf | 328.8 → 186.5 | 58.1/55.6 | 191,735 → 24,682 | 3 | 403 | 1/403 |
-| distinct-100 | export_pdf | 334.7 → 189.2 | 58.3/55.8 | 192,535 → 27,094 | 3 | 403 | 5/403 |
-| none-1000 | export_pdf | 713.7 → 717.4 | 55.7/55.5 | 50,227 → 50,227 | 30 | 0 | 0/0 |
-| repeated-1000 | export_pdf | 2679.6 → 1233.5 | 59.1/56.1 | 1,805,833 → 110,560 | 30 | 4030 | 1/4030 |
-| distinct-1000 | export_pdf | 2725.2 → 1297.2 | 59.4/56.3 | 1,813,833 → 119,953 | 30 | 4030 | 5/4030 |
-| photo-1000 | export_pdf | 2729.6 → 1242.6 | 59.4/56.4 | 2,740,123 → 121,115 | 30 | 4030 | 5/4030 |
-| transparent-1000 | export_pdf | 3932.2 → 1231.3 | 59.4/56.3 | 3,420,111 → 110,953 | 30 | 4030 | 1/4030 (+1 mask) |
-| sizes-1000 | export_pdf | 3312.6 → 1279.0 | 60.8/56.0 | 6,614,861 → 148,119 | 67 | 4067 | 1/4067 |
-| rotating-1000 | export_pdf | 18394.2 → 18547.6 | 69.2/69.4 | 13,821,866 → 13,805,039 | 38 | 40038 | 40000/40038 |
-| oversized-1000 | export_pdf | 737.7 → 742.8 | 68.4/68.5 | 73,481 → 73,474 | 30 | 1 | 1/1 |
+| none-100 | export_pdf | 129.9 → 129.8 | 55.3/55.2 | 18,253 → 18,253 | 3 | 0 | 0/0 |
+| repeated-100 | export_pdf | 328.7 → 185.9 | 58.2/55.6 | 191,735 → 24,682 | 3 | 403 | 1/403 |
+| distinct-100 | export_pdf | 340.1 → 186.4 | 58.2/55.7 | 192,535 → 27,094 | 3 | 403 | 5/403 |
+| none-1000 | export_pdf | 716.5 → 715.0 | 55.7/55.5 | 50,227 → 50,227 | 30 | 0 | 0/0 |
+| repeated-1000 | export_pdf | 2722.7 → 1247.6 | 59.3/56.2 | 1,805,833 → 110,560 | 30 | 4030 | 1/4030 |
+| distinct-1000 | export_pdf | 2699.8 → 1236.9 | 59.3/56.2 | 1,813,833 → 119,953 | 30 | 4030 | 5/4030 |
+| photo-1000 | export_pdf | 2727.1 → 1236.0 | 59.1/56.1 | 2,740,123 → 121,115 | 30 | 4030 | 5/4030 |
+| transparent-1000 | export_pdf | 3980.9 → 1263.1 | 59.3/56.2 | 3,420,111 → 110,953 | 30 | 4030 | 1/4030 (+1 mask) |
+| sizes-1000 | export_pdf | 3344.4 → 1285.9 | 60.8/56.0 | 6,614,861 → 148,119 | 67 | 4067 | 1/4067 |
+| rotating-1000 | export_pdf | 18382.0 → 18912.8 | 69.0/69.1 | 13,821,866 → 13,805,039 | 38 | 40038 | 40000/40038 |
+| oversized-1000 | export_pdf | 734.9 → 732.0 | 68.5/68.6 | 73,481 → 73,474 | 30 | 1 | 1/1 |
 
-Extended-mode wall changes are mostly parity: repeated/distinct/photo/sizes
-PDF PDFs drop ~43–61% and bytes drop ~92–98%; rotating exceeds the 32-entry
-budget (4000/4000 or 40000/40000 placements decode/evict, retained decoded
-high-water 32,768 bytes, bounded 38/40038 primary resources, 18.4 s → 18.5 s
-at 1000 rows) and is reported as bounded-only efficiency; oversized 1600×1400
-PNG decodes once (8,960,000 allocation high-water) and bypasses retention
-(`bypassCount=1`, retained decoded 0). HTML/json-report/refresh/CSV outputs
-remain byte-identical between sides; HTML `ValidationOnly` adds ~0.5–1.5 MB
-RSS and ~0–2% time on normal fixtures, ~6–11% on the 40-unique rotating
-fixture's HTML where the old path performed no decoder validation; that cost
-is the explicit validation requirement, not hidden in resource counts. Exact
-individual samples and CPU user/sys medians are in the private report.
+Extended-mode wall changes are mostly parity or improvement: repeated,
+distinct, photo, transparent and sizes PDFs drop ~54–68% and bytes drop
+~92–98%; rotating exceeds the 32-entry budget (4000/4000 or 40000/40000
+placements decode/evict, 32 retained entries, retained decoded high-water
+32,768 bytes, bounded 4004/40038 primary resources, 18.4 s → 18.9 s at 1000
+rows) and is reported as bounded-only efficiency; oversized 1600×1400 PNG
+decodes once (8,960,000 allocation high-water), bypasses retention
+(`bypassCount=1`, retained decoded 0) and has PDF RSS/time parity. Controlled
+31/32/33/40-entry boundary runs show zero evictions at or below 32 entries and
+cyclic one-decode/one-eviction churn above it with 32,768 B retained decoded
+high-water. HTML/json-report/refresh/CSV outputs remain byte-identical between
+sides; HTML `ValidationOnly` adds ~0.5–1.5 MB RSS and ~0–2% time on normal
+fixtures, ~6% on the 40-unique rotating HTML (validation work where the old
+path performed none), and a transient decoded allocation high-water of
+8,960,000 B with ~6–7 MB extra RSS on the oversized 1600×1400 HTML/JSON
+validation path; that cost is the explicit validation requirement, not
+hidden in resource counts. Exact individual samples and CPU user/sys medians
+are in the private report.
 
 Text-only control: the `none` mode exercises the page builder with labels and no
 images; refresh, json-report, HTML, PDF and CSV outputs are byte-identical to
