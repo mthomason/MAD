@@ -45,6 +45,7 @@
 #import <MADFoundation/NSString+Comparison.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADCacheProtocol.h>
 #import <MADCocoaExtensions/CGGeometry+Extras.h>
 
 #import <MADSqlite3/MADArrayCaching.h>
@@ -79,9 +80,52 @@ static inline CGFloat HeightWithNextItem(CGFloat heightUsedCurrentPage, CGFloat 
 //  carried only for the fallback's log and assertion.
 typedef NSComparisonResult (*MADGroupLevelComparator)(id value, id value2, MADDataType dataType);
 
+/// The page-layout and page-index .madac files are transient scratch derived
+/// for one formatter/render pass; they are not a published result.  Formatters
+/// with an explicit operation override (madpreview / madpreview-qN / madprinter)
+/// write those scratch files into a private temporary directory so concurrent
+/// exports of the same document/generation cannot race on the shared cache
+/// directory.  Result-row caches (.maddb) and publication metadata stay in the
+/// document's shared cache directory and are consumed read-only.
+@interface MADReportFormatterScratchCache : NSObject <MADCacheProtocol>
+@property (nonatomic, strong) NSURL *directory;
+@end
+@implementation MADReportFormatterScratchCache
+- (NSURL *)cachedFilesDirectory { return self.directory; }
+@end
+
+static NSMutableArray<NSString *> *MADReportFormatterScratchPaths = nil;
+static void MADReportFormatterCleanupScratchPaths(void) {
+	NSArray<NSString *> *paths = nil;
+	@synchronized (MADReportFormatterScratchPaths) {
+		paths = [MADReportFormatterScratchPaths copy];
+		[MADReportFormatterScratchPaths removeAllObjects];
+	}
+	for (NSString *path in paths) {
+		[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+	}
+}
+static void MADReportFormatterRegisterScratchPath(NSString *path) {
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		MADReportFormatterScratchPaths = [NSMutableArray array];
+		atexit(MADReportFormatterCleanupScratchPaths);
+	});
+	@synchronized (MADReportFormatterScratchPaths) {
+		if (path.length > 0) [MADReportFormatterScratchPaths addObject: path];
+	}
+}
+static void MADReportFormatterUnregisterScratchPath(NSString *path) {
+	@synchronized (MADReportFormatterScratchPaths) {
+		if (path.length > 0) [MADReportFormatterScratchPaths removeObject: path];
+	}
+}
+
 @interface MADReportFormatter ()
 
 @property (nonatomic, readwrite, weak)      id <MADDocumentRenderProtocol> layout;
+@property (nonatomic, strong, nullable) MADReportFormatterScratchCache *scratchCache;
+@property (nonatomic, strong, nullable) NSURL *scratchCacheDirectory;
 @property (nonatomic, readwrite, strong)    MADSectionsLayout *sections;
 @property (nonatomic, readwrite, strong)    MADPageOptions *page;
 @property (nonatomic, readwrite, strong)    MADReportFormatterState *machineState;
@@ -126,9 +170,24 @@ typedef NSComparisonResult (*MADGroupLevelComparator)(id value, id value2, MADDa
 	NSUInteger _changedLevelsCount;
 }
 
+- (void)discardScratchCaches {
+	[self.reportIndexes finalizeDatabase];
+	[self.reportLayout finalizeDatabase];
+	self.reportIndexes = nil;
+	self.reportLayout = nil;
+	self.scratchCache = nil;
+	if (_scratchCacheDirectory != nil) {
+		NSString *path = _scratchCacheDirectory.path;
+		MADReportFormatterUnregisterScratchPath(path);
+		[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+		_scratchCacheDirectory = nil;
+	}
+}
+
 - (void)dealloc {
 	free(_groupComparators);
 	free(_changedLevels);
+	[self discardScratchCaches];
 }
 
 - (instancetype)initWithDocument: (id <MADDocumentRenderProtocol>)layout
@@ -617,6 +676,31 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	[self.reportLayout finalizeDatabase];
 	
 	id <MADCacheProtocol> cachedDelegate = self.cachedDelegate;
+	if (self.overrideIdentifier.length > 0) {
+		if (self.scratchCache == nil && self.scratchCacheDirectory == nil) {
+			NSString *temporary = NSTemporaryDirectory();
+			if (temporary.length > 0) {
+				NSString *name = [[NSString alloc] initWithFormat: @"mad-report-%@", NSUUID.UUID.UUIDString];
+				NSURL *directory = [[NSURL fileURLWithPath: temporary isDirectory: YES]
+					URLByAppendingPathComponent: name isDirectory: YES];
+				NSError *directoryError = nil;
+				if ([[NSFileManager defaultManager] createDirectoryAtURL: directory
+											 withIntermediateDirectories: YES
+															  attributes: nil
+																   error: &directoryError]) {
+					MADReportFormatterScratchCache *scratch = [[MADReportFormatterScratchCache alloc] init];
+					scratch.directory = directory;
+					self.scratchCache = scratch;
+					self.scratchCacheDirectory = directory;
+					MADReportFormatterRegisterScratchPath(directory.path);
+				} else {
+					os_log_error(OS_LOG_DEFAULT, "Report formatter scratch cache unavailable: %@",
+								 directoryError.localizedDescription);
+				}
+			}
+		}
+		if (self.scratchCache != nil) cachedDelegate = self.scratchCache;
+	}
 	
 	NSString *nixarray = [self newStringNameCurrentReportIndexes: _page.layoutSize
 														 andHash: (unsigned long)[self layoutIdentifier]];

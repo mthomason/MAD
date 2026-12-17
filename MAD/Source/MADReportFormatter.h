@@ -67,6 +67,12 @@ typedef NS_OPTIONS(NSUInteger, MADReportFormatterOptions) {
 
 - (void)loadFromCache:(CGSize)printableSize;
 
+/// Releases the operation-scoped page-layout/index scratch cache and clears
+/// the formatter's page arrays.  Call only after a render/export using this
+/// formatter has finished (normally or after cancellation); the next format
+/// rebuilds the pages.  Published result caches are untouched.
+- (void)discardScratchCaches;
+
 - (NSEnumerator <__kindof MADSectionRepresentation *> *)layoutEnumerator:(NSUInteger)pageIndex;
 
 - (CGFloat)heightSection:(NSNumber *)identifier;

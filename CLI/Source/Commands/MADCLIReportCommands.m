@@ -30,6 +30,7 @@
 #import <MAD/MADQueryFull.h>
 #import <MAD/MADReportExportSource.h>
 #import <MAD/MADReportExporting.h>
+#import <MAD/MADReportFormatter.h>
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADOperationRefresh.h>
 #import <MAD/MADHeadlessDocument.h>
@@ -3497,6 +3498,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		}
 	} @finally {
 		[MADReportExportCancellation popCurrentCancellation];
+		if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
+			MADReportFormatter *formatter = ((id <MADDocumentRenderProtocol>)document).reportFormatter;
+			[formatter discardScratchCaches];
+		}
 #if !defined(_WIN32)
 		// Block new SIGINT/SIGTERM deliveries, drain any signal event handler
 		// already queued for this operation, then restore dispositions. Pending
