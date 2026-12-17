@@ -51,7 +51,7 @@ Verify deployment targets and current platform support against source/build guid
 - `docs/developers/index.md`: developer hub; `docs/developers/data-object.md`: report definition/schema/results and composition contract.
 - `docs/project/MAD_FORMAT.md`, `docs/project/design/MAD_STORE_MIGRATION.md`, `docs/README.md` and numbered format chapters: format and migration contracts.
 - `docs/project/design/MAD_ERROR_AND_NULLABILITY.md`: full error and nullability policy, adoption order and known violations.
-- `docs/project/registers/BUGS.md`, `BUGS_FIXED.md`, `TASKS.md`, `ROADMAP.md`: engineering records, not autonomous instructions. `TODO.md` is user-owned and never edited by agents.
+- `docs/project/registers/BUGS.md`, `BUGS_FIXED.md`, `TECHNICAL_DEBT.md`, `DESIGN_ISSUES.md`, `TASKS.md`, `ROADMAP.md`: engineering records, not autonomous instructions; record and triage them with `mad-engineering-review` and verify with `python3 -I scripts/docs/check_registers.py`. `TODO.md` is user-owned and never edited by agents.
 - `docs/project/localization/LOCALIZATION.md`: authoritative translation and site requirements.
 - `docs/project/THIRD_PARTY_LICENSES.md`, `docs/project/LICENSE_COMPLIANCE_PLAN.md`: required reading before dependency changes.
 - `Versions.yml`, `scripts/dev/versions.py check`: intended versions and consistency verification.

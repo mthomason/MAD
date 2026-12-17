@@ -12,12 +12,22 @@ suspicious, or deliberately left as it is.
 
 Status key:
 
-- **Confirmed** -- a test proves the behavior is wrong; treat as a defect.
-- **Investigate** -- suspicious but needs a human judgment call (may be an
-  intentional hack or an old workaround).
-- **Quirk** -- odd implementation detail that happens to produce correct output.
-- **Open** -- known, and not fixed yet.
-- **Fixed** -- corrected; the entry has been moved to `BUGS_FIXED.md`.
+- **Confirmed** -- reproducible proof (test, command or source-level reproducer)
+  shows the behavior is wrong; treat as a defect.
+- **Investigate** -- suspicious but missing evidence or a needed decision; record
+  what proof is missing.
+- **Quirk** -- odd implementation detail that happens to produce correct output;
+  state the rationale.
+- **Intentional** -- deliberate behavior; state the rationale and authority.
+- **Open** -- legacy status for known, unfixed entries.
+- **Fixed** -- corrected; the complete entry has been moved to `BUGS_FIXED.md`.
+
+New structured entries use stable `BUG-NNN` identifiers and the fields required by
+`mad-engineering-review` (component, status, source path/symbol, evidence or reproducer,
+impact, next decision or missing proof). Cross-links name one primary entry. Legacy
+entries without an ID remain valid legacy text and are not rewritten. Partly fixed
+entries stay open, and a pending PR issue stays open until the target revision supports
+the fix; only then is the complete entry moved to `BUGS_FIXED.md`.
 
 ## MADAPI
 
@@ -47,6 +57,9 @@ Status key:
 - `MADStore` opened and migrated a newer store revision, and the container reader ignored the header's version words
 - The Apple print page walk's node substitution is inside a block comment
 - `MADAlignment`'s coder read decoded bytes without checking the pointer or length
+- BUG-001 — Cairo PDF image drawing scales image pixels by the frame size instead of contain-fit (fixed in merged PR #119; full text in [`BUGS_FIXED.md`](BUGS_FIXED.md))
+- BUG-002 — Apple byte-consuming exports omit static images because `renderedImageData` returns nil (fixed in merged PR #119; full text in [`BUGS_FIXED.md`](BUGS_FIXED.md))
+- BUG-003 — Malformed present static-image bytes silently degrade instead of failing explicitly (fixed in merged PR #119; full text in [`BUGS_FIXED.md`](BUGS_FIXED.md))
 
 ### The document thumbnail uses the deprecated QuickLook file-attribute keys
 - **Status:** Open -- kept deliberately, behind a scoped pragma.
@@ -478,6 +491,14 @@ Status key:
 - `MADSectionLayoutAttributes +movePlacedItem:` teleports an isolated item to the origin
 - MAD's document fixtures shared one store across test runs
 - `RptqStoreContext -setRelationship:value:onObject:` does not unlink old inverse targets when replacing or clearing a relationship
+
+### BUG-006 — SIGINT during a Cairo PDF export leaves a `.mad-pdf-*.part` staging file
+- **Component:** MAD / Cairo PDF exporter / process cancellation
+- **Status:** Confirmed (observed SIGINT behavior; no fix authorized)
+- **Where:** `MAD/Source/MADReportExporterPDFCairo.m:917-926` (`MADReportPDFStagingPath`), staging write and cleanup at `:1073-1221`; the exporter cleans staging files on returned failures but the process has no SIGINT handler that runs this cleanup.
+- **Evidence:** Process-level sentinel check against the merged production Linux binary (long rotating PDF export, `SIGINT` sent during export): the export process terminated and left a `.mad-pdf-<uuid>.part` staging file in the destination directory; the existing destination sentinel remained byte-identical. In-process export/refresh cancellation tests still pass and error paths remove staging. Only SIGINT during that long rotating Cairo PDF export was observed; other signal deliveries, cancellation points, backends and platforms were not tested, so this entry does not claim general cancellation behavior.
+- **Impact:** An interrupted long PDF export can leave a stale hidden staging file beside the destination until manually removed, consuming disk space; the documented destination remains protected. See the [Stage 3E.2 platform limits](../design/MAD_ELEMENTS_AND_EXTENSIONS.md#platform-summary-and-remaining-risks).
+- **Next decision / missing proof:** Decide whether stale-staging cleanup or signal-aware cleanup belongs to the exporter or a higher process owner, and test the chosen cleanup path without weakening destination preservation. No product change is authorized by this record.
 
 ## MADFoundation
 
@@ -976,6 +997,15 @@ wrong answer.
 - **Test:** `MADBarcodeViewTests testProgrammaticConstructionIsRefused` and
   `testBarcodePropertyIsAnInstanceOfMADBarcode`.
 
+### BUG-004 — Barcode decimal payloads lose scale and vary with locale
+- **Component:** MAD / barcode element payload conversion
+- **Status:** Confirmed (owner decision pending; legacy behavior intentionally preserved)
+- **Where:** `MAD/Source/MADDocumentObjectDataReferenceBarcode.m -formattedStringForValue1:`, `-formattedStringForValue2:`, `MAD/Source/MADPrintPageElementBarcode.m`, and `Linux/Tests/MADBarcodeExportTests.m testBarcodePayloadCharacterization`.
+- **Evidence:** Characterization pins a `DECIMAL(38,2)` `NSDecimalNumber` `10.50` reaching the encoder as `11` because conversion calls `formattedString:forValue:` without the source field's scale and the default `decimalCount` 0 rounds at scale 0. String `10.50` and leading zeros (`000123`) survive; NULL/empty produce blank; enabling numeric formatting with `de_DE` puts `1.234,50 €` in the payload while `en_US` yields `$1,234.50` (design note in `docs/project/design/MAD_ELEMENTS_AND_EXTENSIONS.md`).
+- **Impact:** Barcodes built from decimal/numeric fields can drop fractional precision and change encoded data with the document locale/currency format; identifiers represented as decimals cannot round-trip exactly. Existing documents rely on this behavior, so changing it without an approved opt-in/migration would silently change payloads.
+- **Next decision / missing proof:** Owner decision `DESIGN-001` selects canonical payload mode/migration; primary policy/options entry is `DESIGN-001`. Until approved, keep legacy behavior and characterization tests unchanged; no runtime change is authorized.
+
+
 ## MADMySQL
 
 Covered by an offline suite (`MADMySQLTests.m`) plus a live suite
@@ -1395,6 +1425,15 @@ bundle's header search path.
 
 ## CLI
 
+### BUG-005 — Generated table layouts overflow the page and clip right-hand columns
+- **Component:** CLI layout generator / layout apply / renderer page bounds
+- **Status:** Confirmed (open; policy decision in DESIGN-005)
+- **Where:** `CLI/Source/Authoring/MADCLILayoutInterchange.m +tableModelForDocument:query:error:` (fixed `totalWidth = 468`, `gap = 4`, minimum width 56, no page-width check), `MAD/Source/MADReportPageBuilder.m` (no horizontal clamp), and `docs/project/design/MAD_ELEMENTS_AND_EXTENSIONS.md` ("Bounds and the eleven-column sample").
+- **Evidence:** The measured 11-column sample produces stored/reopened frames `x = 8 + 60i, width = 56`; the last element's right edge is 664 pt stored and 665 pt rendered against a 612 pt page / 611 pt printable edge (53-54 pt overflow). `layout verify` reports two `out-of-page` warnings; the PDF MediaBox clips the right-hand columns while CSV remains complete. Manually fitted frames verify with zero diagnostics. This is the recorded reproduction in the design note; policy options/costs are in `DESIGN-005`.
+- **Impact:** Automatically generated layouts for wider queries silently clip columns in printed/PDF output unless the user notices warnings; repairing user-authored frames silently is also unacceptable.
+- **Next decision / missing proof:** Owner chooses the generator/validation policy in `DESIGN-005` and adds a regression test; `DESIGN-005` is the primary policy entry. Do not silently clamp stored user frames.
+
+
 ### `mad refresh` and `mad export` cannot carry per-source credentials for a composition
 - **Status:** Superseded (2026-12-14) — historical legacy-CLI entry; pending archive review. This entry describes the pre-Stage-1 legacy CLI.
   The legacy dispatcher and `--credentials` option were removed in Stage 1.2;
@@ -1464,11 +1503,20 @@ bundle's header search path.
   `--probe` rather than going unnoticed.
 - **Test:** the probe's report item (counted, never fatal).
 
+### BUG-007 — Original Linux intermittent MADQLTests failure is unexplained and unresolved
+- **Component:** Linux headless CTest suite / `MADQLTests`
+- **Status:** Investigate (underlying intermittent failure unresolved; diagnostic visibility is corrected separately in `BUG-008`)
+- **Where:** `Linux/Tests/MADQLTests.m` (CTest target `MADQLTests`, CTest #102) and the `Linux/build.sh` CTest failure path; original master run `49985140969`, job `154075311507` attempt 1.
+- **Evidence:** `MADQLTests` failed in 4.16 s with 134/135 suites passing and exit 8; the old reporter lost the assertion behind interleaved parallel output (the diagnostic-visibility defect fixed separately in `BUG-008`). Retry job `154086611802` passed; ten baseline attempts (five isolated and five full parallel) using unchanged product passed (`MADQLTests` 33 tests, 1 need, 0 failed; 135/135 parallel). No failing method was reproduced and no cause is established; the new bounded reporter captures future failure assertions but did not explain this historical run.
+- **Impact:** The required Linux verification can fail intermittently on unrelated changes, while green retries leave the underlying cause unknown. Scope (test race, harness/environment timing or product bug) is unproven; the failure cannot be claimed resolved.
+- **Next decision / missing proof:** If it recurs, use the bounded failure report/`LastTest.log` assertion and isolate reproducibility before any timing, test or product change. Do not treat green retries or `BUG-008`'s reporting fix as resolving this failure; no speculative change is authorized.
+
 *Archived (fixed; full text, test and any commit hash in [`BUGS_FIXED.md`](BUGS_FIXED.md)):*
 
 - `mad refresh` over MySQL aborted: a category is not a symbol, so the linker dropped it
 - Three `Rptq…+extras.h` imports were spelled in the wrong case, which only a case-sensitive filesystem can see
 - The pinned cross-platform export digests went stale on the Apple side
+- BUG-008 — Linux CTest failure diagnostics lost the failing assertion behind interleaved output (fixed in merged PR #117; full text and test in [`BUGS_FIXED.md`](BUGS_FIXED.md))
 
 ## Build wiring (Xcode references)
 

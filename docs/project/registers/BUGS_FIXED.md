@@ -1662,6 +1662,39 @@ reference to "BUGS.md, the X entry" still lands.
   `testReplacingAToManyRelationshipUnlinksRemovedMembers`, and
   `testRemovingAMemberFromAToManyRelationshipUnlinksIt`.
 
+### BUG-001 — Cairo PDF image drawing scales image pixels by the frame size instead of contain-fit
+- **Component:** MAD / Cairo PDF exporter
+- **Status:** Fixed 2026-12-17 (merged PR #119; merge commit `6ba0385f5`, reviewed head `5c742ad4e`; merged tree matches the reviewed head)
+- **Where:** `MAD/Source/MADReportExporterPDFCairo.m -drawImageData:frame:cr:` (lines 742-755), called for static images and barcodes.
+- **Evidence:** The code computes `scale = fmin(frameWidth / imageWidth, frameHeight / imageHeight)` and `drawnWidth`/`drawnHeight`, but then calls `cairo_scale(cr, drawnWidth, drawnHeight)` while painting a pixel-sized image surface rather than scaling a unit square. A 64x64 image in a 20x20 frame gets `drawnWidth = drawnHeight = 20` and paints a 1280x1280 image clipped by the page. `scripts/bench/image_workload.py` rejects the clean baseline's PDF geometry with this result; `Linux/Tests/MADPDFExportTests.m testThePDFCarriesTheBarcodeAndThePictureAsImages` only checks XObject pixel dimensions, so it misses the defect.
+- **Impact:** Cairo PDF exports (Linux/Windows headless PDF) silently draw images and barcodes at the wrong size, clipping them and corrupting report layout while reporting success.
+- **Next decision / missing proof:** Merge the reviewed PR #119 correction, which uses the shared contain-fit helper with uniform `cairo_scale(cr, scale, scale)` and pins real barcode and picture matrices. After the target revision contains the fix and tests, move this entry to `BUGS_FIXED.md` with the merged commit and test names; do not mark it fixed before merge.
+- **Now:** The merged Cairo exporter uses the shared contain-fit helper (`-drawImageSurface:pixelWidth:pixelHeight:frame:cr:`): uniform `cairo_scale(cr, scale, scale)` on both axes plus centered translation, used for static images and barcodes. Merged source hash on `origin/master` `6ba0385f5` matches reviewed head `5c742ad4e`.
+- **Test:** `Linux/Tests/MADPDFExportTests.m testThePDFCarriesTheBarcodeAndThePictureAsImages` pins the real 224×96 barcode at 112×48 centered in its 160×48 frame and the 1×1 picture at 64×64 centered in 96×64 for every walked placement; full Linux suite 135/135, `MADPDFExportTests` 6 tests/1,480 checks.
+- **Commit:** `6ba0385f5583fa0176f0e854cfdf82a75b75e93b` (merge of PR #119; correction `d201ff5fb54f9a2bd4c9e54e2f7e84ee6d42b606`).
+
+### BUG-002 — Apple byte-consuming exports omit static images because renderedImageData returns nil
+- **Component:** MAD / image elements / Apple exporters
+- **Status:** Fixed 2026-12-17 (merged PR #119; merge commit `6ba0385f5`, reviewed head `5c742ad4e`; merged tree matches the reviewed head)
+- **Where:** `MAD/Source/MADPrintPageElement.m -renderedImageData` (lines 186-195), `MAD/Source/MADReportLineRepresentation.m -imageData`, `MAD/Source/MADReportExporterHTML.m -appendLine:toHTML:` and `MAD/Source/MADReportExporterJSONReport.m -appendLineToJSON:line:`.
+- **Evidence:** On `__APPLE__`, `MADPrintPageElementImage -renderedImageData` unconditionally returns `nil`; the line representation therefore exposes no image bytes, so HTML/html-flow embed no data URI and json-report emits no image token even when the element has a decoded picture. The existing Apple test `testInvalidImageBytesReadAsNoImage` checks `reference.image`, not the byte-consumer path.
+- **Impact:** Reports with images exported from Apple apps to HTML or json-report silently lose their image content while still reporting a successful export; byte outputs differ between Apple and headless platforms.
+- **Next decision / missing proof:** Merge PR #119, which exposes validated original PNG bytes on every platform (`resource.encodedData`) and covers HTML/json-report on Apple. After the target revision supports and tests it, move this entry to `BUGS_FIXED.md` with the merged commit and tests.
+- **Now:** Merged `MADPrintPageElementImage -renderedImageData` returns `self.staticImageResource.encodedData` on every platform: validated original PNG bytes, while Apple native drawing still uses the decoded native image. iPhone simulator full suite and macOS focused tests passed at the reviewed head; merged tree `6ba0385f5` matches `5c742ad4e`.
+- **Test:** `MAD/MADTests/MADDocumentObjectDataReferenceImageTests.m testValidatedOriginalPNGBytesAreExposedToBytesConsumers`; `MAD/MADTests/MADReportExporterTests.m testElementBaselineImageDrawPlacement` asserts Apple HTML data URIs and json-report image tokens; Linux `MADReportExporterTests.m testElementBaselineImagesReusePlacementAndMissingControl` and `testImageMixedSectionsOverlapTransparencyAndPages` cover the same byte/export seams on headless.
+- **Commit:** `6ba0385f5583fa0176f0e854cfdf82a75b75e93b` (merge of PR #119; implementation `acbfee979a092dacef8b0662b4229376c93dd742` and `d201ff5fb54f9a2bd4c9e54e2f7e84ee6d42b606`).
+
+### BUG-003 — Malformed present static-image bytes silently degrade instead of failing explicitly
+- **Component:** MAD / image elements / Cairo PDF and Apple image decoding
+- **Status:** Fixed 2026-12-17 (merged PR #119; merge commit `6ba0385f5`, reviewed head `5c742ad4e`; merged tree matches the reviewed head)
+- **Where:** `MAD/Source/MADPrintPageElement.m -initWithDefinition:` and `-renderedImageData` (171-195), `MAD/Source/MADReportExporterPDFCairo.m -drawImageData:frame:cr:` (718-733, silent return after decode failure), and `MAD/MADTests/MADDocumentObjectDataReferenceImageTests.m testInvalidImageBytesReadAsNoImage` (218-228).
+- **Evidence:** Present non-PNG or corrupt bytes are accepted through the element and byte path without structural validation; Cairo's `drawImageData:` destroys a failed surface and returns void, so a present but undecodable image produces a successful PDF with no image. On Apple, `UIImage imageWithData:` returns nil and the existing characterization test pins `reference.image == nil` for `"not a PNG image"`, making a malformed present value indistinguishable from an intentional blank placeholder.
+- **Impact:** Corrupt/truncated/unsupported image data can silently disappear from rendered output or produce broken byte exports; export succeeds with no structured error or element/page context, so users cannot tell a malformed image from a blank placeholder.
+- **Next decision / missing proof:** Merge PR #119's structural/PNG validation, explicit placeholder-versus-malformed errors (`MADImageResourceErrorDomain`), page element error wrapping and malformed/truncated tests; its corrected branch also adds structured failure for a missing required Cairo surface. After merge, move this entry to `BUGS_FIXED.md` with the merged commit and tests. Preserve intentional nil/zero-length placeholders blank.
+- **Now:** Merged `MADInspectPNGData` and platform decoders reject non-PNG, malformed, truncated, CRC-corrupt, unsupported and unsafe-dimension present data with `MADImageResourceErrorDomain` wrapped in `MADReportRenderErrorDomain`/`MADReportRenderErrorPageBuildFailed` with element identifier, page index and operation `image`; nil/zero-length bytes remain intentional blank placeholders. A present static resource with a missing Cairo surface fails with structured `ResourceUnavailable` rather than exporting a blank, preserving destination and reviewed generation. The reviewed correction also removed alias retention and the production diagnostics writer; merged tree `6ba0385f5` matches `5c742ad4e`.
+- **Test:** `Linux/Tests/MADImageElementTests.m testInvalidTruncatedAndCorruptImagesFailExplicitly`, `testImagePlaceholdersAreBlankWithoutError`, `testResourceStoreDoesNotRetainEqualSourceAliases`, `testResourceStoreDoesNotWriteEnvironmentDiagnostics`; `Linux/Tests/MADReportExporterTests.m testPDFMissingCairoSurfaceFailsStructuredAndPreservesDestination`, `testImageDecodeFailureAfterGoodRowsPreservesDestination`; `MAD/MADTests/MADDocumentObjectDataReferenceImageTests.m testPlaceholderAndMalformedImagesOnApple`.
+- **Commit:** `6ba0385f5583fa0176f0e854cfdf82a75b75e93b` (merge of PR #119; implementation `acbfee979a092dacef8b0662b4229376c93dd742` and `d201ff5fb54f9a2bd4c9e54e2f7e84ee6d42b606`).
+
 ## MADFoundation
 
 ### `MADURLFactory +newURLForLocalApplicationSupportDirectory` threw `NSInvalidArgumentException` without a bundle identifier, and `+groupRootURLForIdentifier:` targeted `~/Library/Group Containers` on macOS
@@ -4165,6 +4198,17 @@ reference to "BUGS.md, the X entry" still lands.
   the create-document operations) and was corrected because it would have failed the
   same way the day it joins.
 - **Test:** the Linux image build (the fix's own regression test).
+
+### BUG-008 — Linux CTest failure diagnostics lost the failing assertion behind interleaved output
+- **Component:** Linux build / CI test failure diagnostics
+- **Status:** Fixed 2026-12-17 (merged PR #117; merge commit `08a458210`, implementation `43f79bbaa` and option parsing `6b1267b6b`)
+- **Where:** `Linux/build.sh` CTest failure path; `Linux/ctest-failure-report.sh`; `Linux/ctest-failure-report_test.sh`.
+- **Evidence:** Historical master run `49985140969`, job `154075311507` attempt 1 failed CTest #102 `MADQLTests` in 4.16 s with 134/135 suites passing and exit 8; the old `Linux/build.sh` failure branch captured verbose parallel CTest output, matched broad patterns including every `MADTEST` line and suite names containing `Failed`, and kept `tail -40`. Interleaved output from unrelated suites filled the tail, so the `MADQLTests` assertion was absent from the published log (PR #117 "Linux failure visibility diagnostics"). This records only the diagnostic-visibility defect; the underlying intermittent failure remains separate and unresolved in `BUG-007`.
+- **Impact:** Linux jobs could fail with no actionable failing assertion or element context, making diagnosis of intermittent failures impossible and obscuring whether a product defect or infrastructure timing caused the run.
+- **Now:** On nonzero CTest exit `Linux/build.sh` pipes the verbose transcript and `Testing/Temporary` to `Linux/ctest-failure-report.sh`, preserving the original exit status and success output. The helper prefers CTest's per-test `LastTest.log` output blocks, retains suite IDs and assertion/exception/crash text or a bounded fallback tail, bounds failures/lines/line length with explicit omission markers, and excludes command/directory metadata. It does not assert or imply resolution of `BUG-007`.
+- **Test:** `Linux/ctest-failure-report_test.sh` (76 checks: deterministic 135-suite interleaved fixture, assertion/exception/crash/missing-log cases, bounds and omission markers, base-ten option parsing, controlled `build.sh` success/failure paths preserving exit 8/3) and `Linux/build.sh` failure path.
+- **Commit:** `08a458210bcc48377af8d8a161d698bfd1752681` (merge of PR #117; implementation `43f79bbaa4461ed7e229f2a3bafe63b54906e6cf`, option bounds `6b1267b6b8ac1c656d0c7f24172bbae2f0a6e881`).
+- **Next decision / missing proof:** None for the reporting defect; the separate intermittent `MADQLTests` failure is tracked as open `BUG-007` and needs a recurrence with captured diagnostics or a reproducible cause before any fix is decided.
 
 ## Build wiring (Xcode references)
 

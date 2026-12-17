@@ -8,14 +8,20 @@ The engineering task queue for _MAD Designer_.
 
 ## How this relates to the other tracking files
 
-Three files track work, and they are deliberately different things:
+The tracking files are deliberately different things:
 
-* `BUGS.md` — the **defect register**. Every confirmed wrong behaviour, with the test that
-  pins it. Evidence, not a queue.
-* `TODO.md` — the user's **product wishlist**. Features and ideas, written by hand.
-* `TASKS.md` — this file, the **engineering queue**. What is actively being worked, in
-  order, with enough context to start cold. Entries link to `BUGS.md` rather than
-  restating it.
+* `BUGS.md` — the **defect register**. Observed wrong or suspicious behaviour with
+  status (`Confirmed`, `Investigate`, `Quirk`/`Intentional`) and evidence; not a queue.
+* `TECHNICAL_DEBT.md` — maintainability, resource-cost, duplication and test-divergence
+  findings with a concrete consequence; evidence, not a queue.
+* `DESIGN_ISSUES.md` — unanswered decisions with affected contracts, options, costs and
+  owner; approved decisions link the authoritative design. Agents never approve them.
+* `TODO.md` — the user's **product wishlist** (never edit by agents). Features and ideas,
+  written by hand.
+* `TASKS.md` — this file, the **approved engineering queue**. What is actively being
+  worked, in order, with enough context to start cold. Entries cross-link the registers
+  (for example `BUG-004` or `DESIGN-001`) rather than copying findings; recording a
+  finding never queues work.
 
 Status key: **Open** · **In progress** · **Blocked** · **Done**.
 

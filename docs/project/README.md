@@ -11,9 +11,11 @@ frozen snapshot and is not maintained against these files.
 
 ## Registers
 
-* [BUGS.md](registers/BUGS.md) — the open defect and quirk register.
+* [BUGS.md](registers/BUGS.md) — the open defect, suspicious-behavior and quirk register.
 * [BUGS_FIXED.md](registers/BUGS_FIXED.md) — the archive of fixed defects.
-* [TASKS.md](registers/TASKS.md) — the engineering task queue.
+* [TECHNICAL_DEBT.md](registers/TECHNICAL_DEBT.md) — maintainability, resource-cost, duplication and test-divergence findings with concrete consequences.
+* [DESIGN_ISSUES.md](registers/DESIGN_ISSUES.md) — unanswered decisions, options, costs and owners; approved decisions link the authoritative design.
+* [TASKS.md](registers/TASKS.md) — the approved engineering task queue; findings are cross-linked, not copied.
 * [TODO.md](registers/TODO.md) — the author's product wishlist.
 * [ROADMAP.md](registers/ROADMAP.md) — the order the tracks are picked up in.
 * [CLI_STAGE1_COVERAGE.md](registers/CLI_STAGE1_COVERAGE.md) — the historical
@@ -24,6 +26,12 @@ frozen snapshot and is not maintained against these files.
   acceptance evidence and limits ledger.
 * [FUTURE_FEATURES.md](registers/FUTURE_FEATURES.md) — the indexed register of
   vision-required features.
+
+Structured register entries use stable `BUG-`, `DEBT-` and `DESIGN-` IDs and follow
+`mad-engineering-review`; run `python3 -I scripts/docs/check_registers.py` after edits.
+When a debt or design register is split under the archive policy, the optional companion
+files are `TECHNICAL_DEBT_ARCHIVE.md` and `DESIGN_ISSUES_ARCHIVE.md`; the checker
+recognizes and validates either archive when present.
 
 `WARNINGS_INVENTORY.md` and `WARNINGS_PLAN.md` live in `registers/` but are
 gitignored local-only scratch; they are not in version control.
