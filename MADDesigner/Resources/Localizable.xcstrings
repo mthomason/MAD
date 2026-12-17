@@ -49205,42 +49205,6 @@
         }
       }
     },
-    "Field (PNG)": {
-      "comment": "Data Field Show as option: a binary database field shown as PNG.",
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Feld (PNG)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Campo (PNG)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "フィールド (PNG)"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Campo (PNG)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "字段 (PNG)"
-          }
-        }
-      }
-    },
     "How the barcode converts field values into encoder input. Legacy keeps the historical formatting; canonical encodes exact scale-preserving machine text.": {
       "comment": "Tooltip for the barcode payload mode popup.",
       "extractionState": "manual",

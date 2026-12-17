@@ -902,7 +902,7 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 	_showAsPopup.toolTip = NSLocalizedString(@"Whether the image shows an embedded asset or a database field as PNG.", @"Tooltip for the image Show as popup.");
 	_showAsPopup.accessibilityLabel = NSLocalizedString(@"Show As", @"Accessibility label for the Show as popup.");
 	[_showAsPopup addItemWithTitle:NSLocalizedString(@"Embedded Image", @"Data Field Show as option: an embedded image asset.")];
-	[_showAsPopup addItemWithTitle:NSLocalizedString(@"Field (PNG)", @"Data Field Show as option: a binary database field shown as PNG.")];
+	[_showAsPopup addItemWithTitle:NSLocalizedString(@"Image (PNG)", @"Data Field Show as option: a binary database field shown as PNG.")];
 	_showAsRow = [self makeInspectorRowWithLabel:NSLocalizedString(@"Show as", @"Inspector row label for the chosen presentation.") control:_showAsPopup];
 	[bindingStack addArrangedSubview:_showAsRow];
 
