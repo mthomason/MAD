@@ -14,6 +14,7 @@
 
 #import "MADReportPageBuilder.h"
 
+#import "MADImageResource.h"
 #import "MADDocumentRenderProtocol.h"
 #import "MADocumentSectionType.h"
 #import "MADDocumentObjectDataReference.h"
@@ -92,6 +93,7 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 
 @implementation MADReportPageBuilder {
 	__weak NSObject <MADPrintPageRendererDataSourceProtocol> *_dataSource;
+	MADImageResourceStore *_imageResources;
 }
 
 #pragma mark - The render side's geometry and preparation
@@ -214,8 +216,32 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 - (instancetype)initWithDataSource:(NSObject <MADPrintPageRendererDataSourceProtocol> *)dataSource {
 	if (self = [super init]) {
 		_dataSource = dataSource;
+#if defined(__APPLE__)
+		_imageResources = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple];
+#else
+		_imageResources = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo];
+#endif
 	}
 	return self;
+}
+
+#pragma mark - Operation image resources
+
+- (MADImageResourceStore *)imageResourceStore {
+	return _imageResources;
+}
+
+- (void)setImageResourceBackend:(MADImageResourceBackend)backend {
+	_imageResources = [[MADImageResourceStore alloc] initWithBackend:backend];
+}
+
+- (void)setImageResourceDecodedByteLimit:(NSUInteger)decodedByteLimit
+						encodedByteLimit:(NSUInteger)encodedByteLimit
+							  entryLimit:(NSUInteger)entryLimit {
+	_imageResources = [[MADImageResourceStore alloc] initWithBackend:_imageResources.backend
+													decodedByteLimit:decodedByteLimit
+													encodedByteLimit:encodedByteLimit
+														  entryLimit:entryLimit];
 }
 
 #pragma mark - MADDocumentObjectDataReferenceProtocol
@@ -363,6 +389,7 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 																														  page: pageIndex
 																														  item: item
 																														itemID: pageSection.detailRowId];
+				[dataReference setImageResourceStore: _imageResources];
 
 				__kindof MADPrintPageElement *drawingObject = [MADPrintPageElement newDocumentObject:dataReference];
 				if (drawingObject.renderError != nil) {

@@ -20,6 +20,7 @@
 #import "MADReportExportSource.h"
 #import "MADReportExportWriter.h"
 #import "MADReportExporterRegistry.h"
+#import "MADImageResource.h"
 #import "MADReportLineRepresentation.h"
 #import "MADReportPageBuilder.h"
 #import "MADReportPageRepresentation.h"
@@ -277,6 +278,7 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 
 	id <MADDocumentRenderProtocol> renderDocument = (id <MADDocumentRenderProtocol>)document;
 	MADReportPageBuilder *builder = [MADReportPageBuilder builderForDocument: renderDocument];
+	[builder setImageResourceBackend: MADImageResourceBackendValidationOnly];
 	CGRect trimBox = [MADReportPageBuilder pageTrimBox];
 	MADReportFormatter *reportFormatter = renderDocument.reportFormatter;
 

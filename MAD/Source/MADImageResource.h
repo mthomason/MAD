@@ -1,0 +1,171 @@
+//
+//  MADImageResource.h
+//  MAD
+//
+//  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
+//
+//  Private operation-scoped owner for validated static image resources.  Not a
+//  public header: it is not imported by MAD.h and is not in the framework's
+//  Public Headers phase.
+//
+//  One MADImageResourceStore belongs to one page builder / render operation.
+//  It validates PNG bytes with the platform decoder, deduplicates equal content
+//  by digest (with byte equality on hash matches) and retains at most a bounded
+//  LRU of decoded backend resources.  It is never a singleton, never attached
+//  to a persisted element and never retained past the operation that owns it.
+//  Concurrent operations own independent stores and decoded handles.
+//
+
+#ifndef MAD_MADImageResource_h
+#define MAD_MADImageResource_h
+
+#include <TargetConditionals.h>
+#import <Foundation/NSObject.h>
+#import <Foundation/NSData.h>
+#import <Foundation/NSError.h>
+
+#import "MADDocumentObjectDataReference.h"
+#import "MADPrintPageElement.h"
+#import "MADReportLineRepresentation.h"
+#import "MADReportPageBuilder.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+@class NSMutableArray;
+
+/// How the operation will consume a validated resource.  Validation uses the
+/// same platform decoder in every mode; only the retained representation
+/// differs.
+typedef NS_ENUM(NSInteger, MADImageResourceBackend) {
+	/// Headless Cairo PDF drawing: retain one immutable cairo_image_surface_t.
+	MADImageResourceBackendCairo = 0,
+	/// Apple native drawing: retain one decoded UIImage/NSImage (Core Graphics).
+	MADImageResourceBackendApple = 1,
+	/// HTML / json-report / html-flow: validate and retain immutable encoded
+	/// bytes only; the decoded validation allocation is released immediately.
+	MADImageResourceBackendValidationOnly = 2,
+};
+
+/// Stable private error domain for image validation/decoding.  The page
+/// element wraps these into MADReportRenderErrorDomain with element, page,
+/// operation and underlying reason.
+extern NSString * const MADImageResourceErrorDomain;
+
+typedef NS_ENUM(NSInteger, MADImageResourceErrorCode) {
+	MADImageResourceErrorUnsupportedFormat = 1,
+	MADImageResourceErrorMalformedData = 2,
+	MADImageResourceErrorTruncatedData = 3,
+	MADImageResourceErrorDecodeFailed = 4,
+	MADImageResourceErrorUnsafeDimensions = 5,
+};
+
+/// Fixed per-entry metadata accounting (digest, dimensions, pixel format,
+/// ownership fields and bookkeeping).  The real footprint is bounded by
+/// entryLimit * metadataBytes; tests can read it on the resource.
+extern const NSUInteger MADImageResourceMetadataBytes;
+
+/// One immutable validated resource.  Equal content shares one instance inside
+/// an operation; an instance may outlive its store entry only through the
+/// drawing object/line that is using it (eviction affects efficiency, never
+/// correctness).
+@interface MADStaticImageResource : NSObject
+
+/// Immutable validated original PNG bytes.
+@property (readonly, nonatomic, copy) NSData *encodedData;
+@property (readonly, nonatomic, copy) NSData *contentDigest;
+@property (readonly, nonatomic) NSUInteger pixelWidth;
+@property (readonly, nonatomic) NSUInteger pixelHeight;
+/// Decoded stride * height (pixels and pixel format accounted separately).
+@property (readonly, nonatomic) NSUInteger decodedBytes;
+@property (readonly, nonatomic) NSUInteger stride;
+@property (readonly, nonatomic, copy) NSString *pixelFormatDescription;
+@property (readonly, nonatomic) NSUInteger encodedBytes;
+@property (readonly, nonatomic) NSUInteger metadataBytes;
+/// Decoded bytes actually retained by this resource (0 for ValidationOnly).
+@property (readonly, nonatomic) NSUInteger retainedDecodedBytes;
+/// Decoded native image for MADImageResourceBackendApple (nil otherwise).
+@property (readonly, nonatomic, nullable) MADReferenceImage *nativeImage;
+/// Cairo image surface pointer for MADImageResourceBackendCairo (nil otherwise).
+/// Typed as void * so this private header stays usable without cairo headers.
+- (nullable void *)decodedCairoSurface;
+
+@end
+
+/// Operation-scoped image owner.  All methods are synchronous and must be
+/// used from one operation/thread; separate exports own separate stores.
+@interface MADImageResourceStore : NSObject
+
+- (instancetype)initWithBackend:(MADImageResourceBackend)backend;
+- (instancetype)initWithBackend:(MADImageResourceBackend)backend
+			   decodedByteLimit:(NSUInteger)decodedByteLimit
+			   encodedByteLimit:(NSUInteger)encodedByteLimit
+					 entryLimit:(NSUInteger)entryLimit NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+
+@property (readonly, nonatomic) MADImageResourceBackend backend;
+@property (readonly, nonatomic) NSUInteger decodedByteLimit;
+@property (readonly, nonatomic) NSUInteger encodedByteLimit;
+@property (readonly, nonatomic) NSUInteger entryLimit;
+
+/// Internal diagnostics for tests and the private benchmark counter channel
+/// (MAD_IMAGE_RESOURCE_STATS); never a public protocol or CLI contract.
+@property (readonly, nonatomic) NSUInteger hitCount;
+@property (readonly, nonatomic) NSUInteger missCount;
+@property (readonly, nonatomic) NSUInteger evictionCount;
+@property (readonly, nonatomic) NSUInteger decodeCount;
+@property (readonly, nonatomic) NSUInteger decodeFailureCount;
+@property (readonly, nonatomic) NSUInteger bypassCount;
+@property (readonly, nonatomic) NSUInteger entryCount;
+@property (readonly, nonatomic) NSUInteger retainedDecodedBytes;
+@property (readonly, nonatomic) NSUInteger retainedEncodedBytes;
+@property (readonly, nonatomic) NSUInteger retainedMetadataBytes;
+@property (readonly, nonatomic) NSUInteger retainedBytes;
+@property (readonly, nonatomic) NSUInteger retainedDecodedHighWaterBytes;
+@property (readonly, nonatomic) NSUInteger retainedEncodedHighWaterBytes;
+@property (readonly, nonatomic) NSUInteger decodedAllocationHighWaterBytes;
+@property (readonly, nonatomic) NSUInteger retainedHighWaterBytes;
+
+/// Nil data or zero-length data is an intentional blank placeholder: returns
+/// nil with no error.  Present bytes are structurally checked and decoded with
+/// the platform decoder; invalid/truncated/unsupported content returns nil
+/// with a MADImageResourceErrorDomain error.  A valid resource too large for
+/// the retention limits is returned uncached (bypassCount++) and stays alive
+/// through its strong references until the caller releases it.
+- (nullable MADStaticImageResource *)resourceForPNGData:(nullable NSData *)data
+												  error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Drops every cached resource immediately (operation teardown/reset).
+- (void)removeAllResources;
+
+@end
+
+/// Builder construction passes the operation's owner to each element reference.
+@interface MADDocumentObjectDataReference (MADImageResource)
+- (nullable MADImageResourceStore *)imageResourceStore;
+- (void)setImageResourceStore:(nullable MADImageResourceStore *)imageResourceStore;
+@end
+
+/// Page-builder configuration and test/export access to the operation owner.
+@interface MADReportPageBuilder (MADImageResource)
+- (MADImageResourceStore *)imageResourceStore;
+- (void)setImageResourceBackend:(MADImageResourceBackend)backend;
+- (void)setImageResourceDecodedByteLimit:(NSUInteger)decodedByteLimit
+						encodedByteLimit:(NSUInteger)encodedByteLimit
+							  entryLimit:(NSUInteger)entryLimit;
+@end
+
+/// Static image elements expose their validated resource to the line seam and
+/// keep renderedImageData as the validated original PNG bytes.
+@interface MADPrintPageElementImage (MADImageResource)
+- (nullable MADStaticImageResource *)staticImageResource;
+@end
+
+/// Line representations expose the static resource (if any) so the Cairo PDF
+/// writer can draw one shared surface; barcodes keep their own PNG path.
+@interface MADReportLineRepresentation (MADImageResource)
+- (nullable MADStaticImageResource *)staticImageResource;
+@end
+
+NS_ASSUME_NONNULL_END
+
+#endif

@@ -571,6 +571,8 @@
 		4CD9605E2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CD9605D2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.m */; };
 		4CD9605F2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CD9605C2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.h */; };
 		4CE31E0100000000000000A2 /* MADValueProvider.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE31E0100000000000000A1 /* MADValueProvider.h */; };
+		4CE32E0200000000000000A2 /* MADImageResource.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE32E0200000000000000A1 /* MADImageResource.h */; };
+		4CE32E0200000000000000A4 /* MADImageResource.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE32E0200000000000000A3 /* MADImageResource.m */; };
 		4CDFC98D1EDB9133008E1AD6 /* MADSectionLayout.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CDFC98B1EDB9133008E1AD6 /* MADSectionLayout.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CDFC98E1EDB9133008E1AD6 /* MADSectionLayout.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDFC98C1EDB9133008E1AD6 /* MADSectionLayout.m */; };
 		4CDFC9901EDB9287008E1AD6 /* RptqDocumentSectionWrappingStyle.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CDFC98F1EDB9287008E1AD6 /* RptqDocumentSectionWrappingStyle.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -1218,6 +1220,8 @@
 		4CD9605C2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MADDocumentObjectDataReferenceBarcode.h; sourceTree = "<group>"; };
 		4CD9605D2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADDocumentObjectDataReferenceBarcode.m; sourceTree = "<group>"; };
 		4CE31E0100000000000000A1 /* MADValueProvider.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MADValueProvider.h; sourceTree = "<group>"; };
+		4CE32E0200000000000000A1 /* MADImageResource.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MADImageResource.h; sourceTree = "<group>"; };
+		4CE32E0200000000000000A3 /* MADImageResource.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADImageResource.m; sourceTree = "<group>"; };
 		4CDFC98B1EDB9133008E1AD6 /* MADSectionLayout.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADSectionLayout.h; sourceTree = "<group>"; };
 		4CDFC98C1EDB9133008E1AD6 /* MADSectionLayout.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADSectionLayout.m; sourceTree = "<group>"; };
 		4CDFC98F1EDB9287008E1AD6 /* RptqDocumentSectionWrappingStyle.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = RptqDocumentSectionWrappingStyle.h; sourceTree = "<group>"; };
@@ -1487,6 +1491,8 @@
 				4C5314921E2D85D0001627A7 /* MADDocumentObjectDataReference.m */,
 				4CD9605C2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.h */,
 				4CD9605D2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.m */,
+				4CE32E0200000000000000A1 /* MADImageResource.h */,
+				4CE32E0200000000000000A3 /* MADImageResource.m */,
 				4CE31E0100000000000000A1 /* MADValueProvider.h */,
 				4C00A3851F5A87ED00F6A6C1 /* MADPrintPageElement+Constructor.h */,
 				4C00A3861F5A87ED00F6A6C1 /* MADPrintPageElement+Constructor.m */,
@@ -2227,6 +2233,7 @@
 				4C401E4A1BAE4D8C00BAE5FC /* MADocumentState.h in Headers */,
 				4CD9605F2DDA8F6800986433 /* MADDocumentObjectDataReferenceBarcode.h in Headers */,
 				4CE31E0100000000000000A2 /* MADValueProvider.h in Headers */,
+				4CE32E0200000000000000A2 /* MADImageResource.h in Headers */,
 				4CC284A11BADE9F800775B72 /* RptqDatabaseCredentals+Extras.h in Headers */,
 				4C1E54EE1E56652200E3FAF0 /* MADOperationHoldsCredentialsProtocol.h in Headers */,
 				4C5939971E3EF7E400582271 /* RptqDatabaseSchemaField.h in Headers */,
@@ -2553,6 +2560,7 @@
 				4C0DB0A1000000000000F10D /* MADReportExporterJSON.m in Sources */,
 				4C0DB0A1000000000000F10F /* MADReportExporterJSONReport.m in Sources */,
 				4C0DB0A1000000000000F112 /* MADReportPageBuilder.m in Sources */,
+				4CE32E0200000000000000A4 /* MADImageResource.m in Sources */,
 				4C0DB0A1000000000000F114 /* MADReportLineStyle.m in Sources */,
 				4C0DB0A1000000000000F116 /* MADDocumentRenderDataSource.m in Sources */,
 				4C0DB0A1000000000000F118 /* MADReportExporterHTML.m in Sources */,

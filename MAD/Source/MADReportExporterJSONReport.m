@@ -15,6 +15,7 @@
 
 #import "MADReportExportSource.h"
 #import "MADReportExporterRegistry.h"
+#import "MADImageResource.h"
 #import "MADReportFormatter.h"
 #import "MADReportPageBuilder.h"
 
@@ -185,6 +186,7 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 	}
 
 	MADReportPageBuilder *builder = [MADReportPageBuilder builderForDocument: renderDocument];
+	[builder setImageResourceBackend: MADImageResourceBackendValidationOnly];
 	CGRect trimBox = [MADReportPageBuilder pageTrimBoxForDocument: renderDocument];
 	MADReportFormatter *reportFormatter = renderDocument.reportFormatter;
 

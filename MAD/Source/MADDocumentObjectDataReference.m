@@ -7,6 +7,7 @@
 //
 
 #import "MADDocumentObjectDataReference.h"
+#import "MADImageResource.h"
 #import "MADValueProvider.h"
 #import <MADFoundation/MADDataType.h>
 #include <math.h>
@@ -51,6 +52,7 @@
 @interface MADDocumentObjectDataReference ()
 @property (readwrite, nonatomic, nullable, weak) NSObject <MADPrintPageRendererDataSourceProtocol> *datasource;
 @property (readwrite, nonatomic, nullable, weak) NSObject <MADDocumentObjectDataReferenceProtocol> *delegate;
+@property (readwrite, nonatomic, strong, nullable) MADImageResourceStore *imageResourceStore;
 - (nullable MADDatabase *)databaseForQueryField:(nullable RptqQueryField *)field;
 - (nullable MADDatabase *)databaseForQuery:(nullable RptqQuery *)query;
 @end

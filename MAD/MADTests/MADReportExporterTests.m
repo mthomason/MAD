@@ -71,6 +71,7 @@
 #import <MAD/RptqDocumentElementLabelLink.h>
 #import <MAD/RptqTextStyle.h>
 #import "MADDocumentObjectDataReference.h"
+#import "MADImageResource.h"
 #import "MADPrintPageElement.h"
 #import "MADPrintPageElement+Constructor.h"
 #import "MADValueProvider.h"
@@ -5468,6 +5469,9 @@ static BOOL AppleBaselineRenameSQLiteTable(NSURL *url, NSString *from, NSString 
 	XCTAssertEqual(draws.count, (NSUInteger)(pageCount + 3 * 3));
 	NSUInteger headerDraws = 0, presentDetailDraws = 0, missingDraws = 0;
 	BOOL headerPlaced = NO;
+	id pngADrawImage = nil;
+	id pngBDrawImage = nil;
+	BOOL sharedIdentity = YES;
 	for (NSDictionary *draw in draws) {
 		CGRect frame = [draw[@"frame"] CGRectValue];
 		id image = draw[@"image"];
@@ -5476,17 +5480,72 @@ static BOOL AppleBaselineRenameSQLiteTable(NSURL *url, NSString *from, NSString 
 			fabs(frame.size.width - 20.0) < 0.001 && fabs(frame.size.height - 20.0) < 0.001) {
 			headerPlaced = present;
 			headerDraws++;
+			if (present) {
+				if (pngADrawImage == nil) pngADrawImage = image;
+				else sharedIdentity = sharedIdentity && (image == pngADrawImage);
+			}
 		} else if (fabs(frame.size.width - 16.0) < 0.001 && fabs(frame.size.height - 16.0) < 0.001 &&
 				   (fabs(frame.origin.x - 41.0) < 0.001 || fabs(frame.origin.x - 61.0) < 0.001 ||
 					fabs(frame.origin.x - 81.0) < 0.001)) {
-			if (present) presentDetailDraws++;
-			else missingDraws++;
+			if (present) {
+				presentDetailDraws++;
+				if (fabs(frame.origin.x - 41.0) < 0.001) {
+					if (pngADrawImage == nil) pngADrawImage = image;
+					else sharedIdentity = sharedIdentity && (image == pngADrawImage);
+				} else if (fabs(frame.origin.x - 61.0) < 0.001) {
+					if (pngBDrawImage == nil) pngBDrawImage = image;
+					else sharedIdentity = sharedIdentity && (image == pngBDrawImage);
+				}
+			} else missingDraws++;
 		}
 	}
 	XCTAssertTrue(headerPlaced, @"the page-header image draws at its stored frame plus the trim origin");
 	XCTAssertEqual(headerDraws, pageCount);
 	XCTAssertEqual(presentDetailDraws, (NSUInteger)6);
 	XCTAssertEqual(missingDraws, (NSUInteger)3);
+	XCTAssertTrue(sharedIdentity, @"equal PNGs share one decoded native image across placements");
+	XCTAssertNotNil(pngADrawImage);
+	XCTAssertNotNil(pngBDrawImage);
+	XCTAssertNotEqual(pngADrawImage, pngBDrawImage, @"distinct PNGs use distinct decoded native images");
+
+	MADImageResourceStore *store = builder.imageResourceStore;
+	XCTAssertEqual(store.backend, MADImageResourceBackendApple);
+	XCTAssertEqual(store.decodeCount, (NSUInteger)2, @"two distinct payloads decode once each");
+	XCTAssertEqual(store.missCount, (NSUInteger)2);
+	XCTAssertEqual(store.entryCount, (NSUInteger)2);
+	XCTAssertEqual(store.evictionCount, (NSUInteger)0);
+	XCTAssertEqual(store.hitCount, pageCount + 4, @"repeated placements reuse without decoding");
+	XCTAssertEqual(store.retainedEncodedBytes, pngA.length + pngB.length);
+	XCTAssertGreaterThan(store.retainedDecodedBytes, (NSUInteger)0);
+	XCTAssertEqual(store.retainedMetadataBytes, (NSUInteger)2 * MADImageResourceMetadataBytes);
+
+	// Apple's HTML facsimile and json-report now carry the validated PNG bytes/token.
+	NSData *htmlData = AppleBaselineExportData(document, [MADReportExporterHTML class], @"images.html",
+											   MADReportExportOptionsDeterministic);
+	XCTAssertNotNil(htmlData);
+	if (htmlData != nil) {
+		NSString *html = [[NSString alloc] initWithData: htmlData encoding: NSUTF8StringEncoding];
+		NSString *dataA = [@"data:image/png;base64," stringByAppendingString:
+						   [pngA base64EncodedStringWithOptions:0]];
+		NSString *dataB = [@"data:image/png;base64," stringByAppendingString:
+						   [pngB base64EncodedStringWithOptions:0]];
+		XCTAssertEqual(AppleBaselineCountOccurrences(html, dataA), pageCount + 3);
+		XCTAssertEqual(AppleBaselineCountOccurrences(html, dataB), (NSUInteger)3);
+		XCTAssertEqual(AppleBaselineCountOccurrences(html, @"<img "), pageCount + 6);
+	}
+	NSDictionary *reportRoot = AppleBaselineExportJSON(document, [MADReportExporterJSONReport class],
+													   @"images.report.json");
+	XCTAssertTrue([reportRoot isKindOfClass:[NSDictionary class]]);
+	if ([reportRoot isKindOfClass:[NSDictionary class]]) {
+		NSUInteger imageLines = 0, imageTokens = 0;
+		for (NSDictionary *line in AppleBaselineLines(reportRoot)) {
+			if (![line[@"kind"] isEqualToString:@"Image"]) continue;
+			imageLines++;
+			if (line[@"image"] != nil && line[@"image"] != [NSNull null]) imageTokens++;
+		}
+		XCTAssertEqual(imageLines, pageCount + 9);
+		XCTAssertEqual(imageTokens, pageCount + 6);
+	}
 }
 
 #pragma mark - Composed barcode and failure propagation (Stage 3E.1)

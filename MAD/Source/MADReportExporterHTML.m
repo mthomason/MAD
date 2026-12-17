@@ -20,6 +20,7 @@
 #import "MADReportExportSource.h"
 #import "MADReportExportWriter.h"
 #import "MADReportExporterRegistry.h"
+#import "MADImageResource.h"
 #import "MADReportLineRepresentation.h"
 #import "MADReportFormatter.h"
 #import "MADReportPageBuilder.h"
@@ -199,6 +200,7 @@ static const NSUInteger MADReportExporterHTMLSinkFlushThreshold = 262144;
 
 	id <MADDocumentRenderProtocol> renderDocument = (id <MADDocumentRenderProtocol>)document;
 	MADReportPageBuilder *builder = [MADReportPageBuilder builderForDocument: renderDocument];
+	[builder setImageResourceBackend: MADImageResourceBackendValidationOnly];
 	CGRect pageBounds = [MADReportPageBuilder pageBoundsForDocument: renderDocument];
 	CGRect trimBox = [MADReportPageBuilder pageTrimBoxForDocument: renderDocument];
 	MADReportFormatter *reportFormatter = renderDocument.reportFormatter;

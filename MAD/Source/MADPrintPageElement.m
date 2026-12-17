@@ -8,8 +8,11 @@
 
 #import "MADPrintPageElement.h"
 #import "MADDocumentObjectDataReference.h"
+#import "MADImageResource.h"
 #import "MADValueProvider.h"
 #import "RptqDocumentElementAggregate.h"
+#import "RptqDocumentElementImage.h"
+#import "RptqDocumentElementImage+Extras.h"
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import "MADPrintPageRendererDataSource.h"
 #import <MADFoundation/madlog.h>
@@ -42,6 +45,7 @@
 
 @interface MADPrintPageElementImage ()
 @property (nonatomic, strong) MADReferenceImage *image;
+@property (nonatomic, strong, nullable) MADStaticImageResource *staticImageResource;
 @end
 
 
@@ -162,15 +166,57 @@ static void MADPrintPageElementResolveText(MADPrintPageElementText *element,
 
 @end
 
+static NSError *MADPrintPageElementImageError(NSError *source,
+											  MADDocumentObjectDataReference *definition) {
+	if (source == nil) return nil;
+	NSMutableDictionary *info = [source.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The image element's picture could not be decoded.",
+		@"Error when an image element's stored PNG data cannot be decoded.");
+	NSString *reason = source.localizedFailureReason;
+	if (reason.length == 0) reason = source.localizedDescription;
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	info[NSUnderlyingErrorKey] = source;
+	if (definition.item != nil) info[MADReportRenderElementIdentifierErrorKey] = @(definition.item.identifier);
+	info[MADReportRenderPageIndexErrorKey] = @(definition.pageIndex);
+	info[MADReportRenderOperationErrorKey] = @"image";
+	return [NSError errorWithDomain:MADReportRenderErrorDomain
+							   code:MADReportRenderErrorPageBuildFailed
+						   userInfo:info];
+}
+
 @implementation MADPrintPageElementImage
 
 - (void)dealloc {
 	_image = nil;
+	_staticImageResource = nil;
 }
 
 - (instancetype)initWithDefinition:(MADDocumentObjectDataReferenceImage *)definition {
 	if (self = [super init]) {
-		self.image = definition.image;
+		if (definition == nil) return self;
+		RptqDocumentElementImage *item = (RptqDocumentElementImage *)definition.item;
+		NSData *pngData = [item respondsToSelector: @selector(pngData)] ? item.pngData : nil;
+		MADImageResourceStore *store = definition.imageResourceStore;
+		if (store == nil) {
+#if defined(__APPLE__)
+			store = [[MADImageResourceStore alloc] initWithBackend: MADImageResourceBackendApple];
+#else
+			store = [[MADImageResourceStore alloc] initWithBackend: MADImageResourceBackendCairo];
+#endif
+		}
+		NSError *resourceError = nil;
+		MADStaticImageResource *resource = [store resourceForPNGData: pngData error: &resourceError];
+		if (resourceError != nil) {
+			self.renderError = MADPrintPageElementImageError(resourceError, definition);
+			self.image = nil;
+			return self;
+		}
+		_staticImageResource = resource;
+#if __APPLE__
+		self.image = resource.nativeImage;
+#else
+		self.image = resource.encodedData;
+#endif
 	}
 	return self;
 }
@@ -184,15 +230,10 @@ static void MADPrintPageElementResolveText(MADPrintPageElementText *element,
 }
 
 - (NSData *)renderedImageData {
-#if __APPLE__
-	// Apple draws the picture straight onto the page (the PDF path) and the
-	// designer edits the element itself; the stored bytes reach the exporters
-	// through the headless path below.
-	return nil;
-#else
-	// Off Apple the picture *is* the PNG the store holds.
-	return self.image;
-#endif
+	// The validated original PNG bytes, available on every platform for the
+	// formats that carry image bytes (HTML, json-report token).  Apple native
+	// drawing still uses self.image; an absent/empty placeholder stays nil.
+	return self.staticImageResource.encodedData;
 }
 
 @end

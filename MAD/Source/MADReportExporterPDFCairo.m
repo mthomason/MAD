@@ -30,6 +30,7 @@
 
 #import "MADReportExporterPDFCairo.h"
 
+#import "MADImageResource.h"
 #import "MADReportFormatter.h"
 #import "MADReportLineRepresentation.h"
 #import "MADReportPageBuilder.h"
@@ -713,8 +714,39 @@ static void MADReportPDFFillRect(cairo_t *cr, CGRect rect) {
 	MADReportPDFShapedTextFree(shaped);
 }
 
-// A picture -- an image element's stored PNG or a barcode's symbol -- fitted into
-// the line's frame the way the HTML facsimile fits it (object-fit: contain).
+// A decoded picture surface (an image element's shared immutable resource or a
+// barcode's per-placement symbol) fitted into the line's frame the way the HTML
+// facsimile fits it (object-fit: contain): the unit surface pixel maps to one
+// user unit, so the CTM scales by the fit factor rather than the drawn size.
+- (void)drawImageSurface:(cairo_surface_t *)image
+			  pixelWidth:(double)imageWidth
+			 pixelHeight:(double)imageHeight
+				   frame:(CGRect)frame
+					  cr:(cairo_t *)cr {
+
+	if (image == NULL || imageWidth <= 0.0 || imageHeight <= 0.0 ||
+		frame.size.width <= 0.0 || frame.size.height <= 0.0) {
+		return;
+	}
+	double scale = fmin(frame.size.width / imageWidth, frame.size.height / imageHeight);
+	double drawnWidth = imageWidth * scale;
+	double drawnHeight = imageHeight * scale;
+	double left = frame.origin.x + (frame.size.width - drawnWidth) / 2.0;
+	double top = frame.origin.y + (frame.size.height - drawnHeight) / 2.0;
+
+	// Both the image surface and the PDF user space are y-down, so the unit
+	// square maps the picture upright with a positive scale.
+	cairo_save(cr);
+	cairo_translate(cr, left, top);
+	cairo_scale(cr, scale, scale);
+	cairo_set_source_surface(cr, image, 0.0, 0.0);
+	cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+	cairo_paint(cr);
+	cairo_restore(cr);
+}
+
+// A barcode's symbol: dynamic content cached by MADBarcode's own render cache,
+// decoded per placement here and kept isolated from static-image resources.
 - (void)drawImageData:(NSData *)data
 				frame:(CGRect)frame
 				   cr:(cairo_t *)cr {
@@ -731,31 +763,28 @@ static void MADReportPDFFillRect(cairo_t *cr, CGRect rect) {
 		cairo_surface_destroy(image);
 		return;
 	}
-
 	double imageWidth = (double)cairo_image_surface_get_width(image);
 	double imageHeight = (double)cairo_image_surface_get_height(image);
-	if (imageWidth <= 0.0 || imageHeight <= 0.0 || frame.size.width <= 0.0 || frame.size.height <= 0.0) {
-		cairo_surface_destroy(image);
+	[self drawImageSurface:image pixelWidth:imageWidth pixelHeight:imageHeight frame:frame cr:cr];
+	cairo_surface_destroy(image);
+}
+
+// A static image element's immutable validated resource: the same Cairo surface
+// is reused for every placement of equal content across pages.
+- (void)drawStaticImageResource:(MADStaticImageResource *)resource
+						  frame:(CGRect)frame
+							 cr:(cairo_t *)cr {
+	cairo_surface_t *image = (cairo_surface_t *)[resource decodedCairoSurface];
+	if (image == NULL) {
+		// Defensive: an unexpected backend/missing surface is treated like an
+		// empty placeholder only on a per-line basis; validation already ran.
 		return;
 	}
-
-	double scale = fmin(frame.size.width / imageWidth, frame.size.height / imageHeight);
-	double drawnWidth = imageWidth * scale;
-	double drawnHeight = imageHeight * scale;
-	double left = frame.origin.x + (frame.size.width - drawnWidth) / 2.0;
-	double top = frame.origin.y + (frame.size.height - drawnHeight) / 2.0;
-
-	// Both the image surface and the PDF user space are y-down, so the unit
-	// square maps the picture upright with a positive scale.
-	cairo_save(cr);
-	cairo_translate(cr, left, top);
-	cairo_scale(cr, drawnWidth, drawnHeight);
-	cairo_set_source_surface(cr, image, 0.0, 0.0);
-	cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-	cairo_paint(cr);
-	cairo_restore(cr);
-
-	cairo_surface_destroy(image);
+	[self drawImageSurface:image
+				pixelWidth:(double)resource.pixelWidth
+			   pixelHeight:(double)resource.pixelHeight
+					 frame:frame
+						cr:cr];
 }
 
 - (void)drawPage:(MADReportPageRepresentation *)page
@@ -770,6 +799,11 @@ static void MADReportPDFFillRect(cairo_t *cr, CGRect rect) {
 	for (MADReportSectionRepresentation *section in [page allSections]) {
 		for (MADReportSectionRowsRepresentation *row in [section allRows]) {
 			for (MADReportLineRepresentation *line in [row allLines]) {
+				MADStaticImageResource *resource = [line staticImageResource];
+				if (resource != nil) {
+					[self drawStaticImageResource:resource frame:line.frame cr:cr];
+					continue;
+				}
 				NSData *image = [line imageData];
 				if (image != nil) {
 					[self drawImageData: image frame: line.frame cr: cr];
