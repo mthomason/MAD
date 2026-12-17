@@ -20,6 +20,8 @@ Use an independent integer-cents or exact-decimal oracle. Check negative amounts
 
 Run optimized and reference paths on identical fixtures. Inject an invalid final row after good rows and confirm the failure propagates without partial publication or destination replacement. Exercise affected live drivers for shared binding changes even if driver files were untouched.
 
+For new expressions check both integer limits, very large digit counts for ROUND, signed remainder and mixed typed NULL operands. Verify how date and timestamp offsets compare, or require a documented refusal. Exercise invalid unselected CASE branches. Keep the independent expected value separate from the implementation's formatting.
+
 ## Selective lookup
 
 - `docs/project/design/MAD_FINANCIAL_DECIMALS.md` — `Supported exact-decimal contract`

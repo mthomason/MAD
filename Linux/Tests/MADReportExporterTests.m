@@ -45,6 +45,7 @@
 #import <MAD/MADReportExporterJSON.h>
 #import <MAD/MADReportExporterJSONReport.h>
 #import <MAD/MADReportExporterPDF.h>
+#import <MAD/MADReportExporterPDFCairo.h>
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADReportExporterText.h>
 #import <MAD/MADReportExportSource.h>
@@ -56,7 +57,16 @@
 #import <MAD/RptqDocumentElementLabel.h>
 #import <MAD/RptqDocumentElementGroupKey.h>
 #import <MAD/RptqDocumentElementAggregate.h>
+#import <MAD/RptqDocumentElementImage.h>
+#import <MAD/RptqDocumentElementBarcode.h>
+#import <MAD/RptqDocumentElementFormula.h>
+#import <MAD/RptqDocumentElementLabelLink.h>
+#import <MAD/RptqTextStyle.h>
 #import <MAD/RptqDocumentElement+Extras.h>
+#import <MAD/MADDocumentObjectDataReference.h>
+#import <MAD/MADPrintPageElement.h>
+#import <MAD/MADPrintPageElement+Constructor.h>
+#import <MAD/MADReportLineRepresentation.h>
 #import <MAD/RptqDocumentSection.h>
 #import <MAD/RptqDocumentSection+Extras.h>
 #import <MAD/RptqDocumentSectionRows.h>
@@ -3567,6 +3577,961 @@ static void testRenderedExportsShowValidNegativeZeroAndNullAggregates(void) {
 			 "the empty dataset aggregate exports: %s", error != nil ? [[error description] UTF8String] : "ok");
 }
 
+#pragma mark - Element baseline
+
+static void MADBaselineAddElement(RptqStoreContext *context, RptqDocumentSection *section,
+								  RptqDocumentElement *element, CGFloat x, CGFloat y,
+								  CGFloat width, CGFloat height) {
+	[element setSizeWidth:(float)width height:(float)height];
+	[section addDocumentObject:element withDropPoint:CGPointMake(x, y) managedObjectContext:context];
+	[element setOriginPoint:CGPointMake(x, y)];
+	element.inSectionRow = section.hasRows.firstObject;
+}
+
+static RptqDocumentElementLabel *MADBaselineAddStaticLabel(RptqStoreContext *context,
+														   RptqDocumentSection *section,
+														   NSString *text, CGFloat x, CGFloat y,
+														   CGFloat width, CGFloat height) {
+	RptqDocumentElementLabel *label =
+		(RptqDocumentElementLabel *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabel class]) identifier:0];
+	label.type = MADPrintPageElementTypeLabelStatic;
+	label.text = text;
+	MADBaselineAddElement(context, section, label, x, y, width, height);
+	return label;
+}
+
+static RptqDocumentElementLabelDataField *MADBaselineDataField(RptqStoreContext *context,
+															   RptqQueryField *field) {
+	RptqDocumentElementLabelDataField *element =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	element.type = MADPrintPageElementTypeLabelDynamic;
+	element.referencesQueryField = field;
+	return element;
+}
+
+static NSDictionary *MADBaselineExportJSON(id document, Class <MADReportExporting> exporterClass,
+										   NSString *name) {
+	NSURL *url = MADExporterOutputURL(name);
+	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+	NSError *error = nil;
+	if (![exporter exportDocument:document toURL:url options:MADReportExportOptionsDeterministic error:&error]) {
+		MAD_PASS(NO, "the %s export failed: %s", [name UTF8String],
+				 error != nil ? [[error description] UTF8String] : "no error given");
+		return nil;
+	}
+	NSData *data = [NSData dataWithContentsOfURL:url];
+	return data != nil ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+}
+
+static NSData *MADBaselineExportData(id document, Class <MADReportExporting> exporterClass,
+									 NSString *name, MADReportExportOptions options) {
+	NSURL *url = MADExporterOutputURL(name);
+	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+	NSError *error = nil;
+	if (![exporter exportDocument:document toURL:url options:options error:&error]) {
+		MAD_PASS(NO, "the %s export failed: %s", [name UTF8String],
+				 error != nil ? [[error description] UTF8String] : "no error given");
+		return nil;
+	}
+	return [NSData dataWithContentsOfURL:url];
+}
+
+/// Returns every rendered line from a json-report object, in page/section/row order,
+/// with the section type, group level and page index alongside the line members.
+static NSArray<NSDictionary *> *MADBaselineLines(NSDictionary *reportRoot) {
+	NSMutableArray<NSDictionary *> *lines = [NSMutableArray array];
+	NSArray *pages = reportRoot[@"report"][@"pages"];
+	if (![pages isKindOfClass:[NSArray class]]) return lines;
+	for (NSDictionary *page in pages) {
+		for (NSDictionary *section in page[@"sections"]) {
+			for (NSDictionary *row in section[@"rows"]) {
+				for (NSDictionary *line in row[@"lines"]) {
+					NSMutableDictionary *decorated = [line mutableCopy];
+					decorated[@"_sectionType"] = section[@"type"] ?: @"";
+					decorated[@"_groupLevel"] = section[@"groupLevel"] ?: [NSNull null];
+					decorated[@"_page"] = page[@"index"] ?: @0;
+					[lines addObject:decorated];
+				}
+			}
+		}
+	}
+	return lines;
+}
+
+static NSString *MADBaselineLineText(NSDictionary *line) {
+	id text = line[@"text"];
+	return [text isKindOfClass:[NSString class]] ? text : nil;
+}
+
+static NSString *MADBaselineColumnKeyForName(NSArray *columns, NSString *name) {
+	for (NSDictionary *column in columns) {
+		NSString *key = column[@"key"];
+		if (![key isKindOfClass:[NSString class]]) continue;
+		NSString *leaf = key;
+		NSRange dot = [key rangeOfString:@"." options:NSBackwardsSearch];
+		if (dot.location != NSNotFound) leaf = [key substringFromIndex:dot.location + 1];
+		leaf = [leaf stringByReplacingOccurrencesOfString:@"\"" withString:@""];
+		if ([leaf isEqualToString:name]) return key;
+	}
+	return nil;
+}
+
+static NSDictionary<NSString *, NSDictionary *> *MADBaselineRawRowsByID(NSDictionary *rawRoot,
+																		 NSString *idKey) {
+	NSMutableDictionary<NSString *, NSDictionary *> *byID = [NSMutableDictionary dictionary];
+	for (NSDictionary *row in rawRoot[@"rows"]) {
+		NSString *identifier = [NSString stringWithFormat:@"%@", row[idKey]];
+		byID[identifier] = row;
+	}
+	return byID;
+}
+
+static void testElementBaselineTextValuesFormattingStyleAndRepeatedExports(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"values.sqlite"]];
+	MAD_PASS(MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT, amount \"TEXT MAD_DECIMAL(38,2)\", qty INTEGER, note TEXT);",
+		@"INSERT INTO items VALUES (1, 'Alpha', '9007199254740992.01', 0, NULL);",
+		@"INSERT INTO items VALUES (2, 'Alpha', '0.10', 0, '');",
+		@"INSERT INTO items VALUES (3, '', '0.00', 7, 'x');",
+		@"INSERT INTO items VALUES (4, NULL, NULL, 0, 'x');"]),
+		"the value source is written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Values.mad", sourceURL, @"items",
+														   @[@"id", @"name", @"amount", @"qty", @"note"],
+														   &errorDescription);
+	if (document == nil) { MAD_PASS(NO, "the values document opened: %s", errorDescription.UTF8String ?: ""); return; }
+	if (document == nil) return;
+
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *idField = query ? MADGroupedFieldNamed(query, @"id") : nil;
+	RptqQueryField *nameField = query ? MADGroupedFieldNamed(query, @"name") : nil;
+	RptqQueryField *amountField = query ? MADGroupedFieldNamed(query, @"amount") : nil;
+	RptqQueryField *qtyField = query ? MADGroupedFieldNamed(query, @"qty") : nil;
+	RptqQueryField *noteField = query ? MADGroupedFieldNamed(query, @"note") : nil;
+	RptqDocumentSection *header = model.hasPageHeaderSection;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	MAD_NEED(idField && nameField && amountField && qtyField && noteField && header && detail,
+			 @"the values query fields and bands are present");
+	if (!(idField && nameField && amountField && qtyField && noteField && header && detail)) return;
+
+	MADBaselineAddStaticLabel(context, header, @"REPORT TITLE", 8, 2, 120, 16);
+	MADBaselineAddStaticLabel(context, detail, @"ROW", 8, 2, 24, 14);
+	MADBaselineAddElement(context, detail, MADBaselineDataField(context, idField), 36, 2, 24, 14);
+	RptqDocumentElementLabelDataField *nameElement = MADBaselineDataField(context, nameField);
+	MADBaselineAddElement(context, detail, nameElement, 64, 2, 70, 14);
+	RptqDocumentElementLabelDataField *boldNameElement = MADBaselineDataField(context, nameField);
+	boldNameElement.fontsize = 18.0;
+	if (boldNameElement.textStyle != nil) boldNameElement.textStyle.bold = YES;
+	MADBaselineAddElement(context, detail, boldNameElement, 140, 2, 70, 14);
+	MADBaselineAddElement(context, detail, MADBaselineDataField(context, noteField), 220, 2, 70, 14);
+	MADBaselineAddElement(context, detail, MADBaselineDataField(context, qtyField), 300, 2, 70, 14);
+	MADBaselineAddElement(context, detail, MADBaselineDataField(context, amountField), 380, 2, 120, 14);
+
+	NSError *error = nil;
+	MAD_PASS([context save: &error], "the values layout saved: %s", [[error description] UTF8String]);
+	[document invalidateQueryAndModelCaches];
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "the values document refreshed: %s",
+			 [[error description] UTF8String]);
+
+	NSData *rawData = MADBaselineExportData(document, [MADReportExporterJSON class], @"values-raw.json",
+										 MADReportExportOptionsDeterministic);
+	MAD_NEED(rawData != nil, @"the raw JSON export returned bytes");
+	if (rawData == nil) return;
+	NSString *rawText = [[NSString alloc] initWithData: rawData encoding: NSUTF8StringEncoding];
+	NSDictionary *raw = [NSJSONSerialization JSONObjectWithData: rawData options: 0 error: NULL];
+	MAD_NEED([raw isKindOfClass: [NSDictionary class]], @"the raw JSON export parses");
+	if (![raw isKindOfClass: [NSDictionary class]]) return;
+	NSString *idKey = MADBaselineColumnKeyForName(raw[@"columns"], @"id");
+	NSString *nameKey = MADBaselineColumnKeyForName(raw[@"columns"], @"name");
+	NSString *amountKey = MADBaselineColumnKeyForName(raw[@"columns"], @"amount");
+	NSString *qtyKey = MADBaselineColumnKeyForName(raw[@"columns"], @"qty");
+	NSString *noteKey = MADBaselineColumnKeyForName(raw[@"columns"], @"note");
+	MAD_NEED(idKey && nameKey && amountKey && qtyKey && noteKey, @"the raw JSON columns are named");
+	if (!(idKey && nameKey && amountKey && qtyKey && noteKey)) return;
+	NSDictionary<NSString *, NSDictionary *> *rawByID = MADBaselineRawRowsByID(raw, idKey);
+	MAD_PASS(rawByID.count == (NSUInteger)4, "the raw result has four rows");
+	MAD_PASS_EQUAL(rawByID[@"2"][noteKey], @"", "raw empty string stays empty");
+	MAD_PASS(rawByID[@"1"][noteKey] == [NSNull null], "raw NULL note stays null");
+	MAD_PASS_EQUAL(rawByID[@"3"][nameKey], @"", "raw empty name stays empty");
+	MAD_PASS(rawByID[@"4"][nameKey] == [NSNull null], "raw NULL name stays null");
+	MAD_PASS(rawByID[@"4"][amountKey] == [NSNull null], "raw NULL decimal stays null");
+	MAD_PASS_EQUAL([rawByID[@"1"][qtyKey] stringValue], @"0", "raw zero integer is zero");
+	MAD_PASS_EQUAL([rawByID[@"3"][qtyKey] stringValue], @"7", "raw nonzero integer is seven");
+	// The export spells an exact decimal with its declared scale in the JSON token;
+	// NSJSONSerialization parses JSON numbers as doubles, so check the file text too.
+	MAD_PASS([rawText rangeOfString: @"9007199254740992.01"].location != NSNotFound,
+			 "the raw JSON token keeps every high-precision decimal digit");
+	MAD_PASS([rawText rangeOfString: @"0.10"].location != NSNotFound,
+			 "the raw JSON token keeps 0.10's declared scale");
+	MAD_PASS([rawText rangeOfString: @"0.00"].location != NSNotFound,
+			 "the raw JSON token keeps zero decimal text");
+
+	NSDictionary *reportRoot = MADBaselineExportJSON(document, [MADReportExporterJSONReport class], @"values.report.json");
+	MAD_NEED([reportRoot isKindOfClass: [NSDictionary class]], @"the json-report export returned an object");
+	if (![reportRoot isKindOfClass: [NSDictionary class]]) return;
+	NSArray<NSDictionary *> *lines = MADBaselineLines(reportRoot);
+	NSMutableArray<NSArray<NSString *> *> *bodyRows = [NSMutableArray array];
+	for (NSDictionary *page in reportRoot[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			if (![section[@"type"] isEqualToString: @"Body"]) continue;
+			for (NSDictionary *row in section[@"rows"]) {
+				NSArray *rowLines = [row[@"lines"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+					double ax = [a[@"frame"][0] doubleValue];
+					double bx = [b[@"frame"][0] doubleValue];
+					return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+				}];
+				NSMutableArray<NSString *> *texts = [NSMutableArray array];
+				for (NSDictionary *line in rowLines) {
+					if (![line[@"kind"] isEqualToString: @"LabelStatic"] &&
+						![line[@"kind"] isEqualToString: @"LabelDynamic"]) continue;
+					[texts addObject: MADBaselineLineText(line) ?: @""];
+				}
+				[bodyRows addObject: texts];
+			}
+		}
+	}
+	NSArray<NSArray<NSString *> *> *expectedRows = @[
+		@[ @"ROW", @"1", @"Alpha", @"Alpha", @"", @"0", @"9007199254740992.01" ],
+		@[ @"ROW", @"2", @"Alpha", @"Alpha", @"", @"0", @"0.10" ],
+		@[ @"ROW", @"3", @"", @"", @"x", @"7", @"0.00" ],
+		@[ @"ROW", @"4", @"", @"", @"x", @"0", @"" ],
+	];
+	MAD_PASS_EQUAL(bodyRows, expectedRows,
+				   "literal, bound, repeated, NULL, empty, zero and exact-decimal text all render as expected");
+	BOOL literalHeader = NO;
+	for (NSDictionary *line in lines) {
+		if ([line[@"kind"] isEqualToString: @"LabelStatic"] && [MADBaselineLineText(line) isEqualToString: @"REPORT TITLE"]) {
+			literalHeader = YES;
+			break;
+		}
+	}
+	MAD_PASS(literalHeader, "the literal header label renders its text");
+
+	// Style is independent of the resolved value: both name elements carry "Alpha",
+	// while the second carries the bold/larger style on the definition and in HTML.
+	MAD_PASS_EQUAL(nameElement.referencesQueryField, nameField, "the first name label keeps its field identity");
+	MAD_PASS_EQUAL(boldNameElement.referencesQueryField, nameField, "the styled name label keeps the same field identity");
+	MAD_PASS(boldNameElement.fontsize == 18.0 && boldNameElement.textStyle.bold, "the styled label keeps its style");
+	NSData *htmlData = MADBaselineExportData(document, [MADReportExporterHTML class], @"values.html",
+											 MADReportExportOptionsDeterministic);
+	MAD_NEED(htmlData != nil, @"the values HTML export succeeded");
+	if (htmlData == nil) return;
+	NSString *htmlSource = [[NSString alloc] initWithData: htmlData encoding: NSUTF8StringEncoding];
+	MAD_PASS([htmlSource rangeOfString: @"font-weight:bold"].location != NSNotFound,
+			 "the styled label's bold style reaches HTML");
+	MAD_PASS([htmlSource rangeOfString: @"font-size:18pt"].location != NSNotFound,
+			 "the styled label's font size reaches HTML");
+	NSUInteger alphaCount = 0;
+	NSRange search = NSMakeRange(0, htmlSource.length);
+	while (search.length > 0) {
+		NSRange found = [htmlSource rangeOfString: @">Alpha<" options: 0 range: search];
+		if (found.location == NSNotFound) break;
+		alphaCount++;
+		NSUInteger next = found.location + found.length;
+		search = NSMakeRange(next, htmlSource.length - next);
+	}
+	MAD_PASS(alphaCount == (NSUInteger)4, "both name labels render Alpha on both repeated rows (%lu)", (unsigned long)alphaCount);
+
+	NSData *reportAgain1 = MADBaselineExportData(document, [MADReportExporterJSONReport class],
+												 @"repeat1.report.json", MADReportExportOptionsDeterministic);
+	NSData *reportAgain2 = MADBaselineExportData(document, [MADReportExporterJSONReport class],
+												 @"repeat2.report.json", MADReportExportOptionsDeterministic);
+	MAD_PASS(reportAgain1 != nil && [reportAgain1 isEqualToData: reportAgain2],
+			 "a repeated json-report export produces identical bytes");
+	NSData *htmlAgain = MADBaselineExportData(document, [MADReportExporterHTML class],
+											  @"values-again.html", MADReportExportOptionsDeterministic);
+	MAD_PASS(htmlAgain != nil && [htmlAgain isEqualToData: htmlData],
+			 "a repeated HTML export produces identical bytes");
+	MAD_PASS(nameElement.referencesQueryField == nameField && boldNameElement.textStyle.bold,
+			 "repeated exports leave the element definitions intact");
+}
+
+static NSUInteger MADBaselineCountOccurrences(NSString *haystack, NSString *needle) {
+	if (haystack.length == 0 || needle.length == 0) return 0;
+	NSUInteger count = 0;
+	NSRange search = NSMakeRange(0, haystack.length);
+	while (search.length > 0) {
+		NSRange found = [haystack rangeOfString:needle options:0 range:search];
+		if (found.location == NSNotFound) break;
+		count++;
+		NSUInteger next = found.location + found.length;
+		search = NSMakeRange(next, haystack.length - next);
+	}
+	return count;
+}
+
+static void testElementBaselineSaveReopenAndUnsupportedPreservation(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"items.sqlite"]];
+	MAD_PASS(MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT);",
+		@"INSERT INTO items VALUES (1, 'one');",
+		@"INSERT INTO items VALUES (2, 'two');"]),
+		"the reopen source is written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Reopen.mad", sourceURL, @"items", @[@"id", @"name"], &errorDescription);
+	MAD_NEED(document != nil, @"the reopen document opened");
+	if (document == nil) return;
+
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *nameField = query ? MADGroupedFieldNamed(query, @"name") : nil;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	RptqDocumentSection *header = model.hasPageHeaderSection;
+	MAD_NEED(nameField != nil && detail != nil && header != nil, @"the reopen layout bands exist");
+	if (nameField == nil || detail == nil || header == nil) return;
+
+	MADBaselineAddStaticLabel(context, header, @"KEEP HEADER", 8, 2, 120, 16);
+	MADBaselineAddStaticLabel(context, detail, @"KEEP DETAIL", 8, 2, 120, 16);
+	RptqDocumentElementLabelDataField *nameElement = MADBaselineDataField(context, nameField);
+	nameElement.fontsize = 11.0;
+	if (nameElement.textStyle != nil) nameElement.textStyle.bold = YES;
+	MADBaselineAddElement(context, detail, nameElement, 140, 2, 80, 16);
+
+	RptqDocumentElementFormula *formula = (RptqDocumentElementFormula *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementFormula class]) identifier:0];
+	formula.type = MADPrintPageElementTypeFormula;
+	formula.name = @"Margin";
+	formula.source = @"amount * 2";
+	formula.resultType = 11;
+	MADBaselineAddElement(context, detail, formula, 8, 24, 80, 16);
+
+	RptqDocumentElementLabelLink *link = (RptqDocumentElementLabelLink *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementLabelLink class]) identifier:0];
+	link.type = MADPrintPageElementTypeLabelLink;
+	link.text = @"Open report";
+	link.url = @"https://example.invalid/report";
+	MADBaselineAddElement(context, detail, link, 100, 24, 100, 16);
+
+	NSError *error = nil;
+	MAD_PASS([context save: &error], "the reopen layout saved: %s", [[error description] UTF8String]);
+	[document invalidateQueryAndModelCaches];
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "the reopen document refreshed: %s",
+			 [[error description] UTF8String]);
+
+	NSURL *savedURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"Saved.mad"]];
+	MAD_PASS([document writeToURL: savedURL reproducible: NO error: &error],
+			 "the document writes a new archive: %s", [[error description] UTF8String]);
+	MADHeadlessDocument *reopened = [MADHeadlessDocument documentWithContentsOfURL: savedURL error: &error];
+	MAD_NEED(reopened != nil, @"the saved archive reopens");
+	if (reopened == nil) return;
+	MAD_PASS(MADExporterRefreshDocument(reopened, &error), "the reopened document refreshes: %s",
+			 [[error description] UTF8String]);
+
+	RptqDocumentElementFormula *reopenedFormula = nil;
+	for (id object in [reopened.storeContext objectsForEntity: NSStringFromClass([RptqDocumentElementFormula class])]) {
+		if ([object isKindOfClass: [RptqDocumentElementFormula class]]) {
+			reopenedFormula = (RptqDocumentElementFormula *)object;
+			break;
+		}
+	}
+	RptqDocumentElementLabelLink *reopenedLink = nil;
+	for (id object in [reopened.storeContext objectsForEntity: NSStringFromClass([RptqDocumentElementLabelLink class])]) {
+		if ([object isKindOfClass: [RptqDocumentElementLabelLink class]]) {
+			reopenedLink = (RptqDocumentElementLabelLink *)object;
+			break;
+		}
+	}
+	MAD_PASS(reopenedFormula != nil && [reopenedFormula.source isEqualToString: @"amount * 2"] &&
+			 [reopenedFormula.name isEqualToString: @"Margin"],
+			 "the unsupported formula's source and name survive save and reopen");
+	MAD_PASS(reopenedLink != nil && [reopenedLink.text isEqualToString: @"Open report"] &&
+			 [reopenedLink.url isEqualToString: @"https://example.invalid/report"],
+			 "the unsupported label-link's text and url survive save and reopen");
+	RptqDocumentElementLabelDataField *reopenedName = nil;
+	for (id object in [reopened.storeContext objectsForEntity: NSStringFromClass([RptqDocumentElementLabelDataField class])]) {
+		if ([object isKindOfClass: [RptqDocumentElementLabelDataField class]]) {
+			RptqDocumentElementLabelDataField *candidate = (RptqDocumentElementLabelDataField *)object;
+			if (candidate.fontsize == 11.0 && candidate.textStyle != nil && candidate.textStyle.bold) {
+				reopenedName = candidate;
+				break;
+			}
+		}
+	}
+	MAD_PASS(reopenedName != nil, "the bound label's style survives save and reopen");
+
+	// The unsupported kinds have no drawing object; the page walk still carries their
+	// definition lines without inventing text, and the supported labels render normally.
+	MADDocumentObjectDataReference *pathFormula = [MADDocumentObjectDataReference newDocumentObjectDataReference:nil
+																												  delegate:nil
+																													  page:0
+																													  item:formula
+																													itemID:0];
+	MADDocumentObjectDataReference *pathLink = [MADDocumentObjectDataReference newDocumentObjectDataReference:nil
+																											   delegate:nil
+																												   page:0
+																												   item:link
+																												 itemID:0];
+	MAD_PASS([MADPrintPageElement newDocumentObject: pathFormula] == nil,
+			 "the formula has no drawing object (unsupported render boundary)");
+	MAD_PASS([MADPrintPageElement newDocumentObject: pathLink] == nil,
+			 "the label-link has no drawing object (unsupported render boundary)");
+
+	NSDictionary *root = MADBaselineExportJSON(reopened, [MADReportExporterJSONReport class], @"reopen.report.json");
+	MAD_NEED([root isKindOfClass: [NSDictionary class]], @"the reopened report exports");
+	if (![root isKindOfClass: [NSDictionary class]]) return;
+	NSArray<NSDictionary *> *lines = MADBaselineLines(root);
+	NSMutableArray<NSArray<NSString *> *> *bodyRows = [NSMutableArray array];
+	BOOL sawFormula = NO, sawLink = NO;
+	for (NSDictionary *page in root[@"report"][@"pages"]) {
+		for (NSDictionary *section in page[@"sections"]) {
+			if (![section[@"type"] isEqualToString: @"Body"]) continue;
+			for (NSDictionary *row in section[@"rows"]) {
+				NSArray *rowLines = [row[@"lines"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+					double ax = [a[@"frame"][0] doubleValue];
+					double bx = [b[@"frame"][0] doubleValue];
+					return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+				}];
+				NSMutableArray<NSString *> *texts = [NSMutableArray array];
+				for (NSDictionary *line in rowLines) {
+					NSString *kind = line[@"kind"];
+					if ([kind isEqualToString: @"Formula"]) {
+						sawFormula = YES;
+						MAD_PASS(line[@"text"] == nil, "the unsupported formula line invents no text");
+					} else if ([kind isEqualToString: @"LabelLink"]) {
+						sawLink = YES;
+						MAD_PASS(line[@"text"] == nil, "the unsupported label-link line invents no text");
+					} else if ([kind isEqualToString: @"LabelStatic"] || [kind isEqualToString: @"LabelDynamic"]) {
+						[texts addObject: MADBaselineLineText(line) ?: @""];
+					}
+				}
+				if (texts.count > 0) [bodyRows addObject: texts];
+			}
+		}
+	}
+	MAD_PASS(sawFormula && sawLink, "the unsupported elements remain in the rendered structure");
+	MAD_PASS_EQUAL(bodyRows, (@[
+		@[ @"KEEP DETAIL", @"one" ],
+		@[ @"KEEP DETAIL", @"two" ],
+	]), "supported labels still render their saved values around preserved unsupported content");
+	BOOL sawHeader = NO;
+	for (NSDictionary *line in lines) {
+		if ([line[@"kind"] isEqualToString: @"LabelStatic"] && [MADBaselineLineText(line) isEqualToString: @"KEEP HEADER"]) {
+			sawHeader = YES;
+		}
+	}
+	MAD_PASS(sawHeader, "the reopened page header renders its saved label");
+}
+
+static void testElementBaselineGroupedPaginationAndTotals(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"sales.sqlite"]];
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:
+		@"CREATE TABLE sales (id INTEGER, region TEXT, amount \"TEXT MAD_DECIMAL(38,2)\");"];
+	[statements addObject: @"INSERT INTO sales VALUES (1, 'A', '12.50');"];
+	for (int identifier = 2; identifier <= 39; identifier++) {
+		[statements addObject: [NSString stringWithFormat: @"INSERT INTO sales VALUES (%d, 'A', '0.01');", identifier]];
+	}
+	[statements addObject: @"INSERT INTO sales VALUES (40, 'A', '0.05');"];
+	NSArray<NSArray<NSString *> *> *bRows = @[
+		@[ @"41", @"1.00" ], @[ @"42", @"2.00" ], @[ @"43", @"0.00" ], @[ @"44", @"3.50" ], @[ @"45", @"4.50" ],
+	];
+	for (NSArray<NSString *> *row in bRows) {
+		[statements addObject: [NSString stringWithFormat: @"INSERT INTO sales VALUES (%@, 'B', '%@');", row[0], row[1]]];
+	}
+	MAD_PASS(MADCompositionCreateSource(sourceURL, statements), "the grouped pagination source is written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Paged.mad", sourceURL, @"sales",
+														   @[@"id", @"region", @"amount"], &errorDescription);
+	MAD_NEED(document != nil, @"the grouped pagination document opened");
+	if (document == nil) return;
+
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *regionField = query ? MADGroupedFieldNamed(query, @"region") : nil;
+	RptqQueryField *idField = query ? MADGroupedFieldNamed(query, @"id") : nil;
+	RptqQueryField *amountField = query ? MADGroupedFieldNamed(query, @"amount") : nil;
+	MAD_NEED(regionField && idField && amountField && model.hasDetailSection && model.hasReportFooterSection,
+			 @"the grouped pagination fields and bands are present");
+	if (!(regionField && idField && amountField && model.hasDetailSection && model.hasReportFooterSection)) return;
+
+	RptqQueryGroup *group = MADGroupedAddGroup(context, query, regionField);
+	RptqDocumentSection *groupHeader = MADGroupedAddBand(context, group, MADDocumentSectionTypeGroupHeader);
+	RptqDocumentSection *groupFooter = MADGroupedAddBand(context, group, MADDocumentSectionTypeGroupFooter);
+	RptqDocumentElementGroupKey *keyElement = (RptqDocumentElementGroupKey *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementGroupKey class]) identifier:0];
+	keyElement.type = MADPrintPageElementTypeGroupKey;
+	keyElement.groupNumber = 0;
+	MADBaselineAddElement(context, groupHeader, keyElement, 8, 2, 120, 18);
+	MADBaselineAddElement(context, groupFooter,
+		MADGroupedAggregate(context, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0), 8, 2, 140, 18);
+	MADBaselineAddElement(context, groupFooter,
+		MADGroupedAggregate(context, amountField, MTAggregateFunctionTypeFirst, MTAggregateGroupByTypeSection, 0), 160, 2, 140, 18);
+	MADBaselineAddElement(context, groupFooter,
+		MADGroupedAggregate(context, amountField, MTAggregateFunctionTypeLast, MTAggregateGroupByTypeSection, 0), 300, 2, 140, 18);
+	MADBaselineAddElement(context, model.hasReportFooterSection,
+		MADGroupedAggregate(context, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeReport, 0), 8, 2, 140, 18);
+	MADBaselineAddStaticLabel(context, model.hasDetailSection, @"D", 220, 2, 24, 40);
+	MADBaselineAddElement(context, model.hasDetailSection, MADBaselineDataField(context, idField), 8, 2, 40, 40);
+	MADBaselineAddElement(context, model.hasDetailSection, MADBaselineDataField(context, amountField), 80, 2, 110, 40);
+	[model.hasDetailSection setInterfaceHeight: 30.0];
+
+	NSError *error = nil;
+	MAD_PASS([context save: &error], "the grouped pagination layout saved: %s", [[error description] UTF8String]);
+	[document invalidateQueryAndModelCaches];
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "the grouped pagination document refreshed: %s",
+			 [[error description] UTF8String]);
+
+	NSData *data = MADBaselineExportData(document, [MADReportExporterJSONReport class],
+										 @"paged.report.json", MADReportExportOptionsDeterministic);
+	MAD_NEED(data != nil, @"the grouped pagination json-report exported");
+	if (data == nil) return;
+	NSDictionary *root = [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL];
+	MAD_NEED([root isKindOfClass: [NSDictionary class]], @"the grouped pagination report is JSON");
+	if (![root isKindOfClass: [NSDictionary class]]) return;
+	NSArray *pages = root[@"report"][@"pages"];
+	MAD_PASS(pages.count >= (NSUInteger)2, "the grouped report paginates (%lu pages)", (unsigned long)pages.count);
+
+	NSMutableArray<NSString *> *headerKeys = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *headerPages = [NSMutableArray array];
+	NSMutableArray<NSArray<NSString *> *> *detailRows = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *detailPages = [NSMutableArray array];
+	NSMutableArray<NSArray<NSString *> *> *footerTotals = [NSMutableArray array];
+	NSMutableArray<NSArray<NSString *> *> *reportTotals = [NSMutableArray array];
+	NSUInteger pageIndex = 0;
+	for (NSDictionary *page in pages) {
+		for (NSDictionary *section in page[@"sections"]) {
+			NSString *type = section[@"type"];
+			for (NSDictionary *row in section[@"rows"]) {
+				NSArray *rowLines = [row[@"lines"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+					double ax = [a[@"frame"][0] doubleValue];
+					double bx = [b[@"frame"][0] doubleValue];
+					return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+				}];
+				if ([type isEqualToString: @"GroupHeader"]) {
+					for (NSDictionary *line in rowLines) {
+						if ([line[@"kind"] isEqualToString: @"GroupKey"]) {
+							[headerKeys addObject: MADBaselineLineText(line) ?: @""];
+							[headerPages addObject: @(pageIndex)];
+						}
+					}
+				} else if ([type isEqualToString: @"GroupFooter"]) {
+					NSMutableArray<NSString *> *texts = [NSMutableArray array];
+					for (NSDictionary *line in rowLines) {
+						if ([line[@"kind"] isEqualToString: @"Aggregate"]) {
+							[texts addObject: MADBaselineLineText(line) ?: @""];
+						}
+					}
+					if (texts.count > 0) [footerTotals addObject: texts];
+				} else if ([type isEqualToString: @"ReportFooter"]) {
+					NSMutableArray<NSString *> *texts = [NSMutableArray array];
+					for (NSDictionary *line in rowLines) {
+						if ([line[@"kind"] isEqualToString: @"Aggregate"]) {
+							[texts addObject: MADBaselineLineText(line) ?: @""];
+						}
+					}
+					if (texts.count > 0) [reportTotals addObject: texts];
+				} else if ([type isEqualToString: @"Body"]) {
+					NSMutableArray<NSString *> *texts = [NSMutableArray array];
+					for (NSDictionary *line in rowLines) {
+						if ([line[@"kind"] isEqualToString: @"LabelStatic"] ||
+							[line[@"kind"] isEqualToString: @"LabelDynamic"]) {
+							[texts addObject: MADBaselineLineText(line) ?: @""];
+						}
+					}
+					if (texts.count > 0) {
+						[detailRows addObject: texts];
+						[detailPages addObject: @(pageIndex)];
+					}
+				}
+			}
+		}
+		pageIndex++;
+	}
+
+	MAD_PASS_EQUAL(headerKeys, (@[ @"A", @"B" ]), "group headers render A then B once each");
+	MAD_PASS(detailRows.count == (NSUInteger)45, "all 45 detail rows render (%lu)", (unsigned long)detailRows.count);
+	MAD_PASS_EQUAL(detailRows.firstObject, (@[ @"1", @"12.50", @"D" ]), "the first detail row renders its id, amount and literal");
+	MAD_PASS_EQUAL(detailRows.lastObject, (@[ @"45", @"4.50", @"D" ]), "the last detail row renders its id, amount and literal");
+	NSMutableArray<NSString *> *expectedDetailIDs = [NSMutableArray array];
+	NSMutableArray<NSString *> *expectedDetailAmounts = [NSMutableArray array];
+	for (NSUInteger identifier = 1; identifier <= 45; identifier++) {
+		[expectedDetailIDs addObject: [NSString stringWithFormat: @"%lu", (unsigned long)identifier]];
+		if (identifier == 1) [expectedDetailAmounts addObject: @"12.50"];
+		else if (identifier == 40) [expectedDetailAmounts addObject: @"0.05"];
+		else if (identifier <= 39) [expectedDetailAmounts addObject: @"0.01"];
+		else if (identifier == 41) [expectedDetailAmounts addObject: @"1.00"];
+		else if (identifier == 42) [expectedDetailAmounts addObject: @"2.00"];
+		else if (identifier == 43) [expectedDetailAmounts addObject: @"0.00"];
+		else if (identifier == 44) [expectedDetailAmounts addObject: @"3.50"];
+		else [expectedDetailAmounts addObject: @"4.50"];
+	}
+	NSMutableArray<NSString *> *actualDetailIDs = [NSMutableArray array];
+	NSMutableArray<NSString *> *actualDetailAmounts = [NSMutableArray array];
+	for (NSArray<NSString *> *texts in detailRows) {
+		if (texts.count == 3) {
+			[actualDetailIDs addObject: texts[0]];
+			[actualDetailAmounts addObject: texts[1]];
+		}
+	}
+	MAD_PASS_EQUAL(actualDetailIDs, expectedDetailIDs, "every detail id renders in group order");
+	MAD_PASS_EQUAL(actualDetailAmounts, expectedDetailAmounts, "every detail decimal renders at its exact scale");
+
+	// Group A spans a page boundary: its 40 detail rows appear on at least two pages,
+	// while its header is emitted once before them.
+	NSMutableSet<NSNumber *> *aPages = [NSMutableSet set];
+	NSMutableSet<NSNumber *> *bPages = [NSMutableSet set];
+	for (NSUInteger index = 0; index < detailRows.count; index++) {
+		NSString *identifier = detailRows[index][0];
+		if ([identifier integerValue] <= 40) [aPages addObject: detailPages[index]];
+		else [bPages addObject: detailPages[index]];
+	}
+	MAD_PASS(aPages.count >= (NSUInteger)2, "group A's detail rows cross a page boundary (%lu pages)",
+			 (unsigned long)aPages.count);
+	MAD_PASS(headerKeys.count == (NSUInteger)2, "the crossing group header is not repeated on continuation pages");
+	MAD_PASS(headerPages.count == 2 && [headerPages[0] integerValue] <= [[detailPages firstObject] integerValue] &&
+			 [headerPages[1] integerValue] >= [[detailPages lastObject] integerValue] - 1,
+			 "the group headers sit before their group's rows and the second begins after the first group");
+	MAD_PASS_EQUAL(footerTotals, (@[
+		@[ @"12.93", @"12.50", @"0.05" ],
+		@[ @"11.00", @"1.00", @"4.50" ],
+	]), "each group footer renders exact SUM, FIRST and LAST aggregates");
+	MAD_PASS_EQUAL(reportTotals, (@[ @[ @"23.93" ] ]), "the report footer renders the exact sum of both groups");
+
+	NSData *again = MADBaselineExportData(document, [MADReportExporterJSONReport class],
+										  @"paged-again.report.json", MADReportExportOptionsDeterministic);
+	MAD_PASS(again != nil && [again isEqualToData: data], "a repeated paginated export is byte-identical");
+}
+
+static BOOL MADBaselineRenameSQLiteTable(NSURL *url, NSString *from, NSString *to) {
+	sqlite3 *handle = NULL;
+	if (sqlite3_open_v2(url.path.UTF8String, &handle, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+		if (handle != NULL) sqlite3_close(handle);
+		return NO;
+	}
+	NSString *sql = [NSString stringWithFormat: @"ALTER TABLE \"%@\" RENAME TO \"%@\";", from, to];
+	char *message = NULL;
+	int result = sqlite3_exec(handle, sql.UTF8String, NULL, NULL, &message);
+	if (message != NULL) sqlite3_free(message);
+	sqlite3_close(handle);
+	return result == SQLITE_OK;
+}
+
+static void testElementBaselineNodeScopedDuplicateAliases(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSArray *leaves = @[
+		@{ @"name": @"a", @"file": @"a.sqlite", @"rows": @[ @[@1, @1111], @[@2, @2222] ] },
+		@{ @"name": @"b", @"file": @"b.sqlite", @"rows": @[ @[@1, @3333], @[@3, @4444] ] },
+	];
+	NSArray *composers = @[
+		@{ @"name": @"root", @"children": @[ @"a", @"b" ],
+		   @"links": @[ @[ @"a", @"id", @"b", @"id" ] ],
+		   @"outputs": @[ @[ @"a", @"id", @"a_id" ], @[ @"a", @"value", @"a_value" ],
+						  @[ @"b", @"value", @"b_value" ] ] },
+	];
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionGraphDocument(directory, leaves, composers, @"root", &errorDescription);
+	MAD_NEED(document != nil, @"the duplicate-alias composition document opened");
+	if (document == nil) return;
+
+	// Both leaf tables are named `items` in their own source, so both query tables
+	// have the alias `items0` in their separate node scopes.
+	MAD_PASS(MADBaselineRenameSQLiteTable([NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"a.sqlite"]],
+										   @"a", @"items"), "the first leaf table is renamed to the shared name");
+	MAD_PASS(MADBaselineRenameSQLiteTable([NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"b.sqlite"]],
+										   @"b", @"items"), "the second leaf table is renamed to the shared name");
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *leafA = MADCompositionQueryNamed(model, @"a");
+	RptqQuery *leafB = MADCompositionQueryNamed(model, @"b");
+	MAD_NEED(leafA != nil && leafB != nil, @"the two leaf queries are present");
+	if (leafA == nil || leafB == nil) return;
+	for (RptqQuery *leaf in @[ leafA, leafB ]) {
+		for (RptqQueryTable *table in leaf.hasQueryTables) {
+			table.databaseSchemaTable.name = @"items";
+		}
+	}
+	NSArray<RptqQuery *> *leafQueries = @[ leafA, leafB ];
+	NSArray<NSString *> *leafLabels = @[ @"LEAF A", @"LEAF B" ];
+	for (NSUInteger index = 0; index < leafQueries.count; index++) {
+		RptqQuery *leaf = leafQueries[index];
+		NSArray<RptqDocumentSection *> *sections = [RptqDocumentSection createStructuralSectionsForQuery: leaf
+																		managedObjectContext: context];
+		RptqDocumentSection *detail = nil;
+		for (RptqDocumentSection *section in sections) {
+			if (section.type == MADDocumentSectionTypeBody) { detail = section; break; }
+		}
+		MAD_NEED(detail != nil, @"the leaf has a detail band");
+		if (detail == nil) return;
+		MADBaselineAddStaticLabel(context, detail, leafLabels[index], 8, 20, 120, 16);
+		RptqQueryField *value = MADGroupedFieldNamed(leaf, @"value");
+		MAD_NEED(value != nil, @"the leaf value field is present");
+		if (value == nil) return;
+		MADBaselineAddElement(context, detail, MADBaselineDataField(context, value), 8, 2, 120, 14);
+	}
+	NSError *error = nil;
+	MAD_PASS([context saveComposed: &error], "the duplicate-alias leaf layouts saved: %s",
+			 [[error description] UTF8String]);
+	[document invalidateQueryAndModelCaches];
+	MAD_PASS(MADCompositionRunRefresh(document).errors.count == 0, "the duplicate-alias composition refreshed");
+	MADDataResult *resultA = document.nodeResults[@(leafA.identifier)];
+	MADDataResult *resultB = document.nodeResults[@(leafB.identifier)];
+	MAD_NEED(resultA != nil && resultB != nil, @"both leaf node results exist");
+	if (resultA == nil || resultB == nil) return;
+	NSString *valueKeyA = nil, *valueKeyB = nil;
+	for (NSString *key in resultA.columnKeys) {
+		if ([key rangeOfString: @"value"].location != NSNotFound) valueKeyA = key;
+	}
+	for (NSString *key in resultB.columnKeys) {
+		if ([key rangeOfString: @"value"].location != NSNotFound) valueKeyB = key;
+	}
+	MAD_PASS_EQUAL(valueKeyA, valueKeyB, "both node scopes use the same duplicate alias and field name");
+	MAD_PASS([valueKeyA rangeOfString: @"items0"].location != NSNotFound,
+			 "the duplicate alias is items0 in both node scopes");
+
+	NSURL *urlA = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"leaf-a.html"]];
+	NSURL *urlB = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"leaf-b.html"]];
+	MADReportExporterHTML *exporter = [[MADReportExporterHTML alloc] init];
+	error = nil;
+	MAD_PASS([exporter exportDocument: document query: leafA toURL: urlA options: MADReportExportOptionsDeterministic error: &error],
+			 "the first leaf HTML exports: %s", [[error description] UTF8String]);
+	error = nil;
+	MAD_PASS([exporter exportDocument: document query: leafB toURL: urlB options: MADReportExportOptionsDeterministic error: &error],
+			 "the second leaf HTML exports: %s", [[error description] UTF8String]);
+	NSString *htmlA = [NSString stringWithContentsOfURL: urlA encoding: NSUTF8StringEncoding error: NULL];
+	NSString *htmlB = [NSString stringWithContentsOfURL: urlB encoding: NSUTF8StringEncoding error: NULL];
+	MAD_NEED(htmlA != nil && htmlB != nil, @"both leaf HTML files read");
+	if (htmlA == nil || htmlB == nil) return;
+	MAD_PASS([htmlA rangeOfString: @"LEAF A"].location != NSNotFound &&
+			 [htmlA rangeOfString: @">1111<"].location != NSNotFound &&
+			 [htmlA rangeOfString: @">2222<"].location != NSNotFound,
+			 "node A resolves its own items0.value values");
+	MAD_PASS([htmlA rangeOfString: @"3333"].location == NSNotFound &&
+			 [htmlA rangeOfString: @"4444"].location == NSNotFound,
+			 "node A never reads node B's items0.value values");
+	MAD_PASS([htmlB rangeOfString: @"LEAF B"].location != NSNotFound &&
+			 [htmlB rangeOfString: @">3333<"].location != NSNotFound &&
+			 [htmlB rangeOfString: @">4444<"].location != NSNotFound,
+			 "node B resolves its own items0.value values");
+	MAD_PASS([htmlB rangeOfString: @"1111"].location == NSNotFound &&
+			 [htmlB rangeOfString: @"2222"].location == NSNotFound,
+			 "node B never reads node A's items0.value values");
+}
+
+static NSData *MADBaselinePNGTransparent(void) {
+	static NSData *data = nil;
+	if (data == nil) {
+		data = [[NSData alloc] initWithBase64EncodedString:
+				@"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+												   options: 0];
+	}
+	return data;
+}
+
+static NSData *MADBaselinePNGRed(void) {
+	static NSData *data = nil;
+	if (data == nil) {
+		data = [[NSData alloc] initWithBase64EncodedString:
+				@"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC"
+												   options: 0];
+	}
+	return data;
+}
+
+static void testElementBaselineImagesReusePlacementAndMissingControl(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"items.sqlite"]];
+	MAD_PASS(MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT);",
+		@"INSERT INTO items VALUES (1, 'one');",
+		@"INSERT INTO items VALUES (2, 'two');",
+		@"INSERT INTO items VALUES (3, 'three');"]),
+		"the image workload source is written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Images.mad", sourceURL, @"items", @[@"id", @"name"], &errorDescription);
+	MAD_NEED(document != nil, @"the image document opened");
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *nameField = query ? MADGroupedFieldNamed(query, @"name") : nil;
+	RptqDocumentSection *header = model.hasPageHeaderSection;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	MAD_NEED(nameField && header && detail, @"the image bands and field are present");
+	if (!(nameField && header && detail)) return;
+
+	NSData *pngA = MADBaselinePNGTransparent();
+	NSData *pngB = MADBaselinePNGRed();
+	MAD_PASS(pngA.length > 8 && pngB.length > 8 && ![pngA isEqualToData: pngB],
+			 "the two fixture PNGs are valid, distinct byte streams");
+
+	RptqDocumentElementImage *headerImage = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	headerImage.type = MADPrintPageElementTypeImage;
+	headerImage.image = pngA;
+	MADBaselineAddElement(context, header, headerImage, 8, 2, 20, 20);
+
+	RptqDocumentElementImage *detailImageA = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	detailImageA.type = MADPrintPageElementTypeImage;
+	detailImageA.image = pngA;
+	MADBaselineAddElement(context, detail, detailImageA, 40, 2, 16, 16);
+
+	RptqDocumentElementImage *detailImageB = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	detailImageB.type = MADPrintPageElementTypeImage;
+	detailImageB.image = pngB;
+	MADBaselineAddElement(context, detail, detailImageB, 60, 2, 16, 16);
+
+	RptqDocumentElementImage *missingImage = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	missingImage.type = MADPrintPageElementTypeImage;
+	MADBaselineAddElement(context, detail, missingImage, 80, 2, 16, 16);
+	MADBaselineAddElement(context, detail, MADBaselineDataField(context, nameField), 120, 2, 80, 14);
+
+	MADDocumentObjectDataReferenceImage *headerRef = (MADDocumentObjectDataReferenceImage *)
+		[MADDocumentObjectDataReference newDocumentObjectDataReference:nil delegate:nil page:0 item:headerImage itemID:0];
+	MADDocumentObjectDataReferenceImage *detailRef = (MADDocumentObjectDataReferenceImage *)
+		[MADDocumentObjectDataReference newDocumentObjectDataReference:nil delegate:nil page:0 item:detailImageA itemID:0];
+	MADDocumentObjectDataReferenceImage *distinctRef = (MADDocumentObjectDataReferenceImage *)
+		[MADDocumentObjectDataReference newDocumentObjectDataReference:nil delegate:nil page:0 item:detailImageB itemID:0];
+	MADDocumentObjectDataReferenceImage *missingRef = (MADDocumentObjectDataReferenceImage *)
+		[MADDocumentObjectDataReference newDocumentObjectDataReference:nil delegate:nil page:0 item:missingImage itemID:0];
+	MAD_PASS([headerRef.image isEqualToData: pngA] && [detailRef.image isEqualToData: pngA] &&
+			 headerImage != detailImageA,
+			 "the header and detail placements are separate elements with the same PNG bytes");
+	MAD_PASS([distinctRef.image isEqualToData: pngB], "the distinct element carries the distinct PNG");
+	MAD_PASS(missingRef.image == nil, "the missing-image control reads no picture");
+	MADPrintPageElementImage *headerDrawing = (MADPrintPageElementImage *)[MADPrintPageElement newDocumentObject: headerRef];
+	MADPrintPageElementImage *missingDrawing = (MADPrintPageElementImage *)[MADPrintPageElement newDocumentObject: missingRef];
+	MAD_PASS([headerDrawing renderedImageData] != nil &&
+			 [[headerDrawing renderedImageData] isEqualToData: pngA],
+			 "the headless drawing object hands the stored PNG to the line seam");
+	MAD_PASS(missingDrawing == nil || [missingDrawing renderedImageData] == nil,
+			 "the missing-image control hands no image data to the line seam");
+
+	NSError *error = nil;
+	MAD_PASS([context save: &error], "the image layout saved: %s", [[error description] UTF8String]);
+	[document invalidateQueryAndModelCaches];
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "the image document refreshed: %s",
+			 [[error description] UTF8String]);
+
+	NSDictionary *reportRoot = MADBaselineExportJSON(document, [MADReportExporterJSONReport class], @"images.report.json");
+	MAD_NEED([reportRoot isKindOfClass: [NSDictionary class]], @"the image json-report exported");
+	if (![reportRoot isKindOfClass: [NSDictionary class]]) return;
+	NSArray *pages = reportRoot[@"report"][@"pages"];
+	MAD_NEED(pages.count >= (NSUInteger)1, @"the image document has a page");
+	if (pages.count == 0) return;
+	NSUInteger pageCount = pages.count;
+	NSUInteger imageTokens = 0;
+	NSUInteger imageLines = 0;
+	BOOL sawHeaderFrame = NO;
+	BOOL sawMissingControl = NO;
+	for (NSDictionary *page in pages) {
+		for (NSDictionary *section in page[@"sections"]) {
+			NSString *sectionType = section[@"type"];
+			for (NSDictionary *row in section[@"rows"]) {
+				NSArray *rowLines = [row[@"lines"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+					double ax = [a[@"frame"][0] doubleValue];
+					double bx = [b[@"frame"][0] doubleValue];
+					return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+				}];
+				for (NSDictionary *line in rowLines) {
+					NSString *kind = line[@"kind"];
+					if (![kind isEqualToString: @"Image"]) continue;
+					imageLines++;
+					if (line[@"image"] == [NSNull null] || line[@"image"] == nil) {
+						if ([sectionType isEqualToString: @"Body"]) {
+							sawMissingControl = YES;
+						}
+					} else {
+						imageTokens++;
+						if ([sectionType isEqualToString: @"PageHeader"]) {
+							NSArray *frame = line[@"frame"];
+							if (frame.count == 4 &&
+								fabs([frame[0] doubleValue] - 9.0) < 0.001 &&
+								fabs([frame[1] doubleValue] - 3.0) < 0.001 &&
+								fabs([frame[2] doubleValue] - 20.0) < 0.001 &&
+								fabs([frame[3] doubleValue] - 20.0) < 0.001) {
+								sawHeaderFrame = YES;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	MAD_PASS(imageLines == (NSUInteger)(pageCount + 3 * 3), "every placement produces an image line, including the missing control (%lu)",
+			 (unsigned long)imageLines);
+	MAD_PASS(imageTokens == (NSUInteger)(pageCount + 3 * 2), "only the present images carry image data (%lu tokens)",
+			 (unsigned long)imageTokens);
+	MAD_PASS(sawHeaderFrame, "the page-header image sits at its stored frame plus the trim origin");
+	MAD_PASS(sawMissingControl, "the missing-image control renders without image data and without failing");
+
+	NSData *htmlData = MADBaselineExportData(document, [MADReportExporterHTML class], @"images.html",
+											 MADReportExportOptionsDeterministic);
+	MAD_NEED(htmlData != nil, @"the image HTML export succeeded");
+	if (htmlData == nil) return;
+	NSString *html = [[NSString alloc] initWithData: htmlData encoding: NSUTF8StringEncoding];
+	NSString *dataA = [[@"data:image/png;base64," stringByAppendingString:
+						[pngA base64EncodedStringWithOptions:0]] copy];
+	NSString *dataB = [[@"data:image/png;base64," stringByAppendingString:
+						[pngB base64EncodedStringWithOptions:0]] copy];
+	NSUInteger countA = MADBaselineCountOccurrences(html, dataA);
+	NSUInteger countB = MADBaselineCountOccurrences(html, dataB);
+	MAD_PASS(countA == (NSUInteger)(pageCount + 3), "the shared PNG appears in every header and detail row (%lu)", (unsigned long)countA);
+	MAD_PASS(countB == (NSUInteger)3, "the distinct PNG appears in every detail row (%lu)", (unsigned long)countB);
+	MAD_PASS(MADBaselineCountOccurrences(html, @"<img ") == countA + countB,
+			 "the missing control emits no HTML image element");
+
+	NSData *pdfData = MADBaselineExportData(document, [MADReportExporterPDF class], @"images.pdf",
+											MADReportExportOptionsDeterministic);
+	MAD_NEED(pdfData != nil && pdfData.length > 8, @"the image PDF export succeeded");
+	if (pdfData != nil) {
+		NSString *pdfText = [[NSString alloc] initWithData: pdfData encoding: NSISOLatin1StringEncoding];
+		NSUInteger pdfPages = MADBaselineCountOccurrences(pdfText, @"/Type /Page ");
+		MAD_PASS(pdfPages == pageCount, "the PDF page count matches the walk (%lu)", (unsigned long)pdfPages);
+		MAD_PASS([pdfText rangeOfString: @"/Subtype /Image"].location != NSNotFound,
+				 "the PDF embeds the picture as an image XObject");
+	}
+
+	// Missing resource in isolation: a document whose only element has no image.
+	NSString *isolatedName = [NSString stringWithFormat: @"Missing-%@.mad", [[NSUUID UUID] UUIDString]];
+	MADHeadlessDocument *isolated = MADCompositionDocument(isolatedName, sourceURL, @"items", @[@"id"], &errorDescription);
+	MAD_NEED(isolated != nil, @"the isolated missing-resource document opened");
+	if (isolated != nil) {
+		RptqDocument *isolatedModel = [RptqDocument newDocumentReadFromManagedObjectContext: isolated.storeContext];
+		RptqDocumentSection *isolatedDetail = isolatedModel.hasDetailSection;
+		RptqDocumentElementImage *isolatedImage = (RptqDocumentElementImage *)[isolated.storeContext insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+		isolatedImage.type = MADPrintPageElementTypeImage;
+		MADBaselineAddElement(isolated.storeContext, isolatedDetail, isolatedImage, 8, 2, 16, 16);
+		MAD_PASS([isolated.storeContext save: &error], "the isolated missing-image layout saves");
+		[isolated invalidateQueryAndModelCaches];
+		MAD_PASS(MADExporterRefreshDocument(isolated, &error), "the isolated missing-image document refreshes");
+		NSDictionary *isolatedReport = MADBaselineExportJSON(isolated, [MADReportExporterJSONReport class],
+															  @"isolated-missing.report.json");
+		NSArray<NSDictionary *> *isolatedLines = MADBaselineLines(isolatedReport);
+		NSUInteger isolatedImageLines = 0, isolatedImageTokens = 0;
+		for (NSDictionary *line in isolatedLines) {
+			if (![line[@"kind"] isEqualToString: @"Image"]) continue;
+			isolatedImageLines++;
+			if (line[@"image"] != nil && line[@"image"] != [NSNull null]) isolatedImageTokens++;
+			MAD_PASS(line[@"text"] == nil, "a missing image line invents no text");
+		}
+		MAD_PASS(isolatedImageLines >= (NSUInteger)1 && isolatedImageTokens == (NSUInteger)0,
+				 "a missing image line carries no image token (%lu lines, %lu tokens)",
+				 (unsigned long)isolatedImageLines, (unsigned long)isolatedImageTokens);
+		NSData *isolatedHTMLData = MADBaselineExportData(isolated, [MADReportExporterHTML class],
+														  @"isolated-missing.html", MADReportExportOptionsDeterministic);
+		NSString *isolatedHTML = [[NSString alloc] initWithData: isolatedHTMLData encoding: NSUTF8StringEncoding];
+		MAD_PASS(isolatedHTML != nil && MADBaselineCountOccurrences(isolatedHTML, @"<img ") == (NSUInteger)0,
+				 "a missing image emits no image element in HTML");
+	}
+}
+
 MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testTheFormatsAreRegistered),
 	MAD_TEST(testTheRenderSideFormatsRegisterHere),
@@ -3624,4 +4589,9 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testComposedEarlyLeafCancelCleansBeforeObserversRun),
 	MAD_TEST(testDatabaseIdentityCanonicalizationAndSidecarValidation),
 	MAD_TEST(testRenderedExportsRejectFailedAggregateAndPreserveDestination),
-	MAD_TEST(testRenderedExportsShowValidNegativeZeroAndNullAggregates));
+	MAD_TEST(testRenderedExportsShowValidNegativeZeroAndNullAggregates),
+	MAD_TEST(testElementBaselineTextValuesFormattingStyleAndRepeatedExports),
+	MAD_TEST(testElementBaselineSaveReopenAndUnsupportedPreservation),
+	MAD_TEST(testElementBaselineGroupedPaginationAndTotals),
+	MAD_TEST(testElementBaselineNodeScopedDuplicateAliases),
+	MAD_TEST(testElementBaselineImagesReusePlacementAndMissingControl));

@@ -19,6 +19,8 @@ First identify the frontend. Modern SELECT statements can begin with parameter d
 
 Compare direct, nested and WITH equivalents where their semantics agree. Include a shared dependency and inspect actual execution count. Save, exit, reopen, emit, parse, reapply and emit again. Compare typed rows and multiplicity, explicit ordering, layout dependencies and deterministic text. Change data to distinguish refresh from cached success. Confirm incompatible edits leave input and sentinel destination bytes unchanged.
 
+For compounds compare a NULL arm in both positions, mixed scales, distinct versus bag counts and an INTERSECT nested in UNION. Check final ordering against visible output names. Verify parenthesized operands and compatible edits after save and reopen. A successful bind with a runtime type failure still needs investigation.
+
 ## Selective lookup
 
 - `MAD/Source/MADQL/MADQLStatement.m` — `MADQLParseStatement`

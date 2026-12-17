@@ -1,0 +1,28 @@
+---
+name: mad-exporter
+description: "Use to add a MAD export format, diagnose exporter discovery or verify data, rendered, file and stream output behavior."
+---
+
+# Add or trace an export format
+
+First decide what the recipient should see. Data uses the ordered public projection. A flowing representation can consume resolved report content. A paginated representation follows the selected layout and paper. Use mad-reporting for layout problems and mad-cache for reviewed result lifetime.
+
+## Implementation path
+
+1. Read MADReportExporting and the closest working format. Inspect construction, options and caller ownership before copying code. Supply a distinct stable format name, description, extension, output-path requirements, availability and an actionable unavailable reason. Respect existing localization and option handling.
+2. Implement the protocol and register the class using the existing exporter pattern. Preserve duplicate-name detection. Follow mad-headless-port for portable source inventory changes. Test discovery in a fresh linked executable, with and without optional dependencies where applicable.
+3. Verify format enumeration, usage text, one-shot CLI, serve requests and native menus separately. Record where a client intentionally supports a subset. Keep format logic out of refresh and page traversal.
+4. Capture the requested document, node, generation and relevant paper before asynchronous work. Obtain the matching export source. Never substitute a newer result on failure. Follow caller and exporter responsibilities for staging, final publication and cleanup. Propagate underlying errors including finalization failures.
+
+## Small proof
+
+Use a fixture with public order different from layout order, Unicode, quoted text, NULL, an empty cell and exact money. Check escaping, binary versus text output, deterministic mode where supported and bounded processing at scale. Test required-path refusal and a write failure after partial progress. Compare the destination bytes from disk, including an existing sentinel. A stream cannot retract bytes already sent, so test final status and framing separately. Keep diagnostics out of the payload. Hold A, publish B, then export A or explicitly refuse.
+
+## Source anchors
+
+- `MAD/Source/MADReportExporting.h` — `requiresOutputPath`
+- `MAD/Source/MADReportExporterRegistry.m` — `exporterClassForFormat:`
+- `MAD/Source/MADReportExporterCSV.m` — `registerExporterClass: self`
+- `MAD/MADTests/MADReportExporterTests.m` — `testTheBuiltInFormatsAreRegisteredByLinking`
+- `MAD/MADTests/MADReportExporterTests.m` — `testASecondExporterForOneNameRaises`
+- `MAD/MADTests/MADReportExporterTests.m` — `testRenderOperationPinsOneGeneration`

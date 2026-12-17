@@ -16,6 +16,8 @@ The usual causes are five:
 4. It depends on a compat shim that exists on one platform only.
 5. A category is dropped because its archive was not whole-archived.
 
+When a test changes, locate its registration in each affected harness and confirm the new case actually runs. Check dependency build inputs in isolated worktrees. A reused binary or stale image can make a missing source edit appear green.
+
 ## The 12 headless frameworks
 
 `MADFoundation`, `MADDataStructures`, `MADCocoaExtensions`, `MADFileManager`,

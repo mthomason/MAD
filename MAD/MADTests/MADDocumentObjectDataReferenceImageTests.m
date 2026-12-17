@@ -30,6 +30,7 @@
 #import "MADStore.h"
 #import "RptqStoreContext.h"
 #import "RptqDocumentElementImage.h"
+#import "RptqDocumentElementImage+Extras.h"
 #import "RptqDocumentElement+Extras.h"
 
 @interface MADDocumentObjectDataReferenceImageTests : XCTestCase
@@ -212,6 +213,18 @@
 	// The picture set before the save is the picture the reopened document hands back.
 	XCTAssertTrue([readElement.image isKindOfClass:[MADElementImage class]]);
 	XCTAssertEqualObjects([self redrawnPixelsOfImage:readElement.image], [self redrawnPixelsOfImage:image]);
+}
+
+- (void)testInvalidImageBytesReadAsNoImage {
+	RptqStoreContext *context = [self openContextAtPath:@"invalid.sqlite"];
+	XCTAssertTrue([context loadAllWithError:NULL]);
+	RptqDocumentElementImage *element = (RptqDocumentElementImage *)[context insertObjectForEntity:@"RptqDocumentElementImage" identifier:0];
+	element.type = MADPrintPageElementTypeImage;
+	[element setPngData: [@"not a PNG image" dataUsingEncoding: NSUTF8StringEncoding]];
+
+	MADDocumentObjectDataReferenceImage *reference = [self referenceForElement:element];
+
+	XCTAssertNil(reference.image, @"undecodable image bytes are absent rather than drawn as a placeholder");
 }
 
 @end

@@ -21,6 +21,10 @@ Start at the affected boundary. For a query returning wrong SQL, inspect compila
 - Audit connection ownership on success, error and cancellation. SQL Server can close the supplied process during execution. Never double-close. A cancellation check can run concurrently. End statement-specific monitoring before reuse and verify a subsequent query.
 - Pair offline registration and type tests with real provider tests. Force an error after valid rows, verify no partial publication and check the next request. Report unavailable live suites separately. Use mad-test-lab for multi-source races.
 
+## New provider handoff
+
+Record the stable type and connection identifier, dialect, parameter capabilities, target membership, availability, live fixture and two smallest test commands for this checkout. Trace one real row through the supplied writer to the public result and a second operation after cancellation. For identity and trust failures follow mad-credentials. Flag provider-specific changes to shared loops for design review.
+
 ## Jump points
 
 - `docs/tutorials/driver-authoring.md` — `the connection class and registration`

@@ -52,6 +52,9 @@ gitignored local-only scratch; they are not in version control.
 * [MADQL_IMPLEMENTATION_MAP.md](design/MADQL_IMPLEMENTATION_MAP.md) — the
   current experimental MADQL implementation map and invariants for the
   forthcoming language redesign.
+* [MAD_ELEMENTS_AND_EXTENSIONS.md](design/MAD_ELEMENTS_AND_EXTENSIONS.md) —
+  report element and extension boundary map, verified element behavior and
+  open findings.
 
 ## Build
 

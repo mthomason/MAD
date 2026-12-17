@@ -17,6 +17,8 @@ Identify the object at risk before changing a writer. The saved report definitio
 4. For modern MADQL, validate the structured graph and its canonical text and digest together. Preserve explicit projections, logical sources, field bindings and parameter declarations. Keep runtime values and credentials external. Use mad-madql for compiler changes.
 5. For Save As, verify the original hash, new document identity, subsequent save target and reopen. For recovery, exercise two crash cycles, exclusive session ownership and a damaged newest checkpoint. Never discard the only recoverable copy to fix an open failure.
 
+For compound edits, compare persisted node and field identities before and after canonicalization drops redundant parentheses. Exercise read-only open, incompatible requirements, unexpected extension records, a compatible rename and a refused dependency removal. Verify stored relationships after process exit, independently of the emitted text.
+
 ## Verification
 
 Use mad-verify to select platform commands. Prove the relevant compatible round trip, a refusal with unchanged source and destination, and rollback under a controlled failure. Check older readers before adding a format requirement.

@@ -29,6 +29,8 @@ For payroll measurements, see `references/payroll-baseline.md` for a local start
 
 Choose small, representative and stress cases as appropriate, including multiple sizes to expose unexpected scaling. Use identical inputs and compare outputs (row counts, identities, checksums or semantic assertions as applicable) so a faster incorrect or truncated result cannot pass. Preserve existing correctness, security and failure behavior. For remote providers, isolate network variability and report query counts and provider latency separately when feasible. Test cold/warm cache states separately rather than blending them.
 
+For isolated worktrees inventory dependency and Compressor prerequisites. Check build identity before accepting any reused artifact. Measure a wide input with small projected output and a tiny substring of a large string. Report plain-text export separately from CSV, query materialization and refresh. For an interactive view, test the first, middle and final viewport while holding the same generation.
+
 ## Measure and record
 
 - Measure wall time, CPU time and peak resident memory where supported. For long-running/repeated workloads, sample memory across cycles and after cleanup; peak memory alone does not prove a leak. Capture rows processed, query counts, I/O, cache/temp disk growth or time to first result as relevant. Use the same measurement method on both revisions.

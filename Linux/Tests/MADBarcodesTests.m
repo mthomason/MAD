@@ -12,6 +12,11 @@
 
 #import <MADBarcodes/MADBarcode.h>
 #import <MADBarcodes/MADBarcodeType.h>
+#import <MADBarcodes/zint.h>
+#import <MADBarcodes/png.h>
+
+#include <stdlib.h>
+#include <string.h>
 
 static void testFactoryBuildsCode128(void) {
 	MADBarcode *barcode = [MADBarcode newBarcodeWithType: MADBarcodeTypeCODE128];
@@ -69,9 +74,71 @@ static void testRenderCacheKeyCoversTheInput(void) {
 			 "two inputs have two render keys");
 }
 
+
+static void testRenderedPNGDataMatchesTheZintBitmap(void) {
+	MADBarcode *barcode = [MADBarcode newBarcodeWithType: MADBarcodeTypeCODE128];
+	barcode.input = @"MAD-2026";
+	barcode.humanReadable = YES;
+	barcode.barcodeHeight = 40;
+
+	NSData *png = [barcode renderedPNGData];
+	MAD_NEED(png != nil, @"the Code 128 render produced no bytes");
+
+	// Encode the same payload and settings independently through zint, then compare
+	// the decoded PNG pixels with zint's bitmap.  Dimensions alone would not prove
+	// the payload is present.
+	struct zint_symbol *reference = ZBarcode_Create();
+	MAD_NEED(reference != NULL, @"zint allocates a reference symbol");
+	if (reference == NULL) return;
+	reference->symbology = barcode.barcodeType;
+	reference->height = (float)barcode.barcodeHeight;
+	reference->border_width = (int)barcode.barcodeBorderWidth;
+	reference->whitespace_width = (int)barcode.whitespaceWidth;
+	reference->show_hrt = barcode.humanReadable;
+	reference->output_options = barcode.barcodeBorderStyle;
+	reference->scale = 1.0f;
+	reference->input_mode = UNICODE_MODE;
+	reference->option_1 = (int)barcode.option1;
+	reference->option_2 = (int)barcode.option2;
+	reference->option_3 = (int)barcode.option3;
+	const char *input = barcode.input.UTF8String;
+	int encoded = ZBarcode_Encode_and_Buffer(reference, (const unsigned char *)input, (int)strlen(input), 0);
+	MAD_PASS(encoded == 0, "zint independently encodes the payload");
+	MAD_PASS(reference->bitmap != NULL && reference->bitmap_width > 0 && reference->bitmap_height > 0,
+			 "the independent zint encode produced a bitmap");
+
+	png_image image;
+	memset(&image, 0, sizeof(image));
+	image.version = PNG_IMAGE_VERSION;
+	MAD_PASS(png_image_begin_read_from_memory(&image, png.bytes, (size_t)png.length) != 0,
+			 "the MADBarcode PNG reads through libpng");
+	image.format = PNG_FORMAT_RGB;
+	size_t rowBytes = (size_t)image.width * 3;
+	unsigned char *pixels = malloc(rowBytes * (size_t)image.height);
+	MAD_NEED(pixels != NULL, @"the decoded pixel buffer allocates");
+	if (pixels != NULL) {
+		int decoded = png_image_finish_read(&image, NULL, pixels, 0, NULL);
+		MAD_PASS(decoded != 0, "the PNG decodes to RGB pixels");
+		if (decoded != 0) {
+			MAD_PASS(image.width == (png_uint_32)reference->bitmap_width &&
+					 image.height == (png_uint_32)reference->bitmap_height,
+					 "the PNG dimensions match the independent zint bitmap (%ux%u)",
+					 (unsigned)image.width, (unsigned)image.height);
+			BOOL same = image.width == (png_uint_32)reference->bitmap_width &&
+						image.height == (png_uint_32)reference->bitmap_height &&
+						memcmp(pixels, reference->bitmap, rowBytes * (size_t)image.height) == 0;
+			MAD_PASS(same, "every decoded PNG pixel matches the independent zint bitmap for MAD-2026");
+		}
+		free(pixels);
+	}
+	png_image_free(&image);
+	ZBarcode_Delete(reference);
+}
+
 MAD_TEST_MAIN("MADBarcodesTests",
 	MAD_TEST(testFactoryBuildsCode128),
 	MAD_TEST(testNameTableAnswersASymbology),
 	MAD_TEST(testRenderedPNGDataIsAPNG),
 	MAD_TEST(testInvalidInputReportsTheMessage),
-	MAD_TEST(testRenderCacheKeyCoversTheInput));
+	MAD_TEST(testRenderCacheKeyCoversTheInput),
+	MAD_TEST(testRenderedPNGDataMatchesTheZintBitmap));

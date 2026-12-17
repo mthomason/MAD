@@ -212,14 +212,22 @@ in_image_build() {
 }
 
 in_image_test() {
-	local out clean rc=0 needs reports
+	local out clean rc=0 needs reports report_rc=0
 	# -V so every executable's MADTEST/REPORT/NEED lines are in the capture;
 	# ctest prefixes test output with "<number>: ", stripped here before
 	# parsing.  Only the summaries are printed when everything passes.
 	out="$(ctest --test-dir "${BUILD_DIR}" -V -j"$(nproc)" 2>&1)" || rc=$?
 	clean="$(printf '%s\n' "${out}" | sed 's/^[[:space:]]*[0-9][0-9]*: //')"
 	if [[ "${rc}" != "0" ]]; then
-		printf '%s\n' "${clean}" | grep -E "^MADTEST |^NEED:|EXCEPTION|Failed|tests passed" | tail -40 || true
+		# Report only the failing suites' bounded diagnostics (assertions,
+		# exceptions, crash tails, missing logs) with their CTest IDs.  The
+		# helper prefers CTest's LastTest.log when present; its own failure
+		# must not replace the original test exit status.
+		printf '%s\n' "${out}" | bash "${LINUX_DIR}/ctest-failure-report.sh" \
+			--transcript - --log-dir "${BUILD_DIR}/Testing/Temporary" || report_rc=$?
+		if [[ "${report_rc}" != "0" ]]; then
+			echo "WARN: ctest failure report helper exited ${report_rc}"
+		fi
 		echo "FAIL linux-phase-b: tests failed (exit ${rc})"
 		return "${rc}"
 	fi
