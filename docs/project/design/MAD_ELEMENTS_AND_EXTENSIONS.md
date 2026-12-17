@@ -1364,10 +1364,24 @@ shared writer checks before each write/finish; Cairo and Apple PDF exporters
 check before staging creation, per page, and immediately before the atomic
 replace; HTML, HTML-flow, JSON, JSON-report, CSV and text exporters poll in their
 row/page/finish loops. The CLI installs `SIGINT`/`SIGTERM` GCD dispatch sources
-(handler does only async-signal-safe `dispatch_source`/`cancel`; no file I/O in
-the handler) that cancel the scoped token, remove only the operation-owned outer
-staging path, restore the prior disposition and re-raise the signal
-(`MADCLIReraiseExportInterrupt`, preserving signal death status).
+on a serial queue through operation-owned `MADCLIExportSignalMonitor` and
+`MADCLIExportSignalState` (not a stack pointer). Signal delivery runs on the
+dispatch queue, never in async-signal context; the handler records the first
+signal and cancels the scoped token (production handler does no file I/O;
+inert env-gated test hooks can optionally mark/delay). Each source enters a
+`dispatch_group` before `dispatch_resume`; failed source creation restores its
+previous disposition so `SIGINT`/`SIGTERM` are never left ignored. On every
+teardown path `finish` first restores the previous dispositions (so a signal
+arriving during teardown gets its normal disposition rather than the source's
+ignore), captures any already-delivered pending source data, cancels both
+sources, waits for the completion group (cancel handlers leave only after the
+serial target queue has drained in-flight/queued event handlers), and reads the
+recorded signal without dispatching onto the target queue itself. The CLI
+removes only the operation-owned outer staging path and re-raises the observed
+signal (`MADCLIReraiseExportInterrupt`, preserving signal death status). If the
+publish rename already committed, the complete destination remains and the
+signal is still re-raised; before the rename, staging is removed and the
+destination stays untouched.
 
 Atomic replacement boundary: destination is untouched until the final rename
 inside `MADReportPDFReplaceFile` (or equivalent writer finish). Everything before
@@ -1379,6 +1393,36 @@ other failure modes that bypass the process (power loss, external deletion)
 cannot be cleaned by cooperative code and are not claimed. Backends that write
 through `MADReportExportWriter` share the writer boundary; tests cover Cairo PDF,
 Apple PDF writer boundary, HTML/JSON/CSV/text writer paths.
+
+### Concurrent exports and formatter scratch isolation (BUG-009)
+
+`MADReportPageBuilder` refreshes layout/pagination for every render, and
+`MADReportFormatter` previously wrote its page-layout/page-index SQLite cache
+(`*.madac`) into the document's shared `cachedFilesDirectory`. Concurrent
+exports of one report therefore opened and bulk-rewrote the same SQLite cache
+files from separate processes, producing SQLite lock/assertion failures and
+crashes. The published result cache and generation publication are separate
+and unchanged.
+
+Formatters with an `overrideIdentifier` (preview/page-builder/printer paths)
+now use a private, operation-scoped `MADReportFormatterScratchCache` delegate
+storing layout/index scratch under a `0700` `NSTemporaryDirectory()/mad-report-<UUID>`
+directory. `MADReportPageBuilder prepareDocumentForRender` discards the previous
+render's scratch, starts a fresh scratch for the new layout, and restores the
+caller's `overrideIdentifier` after `[document format]`; CLI export and `mad
+serve` export discard scratch at operation end, and formatter `dealloc` plus a
+thread-safe `atexit` registry retry cleanup (a deferred removal stays
+registered until the directory is gone). Persistent result cache reads,
+generation pins and atomic publication still use the shared store; readers
+still consume only exact reviewed generations. Verified by
+`run-concurrent-export-tests.py` (90/90 concurrent same-document HTML exports
+match the serial oracle; active scratch directories are `0700`; synchronized
+cancellation leaves the survivor intact; concurrent PDFs and pinned readers
+return exact generation bytes or explicit `E_GENERATION` refusal; no staging
+or scratch leftovers), by the separate-document control (90/90 on the pre-fix
+binary and final binary; overlap peak 6 every round) and by the pre-fix
+reproduction (82/90 succeeded, 6 SIGSEGV, 2 SQLite lock/assert failures on the
+original binary).
 
 ### Canonical barcode payload policy (BUG-004 / DESIGN-001)
 
@@ -1489,8 +1533,15 @@ validation copy; bytesPerPixel is 4 for 8-bit/lower PNGs and a conservative 8
 for 16-bit PNGs (covering ImageIO 16-bit RGB/RGBA 6–8 bytes/pixel)) and before any full decode. Boundary tests cover just
 below/at/above with synthetic headers and real payloads (`2048x2049` refused
 before decode; `2048x2048` real solid PNG exactly 16 MiB planned admitted on
-Cairo; Apple `1024x2048` planned boundary; `8 MiB+1` encoded refused before
-inspection; zero-length vs SQL NULL distinct). Static embedded assets are not
+Cairo; Apple `2048x1024` real RGBA exactly 16 MiB planned (two buffers)
+admitted, `2048x1023` admitted and `2048x1025` refused before decode; 16-bit
+RGBA `1024x1025` refused under the conservative 8-byte/pixel plan; 1025-wide
+RGBA at height 2017 refused by 64-byte Apple row alignment; Apple cached-hit
+admission enforced; `8 MiB+1` encoded refused before inspection; zero-length
+vs SQL NULL distinct). The same saved `2048x2048` 8-bit RGBA field report is
+admitted on Cairo (one 16,777,216-byte planned buffer) and refused on Apple
+(two-buffer plan 33,554,432 bytes > 16 MiB); this explicit cross-platform
+acceptance difference uses the same 16 MiB threshold and changes no limit. Static embedded assets are not
 subjected to field ceilings and preserve the existing oversized bypass (static
 1600×1400 decodes once/8,960,000 B high-water, `bypasses=1`, retained decoded 0,
 unchanged before/after); no new static-image policy is imposed. Proposed static
@@ -1703,22 +1754,49 @@ photos; detail field image one per row; cached exports:
 The 1,024-row case decodes each distinct field photo once and hits the
 validated content for the remaining 896 placements; retained accounted bytes
 stay under the 1 MiB small-object allowance and both 8 MiB store ceilings.
-No large 500k/1m payroll or WPF/iOS native UI benchmark was run in this pass;
-those are reported as pending/skipped rather than claimed. Static oversized
+No WPF/iOS native UI benchmark was run; native UI authoring automation is
+reported as pending/skipped rather than claimed. Static oversized
 reference traces remain the earlier DEBT-003 1600×1400 result
 (`decodedAllocationHighWaterBytes` 8,960,000 B, `bypasses=1`, retained 0) and
 the paired oversized rows above confirm unchanged output/RSS.
+
+**Correction acceptance measurements (final review-fixed binaries):**
+interleaved clean-Release payroll controls at 500k/1m composed and ordinary
+(`1a6fa4f50` base `cf63b034…` vs final `3321d143…`, 3 repeats after warm-up):
+all runs matched expected totals (149998513733 / 299998064842 cents), row
+counts and identical CSV SHA-256 across base/candidate; peak RSS matched (see
+DEBT-004). Candidate CSV medians were 1.7–3.1% higher wall/CPU than base in
+this small sample while refresh medians were equal/slightly faster; reported
+as measured rather than claiming parity. Final instrumented field-photo runs
+(128 distinct 32×32 photos across 128/512/1024 rows = 10/40/79 pages):
+128 decodes each, 0/384/896 hits, 0 evictions, 128 entries; retained accounted
+high-water 968,647 B PDF (decoded 524,288 B) and 444,359 B validation-only
+HTML/JSON; separate process peak RSS PDF 58.0/59.7/62.0 MB, HTML
+52.6/54.9/58.3 MB, JSON-report 52.6/55.5/59.3 MB. Selected vs unselected
+9 MiB BLOB on final Release: selected refresh materialized the blob into the
+`.maddb` (9,453,568 B, marker present; RSS 85.1–85.5 MB); cached export refused
+`E_OUTPUT` encoded-limit (64.9–65.1 MB RSS, sentinel preserved, no staging);
+unselected cache stayed 16,384 B without blob (RSS 48.5–49.2 MB), exported
+1,968 B. Independent Apple Vision decoding of upscaled rendered barcode PNGs
+read canonical `10.50` as `["10.50"]` and legacy `10.50` as `["11"]`
+(no decoder dependency installed). Apple simulator suite: 959 tests, 0
+failures including the field PNG boundary test.
 
 **Admission boundaries (DEBT-003):** synthetic/real PNG tests refuse `8 MiB+1`
 encoded before inspection/decode, `2048×2049` header (16,785,408 planned B)
 before decode, and a real one-row-over `2048×2049` solid PNG before decode;
 exactly `2048×2048` real solid PNG (16,777,216 planned B) on Cairo is admitted
 at the 16 MiB ceiling; static embedded images bypass field ceilings unchanged.
-The Apple 64-byte-alignment/combined-copy formula is compiled/tested through the
-Apple field-image path but the exact Apple 16 MiB boundary cell was not run on
-a device/simulator in this pass (the boundary test is a headless Linux test
-with an `__APPLE__` planned size branch). No total process memory cap is
-claimed.
+Apple simulator tests (`testAppleFieldPNGAdmissionBoundariesAlignmentAndCachedHits`)
+verify the real Apple path: 2048-wide RGBA 2048×1023 admitted (high-water
+`2×8192×1023`), 2048×1024 exactly 16 MiB admitted (two planned buffers),
+2048×1025 refused before decode with `decodeCount` 0, 16-bit RGBA 1024×1025
+refused under the 8-byte/pixel plan, 1025-wide height-2017 refused by 64-byte
+row alignment, and Apple cache-hit admission enforced; the same saved
+2048×2048 RGBA report that Cairo admits at 16 MiB is refused on Apple
+(33,554,432 combined bytes) with the identical threshold — a documented
+cross-platform refusal difference, not a silent threshold change. No total
+process memory cap is claimed.
 
 ### Decisions, limits and next steps
 
@@ -1743,11 +1821,15 @@ claimed.
   (non-ASCII ECI warning refusal); field image presentation is PNG-only with no
   MIME/GIS/URL inference and no total memory cap; Apple has transient
   complete-pixel validation copy and physical-device memory was not measured;
-  Windows ported test coverage lags (DEBT-001). A separate pre-existing concurrency defect discovered while building
-  the cancellation tests is recorded as `BUG-009`: simultaneous cached exports
-  of the same document can crash or fail with SQLite lock errors on both base
-  and candidate; cancellation tests use separate refreshed copies and no
-  concurrency fix is claimed.
+  Windows ported test coverage lags (DEBT-001); real macOS Data Field manual
+  UI insert/cancel/save/reopen/barcode-upgrade interaction was not automated in
+  this pass (CLI-generated visuals and simulator/unit/Mac smoke coverage are
+  distinct evidence and not claimed as manual UI verification). `BUG-009`
+  concurrent same-document cached export crash/lock failure was reproduced on
+  the original binary (shared transient `.madac` layout cache) and fixed on
+  this branch with operation-scoped formatter scratch isolation pending merge;
+  the signal monitor lifetime was likewise corrected pending merge; neither
+  fix is claimed on the unmerged base.
 - **Next smallest actions:** review/merge PR after final head gates; if desired,
   owner decides static-image pre-decode ceilings from paired measurements; port
   iOS long-press inspector and WPF designer controls per anchors above; extend
