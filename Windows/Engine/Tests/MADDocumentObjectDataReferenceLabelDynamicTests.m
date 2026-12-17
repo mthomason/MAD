@@ -18,6 +18,7 @@
 //
 
 #import "MADTestSupport.h"
+#import <Foundation/NSDecimalNumber.h>
 
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseField.h>
@@ -25,6 +26,7 @@
 
 #import "MADMock.h"
 #import <MAD/MADDocumentObjectDataReference.h>
+#import <MAD/MADValueProvider.h>
 #import <MAD/MADPrintPageRendererDataSource.h>
 #import <MAD/MADStore.h>
 #import <MAD/RptqStoreContext.h>
@@ -42,11 +44,19 @@
 #import <MAD/RptqDocumentElementLabelDataField.h>
 #import <MAD/RptqDocumentElement+Extras.h>
 
-// The smallest datasource the reference actually asks questions of: `database` only.
+// The smallest datasource the reference actually asks questions of: `database` plus
+// configured selected-column answers and read counters.
 @interface MADDataReferenceLabelDynamicDatasourceDouble : NSObject <MADPrintPageRendererDataSourceProtocol>
 @property (nonatomic, strong) MADDatabase *database;
 @property (nonatomic, strong) MADDataTableFast *dataTable;
 @property (nonatomic, strong) MADReportFormatter *reportFormatter;
+@property (nonatomic, strong) NSDictionary *rowData;
+@property (nonatomic, strong) NSError *rowError;
+@property (nonatomic, assign) NSUInteger columnReads;
+@property (nonatomic, assign) NSUInteger rowReads;
+@property (nonatomic, assign) NSUInteger invalidColumnReads;
+@property (nonatomic, copy) NSString *lastColumnKey;
+@property (nonatomic, assign) BOOL strictColumnKey;
 @end
 
 @implementation MADDataReferenceLabelDynamicDatasourceDouble
@@ -56,14 +66,34 @@
 - (NSArray<NSString *> *)groupLevelKeyNames { return @[]; }
 
 - (NSDictionary<NSString *, MADResult *> *)dataForRow:(__unused NSUInteger)rowID
-												error:(__unused NSError * __autoreleasing *)error { return nil; }
+												error:(__unused NSError * __autoreleasing *)error {
+	self.rowReads++;
+	return nil;
+}
 - (NSDictionary *)dataForRowReportFirst { return nil; }
 - (NSDictionary *)dataForRowReportLast { return nil; }
 - (NSDictionary *)dataForRowPageFirst:(__unused NSUInteger)pageIndex { return nil; }
 - (NSDictionary *)dataForRowPageLast:(__unused NSUInteger)pageIndex { return nil; }
 - (NSDictionary *)dataForRow:(__unused NSUInteger)rowID
-					  column:(__unused NSString *)columnKey
-					   error:(__unused NSError * __autoreleasing *)error { return nil; }
+					  column:(NSString *)columnKey
+					   error:(NSError * __autoreleasing *)error {
+	self.columnReads++;
+	self.lastColumnKey = columnKey;
+	if (self.strictColumnKey && columnKey.length == 0) {
+		self.invalidColumnReads++;
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADDataTableFast" code:8927 userInfo:@{
+				NSLocalizedDescriptionKey: @"Missing results",
+				NSLocalizedFailureReasonErrorKey: @"Error" }];
+		}
+		return nil;
+	}
+	if (self.rowError != nil) {
+		if (error != NULL) *error = self.rowError;
+		return nil;
+	}
+	return self.rowData;
+}
 - (NSArray<__kindof NSDictionary *> *)dataForGroups:(__unused NSArray *)groupKeys
 											groupID:(__unused int64_t)groupID { return @[]; }
 - (__kindof NSObject<NSCopying> *)dataForRows:(__unused NSArray *)rowIDs
@@ -182,8 +212,108 @@ static void testFormattedStringUsesTheSchemaFieldType(void) {
 	MAD_PASS_EQUAL(formatted, @"abc", "the string formats through the schema field type");
 }
 
+static void testDynamicValueProviderResolvesTypedValuesOutputKeysAndErrors(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *amountField = queryFieldNamed(@"Amount", @"Invoice", context, document);
+	amountField.databaseSchemaField.dataType = MADDataTypeDecimal;
+	amountField.databaseSchemaField.decimals = 2;
+	MADDataReferenceLabelDynamicDatasourceDouble *datasource = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	MADDocumentObjectDataReferenceLabelDynamic *reference = referenceForField(amountField, context, datasource);
+	id<MADValueProvider> provider = reference;
+	MAD_PASS([(id)provider conformsToProtocol:@protocol(MADValueProvider)],
+			 "the dynamic reference conforms to the value-provider protocol");
+
+	NSDecimalNumber *exact = [NSDecimalNumber decimalNumberWithString:@"9007199254740992.01"];
+	datasource.rowData = @{ @"Invoice0.Amount": exact };
+	NSError *error = nil;
+	id rawValue = nil;
+	MADValueResolutionStatus status = [provider resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusValue && error == nil, "the exact decimal resolves as a value");
+	MAD_PASS(rawValue == exact, "the raw value is the datasource's exact decimal object");
+	MAD_PASS_EQUAL([provider formattedStringForValue:rawValue], @"9007199254740992.01",
+				   "presentation keeps the exact declared scale");
+	MAD_PASS_EQUAL(datasource.lastColumnKey, @"Invoice0.Amount", "the key is the qualified column key");
+	MAD_PASS(datasource.columnReads == 1 && datasource.rowReads == 0, "one selected read, no whole-row read");
+
+	datasource.rowData = @{ @"Invoice0.Amount": [NSNull null] };
+	rawValue = @"sentinel";
+	status = [provider resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusNull && [rawValue isEqual:[NSNull null]],
+			 "NULL keeps its explicit null outcome and sentinel");
+	datasource.rowData = @{ @"Invoice0.Amount": @0 };
+	rawValue = nil;
+	status = [provider resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusValue && [rawValue isEqual:@0], "zero stays a value");
+	datasource.rowData = @{ @"other": @"x" };
+	rawValue = @"sentinel";
+	status = [provider resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusAbsent && rawValue == nil,
+			 "a missing key is absent and clears the out value");
+
+	// Explicit output key is final and never falls back to the alias key.
+	amountField.outputKey = @"explicit_amount";
+	MADDocumentObjectDataReferenceLabelDynamic *composed = referenceForField(amountField, context, datasource);
+	datasource.rowData = @{ @"explicit_amount": @"10.50", @"Invoice0.Amount": @"999" };
+	error = nil;
+	rawValue = nil;
+	status = [composed resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusValue, "the explicit output key resolves");
+	MAD_PASS_EQUAL(rawValue, @"10.50", "the explicit output key reads the composed column");
+	MAD_PASS_EQUAL(datasource.lastColumnKey, @"explicit_amount", "no alias fallback is used");
+	datasource.rowData = @{ @"Invoice0.Amount": @"Alias" };
+	rawValue = @"sentinel";
+	error = nil;
+	status = [composed resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusAbsent && rawValue == nil,
+			 "a missing explicit key is absent, not the alias value");
+
+	NSError *readError = [NSError errorWithDomain:@"MADProviderTestRead" code:77 userInfo:@{
+		NSLocalizedDescriptionKey: @"read failed" }];
+	datasource.rowError = readError;
+	error = nil;
+	rawValue = @"sentinel";
+	status = [composed resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusFailure && error == readError && rawValue == nil,
+			 "a datasource error is a failure preserving the underlying error");
+	MAD_PASS(datasource.rowReads == 0, "the failure path never falls back to a whole-row read");
+}
+
+static void testDynamicValueProviderMissingKeyNeverReachesStrictDatasource(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	MADDataReferenceLabelDynamicDatasourceDouble *datasource = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	datasource.strictColumnKey = YES;
+	datasource.rowData = @{ @"Invoice0.Name": @"Should not be read" };
+
+	MADDocumentObjectDataReferenceLabelDynamic *missingField = referenceForField(nil, context, datasource);
+	id<MADValueProvider> provider = missingField;
+	NSError *error = nil;
+	id rawValue = @"sentinel";
+	MADValueResolutionStatus status = [provider resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusAbsent && error == nil && rawValue == nil,
+			 "an unresolved field is absent without an error");
+	MAD_PASS(datasource.columnReads == 0 && datasource.rowReads == 0 && datasource.invalidColumnReads == 0,
+			 "a nil resolved key never reaches a strict datasource");
+
+	RptqQueryField *emptyName = queryFieldNamed(@"", @"Invoice", context, document);
+	MADDocumentObjectDataReferenceLabelDynamic *emptyReference = referenceForField(emptyName, context, datasource);
+	MAD_PASS(emptyReference.fieldKey.length == 0, "an empty schema name resolves an empty key");
+	error = nil;
+	rawValue = @"sentinel";
+	status = [emptyReference resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusAbsent && error == nil && rawValue == nil,
+			 "an empty resolved key is absent without an error");
+	MAD_PASS(datasource.columnReads == 0 && datasource.invalidColumnReads == 0,
+			 "an empty resolved key never reaches a strict datasource");
+}
+
 MAD_TEST_MAIN("MADDocumentObjectDataReferenceLabelDynamicTests",
 	MAD_TEST(testFactoryReturnsLabelDynamicReference),
 	MAD_TEST(testFieldKeyQualifiesTheFieldWithTheTableAlias),
 	MAD_TEST(testFieldKeyIsNilWithoutADatasource),
-	MAD_TEST(testFormattedStringUsesTheSchemaFieldType));
+	MAD_TEST(testFormattedStringUsesTheSchemaFieldType),
+	MAD_TEST(testDynamicValueProviderResolvesTypedValuesOutputKeysAndErrors),
+	MAD_TEST(testDynamicValueProviderMissingKeyNeverReachesStrictDatasource));
