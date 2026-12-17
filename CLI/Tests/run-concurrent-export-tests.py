@@ -259,6 +259,10 @@ def main() -> int:
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         observed, names = wait_for_staging_count([proc_a, proc_b], out, 2)
         check("two same-document PDF exports both stage before commit", observed, names)
+        scratch_deadline = time.monotonic() + 5.0
+        while (time.monotonic() < scratch_deadline and not new_scratch() and
+               proc_a.poll() is None and proc_b.poll() is None):
+            time.sleep(0.002)
         active_scratch = new_scratch()
         check("active formatter scratch directories are private 0700",
               bool(active_scratch) and all((p.stat().st_mode & 0o777) == 0o700 for p in active_scratch),
