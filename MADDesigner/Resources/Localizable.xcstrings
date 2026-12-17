@@ -47476,6 +47476,1338 @@
           }
         }
       }
+    },
+    "A PNG chunk checksum does not match.": {
+      "comment": "Failure reason when a PNG chunk CRC is invalid.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Prüfsumme eines PNG-Chunks stimmt nicht überein."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La suma de comprobación de un bloque PNG no coincide."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG チャンクのチェックサムが一致しません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A soma de verificação de um bloco PNG não corresponde."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 数据块的校验和不匹配。"
+          }
+        }
+      }
+    },
+    "A PNG chunk extends past the end of the data.": {
+      "comment": "Failure reason when a PNG chunk's length exceeds the remaining bytes.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein PNG-Chunk reicht über das Ende der Daten hinaus."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un bloque PNG se extiende más allá del final de los datos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG チャンクがデータの末尾を超えています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Um bloco PNG se estende além do fim dos dados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 数据块超出了数据的末尾。"
+          }
+        }
+      }
+    },
+    "A PNG chunk header is incomplete.": {
+      "comment": "Failure reason when a PNG file ends inside a chunk header.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein PNG-Chunk-Kopf ist unvollständig."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La cabecera de un bloque PNG está incompleta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG チャンクのヘッダーが不完全です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O cabeçalho de um bloco PNG está incompleto."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 数据块头部不完整。"
+          }
+        }
+      }
+    },
+    "The PNG IEND chunk is not empty.": {
+      "comment": "Failure reason when IEND carries data.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der PNG-IEND-Chunk ist nicht leer."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El bloque IEND del PNG no está vacío."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG の IEND チャンクが空ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O bloco IEND do PNG não está vazio."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 的 IEND 数据块不为空。"
+          }
+        }
+      }
+    },
+    "The PNG contains more than one IHDR chunk.": {
+      "comment": "Failure reason when a PNG repeats its header chunk.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die PNG-Datei enthält mehr als einen IHDR-Chunk."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El PNG contiene más de un bloque IHDR."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG に複数の IHDR チャンクが含まれています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O PNG contém mais de um bloco IHDR."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 包含多个 IHDR 数据块。"
+          }
+        }
+      }
+    },
+    "The PNG data ends before its IHDR chunk.": {
+      "comment": "Failure reason when only the PNG signature is present.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die PNG-Daten enden vor ihrem IHDR-Chunk."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los datos del PNG terminan antes de su bloque IHDR."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG データが IHDR チャンクより前に終了しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os dados do PNG terminam antes do bloco IHDR."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 数据在 IHDR 数据块之前结束。"
+          }
+        }
+      }
+    },
+    "The PNG dimensions exceed the safe decoding range.": {
+      "comment": "Failure reason when width or height cannot be represented safely.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die PNG-Abmessungen überschreiten den sicheren Dekodierbereich."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las dimensiones del PNG exceden el rango de decodificación seguro."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG の寸法が安全なデコード範囲を超えています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As dimensões do PNG excedem a faixa segura de decodificação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 尺寸超出安全解码范围。"
+          }
+        }
+      }
+    },
+    "The PNG has data after its IEND chunk.": {
+      "comment": "Failure reason when bytes follow IEND.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die PNG-Datei enthält Daten nach ihrem IEND-Chunk."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El PNG tiene datos después de su bloque IEND."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG の IEND チャンクの後にデータがあります。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O PNG tem dados após o bloco IEND."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 在 IEND 数据块之后还有数据。"
+          }
+        }
+      }
+    },
+    "The PNG has no IDAT image data.": {
+      "comment": "Failure reason when IDAT is missing.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die PNG-Datei enthält keine IDAT-Bilddaten."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El PNG no tiene datos de imagen IDAT."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG に IDAT 画像データがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O PNG não tem dados de imagem IDAT."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 没有 IDAT 图像数据。"
+          }
+        }
+      }
+    },
+    "The PNG has no IHDR chunk.": {
+      "comment": "Failure reason when IHDR is missing.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die PNG-Datei enthält keinen IHDR-Chunk."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El PNG no tiene bloque IHDR."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG に IHDR チャンクがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O PNG não tem bloco IHDR."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 没有 IHDR 数据块。"
+          }
+        }
+      }
+    },
+    "The PNG header declares a zero dimension.": {
+      "comment": "Failure reason when PNG width or height is zero.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der PNG-Kopf gibt eine Abmessung von null an."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La cabecera del PNG declara una dimensión cero."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG ヘッダーがゼロの寸法を宣言しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O cabeçalho do PNG declara uma dimensão zero."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 头部声明了零尺寸。"
+          }
+        }
+      }
+    },
+    "The PNG header declares an unsupported colour type, bit depth, compression, filter or interlace method.": {
+      "comment": "Failure reason when PNG IHDR fields are invalid.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der PNG-Kopf gibt einen nicht unterstützten Farbtyp, eine Bittiefe, Kompression, Filterung oder Interlacing-Methode an."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La cabecera del PNG declara un tipo de color, profundidad de bits, compresión, filtro o método de entrelazado no compatible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG ヘッダーが未対応の色タイプ、ビット深度、圧縮、フィルター、またはインターレース方式を宣言しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O cabeçalho do PNG declara um tipo de cor, profundidade de bits, compressão, filtro ou método de entrelaçamento não suportado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 头部声明了不受支持的颜色类型、位深、压缩、筛选或隔行扫描方法。"
+          }
+        }
+      }
+    },
+    "The PNG is missing its IEND chunk.": {
+      "comment": "Failure reason when a PNG file is truncated before its end marker.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der PNG-Datei fehlt ihr IEND-Chunk."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Al PNG le falta su bloque IEND."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG に IEND チャンクがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falta o bloco IEND no PNG."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 缺少 IEND 数据块。"
+          }
+        }
+      }
+    },
+    "The decoded image dimensions do not match the PNG header.": {
+      "comment": "Failure reason when decoder dimensions disagree with IHDR.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die dekodierten Bildabmessungen stimmen nicht mit dem PNG-Kopf überein."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las dimensiones de la imagen decodificada no coinciden con la cabecera del PNG."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デコードされた画像の寸法が PNG ヘッダーと一致しません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As dimensões da imagem decodificada não correspondem ao cabeçalho do PNG."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解码后的图像尺寸与 PNG 头部不匹配。"
+          }
+        }
+      }
+    },
+    "The decoded image size would overflow.": {
+      "comment": "Failure reason when width, height and stride arithmetic overflows.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die dekodierte Bildgröße würde überlaufen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El tamaño de imagen decodificada desbordaría."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デコードされた画像サイズがオーバーフローします。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O tamanho da imagem decodificada causaria estouro."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解码后的图像大小会溢出。"
+          }
+        }
+      }
+    },
+    "The first PNG chunk is not a valid IHDR chunk.": {
+      "comment": "Failure reason when the PNG header chunk is missing or malformed.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der erste PNG-Chunk ist kein gültiger IHDR-Chunk."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El primer bloque PNG no es un bloque IHDR válido."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最初の PNG チャンクが有効な IHDR チャンクではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O primeiro bloco PNG não é um bloco IHDR válido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第一个 PNG 数据块不是有效的 IHDR 数据块。"
+          }
+        }
+      }
+    },
+    "The image bytes could not be snapshotted.": {
+      "comment": "Failure reason when NSData copy returns nil.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Von den Bilddaten konnte kein Schnappschuss erstellt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo crear una instantánea de los bytes de la imagen."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像バイトのスナップショットを作成できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível criar um instantâneo dos bytes da imagem."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法为图像字节创建快照。"
+          }
+        }
+      }
+    },
+    "The image data provider could not be created.": {
+      "comment": "Failure reason when CGDataProvider creation fails.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bilddatenanbieter konnte nicht erstellt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo crear el proveedor de datos de imagen."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像データプロバイダーを作成できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível criar o provedor de dados de imagem."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法创建图像数据提供程序。"
+          }
+        }
+      }
+    },
+    "The image decoder could not decode the PNG pixels.": {
+      "comment": "Failure reason when CGImageSourceCreateImageAtIndex returns NULL.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bilddecoder konnte die PNG-Pixel nicht dekodieren."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El decodificador de imágenes no pudo decodificar los píxeles del PNG."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像デコーダーが PNG のピクセルをデコードできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O decodificador de imagens não conseguiu decodificar os pixels do PNG."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像解码器无法解码 PNG 像素。"
+          }
+        }
+      }
+    },
+    "The image decoder could not open the PNG data.": {
+      "comment": "Failure reason when ImageIO cannot create a source.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bilddecoder konnte die PNG-Daten nicht öffnen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El decodificador de imágenes no pudo abrir los datos del PNG."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像デコーダーが PNG データを開けませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O decodificador de imagens não conseguiu abrir os dados do PNG."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像解码器无法打开 PNG 数据。"
+          }
+        }
+      }
+    },
+    "The image decoder did not find exactly one image.": {
+      "comment": "Failure reason when ImageIO's image count is not one.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bilddecoder hat nicht genau ein Bild gefunden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El decodificador de imágenes no encontró exactamente una imagen."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像デコーダーが画像をちょうど 1 つ見つけられませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O decodificador de imagens não encontrou exatamente uma imagem."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像解码器未找到恰好一张图像。"
+          }
+        }
+      }
+    },
+    "The image decoder did not identify the data as PNG.": {
+      "comment": "Failure reason when ImageIO's type is not public.png.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bilddecoder hat die Daten nicht als PNG erkannt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El decodificador de imágenes no identificó los datos como PNG."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像デコーダーがデータを PNG として認識できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O decodificador de imagens não identificou os dados como PNG."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像解码器未将数据识别为 PNG。"
+          }
+        }
+      }
+    },
+    "The image decoder failed: %s.": {
+      "comment": "Failure reason when the Cairo PNG decoder fails; %s is Cairo's status.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bilddecoder ist fehlgeschlagen: %s."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El decodificador de imágenes falló: %s."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像デコーダーが失敗しました: %s。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O decodificador de imagens falhou: %s."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像解码器失败：%s。"
+          }
+        }
+      }
+    },
+    "The image decoder produced no complete pixel data.": {
+      "comment": "Failure reason when a truncated PNG has no decoded pixels.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bilddecoder hat keine vollständigen Pixeldaten erzeugt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El decodificador de imágenes no produjo datos de píxeles completos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像デコーダーが完全なピクセルデータを生成しませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O decodificador de imagens não produziu dados de pixels completos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像解码器未生成完整的像素数据。"
+          }
+        }
+      }
+    },
+    "The image decoder produced no pixel data.": {
+      "comment": "Failure reason when Cairo's decoded surface has no data.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bilddecoder hat keine Pixeldaten erzeugt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El decodificador de imágenes no produjo datos de píxeles."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像デコーダーがピクセルデータを生成しませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O decodificador de imagens não produziu dados de pixels."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像解码器未生成像素数据。"
+          }
+        }
+      }
+    },
+    "The image decoder returned incomplete pixel data.": {
+      "comment": "Failure reason when decoded pixels are shorter than stride times height.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bilddecoder hat unvollständige Pixeldaten zurückgegeben."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El decodificador de imágenes devolvió datos de píxeles incompletos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像デコーダーが不完全なピクセルデータを返しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O decodificador de imagens retornou dados de pixels incompletos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像解码器返回了不完整的像素数据。"
+          }
+        }
+      }
+    },
+    "The image element's PNG data is corrupt.": {
+      "comment": "Error when an image element's PNG data has an invalid header.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die PNG-Daten des Bildelements sind beschädigt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los datos PNG del elemento de imagen están dañados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像要素の PNG データが壊れています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os dados PNG do elemento de imagem estão corrompidos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像元素的 PNG 数据已损坏。"
+          }
+        }
+      }
+    },
+    "The image element's PNG data is truncated.": {
+      "comment": "Error when an image element's PNG data ends before a complete chunk.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die PNG-Daten des Bildelements sind abgeschnitten."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los datos PNG del elemento de imagen están truncados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像要素の PNG データが切り詰められています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os dados PNG do elemento de imagem estão truncados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像元素的 PNG 数据已被截断。"
+          }
+        }
+      }
+    },
+    "The image element's data is invalid.": {
+      "comment": "Error when an image element's image is not data.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Daten des Bildelements sind ungültig."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los datos del elemento de imagen no son válidos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像要素のデータが無効です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os dados do elemento de imagem são inválidos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像元素的数据无效。"
+          }
+        }
+      }
+    },
+    "The image element's data is not a supported image.": {
+      "comment": "Error when an image element's stored bytes are not a PNG image.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Daten des Bildelements sind kein unterstütztes Bild."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los datos del elemento de imagen no son una imagen compatible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像要素のデータは対応している画像ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os dados do elemento de imagem não são uma imagem suportada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像元素的数据不是受支持的图像。"
+          }
+        }
+      }
+    },
+    "The image element's dimensions are too large to decode safely.": {
+      "comment": "Error when an image element's PNG dimensions exceed backend limits.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abmessungen des Bildelements sind zu groß für eine sichere Dekodierung."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las dimensiones del elemento de imagen son demasiado grandes para decodificarlas de forma segura."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像要素の寸法が大きすぎて安全にデコードできません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As dimensões do elemento de imagem são grandes demais para decodificação segura."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像元素的尺寸过大，无法安全解码。"
+          }
+        }
+      }
+    },
+    "The image element's picture could not be decoded.": {
+      "comment": "Error when an image element's stored PNG data cannot be decoded.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Bild des Bildelements konnte nicht dekodiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo decodificar la imagen del elemento de imagen."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像要素の画像をデコードできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível decodificar a imagem do elemento de imagem."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解码图像元素的图片。"
+          }
+        }
+      }
+    },
+    "The image resource backend is unavailable.": {
+      "comment": "Error when an Apple image backend is requested on a headless platform.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Bildressourcen-Backend ist nicht verfügbar."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El backend de recursos de imagen no está disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像リソースのバックエンドを利用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O backend de recursos de imagem não está disponível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图像资源后端不可用。"
+          }
+        }
+      }
+    },
+    "The platform image object could not be created.": {
+      "comment": "Failure reason when UIImage/NSImage creation fails.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Plattform-Bildobjekt konnte nicht erstellt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo crear el objeto de imagen de la plataforma."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プラットフォームの画像オブジェクトを作成できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível criar o objeto de imagem da plataforma."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法创建平台图像对象。"
+          }
+        }
+      }
+    },
+    "The selected image backend is not available on this platform.": {
+      "comment": "Failure reason when the backend is unavailable.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das ausgewählte Bild-Backend ist auf dieser Plattform nicht verfügbar."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El backend de imagen seleccionado no está disponible en esta plataforma."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択された画像バックエンドはこのプラットフォームで利用できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O backend de imagem selecionado não está disponível nesta plataforma."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选图像后端在此平台上不可用。"
+          }
+        }
+      }
+    },
+    "The stored bytes are not a PNG image.": {
+      "comment": "Failure reason when an image element's bytes lack the PNG signature.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die gespeicherten Bytes sind kein PNG-Bild."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los bytes almacenados no son una imagen PNG."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存されたバイトは PNG 画像ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os bytes armazenados não são uma imagem PNG."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储的字节不是 PNG 图像。"
+          }
+        }
+      }
+    },
+    "The stored image value is not data.": {
+      "comment": "Failure reason when the image value has the wrong type.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der gespeicherte Bildwert ist kein Datenobjekt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor de imagen almacenado no es un objeto de datos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された画像値はデータではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor de imagem armazenado não é um objeto de dados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储的图像值不是数据对象。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
