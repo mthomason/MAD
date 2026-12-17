@@ -107,6 +107,7 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 @interface MADCLIExportSignalState : NSObject
 @property (nonatomic, strong, readonly) MADReportExportCancellation *cancellation;
 - (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation;
+- (void)recordSignal:(int)signalNumber;
 - (void)handleSignal:(int)signalNumber;
 - (int)receivedSignal;
 @end
@@ -120,6 +121,12 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 		_receivedSignal = 0;
 	}
 	return self;
+}
+- (void)recordSignal:(int)signalNumber {
+	@synchronized (self) {
+		if (_receivedSignal == 0) _receivedSignal = signalNumber;
+	}
+	[self.cancellation cancel];
 }
 - (void)handleSignal:(int)signalNumber {
 	// Test-only fault injection hooks (inert unless explicitly set).
@@ -137,10 +144,7 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 			usleep((useconds_t)milliseconds * 1000u);
 		}
 	}
-	@synchronized (self) {
-		if (_receivedSignal == 0) _receivedSignal = signalNumber;
-	}
-	[self.cancellation cancel];
+	[self recordSignal: signalNumber];
 }
 - (int)receivedSignal {
 	@synchronized (self) {
@@ -230,18 +234,27 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		[self installSignal: SIGTERM];
 	}
 }
+- (void)recordPendingSignalFromSource:(dispatch_source_t)source signalNumber:(int)signalNumber {
+	if (source != NULL && dispatch_source_get_data(source) > 0) {
+		[_state recordSignal: signalNumber];
+	}
+}
 - (int)finish {
 	if (_finished) return _finalSignal;
 	_finished = YES;
-	// Cancel both sources first; restore dispositions immediately so a signal
-	// arriving during teardown keeps its normal disposition (default signal
-	// death) instead of being swallowed.  Then wait for both cancel handlers
-	// on the completion group: the group completes only after the serial target
-	// queue has drained any in-flight event handler, so the final signal read
-	// and state release are synchronized without dispatching onto the target
-	// queue from itself.
-	if (_interruptSource != NULL) dispatch_source_cancel(_interruptSource);
-	if (_terminateSource != NULL) dispatch_source_cancel(_terminateSource);
+	// Test-only teardown hook (inert unless explicitly set): keeps sources
+	// live briefly so a test can deliver a signal after the export committed
+	// and before restoration/teardown.
+	const char *teardownDelay = getenv("MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS");
+	if (teardownDelay != NULL && teardownDelay[0] != '\0') {
+		long milliseconds = strtol(teardownDelay, NULL, 10);
+		if (milliseconds > 0 && milliseconds <= 60000) {
+			usleep((useconds_t)milliseconds * 1000u);
+		}
+	}
+	// Restore the previous dispositions before canceling: a signal arriving
+	// during teardown then takes its normal disposition (default death or the
+	// caller's handler) instead of being ignored by the source's SIG_IGN.
 	if (_hasPreviousInterrupt) {
 		signal(SIGINT, _previousInterrupt);
 		_hasPreviousInterrupt = NO;
@@ -250,9 +263,17 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		signal(SIGTERM, _previousTerminate);
 		_hasPreviousTerminate = NO;
 	}
+	// Capture any signal already delivered to a source whose queued event
+	// handler has not run yet; canceling the source must not lose it.
+	[self recordPendingSignalFromSource:_interruptSource signalNumber:SIGINT];
+	[self recordPendingSignalFromSource:_terminateSource signalNumber:SIGTERM];
+	if (_interruptSource != NULL) dispatch_source_cancel(_interruptSource);
+	if (_terminateSource != NULL) dispatch_source_cancel(_terminateSource);
 	if (_completionGroup != NULL) {
 		dispatch_group_wait(_completionGroup, DISPATCH_TIME_FOREVER);
 	}
+	[self recordPendingSignalFromSource:_interruptSource signalNumber:SIGINT];
+	[self recordPendingSignalFromSource:_terminateSource signalNumber:SIGTERM];
 	_finalSignal = [_state receivedSignal];
 	_interruptSource = NULL;
 	_terminateSource = NULL;

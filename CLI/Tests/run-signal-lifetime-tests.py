@@ -49,7 +49,7 @@ def base_env(home: Path, tmp: Path) -> dict:
     tmp.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     for key in ("MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", "MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS",
-                "MAD_CLI_TEST_SIGNAL_HANDLER_MARKER"):
+                "MAD_CLI_TEST_SIGNAL_HANDLER_MARKER", "MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS"):
         env.pop(key, None)
     env.update({"CFFIXED_USER_HOME": str(home), "TMPDIR": str(tmp), "TMP": str(tmp),
                 "TEMP": str(tmp), "NO_COLOR": "1", "MAD_LOCALE": "en"})
@@ -170,7 +170,7 @@ def main() -> int:
             if dest.exists():
                 dest.unlink()
             delayed_env = dict(env,
-                               MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS="350",
+                               MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS="1000",
                                MAD_CLI_TEST_SIGNAL_HANDLER_MARKER=str(marker))
             proc = subprocess.Popen([str(mad), *export_args(small_doc, "pdf", dest)], cwd=str(root),
                                     env=delayed_env, stdin=subprocess.DEVNULL,
@@ -249,6 +249,33 @@ def main() -> int:
               repeat_dest.read_bytes() == sentinel and not staging_files(out),
               f"observed={observed} rc={proc.returncode} dest_ok={repeat_dest.read_bytes() == sentinel} "
               f"staging={[p.name for p in staging_files(out)]}")
+
+        # Post-commit teardown delivery: the export has published its complete
+        # destination and is in finish/teardown when the signal arrives.  The
+        # signal must still terminate by signal death and leave complete output.
+        for sig, name in ((signal.SIGINT, "SIGINT"), (signal.SIGTERM, "SIGTERM")):
+            teardown_dest = out / f"teardown-{name}.pdf"
+            if teardown_dest.exists():
+                teardown_dest.unlink()
+            teardown_env = dict(env, MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS="1000")
+            proc = subprocess.Popen([str(mad), *export_args(small_doc, "pdf", teardown_dest)],
+                                    cwd=str(root), env=teardown_env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            committed = wait_for_file(teardown_dest, 10.0)
+            if committed and proc.poll() is None:
+                proc.send_signal(sig)
+            try:
+                so, se = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill(); so, se = proc.communicate()
+            check(f"teardown {name}: signal death with complete committed output",
+                  committed and proc.returncode == -sig and teardown_dest.exists() and
+                  teardown_dest.read_bytes() == oracle_small and not staging_files(out),
+                  f"committed={committed} rc={proc.returncode} "
+                  f"bytes={teardown_dest.stat().st_size if teardown_dest.exists() else 0} "
+                  f"staging={[p.name for p in staging_files(out)]}")
+            if teardown_dest.exists():
+                teardown_dest.unlink()
 
         # Startup delivery: signal sent immediately when the process starts is
         # never swallowed (either default death or monitored cancellation).
