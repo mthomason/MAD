@@ -97,6 +97,46 @@ Status key:
 		self.write("docs/project/design/EXAMPLE.md", "# Design\n")
 		self.assertEqual(self.errors(), [])
 
+	def test_debt_and_design_archives_accept_resolved_entries_and_cross_references(self):
+		self.write("docs/project/design/EXAMPLE.md", "# Design\n")
+		self.write("docs/project/registers/TECHNICAL_DEBT_ARCHIVE.md",
+			"# TECHNICAL_DEBT_ARCHIVE.md\n" + self.structured(
+				"DEBT-001", "Archived debt", "Resolved", "DEBT",
+				"- **Resolution:** fixed in [design](../design/EXAMPLE.md)\n"))
+		self.write("docs/project/registers/DESIGN_ISSUES_ARCHIVE.md",
+			"# DESIGN_ISSUES_ARCHIVE.md\n" + self.structured(
+				"DESIGN-001", "Archived decision", "Resolved", "DESIGN",
+				"- **Decision:** keep the documented behavior\n"
+				"- **Rationale:** owner accepted the trade-off\n"
+				"- **Design:** [design note](../design/EXAMPLE.md)\n"
+				"- **Approved by:** Owner\n"))
+		self.append("docs/project/registers/TECHNICAL_DEBT.md", self.structured(
+			"DEBT-002", "Active debt", "Open", "DEBT") + "\nResolved sibling is `DEBT-001`.\n")
+		self.append("docs/project/registers/DESIGN_ISSUES.md", self.structured(
+			"DESIGN-002", "Active decision", "Pending owner decision", "DESIGN") + "\nArchived decision is `DESIGN-001`.\n")
+		self.assertEqual(self.errors(), [])
+
+	def test_archives_reject_unfinished_or_unproved_claims(self):
+		self.write("docs/project/registers/TECHNICAL_DEBT_ARCHIVE.md",
+			"# TECHNICAL_DEBT_ARCHIVE.md\n" + self.structured("DEBT-001", "Open debt", "Open", "DEBT"))
+		self.write("docs/project/registers/DESIGN_ISSUES_ARCHIVE.md",
+			"# DESIGN_ISSUES_ARCHIVE.md\n" + self.structured("DESIGN-001", "Unproved decision", "Resolved", "DESIGN"))
+		errors = self.errors()
+		self.assertTrue(any("invalid status 'Open' for debt_archive" in error for error in errors), errors)
+		self.assertTrue(any("missing **Decision:**" in error for error in errors), errors)
+
+	def test_archives_participate_in_duplicate_ids_and_link_checks(self):
+		self.write("docs/project/design/EXAMPLE.md", "# Example\n")
+		self.append("docs/project/registers/TECHNICAL_DEBT.md", self.structured("DEBT-001", "Active debt", "Open", "DEBT"))
+		self.write("docs/project/registers/TECHNICAL_DEBT_ARCHIVE.md",
+			"# TECHNICAL_DEBT_ARCHIVE.md\n" + self.structured(
+				"DEBT-001", "Duplicate archived debt", "Resolved", "DEBT",
+				"- **Resolution:** [missing](../design/MISSING.md) [bad anchor](../design/EXAMPLE.md#missing)\n"))
+		errors = self.errors()
+		self.assertTrue(any("duplicate ID DEBT-001" in error for error in errors), errors)
+		self.assertTrue(any("broken Markdown link '../design/MISSING.md'" in error for error in errors), errors)
+		self.assertTrue(any("missing Markdown anchor #missing" in error for error in errors), errors)
+
 	# --- IDs and cross-references --------------------------------------
 	def test_duplicate_id_across_registers_is_rejected(self):
 		self.append("docs/project/registers/BUGS.md", self.structured("BUG-001", "One"))

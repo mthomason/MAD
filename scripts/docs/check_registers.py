@@ -8,9 +8,11 @@ Standard-library only.  This is a local helper, not a CI gate or enforcement hoo
 Structured entries are headings beginning with BUG-NNN, DEBT-NNN or DESIGN-NNN.
 Legacy headings without such an ID remain valid legacy text and are not schema
 validated.  The checker verifies:
-  * structured IDs are unique across the registers and match the register prefix;
+  * structured IDs are unique across the registers and their optional companion
+    archives (`TECHNICAL_DEBT_ARCHIVE.md`, `DESIGN_ISSUES_ARCHIVE.md`) and match the
+    register prefix;
   * required fields, allowed statuses and fixed/closed evidence are present;
-  * structured ID cross-references resolve;
+  * structured ID cross-references resolve across active registers and archives;
   * relative Markdown links and heading anchors in the tracked record/policy files
     resolve (the existing repository link checker does not inspect anchors).
 """
@@ -21,12 +23,17 @@ import sys
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-REGISTER_FILES = (
+REQUIRED_REGISTER_FILES = (
 	"docs/project/registers/BUGS.md",
 	"docs/project/registers/BUGS_FIXED.md",
 	"docs/project/registers/TECHNICAL_DEBT.md",
 	"docs/project/registers/DESIGN_ISSUES.md",
 )
+OPTIONAL_REGISTER_FILES = (
+	"docs/project/registers/TECHNICAL_DEBT_ARCHIVE.md",
+	"docs/project/registers/DESIGN_ISSUES_ARCHIVE.md",
+)
+REGISTER_FILES = REQUIRED_REGISTER_FILES + OPTIONAL_REGISTER_FILES
 
 LINK_FILES = REGISTER_FILES + (
 	"docs/project/README.md",
@@ -41,13 +48,17 @@ KINDS = {
 	"docs/project/registers/BUGS_FIXED.md": ("BUG", "bugs_fixed"),
 	"docs/project/registers/TECHNICAL_DEBT.md": ("DEBT", "debt"),
 	"docs/project/registers/DESIGN_ISSUES.md": ("DESIGN", "design"),
+	"docs/project/registers/TECHNICAL_DEBT_ARCHIVE.md": ("DEBT", "debt_archive"),
+	"docs/project/registers/DESIGN_ISSUES_ARCHIVE.md": ("DESIGN", "design_archive"),
 }
 
 ALLOWED_STATUSES = {
 	"bugs_open": ("Confirmed", "Investigate", "Quirk", "Intentional"),
 	"bugs_fixed": ("Fixed",),
 	"debt": ("Open", "Deferred", "Resolved", "Closed"),
+	"debt_archive": ("Resolved", "Closed"),
 	"design": ("Open", "Pending owner decision", "Resolved", "Closed"),
+	"design_archive": ("Resolved", "Closed"),
 }
 CLOSED_STATUSES = {"Fixed", "Resolved", "Closed"}
 
@@ -162,13 +173,13 @@ def _check_entry(entry, kind, errors):
 				fail("fixed/closed claim missing **Test:**")
 			if not fields.get("commit"):
 				fail("fixed/closed claim missing **Commit:**")
-		elif kind == "debt":
+		elif kind in ("debt", "debt_archive"):
 			resolution = fields.get("resolution", "")
 			if not resolution:
 				fail("resolved/closed debt claim missing **Resolution:**")
 			elif not _has_link(resolution):
 				fail("resolved/closed debt claim requires a Markdown link in **Resolution:**")
-		elif kind == "design":
+		elif kind in ("design", "design_archive"):
 			decision = fields.get("decision", "")
 			rationale = fields.get("rationale", "")
 			design_link = fields.get("design", "")
@@ -287,7 +298,8 @@ def check_registers(root="."):
 	for relpath in REGISTER_FILES:
 		path = root / relpath
 		if not path.is_file():
-			errors.append(f"{relpath}: missing register file")
+			if relpath in REQUIRED_REGISTER_FILES:
+				errors.append(f"{relpath}: missing register file")
 			continue
 		prefix, kind = KINDS[relpath]
 		for entry in _parse_entries(path.read_text(encoding="utf-8", errors="replace"), relpath):

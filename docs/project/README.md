@@ -29,6 +29,9 @@ frozen snapshot and is not maintained against these files.
 
 Structured register entries use stable `BUG-`, `DEBT-` and `DESIGN-` IDs and follow
 `mad-engineering-review`; run `python3 -I scripts/docs/check_registers.py` after edits.
+When a debt or design register is split under the archive policy, the optional companion
+files are `TECHNICAL_DEBT_ARCHIVE.md` and `DESIGN_ISSUES_ARCHIVE.md`; the checker
+recognizes and validates either archive when present.
 
 `WARNINGS_INVENTORY.md` and `WARNINGS_PLAN.md` live in `registers/` but are
 gitignored local-only scratch; they are not in version control.
