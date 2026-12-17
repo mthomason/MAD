@@ -37,6 +37,7 @@
 #import "RptqDocumentElementImage.h"
 #import "RptqDocumentElementImage+Extras.h"
 #import "RptqQueryField.h"
+#include <arpa/inet.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -323,6 +324,78 @@ static volatile int32_t MADReviewTrackedDataDeallocated = 0;
 	return [[NSData alloc] initWithBase64EncodedString:
 			@"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 											   options: 0];
+}
+
+static uint32_t MADReviewReferencedCRC32(const uint8_t *bytes, NSUInteger length) {
+	uint32_t crc = 0xFFFFFFFFu;
+	for (NSUInteger i = 0; i < length; i++) {
+		crc ^= bytes[i];
+		for (int bit = 0; bit < 8; bit++) {
+			crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(crc & 1u)));
+		}
+	}
+	return crc ^ 0xFFFFFFFFu;
+}
+
+static void MADReviewAppendPNGChunk(NSMutableData *png, const char *kind, const uint8_t *bytes, NSUInteger length) {
+	uint32_t beLength = htonl((uint32_t)length);
+	[png appendBytes:&beLength length:4];
+	[png appendBytes:kind length:4];
+	[png appendBytes:bytes length:length];
+	uint32_t crc = MADReviewReferencedCRC32((const uint8_t *)kind, 4);
+	if (length > 0) {
+		uint8_t *combined = malloc(4 + length);
+		memcpy(combined, kind, 4);
+		memcpy(combined + 4, bytes, length);
+		crc = MADReviewReferencedCRC32(combined, 4 + length);
+		free(combined);
+	}
+	uint32_t beCRC = htonl(crc);
+	[png appendBytes:&beCRC length:4];
+}
+
+static NSData *MADReviewSyntheticPNG(uint32_t width, uint32_t height, uint8_t bitDepth, uint8_t colorType) {
+	uint8_t ihdr[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	ihdr[0] = (uint8_t)(width >> 24); ihdr[1] = (uint8_t)(width >> 16);
+	ihdr[2] = (uint8_t)(width >> 8); ihdr[3] = (uint8_t)width;
+	ihdr[4] = (uint8_t)(height >> 24); ihdr[5] = (uint8_t)(height >> 16);
+	ihdr[6] = (uint8_t)(height >> 8); ihdr[7] = (uint8_t)height;
+	ihdr[8] = bitDepth; ihdr[9] = colorType;
+	NSMutableData *png = [NSMutableData dataWithBytes:"\x89PNG\r\n\x1a\n" length:8];
+	MADReviewAppendPNGChunk(png, "IHDR", ihdr, 13);
+	static const uint8_t idat[2] = { 0x78, 0x9c };
+	MADReviewAppendPNGChunk(png, "IDAT", idat, sizeof(idat));
+	static const uint8_t empty[1] = { 0 };
+	MADReviewAppendPNGChunk(png, "IEND", empty, 0);
+	return [png copy];
+}
+
+- (NSData *)solidRGBA_PNGWidth:(size_t)width height:(size_t)height {
+#if TARGET_OS_OSX
+	NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+																	pixelsWide:(NSInteger)width
+																	pixelsHigh:(NSInteger)height
+																 bitsPerSample:8
+															   samplesPerPixel:4
+																	  hasAlpha:YES
+																	  isPlanar:NO
+																colorSpaceName:NSCalibratedRGBColorSpace
+																   bytesPerRow:(NSInteger)(width * 4)
+																  bitsPerPixel:32];
+	[NSGraphicsContext saveGraphicsState];
+	[NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
+	[[NSColor colorWithCalibratedRed:0.2 green:0.4 blue:0.6 alpha:1.0] setFill];
+	NSRectFill(NSMakeRect(0, 0, (CGFloat)width, (CGFloat)height));
+	[NSGraphicsContext restoreGraphicsState];
+	return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+#else
+	UIGraphicsBeginImageContextWithOptions(CGSizeMake((CGFloat)width, (CGFloat)height), YES, 1.0);
+	[[UIColor colorWithRed:0.2 green:0.4 blue:0.6 alpha:1.0] setFill];
+	UIRectFill(CGRectMake(0, 0, (CGFloat)width, (CGFloat)height));
+	UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+	UIGraphicsEndImageContext();
+	return UIImagePNGRepresentation(image);
+#endif
 }
 
 - (void)testValidatedOriginalPNGBytesAreExposedToBytesConsumers {
@@ -734,6 +807,93 @@ static volatile int32_t MADReviewTrackedDataDeallocated = 0;
 	XCTAssertNil(blank.renderError, @"SQL NULL is blank geometry on Apple");
 	XCTAssertNil([blank renderedImageData]);
 	XCTAssertNil([blank valueForKey:@"image"]);
+}
+
+
+- (void)testAppleFieldPNGAdmissionBoundariesAlignmentAndCachedHits {
+	// Apple plans 2048-wide 8-bit RGBA at stride 8192 and counts the decoded
+	// buffer plus the complete-pixel validation copy: 16 MiB at 1024 rows.
+	// Cairo plans one 16 MiB buffer at 2048 rows.  Default field ceilings are
+	// 8 MiB encoded and 16 MiB planned pixel buffers (no threshold change).
+	@autoreleasepool {
+		MADImageResourceStore *belowStore = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple];
+		NSData *below = [self solidRGBA_PNGWidth:2048 height:1023];
+		NSError *error = nil;
+		MADStaticImageResource *belowResource = [belowStore resourceForFieldPNGData:below error:&error];
+		XCTAssertNotNil(belowResource, @"2048x1023 real RGBA PNG below Apple's 16 MiB planned limit is admitted");
+		XCTAssertNil(error);
+		XCTAssertEqual(belowStore.plannedPixelBufferHighWaterBytes, (NSUInteger)(2 * 8192 * 1023));
+		XCTAssertEqual(belowResource.pixelWidth, (NSUInteger)2048);
+		XCTAssertEqual(belowResource.pixelHeight, (NSUInteger)1023);
+		[belowStore removeAllResources];
+	}
+	@autoreleasepool {
+		MADImageResourceStore *atStore = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple];
+		NSData *at = [self solidRGBA_PNGWidth:2048 height:1024];
+		NSError *error = nil;
+		MADStaticImageResource *atResource = [atStore resourceForFieldPNGData:at error:&error];
+		XCTAssertNotNil(atResource, @"2048x1024 real RGBA PNG exactly at 16 MiB planned is admitted on Apple");
+		XCTAssertNil(error);
+		XCTAssertEqual(atStore.plannedPixelBufferHighWaterBytes, (NSUInteger)(16 * 1024 * 1024));
+		XCTAssertEqual(atStore.fieldEncodedByteLimit, (NSUInteger)(8 * 1024 * 1024));
+		XCTAssertEqual(atStore.fieldPixelBufferByteLimit, (NSUInteger)(16 * 1024 * 1024));
+		[atStore removeAllResources];
+	}
+	@autoreleasepool {
+		MADImageResourceStore *aboveStore = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple];
+		NSData *above = [self solidRGBA_PNGWidth:2048 height:1025];
+		NSError *error = nil;
+		XCTAssertNil([aboveStore resourceForFieldPNGData:above error:&error],
+					 @"2048x1025 real RGBA PNG one row above 16 MiB planned is refused before decode");
+		XCTAssertEqualObjects(error.domain, MADImageResourceErrorDomain);
+		XCTAssertEqual(error.code, MADImageResourceErrorResourceLimitExceeded);
+		XCTAssertEqual(aboveStore.decodeCount, (NSUInteger)0);
+		XCTAssertTrue([error.localizedFailureReason containsString:@"16"]);
+	}
+	// 16-bit RGBA plans conservatively at 8 bytes/pixel: 1024x1025 has a
+	// 4-byte-plan combined size of 8 MiB (would pass) but an 8-byte plan of
+	// 16,793,600 bytes (above 16 MiB), so it must be refused before decode.
+	MADImageResourceStore *sixteenStore = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple];
+	NSError *error = nil;
+	NSData *sixteen = MADReviewSyntheticPNG(1024, 1025, 16, 6);
+	XCTAssertNil([sixteenStore resourceForFieldPNGData:sixteen error:&error],
+				 @"16-bit RGBA 1024x1025 is planned at 8 bytes/pixel and refused before decode");
+	XCTAssertEqual(error.code, MADImageResourceErrorResourceLimitExceeded);
+	XCTAssertEqual(sixteenStore.decodeCount, (NSUInteger)0);
+	// Alignment: 1025-wide RGBA aligns to a 4160-byte Apple row stride; height
+	// 2017 gives 2*4160*2017 = 16,781,440 > 16 MiB, whereas unaligned
+	// 2*4100*2017 = 16,539,400 would have passed.  Refusal proves alignment.
+	error = nil;
+	NSData *aligned = MADReviewSyntheticPNG(1025, 2017, 8, 6);
+	XCTAssertNil([sixteenStore resourceForFieldPNGData:aligned error:&error],
+				 @"Apple 64-byte row alignment is included in planned pixel admission");
+	XCTAssertEqual(error.code, MADImageResourceErrorResourceLimitExceeded);
+	XCTAssertEqual(sixteenStore.decodeCount, (NSUInteger)0);
+	// Same saved 2048x2048 RGBA report that headless Cairo admits at exactly
+	// 16,777,216 planned bytes is refused on Apple (33,554,432 combined); this
+	// is the documented cross-platform difference, not a silent threshold change.
+	error = nil;
+	NSData *cairoBoundary = MADReviewSyntheticPNG(2048, 2048, 8, 6);
+	XCTAssertNil([sixteenStore resourceForFieldPNGData:cairoBoundary error:&error],
+				 @"2048x2048 8-bit RGBA admitted on Cairo is refused on Apple by the 2x planned limit");
+	XCTAssertEqual(error.code, MADImageResourceErrorResourceLimitExceeded);
+	XCTAssertEqual(sixteenStore.decodeCount, (NSUInteger)0);
+	// Field pixel admission is enforced on Apple cache hits too; a resource
+	// cached through the static path under larger limits cannot bypass it.
+	MADImageResourceStore *cachedStore = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendApple
+		decodedByteLimit:1024 * 1024 encodedByteLimit:1024 * 1024 entryLimit:32
+		smallObjectEntryLimit:32 smallObjectByteAllowance:0
+		fieldEncodedByteLimit:1024 * 1024 fieldPixelBufferByteLimit:127];
+	error = nil;
+	NSData *one = [self onePixelPNG];
+	XCTAssertNotNil([cachedStore resourceForPNGData:one error:&error]);
+	XCTAssertNil(error);
+	XCTAssertEqual(cachedStore.decodeCount, (NSUInteger)1);
+	error = nil;
+	XCTAssertNil([cachedStore resourceForFieldPNGData:one error:&error],
+				 @"Apple field pixel ceiling is enforced on a cached hit");
+	XCTAssertEqual(error.code, MADImageResourceErrorResourceLimitExceeded);
+	XCTAssertEqual(cachedStore.decodeCount, (NSUInteger)1);
 }
 
 @end

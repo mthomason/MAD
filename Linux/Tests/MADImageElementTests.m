@@ -893,7 +893,7 @@ static void testFieldImageAdmissionCeilingsBeforeDecode(void) {
 	// Real payloads at the default planned-pixel boundary.
 	uint32_t boundaryWidth = 2048, boundaryHeight = 2048;
 #if defined(__APPLE__)
-	boundaryWidth = 1024; boundaryHeight = 2048;
+	boundaryWidth = 2048; boundaryHeight = 1024;
 #endif
 	NSData *atBoundary = MADReviewSolidPNG(boundaryWidth, boundaryHeight, 10, 20, 30);
 	MADImageResourceStore *edgeStore = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo];
