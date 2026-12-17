@@ -15,6 +15,7 @@
 
 #import <MAD/MADDocumentObjectDataReference.h>
 #import <MAD/MADDocumentObjectType.h>
+#import <MAD/MADImageResource.h>
 #import <MAD/MADPrintPageElement.h>
 #import <MAD/MADPrintPageElement+Constructor.h>
 #import <MAD/MADReportLineRepresentation.h>
@@ -141,9 +142,127 @@ static void testATextLineHasNoImageData(void) {
 	MAD_PASS([line imageData] == nil, "a text line has no image data");
 }
 
+static NSData *MADImageTestColorPNG(unsigned char red, unsigned char green, unsigned char blue) {
+	static NSString * const redData = @"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+	static NSString * const greenData = @"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC";
+	static NSString * const blueData = @"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC";
+	NSString *encoded = red > 128 ? redData : (green > 128 ? greenData : blueData);
+	return [[NSData alloc] initWithBase64EncodedString: encoded options: 0];
+}
+
+static void testImagePlaceholdersAndMalformedPayloads(void) {
+	NSURL *directory = makeTempDirectory();
+	RptqStoreContext *context = openContextAtPath(directory, @"failure.sqlite");
+	MAD_PASS([context loadAllWithError:NULL], "the context loads");
+	NSData *good = MADImageOnePixelPNG();
+
+	RptqDocumentElementImage *nilElement = imageElement(context, nil);
+	MADPrintPageElement *nilDrawing = [MADPrintPageElement newDocumentObject:referenceFor(nilElement)];
+	MAD_PASS(nilDrawing.renderError == nil && [(MADPrintPageElementImage *)nilDrawing renderedImageData] == nil,
+			 "nil data is a blank placeholder without error");
+	RptqDocumentElementImage *emptyElement = imageElement(context, [NSData data]);
+	MADPrintPageElement *emptyDrawing = [MADPrintPageElement newDocumentObject:referenceFor(emptyElement)];
+	MAD_PASS(emptyDrawing.renderError == nil && [(MADPrintPageElementImage *)emptyDrawing renderedImageData] == nil,
+			 "zero-length data is a blank placeholder without error");
+
+	NSMutableData *corrupt = [good mutableCopy];
+	((uint8_t *)corrupt.mutableBytes)[corrupt.length - 5] ^= 0xFF;
+	NSArray<NSData *> *payloads = @[
+		[@"not a PNG image" dataUsingEncoding: NSUTF8StringEncoding],
+		[good subdataWithRange: NSMakeRange(0, good.length / 2)],
+		[corrupt copy],
+	];
+	NSArray<NSNumber *> *codes = @[
+		@(MADImageResourceErrorUnsupportedFormat),
+		@(MADImageResourceErrorTruncatedData),
+		@(MADImageResourceErrorMalformedData),
+	];
+	for (NSUInteger index = 0; index < payloads.count; index++) {
+		RptqDocumentElementImage *element = imageElement(context, payloads[index]);
+		MADDocumentObjectDataReference *reference = [MADDocumentObjectDataReference newDocumentObjectDataReference:nil
+																											  delegate:nil
+																												  page:2
+																												  item:element
+																												itemID:9];
+		MADPrintPageElement *drawing = [MADPrintPageElement newDocumentObject:reference];
+		MAD_PASS(drawing.renderError != nil, "malformed image %lu fails explicitly", (unsigned long)index);
+		MAD_PASS_EQUAL(drawing.renderError.domain, MADReportRenderErrorDomain, "the failure uses the render domain");
+		MAD_PASS(drawing.renderError.code == MADReportRenderErrorPageBuildFailed, "the failure is a page build error");
+		MAD_PASS_EQUAL(drawing.renderError.userInfo[MADReportRenderOperationErrorKey], @"image",
+					   "the failure names the image operation");
+		MAD_PASS_EQUAL(drawing.renderError.userInfo[MADReportRenderPageIndexErrorKey], @2,
+					   "the failure names the page");
+		MAD_PASS_EQUAL(drawing.renderError.userInfo[MADReportRenderElementIdentifierErrorKey], @(element.identifier),
+					   "the failure names the element");
+		NSError *underlying = drawing.renderError.userInfo[NSUnderlyingErrorKey];
+		MAD_PASS_EQUAL(underlying.domain, MADImageResourceErrorDomain, "the decoder error domain is preserved");
+		MAD_PASS(underlying.code == [codes[index] integerValue], "the decoder code is preserved (%ld)",
+				 (long)underlying.code);
+		MAD_PASS([(MADPrintPageElementImage *)drawing renderedImageData] == nil, "failed images expose no bytes");
+	}
+	[[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
+}
+
+static void testImageResourceStoreReuseLimitsAndBypass(void) {
+	NSData *red = MADImageTestColorPNG(255, 0, 0);
+	NSData *green = MADImageTestColorPNG(0, 255, 0);
+	NSData *blue = MADImageTestColorPNG(0, 0, 255);
+	NSData *redIndependent = [NSData dataWithBytes:red.bytes length:red.length];
+
+	MADImageResourceStore *store = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo
+																 decodedByteLimit:1024 * 1024
+																 encodedByteLimit:1024 * 1024
+																	   entryLimit:2];
+	NSError *error = nil;
+	NSMutableArray *keepAlive = [NSMutableArray array];
+	MADStaticImageResource *first = [store resourceForPNGData:red error:&error];
+	[keepAlive addObject:first ?: [NSNull null]];
+	MAD_PASS(first != nil && error == nil, "a valid PNG decodes");
+	MAD_PASS([first decodedCairoSurface] != NULL, "the Cairo backend retains a decoded surface");
+	MAD_PASS(first.pixelWidth == 1 && first.pixelHeight == 1, "the decoded dimensions are recorded");
+	MAD_PASS(first.encodedBytes == red.length && first.metadataBytes == MADImageResourceMetadataBytes,
+			 "encoded and metadata accounting are recorded");
+	MADStaticImageResource *same = [store resourceForPNGData:red error:&error];
+	MAD_PASS(same == first && store.decodeCount == 1, "the same source object reuses the resource");
+	MADStaticImageResource *equal = [store resourceForPNGData:redIndependent error:&error];
+	MAD_PASS(equal == first && store.hitCount == 2 && store.decodeCount == 1,
+			 "an independent element with equal bytes shares one decode");
+	MADStaticImageResource *second = [store resourceForPNGData:green error:&error];
+	[keepAlive addObject:second ?: [NSNull null]];
+	MAD_PASS(second != nil && second != first && store.entryCount == 2 && store.evictionCount == 0,
+			 "distinct bytes create a second cached resource");
+	MADStaticImageResource *third = [store resourceForPNGData:blue error:&error];
+	[keepAlive addObject:third ?: [NSNull null]];
+	MAD_PASS(third != nil && store.entryCount == 2 && store.evictionCount == 1,
+			 "the LRU entry is evicted at the entry ceiling");
+	MAD_PASS(store.retainedDecodedBytes == second.retainedDecodedBytes + third.retainedDecodedBytes,
+			 "eviction removes only the evicted entry's decoded accounting");
+	MAD_PASS([first decodedCairoSurface] != NULL, "an evicted resource held by a caller stays valid");
+	[store removeAllResources];
+	MAD_PASS(store.entryCount == 0 && store.retainedBytes == 0, "teardown releases retained accounting");
+
+	MADImageResourceStore *tight = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo
+																  decodedByteLimit:1
+																  encodedByteLimit:1024 * 1024
+																		entryLimit:32];
+	MADStaticImageResource *bypassed = [tight resourceForPNGData:red error:&error];
+	MAD_PASS(bypassed != nil && tight.entryCount == 0 && tight.bypassCount == 1 &&
+			 [bypassed decodedCairoSurface] != NULL,
+			 "a valid image larger than the retention budget bypasses caching safely");
+	MADImageResourceStore *validateOnly = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendValidationOnly];
+	MADStaticImageResource *validated = [validateOnly resourceForPNGData:red error:&error];
+	MAD_PASS(validated != nil && [validated decodedCairoSurface] == NULL &&
+			 validateOnly.retainedDecodedBytes == 0 && validateOnly.retainedEncodedBytes == red.length,
+			 "validation-only keeps encoded bytes and releases decoded pixels");
+	MAD_PASS([validateOnly resourceForPNGData:red error:&error] == validated && validateOnly.decodeCount == 1,
+			 "validation-only reuses the validated content without decoding again");
+}
+
 MAD_TEST_MAIN("MADImageElementTests",
 	MAD_TEST(testTheReferenceHandsBackTheStoredPNG),
 	MAD_TEST(testTheDrawingObjectAnswersTheStoredPNG),
 	MAD_TEST(testTheDrawingObjectAnswersNilWithoutAnImage),
 	MAD_TEST(testTheLineRepresentationCarriesTheImage),
-	MAD_TEST(testATextLineHasNoImageData));
+	MAD_TEST(testATextLineHasNoImageData),
+	MAD_TEST(testImagePlaceholdersAndMalformedPayloads),
+	MAD_TEST(testImageResourceStoreReuseLimitsAndBypass));

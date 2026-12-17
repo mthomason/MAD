@@ -1052,6 +1052,62 @@ static void testThePDFIsTheWalkedPagesAndTheirText(void) {
 	}
 }
 
+static NSArray *MADPDFImageDrawMatricesByPage(NSData *pdf) {
+	NSMutableArray *result = [NSMutableArray array];
+	const uint8_t *bytes = pdf.bytes;
+	NSUInteger length = pdf.length;
+	static const char *objectMarker = " 0 obj";
+	static const char *pagePrefix = "<< /Type /Page ";
+	NSUInteger scan = 0;
+	while (scan + strlen(objectMarker) <= length) {
+		if (memcmp(bytes + scan, objectMarker, strlen(objectMarker)) != 0) { scan++; continue; }
+		NSUInteger lineStart = scan;
+		while (lineStart > 0 && bytes[lineStart - 1] != '\n') lineStart--;
+		MADPDFCursor numberCursor = { bytes, length, lineStart };
+		double objectNumber = 0;
+		if (!MADPDFReadNumber(&numberCursor, &objectNumber) || numberCursor.position != scan) {
+			scan += strlen(objectMarker); continue;
+		}
+		NSRange body;
+		if (!MADPDFFindObject(pdf, (NSUInteger)objectNumber, &body) ||
+			body.length < strlen(pagePrefix) ||
+			memcmp(bytes + body.location, pagePrefix, strlen(pagePrefix)) != 0) {
+			scan += strlen(objectMarker); continue;
+		}
+		NSUInteger contents = MADPDFReferenceAfter(pdf, @"/Contents", body.location, body.location + body.length);
+		NSMutableArray *matrices = [NSMutableArray array];
+		if (contents != NSNotFound) {
+			NSData *content = MADPDFStreamData(pdf, contents);
+			NSString *text = content != nil ? [[NSString alloc] initWithData: content encoding: NSISOLatin1StringEncoding] : nil;
+			NSArray<NSString *> *lines = text != nil ? [text componentsSeparatedByString: @"\n"] : @[];
+			[text release];
+			for (NSUInteger index = 0; index < lines.count; index++) {
+				NSString *line = [lines[index] stringByTrimmingCharactersInSet: [NSCharacterSet whitespaceCharacterSet]];
+				if (![line hasSuffix: @" cm"]) continue;
+				NSUInteger next = index + 1;
+				while (next < lines.count &&
+					   [[lines[next] stringByTrimmingCharactersInSet: [NSCharacterSet whitespaceCharacterSet]] length] == 0) next++;
+				if (next >= lines.count) continue;
+				NSString *drawLine = [lines[next] stringByTrimmingCharactersInSet: [NSCharacterSet whitespaceCharacterSet]];
+				if ([drawLine rangeOfString: @" Do"].location == NSNotFound) continue;
+				NSArray<NSString *> *tokens = [line componentsSeparatedByCharactersInSet: [NSCharacterSet whitespaceCharacterSet]];
+				NSMutableArray<NSNumber *> *numbers = [NSMutableArray array];
+				for (NSString *token in tokens) {
+					double value = 0;
+					NSScanner *scanner = [NSScanner scannerWithString: token];
+					if ([scanner scanDouble: &value] && scanner.isAtEnd) [numbers addObject: @(value)];
+				}
+				if (numbers.count >= 6) {
+					[matrices addObject: [numbers subarrayWithRange: NSMakeRange(numbers.count - 6, 6)]];
+				}
+			}
+		}
+		[result addObject: matrices];
+		scan += strlen(objectMarker);
+	}
+	return result;
+}
+
 static void testThePDFCarriesTheBarcodeAndThePictureAsImages(void) {
 	MAD_NEED(MADPDFExportDocument() != nil, @"could not open the London fixture");
 
@@ -1091,6 +1147,71 @@ static void testThePDFCarriesTheBarcodeAndThePictureAsImages(void) {
 			 "the barcode's 224x96 symbol is an image XObject (%s)", inventory.UTF8String);
 	MAD_PASS([sizes containsObject: @"1x1"],
 			 "the picture's 1x1 PNG is an image XObject at its own resolution (%s)", inventory.UTF8String);
+
+	// The shared contain-fit helper scales the real barcode (224x96 pixels) into
+	// its 160x48 frame: fit 0.5 -> 112x48 drawn, centered horizontally; the
+	// picture (1x1 in 96x64) fits 64x64 centered.  Read the walked frames from
+	// json-report and the actual image cm matrices from the PDF content stream.
+	NSData *jsonData = MADPDFExportData(@"json-report", MADReportExportOptionsDeterministic, @"london.images.report.json");
+	NSString *jsonText = jsonData != nil ? [[NSString alloc] initWithData: jsonData encoding: NSUTF8StringEncoding] : nil;
+	NSArray *reportPages = jsonText != nil ? MADPDFReportPages(jsonText) : nil;
+	NSArray *matrixPages = MADPDFImageDrawMatricesByPage(pdf);
+	NSMutableArray<NSArray *> *barcodeFrames = [NSMutableArray array];
+	NSMutableArray<NSArray *> *pictureFrames = [NSMutableArray array];
+	for (NSArray *lines in reportPages) {
+		for (NSDictionary *line in lines) {
+			if (![line[@"frame"] isKindOfClass: [NSArray class]]) continue;
+			NSArray *frame = line[@"frame"];
+			if (frame.count != 4) continue;
+			if ([line[@"kind"] isEqualToString: @"Barcode"]) [barcodeFrames addObject: frame];
+			if ([line[@"kind"] isEqualToString: @"Image"]) [pictureFrames addObject: frame];
+		}
+	}
+	MAD_NEED(barcodeFrames.count > 0 && pictureFrames.count > 0, @"the json-report exposes barcode and picture frames");
+	MAD_NEED(matrixPages.count > 0, @"the PDF exposes page content streams");
+	NSMutableArray<NSNumber *> *matchedBarcodeFrames = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *matchedPictureFrames = [NSMutableArray array];
+	for (NSArray *matrices in matrixPages) {
+		for (NSArray<NSNumber *> *matrix in matrices) {
+			double a = matrix[0].doubleValue, d = matrix[3].doubleValue;
+			double e = matrix[4].doubleValue, f = matrix[5].doubleValue;
+			double drawnWidth = fabs(a), drawnHeight = fabs(d);
+			for (NSUInteger frameIndex = 0; frameIndex < barcodeFrames.count; frameIndex++) {
+				if ([matchedBarcodeFrames containsObject: @(frameIndex)]) continue;
+				NSArray *frame = barcodeFrames[frameIndex];
+				if (fabs(drawnWidth - 112.0) < 0.05 && fabs(drawnHeight - 48.0) < 0.05 &&
+					fabs([frame[2] doubleValue] - 160.0) < 0.05 && fabs([frame[3] doubleValue] - 48.0) < 0.05) {
+					double expectedLeft = [frame[0] doubleValue] + ([frame[2] doubleValue] - 112.0) / 2.0;
+					double expectedTop = [frame[1] doubleValue] + [frame[3] doubleValue];
+					MAD_PASS(fabs(e - expectedLeft) < 0.05 && fabs(f - expectedTop) < 0.05 && d < 0.0,
+							 "barcode frame %lu uses contain-fit 112x48 centered in 160x48 (cm %.2f %.2f %.2f %.2f frame %s)",
+							 (unsigned long)frameIndex, a, d, e, f, [[frame description] UTF8String]);
+					[matchedBarcodeFrames addObject: @(frameIndex)];
+					break;
+				}
+			}
+			for (NSUInteger frameIndex = 0; frameIndex < pictureFrames.count; frameIndex++) {
+				if ([matchedPictureFrames containsObject: @(frameIndex)]) continue;
+				NSArray *frame = pictureFrames[frameIndex];
+				if (fabs(drawnWidth - 64.0) < 0.05 && fabs(drawnHeight - 64.0) < 0.05 &&
+					fabs([frame[2] doubleValue] - 96.0) < 0.05 && fabs([frame[3] doubleValue] - 64.0) < 0.05) {
+					double expectedLeft = [frame[0] doubleValue] + ([frame[2] doubleValue] - 64.0) / 2.0;
+					double expectedTop = [frame[1] doubleValue] + [frame[3] doubleValue];
+					MAD_PASS(fabs(e - expectedLeft) < 0.05 && fabs(f - expectedTop) < 0.05 && d < 0.0,
+							 "picture frame %lu uses contain-fit 64x64 centered in 96x64 (cm %.2f %.2f %.2f %.2f frame %s)",
+							 (unsigned long)frameIndex, a, d, e, f, [[frame description] UTF8String]);
+					[matchedPictureFrames addObject: @(frameIndex)];
+					break;
+				}
+			}
+		}
+	}
+	MAD_PASS(matchedBarcodeFrames.count == barcodeFrames.count,
+			 "every walked barcode placement has its contain-fit PDF image matrix (%lu/%lu)",
+			 (unsigned long)matchedBarcodeFrames.count, (unsigned long)barcodeFrames.count);
+	MAD_PASS(matchedPictureFrames.count == pictureFrames.count,
+			 "every walked picture placement has its contain-fit PDF image matrix (%lu/%lu)",
+			 (unsigned long)matchedPictureFrames.count, (unsigned long)pictureFrames.count);
 }
 
 static void testTheDeterministicExportIsTheSameBytes(void) {

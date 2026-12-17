@@ -47,15 +47,21 @@
 #import <MAD/MADReportExportSource.h>
 #import <MAD/MADReportExportWriter.h>
 #import <MAD/MADReportPageBuilder.h>
+#import <MAD/MADReportPageRepresentation.h>
+#import <MAD/MADImageResource.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/MADPredicateOperator.h>
 #import <MAD/RptqDocumentElementLabelDataField.h>
 #import <MAD/RptqDocumentElementLabel.h>
 #import <MAD/RptqDocumentElementAggregate.h>
+#import <MAD/RptqDocumentElementBarcode.h>
+#import <MAD/RptqDocumentElementImage.h>
+#import <MAD/RptqDocumentElementImage+Extras.h>
 #import <MAD/RptqDocumentSectionRows.h>
 #import <MAD/RptqDocumentElement+Extras.h>
 #import <MAD/RptqDocumentSection+Extras.h>
 #import <MAD/MADDocumentObjectType.h>
+#import <MADBarcodes/MADBarcodeType.h>
 #import <MAD/RptqDatabaseSchemaTable.h>
 #import <MAD/RptqQueryField+Extras.h>
 #import <MAD/RptqQueryTable+Extras.h>
@@ -3380,6 +3386,187 @@ static void testRenderedExportsShowValidNegativeZeroAndNullAggregates(void) {
 			 "the empty dataset aggregate exports: %s", error != nil ? [[error description] UTF8String] : "ok");
 }
 
+static RptqQueryField *MADWinOutputField(RptqDocument *model, NSString *outputKey) {
+	for (RptqQueryField *field in [model orderedCompositionOutputsWithError: NULL]) {
+		if ([field.outputKey isEqualToString: outputKey]) return field;
+	}
+	return nil;
+}
+
+static void MADWinAddElement(RptqStoreContext *context, RptqDocumentSection *section,
+							 RptqDocumentElement *element, CGFloat x, CGFloat y,
+							 CGFloat width, CGFloat height) {
+	[element setSizeWidth: (float)width height: (float)height];
+	[section addDocumentObject: element withDropPoint: CGPointMake(x, y) managedObjectContext: context];
+	[element setOriginPoint: CGPointMake(x, y)];
+	element.inSectionRow = section.hasRows.firstObject;
+}
+
+static void testComposedBarcodeUsesExplicitOutputKeys(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSArray *leaves = @[
+		@{ @"name": @"a", @"file": @"a.sqlite", @"rows": @[ @[@1, @10], @[@2, @20] ] },
+		@{ @"name": @"b", @"file": @"b.sqlite", @"rows": @[ @[@1, @110], @[@2, @220] ] },
+	];
+	NSArray *composers = @[
+		@{ @"name": @"root", @"children": @[ @"a", @"b" ],
+		   @"links": @[ @[ @"a", @"id", @"b", @"id" ] ],
+		   @"outputs": @[ @[ @"a", @"id", @"a_id" ], @[ @"a", @"value", @"a_value" ],
+						  @[ @"b", @"value", @"b_value" ] ] },
+	];
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionGraphDocument(directory, leaves, composers, @"root", &errorDescription);
+	MAD_NEED(document != nil, @"the composed barcode document opened");
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQueryField *aValue = MADWinOutputField(model, @"a_value");
+	RptqQueryField *bValue = MADWinOutputField(model, @"b_value");
+	RptqDocumentSection *detail = model.hasDetailSection;
+	MAD_NEED(aValue != nil && bValue != nil && detail != nil, @"the composed outputs and detail band exist");
+	if (aValue == nil || bValue == nil || detail == nil) return;
+	RptqDocumentElementBarcode *barcode = (RptqDocumentElementBarcode *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementBarcode class]) identifier: 0];
+	barcode.type = MADPrintPageElementTypeBarcode;
+	barcode.barcodeType = (int16_t)MADBarcodeTypeCODE128;
+	barcode.barcodeHeight = 40;
+	barcode.humanReadable = YES;
+	barcode.referencesField1 = aValue;
+	barcode.referencesField2 = bValue;
+	MADWinAddElement(context, detail, barcode, 8, 4, 160, 48);
+	NSError *error = nil;
+	MAD_PASS([context saveComposed: &error], "the composed barcode layout saved: %s", [[error description] UTF8String]);
+	[document invalidateQueryAndModelCaches];
+	MADOperationRefreshComposed *refresh = MADCompositionRunRefresh(document);
+	MAD_PASS(refresh.errors.count == 0, "the composed barcode document refreshed");
+
+	NSURL *url = MADExporterOutputURL(@"composed-barcode.report.json");
+	MADReportExporterJSONReport *exporter = [[MADReportExporterJSONReport alloc] init];
+	error = nil;
+	MAD_PASS([exporter exportDocument: document toURL: url options: MADReportExportOptionsDeterministic error: &error],
+			 "the composed barcode json-report exports: %s", [[error description] UTF8String]);
+	NSString *json = [NSString stringWithContentsOfURL: url encoding: NSUTF8StringEncoding error: NULL];
+	MAD_PASS(json != nil, "the composed barcode json-report is readable");
+	MAD_PASS([json containsString: @"\"kind\": \"Barcode\""], "the line is a barcode");
+	MAD_PASS([json containsString: @"\"text\": \"10110\""], "the first row binds both explicit output keys");
+	MAD_PASS([json containsString: @"\"text\": \"20220\""], "the second row binds both explicit output keys");
+}
+
+static void testImageValidationFailurePreservesDestinationAndReusesResources(void) {
+	NSData *png = [[NSData alloc] initWithBase64EncodedString:
+		@"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAcUlEQVR42u3XuwkAIAwFQHexcf9lbBzGAYxgIfjhQsoUuerxUvpgWinj5lrDDY9P3QMAAABcAbj/0dk9AAAAAMAOgCQGAAAA0AckMQAAAIA+IIkBAAAA9AFJDAAAAKAPSGIAAAAAfUASAwAAACwDnp4OSC9wxWVld2cAAAAASUVORK5CYII="
+										   options: 0];
+	NSData *truncated = [png subdataWithRange: NSMakeRange(0, png.length / 2)];
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"items.sqlite"]];
+	MAD_PASS(MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT);",
+		@"INSERT INTO items VALUES (1, 'one');",
+		@"INSERT INTO items VALUES (2, 'two');",
+		@"INSERT INTO items VALUES (3, 'three');"]), "the image source is written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"ImageCases.mad", sourceURL, @"items",
+														   @[@"id", @"name"], &errorDescription);
+	MAD_NEED(document != nil, @"the image document opened");
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqDocumentSection *header = model.hasPageHeaderSection;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	RptqDocumentSection *footer = model.hasReportFooterSection;
+	MAD_NEED(header && detail && footer, @"the image bands exist");
+	if (!(header && detail && footer)) return;
+
+	RptqDocumentElementImage *headerImage = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier: 0];
+	headerImage.type = MADPrintPageElementTypeImage;
+	[headerImage setPngData: png];
+	MADWinAddElement(context, header, headerImage, 8, 2, 20, 20);
+	RptqDocumentElementImage *detailImage = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier: 0];
+	detailImage.type = MADPrintPageElementTypeImage;
+	[detailImage setPngData: [NSData dataWithBytes: png.bytes length: png.length]];
+	MADWinAddElement(context, detail, detailImage, 40, 2, 20, 20);
+	RptqDocumentElementImage *footerImage = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier: 0];
+	footerImage.type = MADPrintPageElementTypeImage;
+	[footerImage setPngData: truncated];
+	MADWinAddElement(context, footer, footerImage, 8, 2, 20, 20);
+
+	NSError *error = nil;
+	MAD_PASS([context save: &error], "the image layout saved: %s", [[error description] UTF8String]);
+	[document invalidateQueryAndModelCaches];
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "the image document refreshed: %s",
+			 [[error description] UTF8String]);
+	NSString *reviewedGeneration = document.currentResult.identifier;
+	NSArray<NSString *> *formats = @[ @"json-report", @"html", @"pdf" ];
+	NSData *sentinel = [@"existing destination" dataUsingEncoding: NSUTF8StringEncoding];
+	for (NSString *format in formats) {
+		NSURL *url = MADExporterOutputURL([NSString stringWithFormat: @"existing.%@", format]);
+		NSString *outDir = url.path.stringByDeletingLastPathComponent;
+		MAD_PASS([sentinel writeToURL: url atomically: YES], "the %s sentinel is written", [format UTF8String]);
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		MAD_PASS(exporterClass != Nil, "the %s exporter is registered", [format UTF8String]);
+		if (exporterClass == Nil) continue;
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		NSError *renderError = nil;
+		BOOL exported = [exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &renderError];
+		MAD_PASS(!exported, "%s rejects a truncated image", [format UTF8String]);
+		MAD_PASS_EQUAL(renderError.domain, MADReportRenderErrorDomain, "%s uses the render domain", [format UTF8String]);
+		MAD_PASS(renderError.code == MADReportRenderErrorPageBuildFailed, "%s is a page build failure", [format UTF8String]);
+		MAD_PASS_EQUAL(renderError.userInfo[MADReportRenderOperationErrorKey], @"image",
+					   "%s names the image operation", [format UTF8String]);
+		MAD_PASS_EQUAL(renderError.userInfo[MADReportRenderElementIdentifierErrorKey], @(footerImage.identifier),
+					   "%s names the failing element", [format UTF8String]);
+		NSError *underlying = renderError.userInfo[NSUnderlyingErrorKey];
+		MAD_PASS_EQUAL(underlying.domain, MADImageResourceErrorDomain, "%s preserves decoder context", [format UTF8String]);
+		MAD_PASS_EQUAL([NSData dataWithContentsOfURL: url], sentinel,
+					   "%s leaves the destination unchanged", [format UTF8String]);
+		NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: outDir error: NULL];
+		for (NSString *name in files) {
+			MAD_PASS(![name hasPrefix:@".mad-export-"] && ![name hasPrefix:@".mad-pdf-"],
+					 "%s left no staging file %s", [format UTF8String], [name UTF8String]);
+		}
+		MAD_PASS_EQUAL(document.currentResult.identifier, reviewedGeneration,
+					   "%s keeps the reviewed generation", [format UTF8String]);
+	}
+
+	[footerImage setPngData: png];
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	NSUInteger pages = document.reportFormatter.numberOfPages;
+	MAD_NEED(pages > 0, @"the corrected image document has pages");
+	MADReportPageBuilder *builder = [MADReportPageBuilder builderForDocument: document];
+	MAD_NEED(builder.imageResourceStore.backend == MADImageResourceBackendCairo,
+			 @"the Windows headless builder uses the Cairo backend");
+	CGRect trimBox = [MADReportPageBuilder pageTrimBoxForDocument: document];
+	for (NSUInteger pageIndex = 0; pageIndex < pages; pageIndex++) {
+		NSError *pageError = nil;
+		MADReportPageRepresentation *built = [builder buildPageAtIndex: pageIndex
+															  inPageRect: trimBox
+																	  draw: NULL
+																	 error: &pageError];
+		MAD_NEED(built != nil, @"the image resource walk page builds");
+	}
+	MADImageResourceStore *store = builder.imageResourceStore;
+	MAD_PASS(store.decodeCount == 1 && store.missCount == 1 && store.entryCount == 1 && store.evictionCount == 0,
+			 "equal PNG bytes share one decoded resource on Windows");
+	MAD_PASS(store.retainedEncodedBytes == png.length && store.retainedDecodedBytes > 0,
+			 "the shared resource accounts encoded and decoded bytes");
+	MAD_PASS(store.hitCount == pages + 3,
+			 "the header, three detail rows and footer reuse one decode (%lu hits)", (unsigned long)store.hitCount);
+	NSURL *retryURL = MADExporterOutputURL(@"retry.html");
+	MADReportExporterHTML *exporter = [[MADReportExporterHTML alloc] init];
+	error = nil;
+	MAD_PASS([exporter exportDocument: document toURL: retryURL options: MADReportExportOptionsNone error: &error],
+			 "the corrected image exports: %s", [[error description] UTF8String]);
+	NSString *html = [NSString stringWithContentsOfURL: retryURL encoding: NSUTF8StringEncoding error: NULL];
+	NSString *dataURI = [@"data:image/png;base64," stringByAppendingString: [png base64EncodedStringWithOptions: 0]];
+	MAD_PASS(html != nil && [html rangeOfString: dataURI].location != NSNotFound,
+			 "the corrected HTML carries the validated PNG bytes");
+}
+
 MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testTheFormatsAreRegistered),
 	MAD_TEST(testTheRenderSideFormatsRegisterHere),
@@ -3436,4 +3623,6 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testComposedEarlyLeafCancelCleansBeforeObserversRun),
 	MAD_TEST(testDatabaseIdentityCanonicalizationAndSidecarValidation),
 	MAD_TEST(testRenderedExportsRejectFailedAggregateAndPreserveDestination),
-	MAD_TEST(testRenderedExportsShowValidNegativeZeroAndNullAggregates));
+	MAD_TEST(testRenderedExportsShowValidNegativeZeroAndNullAggregates),
+	MAD_TEST(testComposedBarcodeUsesExplicitOutputKeys),
+	MAD_TEST(testImageValidationFailurePreservesDestinationAndReusesResources));

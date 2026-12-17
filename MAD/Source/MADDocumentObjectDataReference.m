@@ -7,6 +7,7 @@
 //
 
 #import "MADDocumentObjectDataReference.h"
+#import "MADImageResource.h"
 #import "MADValueProvider.h"
 #import <MADFoundation/MADDataType.h>
 #include <math.h>
@@ -51,6 +52,7 @@
 @interface MADDocumentObjectDataReference ()
 @property (readwrite, nonatomic, nullable, weak) NSObject <MADPrintPageRendererDataSourceProtocol> *datasource;
 @property (readwrite, nonatomic, nullable, weak) NSObject <MADDocumentObjectDataReferenceProtocol> *delegate;
+@property (readwrite, nonatomic, strong, nullable) MADImageResourceStore *imageResourceStore;
 - (nullable MADDatabase *)databaseForQueryField:(nullable RptqQueryField *)field;
 - (nullable MADDatabase *)databaseForQuery:(nullable RptqQuery *)query;
 @end
@@ -285,6 +287,11 @@ MADValueResolutionStatus MADResolveRowValue(NSDictionary<NSString *, id> *rowDat
 											value:(id __autoreleasing *)value {
 	if (value != NULL) *value = nil;
 	NSString *fieldKey = self.fieldKey;
+	// A field that cannot be resolved to a column key is genuinely absent.  Never
+	// hand a nil or empty key to the datasource: a strict table treats it as an
+	// invalid column (an error instead of Absent), and a lenient one could widen
+	// the read to a whole row.
+	if (fieldKey.length == 0) return MADValueResolutionStatusAbsent;
 	NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = self.datasource;
 	if (datasource == nil) return MADValueResolutionStatusAbsent;
 	NSError *readError = nil;

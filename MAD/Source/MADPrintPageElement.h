@@ -36,9 +36,9 @@
 
 @interface MADPrintPageElementImage : MADPrintPageElement
 - (instancetype)initWithDefinition:(MADDocumentObjectDataReferenceImage *)definition;
-/// The element's stored PNG bytes, so a line representation can carry them to the
-/// formats (the barcode closure's -imageData seam).  Off Apple the picture is
-/// those bytes; on Apple the PDF path draws it and this answers nil.
+/// The element's validated original PNG bytes, exposed on every platform so a
+/// line representation can carry them to the formats that consume bytes (HTML,
+/// the json-report image token).  Nil for an absent/empty placeholder.
 - (nullable NSData *)renderedImageData;
 @end
 

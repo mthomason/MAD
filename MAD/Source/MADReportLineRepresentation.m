@@ -8,6 +8,7 @@
 
 #import "MADReportLineRepresentation.h"
 #import "MADDocumentObjectTypeDescriptor.h"
+#import "MADImageResource.h"
 
 // The text-carrying drawing object's one property, declared here rather than imported:
 // MADPrintPageElementText is an Apple-only class (MADSources.cmake), and this file
@@ -83,6 +84,22 @@
 		}
 	}
 	return _imageData;
+}
+
+- (nullable MADStaticImageResource *)staticImageResource {
+	id object = self.object;
+	if ([object respondsToSelector: @selector(staticImageResource)]) {
+		return [(MADPrintPageElementImage *)object staticImageResource];
+	}
+	return nil;
+}
+
+- (nullable NSNumber *)staticImageElementIdentifier {
+	id object = self.object;
+	if ([object respondsToSelector: @selector(imageElementIdentifier)]) {
+		return [(MADPrintPageElementImage *)object imageElementIdentifier];
+	}
+	return nil;
 }
 
 #pragma mark - MADTextRepresentationProtocol

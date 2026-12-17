@@ -505,6 +505,17 @@ target_link_libraries(mad PUBLIC
 	# after it -- GNU ld resolves a static archive's symbols only from the entries
 	# to its right.
 	${CAIRO_LIBRARY} ${FREETYPE_LIBRARY} ${PIXMAN_LIBRARY} ${PNG_LIBRARY} ${ZLIB_LIBRARY} ${CMAKE_DL_LIBS} m)
+
+# Private benchmark-only instrumentation (scripts/bench/README.md): when ON,
+# the operation-scoped image resource store writes counters to the path named
+# by MAD_IMAGE_RESOURCE_STATS.  OFF by default and never enabled by normal or
+# production builds, so those binaries contain no environment-triggered file
+# writer.  This is an explicit separate build, not a runtime switch.
+option(MAD_BENCHMARK_IMAGE_RESOURCE_DIAGNOSTICS
+	"Explicit private benchmark build: enable image resource stats file diagnostics (never for normal/production builds)" OFF)
+if (MAD_BENCHMARK_IMAGE_RESOURCE_DIAGNOSTICS)
+	target_compile_definitions(mad PRIVATE MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS=1)
+endif()
 # These suites install chinook.sqlite3 into the same per-user Application
 # Support directory and refresh the same London fixture into the same cache
 # directory, MADArchiveManagerTests opens the same fixture headlessly into the
