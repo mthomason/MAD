@@ -12,12 +12,22 @@ suspicious, or deliberately left as it is.
 
 Status key:
 
-- **Confirmed** -- a test proves the behavior is wrong; treat as a defect.
-- **Investigate** -- suspicious but needs a human judgment call (may be an
-  intentional hack or an old workaround).
-- **Quirk** -- odd implementation detail that happens to produce correct output.
-- **Open** -- known, and not fixed yet.
-- **Fixed** -- corrected; the entry has been moved to `BUGS_FIXED.md`.
+- **Confirmed** -- reproducible proof (test, command or source-level reproducer)
+  shows the behavior is wrong; treat as a defect.
+- **Investigate** -- suspicious but missing evidence or a needed decision; record
+  what proof is missing.
+- **Quirk** -- odd implementation detail that happens to produce correct output;
+  state the rationale.
+- **Intentional** -- deliberate behavior; state the rationale and authority.
+- **Open** -- legacy status for known, unfixed entries.
+- **Fixed** -- corrected; the complete entry has been moved to `BUGS_FIXED.md`.
+
+New structured entries use stable `BUG-NNN` identifiers and the fields required by
+`mad-engineering-review` (component, status, source path/symbol, evidence or reproducer,
+impact, next decision or missing proof). Cross-links name one primary entry. Legacy
+entries without an ID remain valid legacy text and are not rewritten. Partly fixed
+entries stay open, and a pending PR issue stays open until the target revision supports
+the fix; only then is the complete entry moved to `BUGS_FIXED.md`.
 
 ## MADAPI
 
@@ -478,6 +488,30 @@ Status key:
 - `MADSectionLayoutAttributes +movePlacedItem:` teleports an isolated item to the origin
 - MAD's document fixtures shared one store across test runs
 - `RptqStoreContext -setRelationship:value:onObject:` does not unlink old inverse targets when replacing or clearing a relationship
+
+### BUG-001 — Cairo PDF image drawing scales image pixels by the frame size instead of contain-fit
+- **Component:** MAD / Cairo PDF exporter
+- **Status:** Confirmed (open on master; fix pending in PR #119)
+- **Where:** `MAD/Source/MADReportExporterPDFCairo.m -drawImageData:frame:cr:` (lines 742-755), called for static images and barcodes.
+- **Evidence:** The code computes `scale = fmin(frameWidth / imageWidth, frameHeight / imageHeight)` and `drawnWidth`/`drawnHeight`, but then calls `cairo_scale(cr, drawnWidth, drawnHeight)` while painting a pixel-sized image surface rather than scaling a unit square. A 64x64 image in a 20x20 frame gets `drawnWidth = drawnHeight = 20` and paints a 1280x1280 image clipped by the page. `scripts/bench/image_workload.py` rejects the clean baseline's PDF geometry with this result; `Linux/Tests/MADPDFExportTests.m testThePDFCarriesTheBarcodeAndThePictureAsImages` only checks XObject pixel dimensions, so it misses the defect.
+- **Impact:** Cairo PDF exports (Linux/Windows headless PDF) silently draw images and barcodes at the wrong size, clipping them and corrupting report layout while reporting success.
+- **Next decision / missing proof:** Merge the reviewed PR #119 correction, which uses the shared contain-fit helper with uniform `cairo_scale(cr, scale, scale)` and pins real barcode and picture matrices. After the target revision contains the fix and tests, move this entry to `BUGS_FIXED.md` with the merged commit and test names; do not mark it fixed before merge.
+
+### BUG-002 — Apple byte-consuming exports omit static images because renderedImageData returns nil
+- **Component:** MAD / image elements / Apple exporters
+- **Status:** Confirmed (open on master; fix pending in PR #119)
+- **Where:** `MAD/Source/MADPrintPageElement.m -renderedImageData` (lines 186-195), `MAD/Source/MADReportLineRepresentation.m -imageData`, `MAD/Source/MADReportExporterHTML.m -appendLine:toHTML:` and `MAD/Source/MADReportExporterJSONReport.m -appendLineToJSON:line:`.
+- **Evidence:** On `__APPLE__`, `MADPrintPageElementImage -renderedImageData` unconditionally returns `nil`; the line representation therefore exposes no image bytes, so HTML/html-flow embed no data URI and json-report emits no image token even when the element has a decoded picture. The existing Apple test `testInvalidImageBytesReadAsNoImage` checks `reference.image`, not the byte-consumer path.
+- **Impact:** Reports with images exported from Apple apps to HTML or json-report silently lose their image content while still reporting a successful export; byte outputs differ between Apple and headless platforms.
+- **Next decision / missing proof:** Merge PR #119, which exposes validated original PNG bytes on every platform (`resource.encodedData`) and covers HTML/json-report on Apple. After the target revision supports and tests it, move this entry to `BUGS_FIXED.md` with the merged commit and tests.
+
+### BUG-003 — Malformed present static-image bytes silently degrade instead of failing explicitly
+- **Component:** MAD / image elements / Cairo PDF and Apple image decoding
+- **Status:** Confirmed (open on master; fix pending in PR #119)
+- **Where:** `MAD/Source/MADPrintPageElement.m -initWithDefinition:` and `-renderedImageData` (171-195), `MAD/Source/MADReportExporterPDFCairo.m -drawImageData:frame:cr:` (718-733, silent return after decode failure), and `MAD/MADTests/MADDocumentObjectDataReferenceImageTests.m testInvalidImageBytesReadAsNoImage` (218-228).
+- **Evidence:** Present non-PNG or corrupt bytes are accepted through the element and byte path without structural validation; Cairo's `drawImageData:` destroys a failed surface and returns void, so a present but undecodable image produces a successful PDF with no image. On Apple, `UIImage imageWithData:` returns nil and the existing characterization test pins `reference.image == nil` for `"not a PNG image"`, making a malformed present value indistinguishable from an intentional blank placeholder.
+- **Impact:** Corrupt/truncated/unsupported image data can silently disappear from rendered output or produce broken byte exports; export succeeds with no structured error or element/page context, so users cannot tell a malformed image from a blank placeholder.
+- **Next decision / missing proof:** Merge PR #119's structural/PNG validation, explicit placeholder-versus-malformed errors (`MADImageResourceErrorDomain`), page element error wrapping and malformed/truncated tests; its corrected branch also adds structured failure for a missing required Cairo surface. After merge, move this entry to `BUGS_FIXED.md` with the merged commit and tests. Preserve intentional nil/zero-length placeholders blank.
 
 ## MADFoundation
 
@@ -976,6 +1010,15 @@ wrong answer.
 - **Test:** `MADBarcodeViewTests testProgrammaticConstructionIsRefused` and
   `testBarcodePropertyIsAnInstanceOfMADBarcode`.
 
+### BUG-004 — Barcode decimal payloads lose scale and vary with locale
+- **Component:** MAD / barcode element payload conversion
+- **Status:** Confirmed (owner decision pending; legacy behavior intentionally preserved)
+- **Where:** `MAD/Source/MADDocumentObjectDataReferenceBarcode.m -formattedStringForValue1:`, `-formattedStringForValue2:`, `MAD/Source/MADPrintPageElementBarcode.m`, and `Linux/Tests/MADBarcodeExportTests.m testBarcodePayloadCharacterization`.
+- **Evidence:** Characterization pins a `DECIMAL(38,2)` `NSDecimalNumber` `10.50` reaching the encoder as `11` because conversion calls `formattedString:forValue:` without the source field's scale and the default `decimalCount` 0 rounds at scale 0. String `10.50` and leading zeros (`000123`) survive; NULL/empty produce blank; enabling numeric formatting with `de_DE` puts `1.234,50 €` in the payload while `en_US` yields `$1,234.50` (design note in `docs/project/design/MAD_ELEMENTS_AND_EXTENSIONS.md`).
+- **Impact:** Barcodes built from decimal/numeric fields can drop fractional precision and change encoded data with the document locale/currency format; identifiers represented as decimals cannot round-trip exactly. Existing documents rely on this behavior, so changing it without an approved opt-in/migration would silently change payloads.
+- **Next decision / missing proof:** Owner decision `DESIGN-001` selects canonical payload mode/migration; primary policy/options entry is `DESIGN-001`. Until approved, keep legacy behavior and characterization tests unchanged; no runtime change is authorized.
+
+
 ## MADMySQL
 
 Covered by an offline suite (`MADMySQLTests.m`) plus a live suite
@@ -1394,6 +1437,15 @@ bundle's header search path.
 - The macOS smoke suite can overlap a composed refresh with the next one
 
 ## CLI
+
+### BUG-005 — Generated table layouts overflow the page and clip right-hand columns
+- **Component:** CLI layout generator / layout apply / renderer page bounds
+- **Status:** Confirmed (open; policy decision in DESIGN-005)
+- **Where:** `CLI/Source/Authoring/MADCLILayoutInterchange.m +tableModelForDocument:query:error:` (fixed `totalWidth = 468`, `gap = 4`, minimum width 56, no page-width check), `MAD/Source/MADReportPageBuilder.m` (no horizontal clamp), and `docs/project/design/MAD_ELEMENTS_AND_EXTENSIONS.md` ("Bounds and the eleven-column sample").
+- **Evidence:** The measured 11-column sample produces stored/reopened frames `x = 8 + 60i, width = 56`; the last element's right edge is 664 pt stored and 665 pt rendered against a 612 pt page / 611 pt printable edge (53-54 pt overflow). `layout verify` reports two `out-of-page` warnings; the PDF MediaBox clips the right-hand columns while CSV remains complete. Manually fitted frames verify with zero diagnostics. This is the recorded reproduction in the design note; policy options/costs are in `DESIGN-005`.
+- **Impact:** Automatically generated layouts for wider queries silently clip columns in printed/PDF output unless the user notices warnings; repairing user-authored frames silently is also unacceptable.
+- **Next decision / missing proof:** Owner chooses the generator/validation policy in `DESIGN-005` and adds a regression test; `DESIGN-005` is the primary policy entry. Do not silently clamp stored user frames.
+
 
 ### `mad refresh` and `mad export` cannot carry per-source credentials for a composition
 - **Status:** Superseded (2026-12-14) — historical legacy-CLI entry; pending archive review. This entry describes the pre-Stage-1 legacy CLI.
