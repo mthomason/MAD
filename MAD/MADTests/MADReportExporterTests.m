@@ -15,6 +15,7 @@
 #import <dispatch/dispatch.h>
 #import <objc/runtime.h>
 #import <string.h>
+#include <stdlib.h>
 
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADOperationRefresh.h>
@@ -34,6 +35,10 @@
 #import <MAD/MADReportExportSource.h>
 #import <MAD/MADReportExportWriter.h>
 #import <MAD/MADReportPageBuilder.h>
+#import "MADReportPageRepresentation.h"
+#import "MADReportSectionRepresentation.h"
+#import "MADReportSectionRowsRepresentation.h"
+#import "MADReportLineRepresentation.h"
 #import <MAD/MADDatabaseConnection+Constructor.h>
 #import <MAD/RptqDatabase.h>
 #import <MAD/RptqDatabaseCredentals.h>
@@ -68,6 +73,7 @@
 #import "MADDocumentObjectDataReference.h"
 #import "MADPrintPageElement.h"
 #import "MADPrintPageElement+Constructor.h"
+#import "MADValueProvider.h"
 #import <MAD/RptqDocumentSectionRows.h>
 #import <MAD/RptqDocumentSectionRows+Extras.h>
 #import <MAD/RptqDocumentElement+Extras.h>
@@ -532,6 +538,8 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 @property (nonatomic, assign) NSUInteger rowReads;
 @property (nonatomic, assign) NSUInteger successfulReads;
 @property (nonatomic, assign) BOOL injectOnRowRead;
+@property (nonatomic, assign) NSUInteger totalColumnReads;
+@property (nonatomic, assign) NSUInteger totalRowReads;
 @end
 
 @implementation MADElementErrorInjectingDocument
@@ -548,6 +556,7 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 - (NSDictionary *)dataForRow:(NSUInteger)rowID
 					  column:(NSString *)columnKey
 					   error:(NSError * __autoreleasing *)error {
+	self.totalColumnReads++;
 	if (self.injectOnRowRead) {
 		NSDictionary *result = [super dataForRow:rowID column:columnKey error:error];
 		if (error == NULL || *error == nil) self.successfulReads++;
@@ -563,6 +572,7 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 }
 
 - (NSDictionary *)dataForRow:(NSUInteger)rowID error:(NSError * __autoreleasing *)error {
+	self.totalRowReads++;
 	if (!self.injectOnRowRead) {
 		return [super dataForRow:rowID error:error];
 	}
@@ -5619,6 +5629,40 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 	NSString *html = [[NSString alloc] initWithData:htmlData encoding:NSUTF8StringEncoding];
 	XCTAssertEqual(AppleBaselineCountOccurrences(html, @"data:image/png;base64,"), (NSUInteger)2);
 	XCTAssertTrue([html containsString:@"alt=\"10110\""] && [html containsString:@"alt=\"20220\""]);
+
+	NSData *pdfData = AppleBaselineExportData(document, [MADReportExporterPDF class],
+											  @"composed-barcode.pdf", MADReportExportOptionsDeterministic);
+	XCTAssertNotNil(pdfData);
+	if (pdfData != nil) {
+		XCTAssertGreaterThan(pdfData.length, (NSUInteger)8);
+		NSString *pdfText = [[NSString alloc] initWithData:pdfData encoding:NSISOLatin1StringEncoding];
+		XCTAssertTrue([pdfText hasPrefix:@"%PDF-"]);
+		XCTAssertTrue([pdfText containsString:@"/Subtype /Image"],
+					  @"the composed barcode PDF embeds the image XObject");
+	}
+
+	NSURL *savedURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"ComposedBarcode.mad"]];
+	NSError *saveError = nil;
+	XCTAssertTrue([document writeToURL:savedURL reproducible:NO error:&saveError], @"%@", saveError);
+	MADHeadlessDocument *reopened = [MADHeadlessDocument documentWithContentsOfURL:savedURL error:&saveError];
+	XCTAssertNotNil(reopened, @"%@", saveError);
+	if (reopened != nil) {
+		[reopened invalidateQueryAndModelCaches];
+		MADOperationRefreshComposed *reopenedRefresh = MADCompositionRunRefresh(reopened);
+		XCTAssertEqual(reopenedRefresh.errors.count, (NSUInteger)0, @"%@", reopenedRefresh.errors);
+		NSDictionary *reopenedRoot = AppleBaselineExportJSON(reopened, [MADReportExporterJSONReport class],
+															 @"reopened-barcode.report.json");
+		XCTAssertTrue([reopenedRoot isKindOfClass:[NSDictionary class]]);
+		if ([reopenedRoot isKindOfClass:[NSDictionary class]]) {
+			NSMutableArray<NSString *> *reopenedTexts = [NSMutableArray array];
+			for (NSDictionary *line in AppleBaselineLines(reopenedRoot)) {
+				if (![line[@"kind"] isEqualToString:@"Barcode"]) continue;
+				[reopenedTexts addObject: AppleBaselineLineText(line) ?: @""];
+			}
+			XCTAssertEqualObjects(reopenedTexts, (@[ @"10110", @"20220" ]),
+								  @"the reopened composed document re-exports the same bound barcode values");
+		}
+	}
 }
 
 - (void)testElementDataSourceErrorAfterGoodRowsPreservesDestination {
@@ -5694,6 +5738,107 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 						   @"%@ left no barcode staging file %@", format, name);
 		}
 	}
+}
+
+- (void)testElementMixedReportReadCountsWithPageBuilder {
+	NSUInteger providerClasses = 0;
+	int classCount = objc_getClassList(NULL, 0);
+	if (classCount > 0) {
+		__unsafe_unretained Class *classes = (__unsafe_unretained Class *)malloc(sizeof(Class) * (size_t)classCount);
+		if (classes != NULL) {
+			classCount = objc_getClassList(classes, classCount);
+			for (int i = 0; i < classCount; i++) {
+				unsigned int protocolCount = 0;
+				Protocol * __unsafe_unretained *protocols = class_copyProtocolList(classes[i], &protocolCount);
+				for (unsigned int j = 0; j < protocolCount; j++) {
+					if (strcmp(protocol_getName(protocols[j]), "MADValueProvider") == 0) {
+						providerClasses++;
+						break;
+					}
+				}
+				if (protocols != NULL) free((void *)protocols);
+			}
+			free((void *)classes);
+		}
+	}
+	XCTAssertEqual(providerClasses, (NSUInteger)2,
+				   @"only the existing static and dynamic references conform to the provider");
+
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite"]];
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:
+		@"CREATE TABLE items (id INTEGER, name TEXT, amount \"TEXT MAD_DECIMAL(38,2)\");"];
+	for (NSUInteger identifier = 1; identifier <= 12; identifier++) {
+		[statements addObject: [NSString stringWithFormat:
+			@"INSERT INTO items VALUES (%lu, 'name%lu', '0.10');",
+			(unsigned long)identifier, (unsigned long)identifier]];
+	}
+	XCTAssertTrue(MADCompositionCreateSource(sourceURL, statements));
+	NSString *errorDescription = nil;
+	MADElementErrorInjectingDocument *document =
+		(MADElementErrorInjectingDocument *)MADCompositionDocumentOfClass([MADElementErrorInjectingDocument class],
+																		  @"Mixed.mad", sourceURL, @"items",
+																		  @[@"id", @"name", @"amount"], &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *nameField = query ? MADCompositionFieldNamed(query, @"name") : nil;
+	RptqQueryField *amountField = query ? MADCompositionFieldNamed(query, @"amount") : nil;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	XCTAssertNotNil(nameField);
+	XCTAssertNotNil(amountField);
+	XCTAssertNotNil(detail);
+	if (nameField == nil || amountField == nil || detail == nil) return;
+
+	AppleBaselineAddStaticLabel(context, detail, @"ROW", 8, 2, 24, 14);
+	AppleBaselineAddStaticLabel(context, detail, @"Café — 007", 32, 2, 60, 14);
+	for (NSUInteger copy = 0; copy < 2; copy++) {
+		AppleBaselineAddElement(context, detail, AppleBaselineDataField(context, nameField),
+								100 + 40 * copy, 2, 36, 14);
+		AppleBaselineAddElement(context, detail, AppleBaselineDataField(context, amountField),
+								200 + 40 * copy, 2, 50, 14);
+	}
+	NSError *error = nil;
+	XCTAssertTrue([context save: &error], @"%@", error);
+	[document invalidateQueryAndModelCaches];
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+
+	MADReportPageBuilder *builder = [MADReportPageBuilder builderForDocument: document];
+	CGRect trim = [MADReportPageBuilder pageTrimBoxForDocument: document];
+	NSUInteger pageCount = document.reportFormatter.numberOfPages;
+	XCTAssertGreaterThan(pageCount, (NSUInteger)0);
+	document.totalColumnReads = 0;
+	document.totalRowReads = 0;
+	NSUInteger totalLines = 0;
+	NSUInteger literalCount = 0;
+	NSUInteger decimalCount = 0;
+	for (NSUInteger pageIndex = 0; pageIndex < pageCount; pageIndex++) {
+		NSError *pageError = nil;
+		MADReportPageRepresentation *page = [builder buildPageAtIndex: pageIndex
+														   inPageRect: trim
+																 draw: NULL
+																error: &pageError];
+		XCTAssertNotNil(page, @"%@", pageError);
+		if (page == nil) break;
+		for (MADReportSectionRepresentation *section in [page allSections]) {
+			for (MADReportSectionRowsRepresentation *row in [section allRows]) {
+				for (MADReportLineRepresentation *line in [row allLines]) {
+					totalLines++;
+					NSString *text = [line text] ?: @"";
+					if ([text isEqualToString:@"Café — 007"]) literalCount++;
+					if ([text isEqualToString:@"0.10"]) decimalCount++;
+				}
+			}
+		}
+	}
+	XCTAssertEqual(totalLines, (NSUInteger)72);
+	XCTAssertEqual(document.totalColumnReads, (NSUInteger)48);
+	XCTAssertEqual(document.totalRowReads, (NSUInteger)0);
+	XCTAssertEqual(literalCount, (NSUInteger)12);
+	XCTAssertEqual(decimalCount, (NSUInteger)24);
 }
 
 @end
