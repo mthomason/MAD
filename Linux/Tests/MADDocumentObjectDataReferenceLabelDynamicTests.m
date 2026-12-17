@@ -59,8 +59,12 @@
 @property (nonatomic, strong) NSError *rowError;
 @property (nonatomic, assign) NSUInteger columnReads;
 @property (nonatomic, assign) NSUInteger rowReads;
+@property (nonatomic, assign) NSUInteger invalidColumnReads;
 @property (nonatomic, assign) NSUInteger lastRowID;
 @property (nonatomic, copy) NSString *lastColumnKey;
+// YES models the real MADDataTableFast: a nil or empty column key is an invalid
+// column request and fails with an error rather than resolving as absent.
+@property (nonatomic, assign) BOOL strictColumnKey;
 @end
 
 @implementation MADDataReferenceLabelDynamicDatasourceDouble
@@ -84,6 +88,15 @@
 	self.columnReads++;
 	self.lastRowID = rowID;
 	self.lastColumnKey = columnKey;
+	if (self.strictColumnKey && columnKey.length == 0) {
+		self.invalidColumnReads++;
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADDataTableFast" code:8927 userInfo:@{
+				NSLocalizedDescriptionKey: @"Missing results",
+				NSLocalizedFailureReasonErrorKey: @"Error" }];
+		}
+		return nil;
+	}
 	if (self.rowError != nil) {
 		if (error != NULL) *error = self.rowError;
 		return nil;
@@ -487,6 +500,95 @@ static void testDynamicTextSnapshotsLifetimeAndFailureContext(void) {
 				   @(failingReference.item.identifier), "the failure names the element");
 }
 
+static void testDynamicProviderTreatsUnresolvedFieldKeyAsAbsentWithoutRead(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *unboundField = queryFieldNamed(@"Name", @"Invoice", context, document);
+	MADDataReferenceLabelDynamicDatasourceDouble *datasource = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	datasource.strictColumnKey = YES;
+	datasource.rowData = @{ @"Invoice0.Name": @"Should not be read" };
+
+	// A reference with no query field resolves no field key at all.
+	MADDocumentObjectDataReferenceLabelDynamic *missingField =
+		referenceForField(nil, context, datasource);
+	id<MADValueProvider> provider = missingField;
+	NSError *error = nil;
+	id rawValue = @"sentinel";
+	MADValueResolutionStatus status = [provider resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusAbsent,
+			 "an unresolved field is absent, not a datasource failure");
+	MAD_PASS(error == nil, "an unresolved field is not an error");
+	MAD_PASS(rawValue == nil, "an absent unresolved field clears the out value");
+	MAD_PASS(datasource.columnReads == 0 && datasource.invalidColumnReads == 0,
+			 "a nil resolved key performs no column read at all");
+	MAD_PASS(datasource.rowReads == 0, "a nil resolved key performs no whole-row read");
+
+	// An empty schema-field name resolves to an empty key via the shared resolver.
+	RptqQueryField *emptyNameField = queryFieldNamed(@"", @"Invoice", context, document);
+	MADDocumentObjectDataReferenceLabelDynamic *emptyKeyReference =
+		referenceForField(emptyNameField, context, datasource);
+	MAD_PASS(emptyKeyReference.fieldKey.length == 0, "the empty schema name resolves no key");
+	error = nil;
+	rawValue = @"sentinel";
+	status = [emptyKeyReference resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusAbsent,
+			 "an empty resolved key is absent, not a datasource failure");
+	MAD_PASS(error == nil, "an empty resolved key is not an error");
+	MAD_PASS(rawValue == nil, "an absent empty key clears the out value");
+	MAD_PASS(datasource.columnReads == 0 && datasource.invalidColumnReads == 0,
+			 "an empty resolved key never reaches the datasource");
+
+	// A nonempty explicit output key still reaches the datasource and a missing
+	// column is absent without falling back or failing.
+	datasource.strictColumnKey = NO;
+	datasource.rowError = nil;
+	datasource.rowData = @{ @"Invoice0.Name": @"Alias" };
+	unboundField.outputKey = @"explicit_missing";
+	MADDocumentObjectDataReferenceLabelDynamic *explicit =
+		referenceForField(unboundField, context, datasource);
+	error = nil;
+	status = [explicit resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusAbsent,
+			 "an explicit output-key miss remains absent");
+	MAD_PASS(error == nil, "an explicit output-key miss is not an error");
+	MAD_PASS(datasource.columnReads == 1 && datasource.invalidColumnReads == 0,
+			 "the explicit key is still sent to the datasource once");
+	MAD_PASS_EQUAL(datasource.lastColumnKey, @"explicit_missing",
+				   "the explicit output key is the column read, with no alias fallback");
+
+	// A real datasource error for a resolved key is still a failure with its error.
+	NSError *readError = [NSError errorWithDomain:@"MADProviderTestRead" code:91 userInfo:@{
+		NSLocalizedDescriptionKey: @"strict read failed" }];
+	datasource.rowError = readError;
+	error = nil;
+	rawValue = @"sentinel";
+	status = [explicit resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusFailure, "a real datasource error is still a failure");
+	MAD_PASS_EQUAL(error, readError, "the real error is preserved");
+	MAD_PASS(rawValue == nil, "a failed resolution clears the value");
+
+	// NULL and zero keep their meanings through the unaffected read path.
+	datasource.rowError = nil;
+	RptqQueryField *boundField = queryFieldNamed(@"Amount", @"Invoice", context, document);
+	boundField.databaseSchemaField.dataType = MADDataTypeDecimal;
+	boundField.databaseSchemaField.decimals = 2;
+	MADDocumentObjectDataReferenceLabelDynamic *bound = referenceForField(boundField, context, datasource);
+	datasource.rowData = @{ @"Invoice0.Amount": [NSNull null] };
+	error = nil;
+	rawValue = nil;
+	status = [bound resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusNull, "NULL stays an explicit NULL");
+	MAD_PASS_EQUAL(rawValue, [NSNull null], "NULL keeps its sentinel object");
+	datasource.rowData = @{ @"Invoice0.Amount": @0 };
+	error = nil;
+	rawValue = nil;
+	status = [bound resolveValueWithError:&error value:&rawValue];
+	MAD_PASS(status == MADValueResolutionStatusValue, "zero stays a value");
+	MAD_PASS([rawValue isKindOfClass:[NSNumber class]] && [(NSNumber *)rawValue intValue] == 0,
+			 "zero keeps its raw value");
+}
+
 MAD_TEST_MAIN("MADDocumentObjectDataReferenceLabelDynamicTests",
 	MAD_TEST(testFactoryReturnsLabelDynamicReference),
 	MAD_TEST(testFieldKeyQualifiesTheFieldWithTheTableAlias),
@@ -496,4 +598,5 @@ MAD_TEST_MAIN("MADDocumentObjectDataReferenceLabelDynamicTests",
 	MAD_TEST(testDynamicProviderResolvesRawValuesAndDistinguishesStatuses),
 	MAD_TEST(testDynamicProviderUsesExplicitOutputKeyAndNeverFallsBack),
 	MAD_TEST(testDynamicProviderPreservesUnicodeDateAndSecondLocaleFormatting),
-	MAD_TEST(testDynamicTextSnapshotsLifetimeAndFailureContext));
+	MAD_TEST(testDynamicTextSnapshotsLifetimeAndFailureContext),
+	MAD_TEST(testDynamicProviderTreatsUnresolvedFieldKeyAsAbsentWithoutRead));

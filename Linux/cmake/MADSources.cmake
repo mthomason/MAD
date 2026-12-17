@@ -128,6 +128,7 @@ set(MAD_SOURCES
 	"${SOURCE_DIR}/sql/MADSQLQueryCompiler.m"
 	"${SOURCE_DIR}/sql/MADSQLStatementResolver.m"
 	"${SOURCE_DIR}/MADQuerySelectExpressionAllFields.m"
+	"${SOURCE_DIR}/MADImageResource.m"
 	"${SOURCE_DIR}/MADPrintPageElement.m"
 	"${SOURCE_DIR}/MADPrintPageElement+Constructor.m"
 	"${SOURCE_DIR}/MADPrintPageElementBarcode.m"

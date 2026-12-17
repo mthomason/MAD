@@ -51,6 +51,7 @@
 #import <MAD/MADReportExportSource.h>
 #import <MAD/MADReportExportWriter.h>
 #import <MAD/MADReportPageBuilder.h>
+#import <MAD/MADImageResource.h>
 #import <MAD/MADReportPageRepresentation.h>
 #import <MAD/MADReportSectionRepresentation.h>
 #import <MAD/MADReportSectionRowsRepresentation.h>
@@ -63,6 +64,7 @@
 #import <MAD/RptqDocumentElementGroupKey.h>
 #import <MAD/RptqDocumentElementAggregate.h>
 #import <MAD/RptqDocumentElementImage.h>
+#import <MAD/RptqDocumentElementImage+Extras.h>
 #import <MAD/RptqDocumentElementBarcode.h>
 #import <MAD/RptqDocumentElementFormula.h>
 #import <MAD/RptqDocumentElementLabelLink.h>
@@ -4354,6 +4356,26 @@ static NSData *MADBaselinePNGRed(void) {
 	return data;
 }
 
+static NSData *MADBaselinePNG64Pattern(void) {
+	static NSData *data = nil;
+	if (data == nil) {
+		data = [[NSData alloc] initWithBase64EncodedString:
+				@"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAcUlEQVR42u3XuwkAIAwFQHexcf9lbBzGAYxgIfjhQsoUuerxUvpgWinj5lrDDY9P3QMAAABcAbj/0dk9AAAAAMAOgCQGAAAA0AckMQAAAIA+IIkBAAAA9AFJDAAAAKAPSGIAAAAAfUASAwAAACwDnp4OSC9wxWVld2cAAAAASUVORK5CYII="
+												   options: 0];
+	}
+	return data;
+}
+
+static NSData *MADBaselinePNG16Transparent(void) {
+	static NSData *data = nil;
+	if (data == nil) {
+		data = [[NSData alloc] initWithBase64EncodedString:
+				@"iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAUUlEQVR42mNgYGBYgIb/E8Do6hkW3NHQQMb/kbHy9evoeAEMDx4D/qNrQjNgARqGGwYNk2FhAK5AAmF8hg8jA3AGEghj0QhPdPCUOPAGUJKdAQAtAFlP37X/AAAAAElFTkSuQmCC"
+												   options: 0];
+	}
+	return data;
+}
+
 static void testElementBaselineImagesReusePlacementAndMissingControl(void) {
 	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
 	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
@@ -4433,6 +4455,37 @@ static void testElementBaselineImagesReusePlacementAndMissingControl(void) {
 	MAD_PASS(MADExporterRefreshDocument(document, &error), "the image document refreshed: %s",
 			 [[error description] UTF8String]);
 
+	// One operation-scoped store serves the walk: equal content decodes once and
+	// is reused across header and detail placements, missing placeholders do not
+	// decode and distinct bytes decode separately.
+	MADReportPageBuilder *resourceBuilder = [MADReportPageBuilder builderForDocument: document];
+	MAD_NEED(resourceBuilder.imageResourceStore.backend == MADImageResourceBackendCairo,
+			 @"the headless page builder uses the Cairo resource backend");
+	CGRect resourceTrim = [MADReportPageBuilder pageTrimBoxForDocument: document];
+	NSUInteger resourcePages = 0;
+	for (NSUInteger resourcePage = 0; resourcePage < document.reportFormatter.numberOfPages; resourcePage++) {
+		NSError *pageError = nil;
+		@autoreleasepool {
+			MADReportPageRepresentation *built = [resourceBuilder buildPageAtIndex: resourcePage
+																		inPageRect: resourceTrim
+																			  draw: NULL
+																			 error: &pageError];
+			MAD_NEED(built != nil, @"the resource walk page builds");
+			resourcePages++;
+		}
+	}
+	MADImageResourceStore *resourceStore = resourceBuilder.imageResourceStore;
+	MAD_PASS(resourceStore.decodeCount == 2 && resourceStore.missCount == 2,
+			 "the two distinct PNG payloads decode once each");
+	MAD_PASS(resourceStore.entryCount == 2 && resourceStore.evictionCount == 0,
+			 "both distinct resources stay cached for the operation");
+	MAD_PASS(resourceStore.retainedEncodedBytes == pngA.length + pngB.length,
+			 "retained encoded bytes come from the immutable snapshots");
+	MAD_PASS(resourceStore.retainedDecodedBytes > 0 && resourceStore.retainedMetadataBytes == 2 * MADImageResourceMetadataBytes,
+			 "decoded pixels and metadata are accounted");
+	MAD_PASS(resourceStore.hitCount == resourcePages + 4,
+			 "every repeated placement reuses a validated resource without decoding (%lu hits)", (unsigned long)resourceStore.hitCount);
+
 	NSDictionary *reportRoot = MADBaselineExportJSON(document, [MADReportExporterJSONReport class], @"images.report.json");
 	MAD_NEED([reportRoot isKindOfClass: [NSDictionary class]], @"the image json-report exported");
 	if (![reportRoot isKindOfClass: [NSDictionary class]]) return;
@@ -4508,6 +4561,8 @@ static void testElementBaselineImagesReusePlacementAndMissingControl(void) {
 		NSString *pdfText = [[NSString alloc] initWithData: pdfData encoding: NSISOLatin1StringEncoding];
 		NSUInteger pdfPages = MADBaselineCountOccurrences(pdfText, @"/Type /Page ");
 		MAD_PASS(pdfPages == pageCount, "the PDF page count matches the walk (%lu)", (unsigned long)pdfPages);
+		MAD_PASS(MADBaselineCountOccurrences(pdfText, @"/Subtype /Image") == 3,
+				 "the PDF embeds one shared image XObject per distinct payload (plus its soft mask), not one per placement");
 		MAD_PASS([pdfText rangeOfString: @"/Subtype /Image"].location != NSNotFound,
 				 "the PDF embeds the picture as an image XObject");
 	}
@@ -4544,6 +4599,498 @@ static void testElementBaselineImagesReusePlacementAndMissingControl(void) {
 		NSString *isolatedHTML = [[NSString alloc] initWithData: isolatedHTMLData encoding: NSUTF8StringEncoding];
 		MAD_PASS(isolatedHTML != nil && MADBaselineCountOccurrences(isolatedHTML, @"<img ") == (NSUInteger)0,
 				 "a missing image emits no image element in HTML");
+	}
+}
+
+static NSArray<NSString *> *MADImageManyRowStatements(NSUInteger rows) {
+	return @[
+		@"CREATE TABLE items (id INTEGER, region TEXT, name TEXT);",
+		[NSString stringWithFormat:
+		 @"WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x<%lu) "
+		 @"INSERT INTO items(id, region, name) SELECT x, CASE WHEN x%%2=0 THEN 'North' ELSE 'South' END, "
+		 @"printf('Item %%05d', x) FROM cnt;", (unsigned long)rows]
+	];
+}
+
+static void testImageMixedSectionsOverlapTransparencyAndPages(void) {
+	NSData *png64 = MADBaselinePNG64Pattern();
+	NSData *transparent = MADBaselinePNG16Transparent();
+	NSData *red = MADBaselinePNGRed();
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"items.sqlite"]];
+	MAD_PASS(MADCompositionCreateSource(sourceURL, MADImageManyRowStatements(120)),
+			 "the mixed image source is written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"MixedImages.mad", sourceURL, @"items",
+														   @[@"id", @"region", @"name"], &errorDescription);
+	MAD_NEED(document != nil, @"the mixed image document opened");
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *region = query ? MADGroupedFieldNamed(query, @"region") : nil;
+	RptqDocumentSection *header = model.hasPageHeaderSection;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	RptqDocumentSection *reportFooter = model.hasReportFooterSection;
+	MAD_NEED(region && header && detail && reportFooter, @"the mixed bands and group field exist");
+	if (!(region && header && detail && reportFooter)) return;
+	RptqQueryGroup *group = MADGroupedAddGroup(context, query, region);
+	RptqDocumentSection *groupHeader = MADGroupedAddBand(context, group, MADDocumentSectionTypeGroupHeader);
+	RptqDocumentSection *groupFooter = MADGroupedAddBand(context, group, MADDocumentSectionTypeGroupFooter);
+	MAD_NEED(groupHeader != nil && groupFooter != nil, @"the group bands are created");
+	if (groupHeader == nil || groupFooter == nil) return;
+
+	RptqDocumentElementImage *headerImage = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	headerImage.type = MADPrintPageElementTypeImage;
+	[headerImage setPngData: png64];
+	MADBaselineAddElement(context, header, headerImage, 8, 2, 20, 20);
+
+	RptqDocumentElementImage *groupImage = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	groupImage.type = MADPrintPageElementTypeImage;
+	[groupImage setPngData: png64];
+	MADGroupedAddElement(context, groupHeader, groupImage, 8, 2);
+	[groupImage setSizeWidth:20.0f height:20.0f];
+
+	RptqDocumentElementImage *detailPattern = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	detailPattern.type = MADPrintPageElementTypeImage;
+	[detailPattern setPngData: png64];
+	MADBaselineAddElement(context, detail, detailPattern, 40, 2, 20, 20);
+
+	// Two different images at the same location: overlap is a legitimate layout.
+	RptqDocumentElementImage *detailOverlap = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	detailOverlap.type = MADPrintPageElementTypeImage;
+	[detailOverlap setPngData: transparent];
+	MADBaselineAddElement(context, detail, detailOverlap, 40, 2, 20, 20);
+
+	RptqDocumentElementImage *footerImage = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	footerImage.type = MADPrintPageElementTypeImage;
+	[footerImage setPngData: red];
+	MADBaselineAddElement(context, reportFooter, footerImage, 8, 2, 16, 16);
+
+	NSError *error = nil;
+	MAD_PASS([context save:&error], "the mixed image layout saved: %s", [[error description] UTF8String]);
+	[document invalidateQueryAndModelCaches];
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "the mixed image document refreshed: %s",
+			 [[error description] UTF8String]);
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	MAD_PASS(document.reportFormatter.numberOfPages > 1, "the mixed image report spans multiple pages");
+
+	NSDictionary *reportRoot = MADBaselineExportJSON(document, [MADReportExporterJSONReport class],
+													  @"mixed-images.report.json");
+	MAD_NEED([reportRoot isKindOfClass:[NSDictionary class]], @"the mixed image json-report exported");
+	if (![reportRoot isKindOfClass:[NSDictionary class]]) return;
+	NSArray *pages = reportRoot[@"report"][@"pages"];
+	NSUInteger pageCount = pages.count;
+	NSUInteger imageLines = 0, imageTokens = 0, headerImages = 0, groupImages = 0;
+	NSUInteger detailImages = 0, footerImages = 0, overlapFrames = 0;
+	for (NSDictionary *page in pages) {
+		for (NSDictionary *section in page[@"sections"]) {
+			NSString *sectionType = section[@"type"];
+			for (NSDictionary *row in section[@"rows"]) {
+				NSMutableArray<NSDictionary *> *rowImages = [NSMutableArray array];
+				for (NSDictionary *line in row[@"lines"]) {
+					if (![line[@"kind"] isEqualToString:@"Image"]) continue;
+					imageLines++;
+					if (line[@"image"] != nil && line[@"image"] != [NSNull null]) imageTokens++;
+					[rowImages addObject: line];
+					if ([sectionType isEqualToString:@"PageHeader"]) headerImages++;
+					else if ([sectionType isEqualToString:@"GroupHeader"]) groupImages++;
+					else if ([sectionType isEqualToString:@"Body"]) detailImages++;
+					else if ([sectionType isEqualToString:@"ReportFooter"]) footerImages++;
+					else MAD_PASS(NO, "unexpected image section %s", [sectionType UTF8String]);
+				}
+				if (rowImages.count == 2) {
+					NSArray *a = rowImages[0][@"frame"];
+					NSArray *b = rowImages[1][@"frame"];
+					if ([a isEqualToArray:b]) overlapFrames++;
+				}
+			}
+		}
+	}
+	MAD_PASS(headerImages == pageCount, "the logo appears once per page header (%lu)", (unsigned long)headerImages);
+	MAD_PASS(groupImages == (NSUInteger)2, "the group header logo appears once per group (%lu)", (unsigned long)groupImages);
+	MAD_PASS(detailImages == (NSUInteger)(120 * 2), "detail overlap emits both image lines per row (%lu)", (unsigned long)detailImages);
+	MAD_PASS(footerImages == (NSUInteger)1, "the report footer image appears once (%lu)", (unsigned long)footerImages);
+	MAD_PASS(overlapFrames == (NSUInteger)120, "both overlapping images keep the same frame (%lu)", (unsigned long)overlapFrames);
+	MAD_PASS(imageLines == (NSUInteger)(pageCount + 2 + 120 * 2 + 1) && imageTokens == imageLines,
+			 "every mixed image line carries validated image data (%lu/%lu)", (unsigned long)imageTokens, (unsigned long)imageLines);
+
+	NSData *htmlData = MADBaselineExportData(document, [MADReportExporterHTML class], @"mixed-images.html",
+											 MADReportExportOptionsDeterministic);
+	MAD_NEED(htmlData != nil, @"the mixed image HTML exported");
+	if (htmlData != nil) {
+		NSString *html = [[NSString alloc] initWithData: htmlData encoding: NSUTF8StringEncoding];
+		NSString *dataPattern = [@"data:image/png;base64," stringByAppendingString:
+								 [png64 base64EncodedStringWithOptions:0]];
+		NSString *dataTransparent = [@"data:image/png;base64," stringByAppendingString:
+									 [transparent base64EncodedStringWithOptions:0]];
+		NSString *dataRed = [@"data:image/png;base64," stringByAppendingString:
+							 [red base64EncodedStringWithOptions:0]];
+		MAD_PASS(MADBaselineCountOccurrences(html, dataPattern) == pageCount + 2 + 120,
+				 "the shared header/group/detail logo repeats from one resource (%lu)",
+				 (unsigned long)MADBaselineCountOccurrences(html, dataPattern));
+		MAD_PASS(MADBaselineCountOccurrences(html, dataTransparent) == 120,
+				 "the transparent overlap image appears in every detail row");
+		MAD_PASS(MADBaselineCountOccurrences(html, dataRed) == 1,
+				 "the report footer image appears once");
+	}
+
+	NSData *pdfData = MADBaselineExportData(document, [MADReportExporterPDF class], @"mixed-images.pdf",
+											MADReportExportOptionsDeterministic);
+	MAD_NEED(pdfData != nil && pdfData.length > 8, @"the mixed image PDF exported");
+	if (pdfData != nil) {
+		NSString *pdfText = [[NSString alloc] initWithData: pdfData encoding: NSISOLatin1StringEncoding];
+		NSUInteger pdfPages = MADBaselineCountOccurrences(pdfText, @"/Type /Page ");
+		MAD_PASS(pdfPages == pageCount, "the mixed PDF has the report's pages (%lu)", (unsigned long)pdfPages);
+		NSUInteger imageObjects = MADBaselineCountOccurrences(pdfText, @"/Subtype /Image");
+		// Three distinct payloads; the transparent PNG needs one soft-mask image too.
+		MAD_PASS(imageObjects == (NSUInteger)4,
+				 "the mixed PDF embeds one resource per distinct payload (+mask), not per placement (%lu)",
+				 (unsigned long)imageObjects);
+	}
+
+	// Save/reopen preserves the mixed definition and re-exports the reviewed result.
+	NSURL *savedURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"MixedImagesSaved.mad"]];
+	MAD_PASS([document writeToURL: savedURL reproducible: NO error: &error],
+			 "the mixed image document writes: %s", [[error description] UTF8String]);
+	MADHeadlessDocument *reopened = [MADHeadlessDocument documentWithContentsOfURL: savedURL error: &error];
+	MAD_NEED(reopened != nil, @"the mixed image document reopens");
+	if (reopened != nil) {
+		[reopened invalidateQueryAndModelCaches];
+		MAD_PASS(MADExporterRefreshDocument(reopened, &error), "the reopened mixed document refreshes: %s",
+				 [[error description] UTF8String]);
+		NSDictionary *reopenedRoot = MADBaselineExportJSON(reopened, [MADReportExporterJSONReport class],
+														   @"mixed-images-reopened.report.json");
+		MAD_NEED([reopenedRoot isKindOfClass:[NSDictionary class]], @"the reopened mixed json-report exported");
+		if ([reopenedRoot isKindOfClass:[NSDictionary class]]) {
+			NSArray *reopenedPages = reopenedRoot[@"report"][@"pages"];
+			NSUInteger reopenedImages = 0;
+			for (NSDictionary *page in reopenedPages)
+				for (NSDictionary *section in page[@"sections"])
+					for (NSDictionary *row in section[@"rows"])
+						for (NSDictionary *line in row[@"lines"])
+							if ([line[@"kind"] isEqualToString:@"Image"]) reopenedImages++;
+			MAD_PASS(reopenedPages.count == pageCount && reopenedImages == imageLines,
+					 "the reopened mixed document re-renders the same pages and image placements");
+		}
+	}
+}
+
+static void testImageDecodeFailureAfterGoodRowsPreservesDestination(void) {
+	NSData *png64 = MADBaselinePNG64Pattern();
+	NSData *truncated = [png64 subdataWithRange: NSMakeRange(0, png64.length / 2)];
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"items.sqlite"]];
+	MAD_PASS(MADCompositionCreateSource(sourceURL, MADImageManyRowStatements(120)),
+			 "the failure source is written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"ImageFailure.mad", sourceURL, @"items",
+														   @[@"id", @"name"], &errorDescription);
+	MAD_NEED(document != nil, @"the failure document opened");
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqDocumentSection *header = model.hasPageHeaderSection;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	RptqDocumentSection *reportFooter = model.hasReportFooterSection;
+	MAD_NEED(header && detail && reportFooter, @"the failure bands exist");
+	if (!(header && detail && reportFooter)) return;
+	RptqDocumentElementImage *goodHeader = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	goodHeader.type = MADPrintPageElementTypeImage;
+	[goodHeader setPngData: png64];
+	MADBaselineAddElement(context, header, goodHeader, 8, 2, 20, 20);
+	RptqDocumentElementImage *goodDetail = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	goodDetail.type = MADPrintPageElementTypeImage;
+	[goodDetail setPngData: png64];
+	MADBaselineAddElement(context, detail, goodDetail, 40, 2, 20, 20);
+	RptqDocumentElementImage *badFooter = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	badFooter.type = MADPrintPageElementTypeImage;
+	[badFooter setPngData: truncated];
+	MADBaselineAddElement(context, reportFooter, badFooter, 8, 2, 20, 20);
+
+	NSError *error = nil;
+	MAD_PASS([context save: &error], "the failure layout saved: %s", [[error description] UTF8String]);
+	[document invalidateQueryAndModelCaches];
+	MAD_PASS(MADExporterRefreshDocument(document, &error), "the failure document refreshed: %s",
+			 [[error description] UTF8String]);
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	NSUInteger pages = document.reportFormatter.numberOfPages;
+	MAD_PASS(pages > 1, "the failure document spans pages after good rows (%lu)", (unsigned long)pages);
+	NSString *reviewedGeneration = document.currentResult.identifier;
+
+	NSArray<NSString *> *formats = @[ @"json-report", @"html", @"html-flow", @"pdf" ];
+	NSData *sentinel = [@"existing destination" dataUsingEncoding: NSUTF8StringEncoding];
+	for (NSString *format in formats) {
+		NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+		[[NSFileManager defaultManager] createDirectoryAtPath: dir withIntermediateDirectories: YES attributes: NULL error: NULL];
+		NSURL *url = [NSURL fileURLWithPath: [dir stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"existing.%@", format]]];
+		MAD_PASS([sentinel writeToURL: url atomically: YES], "the %s sentinel destination is written", [format UTF8String]);
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		MAD_PASS(exporterClass != Nil, "the %s exporter is registered", [format UTF8String]);
+		if (exporterClass == Nil) continue;
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		NSError *renderError = nil;
+		BOOL exported = [exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &renderError];
+		MAD_PASS(!exported, "%s rejects a truncated image after good rows", [format UTF8String]);
+		MAD_PASS_EQUAL(renderError.domain, MADReportRenderErrorDomain, "%s uses the render domain", [format UTF8String]);
+		MAD_PASS(renderError.code == MADReportRenderErrorPageBuildFailed,
+				 "%s reports a page build failure", [format UTF8String]);
+		MAD_PASS_EQUAL(renderError.userInfo[MADReportRenderOperationErrorKey], @"image",
+					   "%s names the image operation", [format UTF8String]);
+		MAD_PASS_EQUAL(renderError.userInfo[MADReportRenderElementIdentifierErrorKey],
+					   @(badFooter.identifier), "%s names the failing element", [format UTF8String]);
+		MAD_PASS_EQUAL(renderError.userInfo[MADReportRenderPageIndexErrorKey],
+					   @(pages - 1), "%s names the last page where the footer draws", [format UTF8String]);
+		NSError *underlying = renderError.userInfo[NSUnderlyingErrorKey];
+		MAD_PASS_EQUAL(underlying.domain, MADImageResourceErrorDomain,
+					   "%s preserves the decoder error domain", [format UTF8String]);
+		MAD_PASS(renderError.localizedFailureReason.length > 0,
+				 "%s preserves a readable underlying reason", [format UTF8String]);
+		MAD_PASS_EQUAL([NSData dataWithContentsOfURL: url], sentinel,
+					   "%s leaves the existing destination byte-for-byte unchanged", [format UTF8String]);
+		NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: dir error: NULL];
+		for (NSString *name in files) {
+			MAD_PASS(![name hasPrefix:@".mad-export-"] && ![name hasPrefix:@".mad-pdf-"],
+					 "%s left no staging file %s", [format UTF8String], [name UTF8String]);
+		}
+		MAD_PASS_EQUAL(document.currentResult.identifier, reviewedGeneration,
+					   "%s keeps the reviewed generation", [format UTF8String]);
+		MAD_PASS(document.currentResult.numberOfRows == 120,
+				 "%s does not invalidate the refreshed result", [format UTF8String]);
+	}
+
+	// Raw data exports do not render pictures and stay valid with the bad footer.
+	NSData *rawJSON = MADBaselineExportData(document, [MADReportExporterJSON class], @"failure-raw.json",
+										   MADReportExportOptionsDeterministic);
+	NSDictionary *rawRoot = rawJSON != nil ? [NSJSONSerialization JSONObjectWithData: rawJSON options: 0 error: NULL] : nil;
+	MAD_PASS([rawRoot isKindOfClass: [NSDictionary class]] &&
+			 [rawRoot[@"query"][@"rowCount"] integerValue] == 120,
+			 "raw JSON data export succeeds with a bad image in the render layout");
+	NSData *rawCSV = MADBaselineExportData(document, [MADReportExporterCSV class], @"failure-raw.csv",
+										   MADReportExportOptionsDeterministic);
+	MAD_PASS(rawCSV != nil && rawCSV.length > 0, "raw CSV data export succeeds with a bad image in the layout");
+
+	// A corrected image makes a subsequent export succeed and replace the destination.
+	NSString *retryDir = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: retryDir withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *retryURL = [NSURL fileURLWithPath: [retryDir stringByAppendingPathComponent: @"retry.html"]];
+	MAD_PASS([sentinel writeToURL: retryURL atomically: YES], "the retry sentinel destination is written");
+	[badFooter setPngData: png64];
+	NSError *retryError = nil;
+	MADReportExporterHTML *retryExporter = [[MADReportExporterHTML alloc] init];
+	MAD_PASS([retryExporter exportDocument: document toURL: retryURL options: MADReportExportOptionsNone error: &retryError],
+			 "a subsequent export succeeds after the image is fixed: %s",
+			 retryError != nil ? [[retryError description] UTF8String] : "ok");
+	NSData *retryData = [NSData dataWithContentsOfURL: retryURL];
+	NSString *retryHTML = retryData != nil ? [[NSString alloc] initWithData: retryData encoding: NSUTF8StringEncoding] : nil;
+	MAD_PASS(retryHTML != nil &&
+			 [retryHTML rangeOfString: [@"data:image/png;base64," stringByAppendingString:
+										[png64 base64EncodedStringWithOptions:0]]].location != NSNotFound,
+			 "the successful retry publishes the corrected image");
+	NSArray *retryFiles = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: retryDir error: NULL];
+	for (NSString *name in retryFiles) {
+		MAD_PASS(![name hasPrefix:@".mad-export-"] && ![name hasPrefix:@".mad-pdf-"],
+				 "the successful retry leaves no staging file %s", [name UTF8String]);
+	}
+}
+
+static MADHeadlessDocument *MADImageConcurrentDocument(NSString *name, NSData *png, NSString **outError,
+													   RptqDocumentElementImage **outImage) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"items.sqlite"]];
+	if (!MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT);",
+		@"INSERT INTO items VALUES (1, 'one');",
+		@"INSERT INTO items VALUES (2, 'two');"])) {
+		if (outError) *outError = @"source";
+		return nil;
+	}
+	MADHeadlessDocument *document = MADCompositionDocument(name, sourceURL, @"items", @[@"id", @"name"], outError);
+	if (document == nil) return nil;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: context];
+	RptqDocumentSection *header = model.hasPageHeaderSection;
+	if (header == nil) {
+		if (outError) *outError = @"header";
+		return nil;
+	}
+	RptqDocumentElementImage *image = (RptqDocumentElementImage *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	image.type = MADPrintPageElementTypeImage;
+	[image setPngData: png];
+	MADBaselineAddElement(context, header, image, 8, 2, 20, 20);
+	NSError *error = nil;
+	if (![context save: &error]) {
+		if (outError) *outError = error.description ?: @"save";
+		return nil;
+	}
+	[document invalidateQueryAndModelCaches];
+	if (!MADExporterRefreshDocument(document, &error)) {
+		if (outError) *outError = error.description ?: @"refresh";
+		return nil;
+	}
+	if (outImage != NULL) *outImage = image;
+	return document;
+}
+
+static void testPDFMissingCairoSurfaceFailsStructuredAndPreservesDestination(void) {
+	NSData *png = MADBaselinePNGRed();
+	NSString *errorDescription = nil;
+	RptqDocumentElementImage *image = nil;
+	MADHeadlessDocument *document = MADImageConcurrentDocument(@"MissingSurface.mad", png, &errorDescription, &image);
+	MAD_NEED(document != nil && image != nil, @"the missing-surface document opened");
+	if (document == nil || image == nil) return;
+	NSUInteger pageCount = document.reportFormatter.numberOfPages;
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	pageCount = document.reportFormatter.numberOfPages;
+	MAD_PASS(pageCount > 0, "the missing-surface document has a page");
+	NSString *reviewedGeneration = document.currentResult.identifier;
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"existing.pdf"]];
+	NSData *sentinel = [@"existing pdf destination bytes" dataUsingEncoding: NSUTF8StringEncoding];
+	MAD_PASS([sentinel writeToURL: url atomically: YES], "the PDF sentinel destination is written");
+
+	MADReportPageBuilder *mismatched = [MADReportPageBuilder builderForDocument: document];
+	[mismatched setImageResourceBackend: MADImageResourceBackendValidationOnly];
+	NSError *error = nil;
+	BOOL exported = [MADReportExporterPDFCairo writeDocument: document
+													   toURL: url
+													 options: MADReportExportOptionsDeterministic
+												 pageBuilder: mismatched
+													   error: &error];
+	MAD_PASS(!exported, "PDF export refuses a present image resource with no Cairo surface instead of publishing silently");
+	if (!exported) {
+		MAD_PASS_EQUAL(error.domain, MADReportRenderErrorDomain, "the missing-surface error uses the render domain");
+		MAD_PASS(error.code == MADReportRenderErrorPageBuildFailed, "the missing-surface error is a page-build failure");
+		MAD_PASS_EQUAL(error.userInfo[MADReportRenderOperationErrorKey], @"image", "the error names the image operation");
+		MAD_PASS_EQUAL(error.userInfo[MADReportRenderElementIdentifierErrorKey], @(image.identifier),
+					   "the error names the offending image element");
+		MAD_PASS(error.userInfo[MADReportRenderPageIndexErrorKey] != nil, "the error names the page index");
+		NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+		MAD_PASS_EQUAL(underlying.domain, MADImageResourceErrorDomain, "the error preserves the resource error domain");
+		MAD_PASS(underlying.code == MADImageResourceErrorResourceUnavailable,
+				 "the error preserves the missing-surface resource code");
+		MAD_PASS(error.localizedFailureReason.length > 0, "the error carries a readable failure reason");
+	}
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL: url], sentinel,
+				   "the failed missing-surface export leaves the destination byte-for-byte unchanged");
+	for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL]) {
+		MAD_PASS(![name hasPrefix:@".mad-pdf-"] && ![name hasPrefix:@".mad-export-"],
+				 "no staging file remains after the missing-surface failure: %s", name.UTF8String);
+	}
+	MAD_PASS_EQUAL(document.currentResult.identifier, reviewedGeneration,
+				   "the reviewed generation survives the missing-surface failure");
+
+	// A real blank placeholder remains blank and exports successfully through the same seam.
+	NSString *placeholderDescription = nil;
+	MADHeadlessDocument *placeholder = MADImageConcurrentDocument(@"BlankPlaceholder.mad", [NSData data],
+																	&placeholderDescription, NULL);
+	MAD_NEED(placeholder != nil, @"the blank-placeholder document opened");
+	if (placeholder != nil) {
+		NSURL *placeholderURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"placeholder.pdf"]];
+		MADReportPageBuilder *placeholderBuilder = [MADReportPageBuilder builderForDocument: placeholder];
+		[placeholderBuilder setImageResourceBackend: MADImageResourceBackendValidationOnly];
+		NSError *placeholderError = nil;
+		MAD_PASS([MADReportExporterPDFCairo writeDocument: placeholder toURL: placeholderURL
+												 options: MADReportExportOptionsDeterministic
+											 pageBuilder: placeholderBuilder error: &placeholderError],
+				 "a blank image placeholder still exports: %s",
+				 placeholderError != nil ? [[placeholderError description] UTF8String] : "ok");
+		NSData *placeholderPDF = [NSData dataWithContentsOfFile: placeholderURL.path];
+		MAD_PASS(placeholderPDF.length > 8, "the blank-placeholder PDF was published");
+	}
+
+	// The normal Cairo export path still succeeds and replaces the sentinel.
+	NSError *retryError = nil;
+	MAD_PASS([MADReportExporterPDFCairo writeDocument: document toURL: url
+											  options: MADReportExportOptionsDeterministic error: &retryError],
+			 "a subsequent normal PDF export succeeds: %s",
+			 retryError != nil ? [[retryError description] UTF8String] : "ok");
+	NSData *retryPDF = [NSData dataWithContentsOfURL: url];
+	NSString *retryPDFText = retryPDF != nil
+		? [[NSString alloc] initWithData: retryPDF encoding: NSISOLatin1StringEncoding] : nil;
+	MAD_PASS(retryPDF.length > 8 && [retryPDFText hasPrefix: @"%PDF-"] &&
+			 [retryPDFText rangeOfString: @"/Subtype /Image"].location != NSNotFound,
+			 "the retry publishes a complete PDF containing the image resource");
+	MAD_PASS_EQUAL(document.currentResult.identifier, reviewedGeneration,
+				   "the reviewed generation still matches after the successful retry");
+}
+
+static void testConcurrentImageExportsStayIndependentAndRejectStaleBytes(void) {
+	NSData *transparent = MADBaselinePNG16Transparent();
+	NSData *red = MADBaselinePNGRed();
+	NSData *bad = [transparent subdataWithRange: NSMakeRange(0, transparent.length / 2)];
+	NSString *errorDescription = nil;
+	RptqDocumentElementImage *imageA = nil;
+	MADHeadlessDocument *docA = MADImageConcurrentDocument(@"ConcurrentA.mad", transparent, &errorDescription, &imageA);
+	MADHeadlessDocument *docB = MADImageConcurrentDocument(@"ConcurrentB.mad", red, &errorDescription, NULL);
+	MADHeadlessDocument *docC = MADImageConcurrentDocument(@"ConcurrentC.mad", bad, &errorDescription, NULL);
+	MAD_NEED(docA && docB && docC, @"the concurrent documents opened");
+	if (!(docA && docB && docC)) return;
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSURL *urlA = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"a.html"]];
+	NSURL *urlB = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"b.html"]];
+	NSURL *urlC = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"c.html"]];
+	__block BOOL okA = NO, okB = NO, okC = YES;
+	__block NSError *errorA = nil, *errorB = nil, *errorC = nil;
+	dispatch_apply(3, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t index) {
+		@autoreleasepool {
+			MADReportExporterHTML *exporter = [[MADReportExporterHTML alloc] init];
+			if (index == 0) {
+				okA = [exporter exportDocument: docA toURL: urlA options: MADReportExportOptionsDeterministic error: &errorA];
+			} else if (index == 1) {
+				okB = [exporter exportDocument: docB toURL: urlB options: MADReportExportOptionsDeterministic error: &errorB];
+			} else {
+				okC = [exporter exportDocument: docC toURL: urlC options: MADReportExportOptionsDeterministic error: &errorC];
+			}
+		}
+	});
+	MAD_PASS(okA && errorA == nil, "concurrent export A succeeds");
+	MAD_PASS(okB && errorB == nil, "concurrent export B succeeds");
+	MAD_PASS(!okC && errorC != nil && errorC.code == MADReportRenderErrorPageBuildFailed,
+			 "concurrent export C fails with its own image error without disturbing A and B");
+	NSString *htmlA = [[NSString alloc] initWithData: [NSData dataWithContentsOfURL: urlA] encoding: NSUTF8StringEncoding];
+	NSString *htmlB = [[NSString alloc] initWithData: [NSData dataWithContentsOfURL: urlB] encoding: NSUTF8StringEncoding];
+	NSString *dataTransparent = [@"data:image/png;base64," stringByAppendingString:
+								 [transparent base64EncodedStringWithOptions:0]];
+	NSString *dataRed = [@"data:image/png;base64," stringByAppendingString:
+						 [red base64EncodedStringWithOptions:0]];
+	MAD_PASS(htmlA != nil && [htmlA rangeOfString: dataTransparent].location != NSNotFound &&
+			 [htmlA rangeOfString: dataRed].location == NSNotFound,
+			 "export A carries only its own PNG bytes");
+	MAD_PASS(htmlB != nil && [htmlB rangeOfString: dataRed].location != NSNotFound &&
+			 [htmlB rangeOfString: dataTransparent].location == NSNotFound,
+			 "export B carries only its own PNG bytes");
+	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath: urlC.path] ||
+			 ![[NSData dataWithContentsOfURL: urlC] isEqualToData: [NSData data]],
+			 "the failed concurrent C export publishes no artifact");
+	MAD_NEED(imageA != nil, @"the document A image element was found for the snapshot change");
+	if (imageA != nil) {
+		// A changed image in a new operation/snapshot is never served from an old cache.
+		[imageA setPngData: red];
+		NSURL *urlA2 = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"a2.html"]];
+		NSError *snapshotError = nil;
+		MADReportExporterHTML *exporter = [[MADReportExporterHTML alloc] init];
+		MAD_PASS([exporter exportDocument: docA toURL: urlA2 options: MADReportExportOptionsDeterministic error: &snapshotError],
+				 "the changed-image export succeeds: %s", [[snapshotError description] UTF8String]);
+		NSString *htmlA2 = [[NSString alloc] initWithData: [NSData dataWithContentsOfURL: urlA2] encoding: NSUTF8StringEncoding];
+		MAD_PASS(htmlA2 != nil && [htmlA2 rangeOfString: dataRed].location != NSNotFound &&
+				 [htmlA2 rangeOfString: dataTransparent].location == NSNotFound,
+				 "the new export uses the changed image and no stale bytes");
 	}
 }
 
@@ -5054,6 +5601,10 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testElementBaselineGroupedPaginationAndTotals),
 	MAD_TEST(testElementBaselineNodeScopedDuplicateAliases),
 	MAD_TEST(testElementBaselineImagesReusePlacementAndMissingControl),
+	MAD_TEST(testImageMixedSectionsOverlapTransparencyAndPages),
+	MAD_TEST(testImageDecodeFailureAfterGoodRowsPreservesDestination),
+	MAD_TEST(testPDFMissingCairoSurfaceFailsStructuredAndPreservesDestination),
+	MAD_TEST(testConcurrentImageExportsStayIndependentAndRejectStaleBytes),
 	MAD_TEST(testElementBaselineComposedBarcodeUsesExplicitOutputKeys),
 	MAD_TEST(testElementDataSourceErrorAfterGoodRowsPreservesDestination),
 	MAD_TEST(testElementBarcodeDataSourceErrorPreservesDestination),

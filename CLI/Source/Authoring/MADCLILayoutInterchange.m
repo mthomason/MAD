@@ -349,7 +349,7 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 				} else if ([element isKindOfClass: [RptqDocumentElementGroupKey class]]) {
 					object[@"group"] = @(((RptqDocumentElementGroupKey *)element).groupNumber + 1);
 				} else if ([element isKindOfClass: [RptqDocumentElementImage class]]) {
-					NSData *data = (NSData *)((RptqDocumentElementImage *)element).image;
+					NSData *data = ((RptqDocumentElementImage *)element).pngData;
 					if ([data isKindOfClass: [NSData class]]) {
 						object[@"image"] = [data base64EncodedStringWithOptions: 0];
 					}

@@ -609,6 +609,386 @@ static void testBarcodePayloadCharacterization(void) {
 			 "changing the document locale changes the barcode payload (characterization)");
 }
 
+#pragma mark - Private experimental canonical payload formatter (test target only)
+
+// This prototype is deliberately confined to this test target.  It is not
+// linked into the product, changes no barcode payload and adds no persistence or
+// UI.  Future explicit canonical machine-data barcodes can build on these rules.
+
+typedef NS_ENUM(NSInteger, MADBarcodePrototypeStatus) {
+	MADBarcodePrototypeStatusValue = 0,
+	MADBarcodePrototypeStatusNull,
+	MADBarcodePrototypeStatusAbsent,
+	MADBarcodePrototypeStatusUnsupportedType,
+	MADBarcodePrototypeStatusInvalidNumber,
+	MADBarcodePrototypeStatusLossyConversion,
+};
+
+static BOOL MADBarcodePrototypeParseDecimalText(NSString *text, BOOL *outNegative,
+												NSString **outDigits, NSInteger *outPower,
+												NSString **outReason) {
+	if (![text isKindOfClass:[NSString class]] || text.length == 0) {
+		if (outReason) *outReason = @"the decimal has no digits";
+		return NO;
+	}
+	NSUInteger index = 0;
+	BOOL negative = NO;
+	unichar first = [text characterAtIndex:0];
+	if (first == '+' || first == '-') {
+		negative = (first == '-');
+		index++;
+	}
+	NSString *mantissa = [text substringFromIndex:index];
+	NSInteger exponent = 0;
+	NSRange expRange = [mantissa rangeOfString:@"E" options:NSBackwardsSearch];
+	NSRange lowerExpRange = [mantissa rangeOfString:@"e" options:NSBackwardsSearch];
+	if (expRange.location == NSNotFound) expRange = lowerExpRange;
+	if (expRange.location != NSNotFound) {
+		NSString *expText = [mantissa substringFromIndex:expRange.location + 1];
+		mantissa = [mantissa substringToIndex:expRange.location];
+		if (expText.length == 0) {
+			if (outReason) *outReason = @"the decimal exponent is empty";
+			return NO;
+		}
+		BOOL expNegative = NO;
+		NSUInteger expIndex = 0;
+		if ([expText characterAtIndex:0] == '+' || [expText characterAtIndex:0] == '-') {
+			expNegative = ([expText characterAtIndex:0] == '-');
+			expIndex++;
+		}
+		if (expIndex == expText.length) {
+			if (outReason) *outReason = @"the decimal exponent has no digits";
+			return NO;
+		}
+		for (; expIndex < expText.length; expIndex++) {
+			unichar ch = [expText characterAtIndex:expIndex];
+			if (ch < '0' || ch > '9') {
+				if (outReason) *outReason = @"the decimal exponent is not numeric";
+				return NO;
+			}
+			exponent = exponent * 10 + (NSInteger)(ch - '0');
+			if (exponent > 1000) {
+				if (outReason) *outReason = @"the decimal exponent is out of range";
+				return NO;
+			}
+		}
+		if (expNegative) exponent = -exponent;
+	}
+	NSRange dotRange = [mantissa rangeOfString:@"."];
+	if (dotRange.location != NSNotFound) {
+		if ([mantissa rangeOfString:@"." options:0 range:NSMakeRange(dotRange.location + 1, mantissa.length - dotRange.location - 1)].location != NSNotFound) {
+			if (outReason) *outReason = @"the decimal has more than one decimal point";
+			return NO;
+		}
+	}
+	NSMutableString *digits = [NSMutableString string];
+	NSUInteger fractionLength = 0;
+	BOOL sawDot = NO;
+	for (NSUInteger i = 0; i < mantissa.length; i++) {
+		unichar ch = [mantissa characterAtIndex:i];
+		if (ch == '.') {
+			sawDot = YES;
+			continue;
+		}
+		if (ch < '0' || ch > '9') {
+			if (outReason) *outReason = @"the decimal contains a non-digit";
+			return NO;
+		}
+		[digits appendFormat:@"%C", ch];
+		if (sawDot) fractionLength++;
+	}
+	if (digits.length == 0) {
+		if (outReason) *outReason = @"the decimal has no digits";
+		return NO;
+	}
+	// Normalize leading zeros but keep at least one zero digit.
+	NSUInteger leading = 0;
+	while (leading + 1 < digits.length && [digits characterAtIndex:leading] == '0') leading++;
+	if (leading > 0) [digits deleteCharactersInRange:NSMakeRange(0, leading)];
+	BOOL zero = YES;
+	for (NSUInteger i = 0; i < digits.length; i++) {
+		if ([digits characterAtIndex:i] != '0') { zero = NO; break; }
+	}
+	if (zero) negative = NO;
+	if (outNegative) *outNegative = negative;
+	if (outDigits) *outDigits = [digits copy];
+	if (outPower) *outPower = exponent - (NSInteger)fractionLength;
+	return YES;
+}
+
+static NSString *MADBarcodePrototypeFormatScaled(NSString *digits, BOOL negative,
+												  NSInteger power, NSInteger scale,
+												  NSString **outReason) {
+	NSInteger target = power + scale;
+	NSMutableString *scaled = [digits mutableCopy];
+	if (target >= 0) {
+		if (target > 200) {
+			if (outReason) *outReason = @"the decimal scale is out of range";
+			return nil;
+		}
+		for (NSInteger i = 0; i < target; i++) [scaled appendString:@"0"];
+	} else {
+		NSInteger drop = -target;
+		if ((NSUInteger)drop > scaled.length) {
+			BOOL zero = YES;
+			for (NSUInteger i = 0; i < scaled.length; i++) {
+				if ([scaled characterAtIndex:i] != '0') { zero = NO; break; }
+			}
+			if (!zero) {
+				if (outReason) *outReason = @"non-zero digits would be discarded at the declared scale";
+				return nil;
+			}
+			scaled = [@"0" mutableCopy];
+		} else {
+			NSRange suffix = NSMakeRange(scaled.length - (NSUInteger)drop, (NSUInteger)drop);
+			for (NSUInteger i = suffix.location; i < scaled.length; i++) {
+				if ([scaled characterAtIndex:i] != '0') {
+					if (outReason) *outReason = @"non-zero digits would be discarded at the declared scale";
+					return nil;
+				}
+			}
+			[scaled deleteCharactersInRange:suffix];
+			if (scaled.length == 0) scaled = [@"0" mutableCopy];
+		}
+	}
+	BOOL zero = YES;
+	for (NSUInteger i = 0; i < scaled.length; i++) {
+		if ([scaled characterAtIndex:i] != '0') { zero = NO; break; }
+	}
+	if (zero) negative = NO;
+	NSUInteger minimumLength = (NSUInteger)scale + 1;
+	while (scaled.length < minimumLength) [scaled insertString:@"0" atIndex:0];
+	if (scale == 0) {
+		return negative ? [@"-" stringByAppendingString:scaled] : [scaled copy];
+	}
+	NSUInteger split = scaled.length - (NSUInteger)scale;
+	NSMutableString *result = [NSMutableString stringWithCapacity:scaled.length + 2];
+	if (negative) [result appendString:@"-"];
+	[result appendString:[scaled substringToIndex:split]];
+	[result appendString:@"."];
+	[result appendString:[scaled substringFromIndex:split]];
+	return [result copy];
+}
+
+static MADBarcodePrototypeStatus MADBarcodePrototypeFormat(id value, MADDataType dataType,
+															 NSInteger declaredScale, NSLocale *locale,
+															 NSString * __autoreleasing *outPayload,
+															 NSString * __autoreleasing *outReason) {
+	(void)locale; // canonical machine data never consults a locale
+	if (outPayload) *outPayload = nil;
+	if (outReason) *outReason = nil;
+	if (value == nil) {
+		if (outPayload) *outPayload = @"";
+		return MADBarcodePrototypeStatusAbsent;
+	}
+	if (value == [NSNull null]) {
+		if (outPayload) *outPayload = @"";
+		return MADBarcodePrototypeStatusNull;
+	}
+	if (declaredScale < 0) {
+		if (outReason) *outReason = @"the declared scale is negative";
+		return MADBarcodePrototypeStatusUnsupportedType;
+	}
+	NSString *digits = nil;
+	BOOL negative = NO;
+	NSInteger power = 0;
+	NSString *reason = nil;
+	if (dataType == MADDataTypeString || dataType == MADDataTypeVarChar) {
+		if (![value isKindOfClass:[NSString class]]) {
+			if (outReason) *outReason = @"a string slot received a non-string value";
+			return MADBarcodePrototypeStatusUnsupportedType;
+		}
+		if (outPayload) *outPayload = [value copy];
+		return MADBarcodePrototypeStatusValue;
+	}
+	if (dataType == MADDataTypeDecimal) {
+		if (![value isKindOfClass:[NSDecimalNumber class]]) {
+			if (outReason) *outReason = @"an exact decimal field received a non-decimal value";
+			return MADBarcodePrototypeStatusUnsupportedType;
+		}
+		NSDecimalNumber *decimal = (NSDecimalNumber *)value;
+		if ([decimal isEqualToNumber:[NSDecimalNumber notANumber]]) {
+			if (outReason) *outReason = @"the decimal is not a number";
+			return MADBarcodePrototypeStatusInvalidNumber;
+		}
+		if (!MADBarcodePrototypeParseDecimalText([decimal stringValue], &negative, &digits, &power, &reason)) {
+			if (outReason) *outReason = reason ?: @"the decimal text is invalid";
+			return MADBarcodePrototypeStatusInvalidNumber;
+		}
+	} else if (dataType == MADDataTypeInteger || dataType == MADDataTypeInt24 ||
+			   dataType == MADDataTypeShort || dataType == MADDataTypeLong ||
+			   dataType == MADDataTypeLongLong || dataType == MADDataTypeYear) {
+		if (![value isKindOfClass:[NSNumber class]] || [value isKindOfClass:[NSDecimalNumber class]]) {
+			if (outReason) *outReason = @"an integer field received a non-integer value";
+			return MADBarcodePrototypeStatusUnsupportedType;
+		}
+		const char *objCType = [(NSNumber *)value objCType];
+		if (objCType != NULL && (strcmp(objCType, @encode(double)) == 0 || strcmp(objCType, @encode(float)) == 0)) {
+			if (outReason) *outReason = @"binary floating point is not an exact integer";
+			return MADBarcodePrototypeStatusLossyConversion;
+		}
+		NSString *text = [(NSNumber *)value stringValue];
+		if (!MADBarcodePrototypeParseDecimalText(text, &negative, &digits, &power, &reason)) {
+			if (outReason) *outReason = reason ?: @"the integer text is invalid";
+			return MADBarcodePrototypeStatusInvalidNumber;
+		}
+		if (power < 0) {
+			// An integer representation with a fractional part is not an exact integer.
+			BOOL zero = YES;
+			for (NSUInteger i = 0; i < digits.length; i++)
+				if ([digits characterAtIndex:i] != '0') { zero = NO; break; }
+			if (!zero && power < 0 && (NSUInteger)(-power) < digits.length) {
+				// Values like 1.0 parse with trailing decimal digits but check later scale.
+			}
+		}
+	} else {
+		if (outReason) *outReason = @"the field type has no canonical payload rule";
+		return MADBarcodePrototypeStatusUnsupportedType;
+	}
+	NSString *formatted = MADBarcodePrototypeFormatScaled(digits, negative, power, declaredScale, &reason);
+	if (formatted == nil) {
+		if (outReason) *outReason = reason ?: @"the value cannot be represented exactly";
+		return MADBarcodePrototypeStatusLossyConversion;
+	}
+	if (outPayload) *outPayload = formatted;
+	return MADBarcodePrototypeStatusValue;
+}
+
+static MADBarcodePrototypeStatus MADBarcodePrototypeFormatSlots(id slot1, MADDataType type1, NSInteger scale1,
+																id slot2, MADDataType type2, NSInteger scale2,
+																NSLocale *locale,
+																NSString * __autoreleasing *outPayload,
+																NSString * __autoreleasing *outReason) {
+	NSString *firstText = nil;
+	NSString *secondText = nil;
+	NSString *reason = nil;
+	MADBarcodePrototypeStatus first = MADBarcodePrototypeFormat(slot1, type1, scale1, locale, &firstText, &reason);
+	if (first != MADBarcodePrototypeStatusValue && first != MADBarcodePrototypeStatusNull &&
+		first != MADBarcodePrototypeStatusAbsent) {
+		if (outPayload) *outPayload = nil;
+		if (outReason) *outReason = reason;
+		return first;
+	}
+	MADBarcodePrototypeStatus second = MADBarcodePrototypeFormat(slot2, type2, scale2, locale, &secondText, &reason);
+	if (second != MADBarcodePrototypeStatusValue && second != MADBarcodePrototypeStatusNull &&
+		second != MADBarcodePrototypeStatusAbsent) {
+		if (outPayload) *outPayload = nil;
+		if (outReason) *outReason = reason;
+		return second;
+	}
+	if (outPayload) *outPayload = [(firstText ?: @"") stringByAppendingString:(secondText ?: @"")];
+	if (outReason) *outReason = nil;
+	if (first == MADBarcodePrototypeStatusValue || second == MADBarcodePrototypeStatusValue) {
+		return MADBarcodePrototypeStatusValue;
+	}
+	return first == MADBarcodePrototypeStatusNull || second == MADBarcodePrototypeStatusNull
+		? MADBarcodePrototypeStatusNull : MADBarcodePrototypeStatusAbsent;
+}
+
+static void testBarcodeCanonicalPayloadPrototypeExactDecimalsAndLocales(void) {
+	NSLocale *enUS = [NSLocale localeWithLocaleIdentifier:@"en_US"];
+	NSLocale *deDE = [NSLocale localeWithLocaleIdentifier:@"de_DE"];
+	NSString *payload = nil;
+	NSString *reason = nil;
+	MADBarcodePrototypeStatus status = MADBarcodePrototypeFormat(
+		[NSDecimalNumber decimalNumberWithString:@"10.50"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"10.50"],
+			 "10.50 at declared scale 2 is canonical 10.50");
+	status = MADBarcodePrototypeFormat(
+		[NSDecimalNumber decimalNumberWithString:@"10.50"], MADDataTypeDecimal, 2, deDE, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"10.50"],
+			 "de_DE locale does not change the canonical decimal payload");
+	status = MADBarcodePrototypeFormat(
+		[NSDecimalNumber decimalNumberWithString:@"0.00"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"0.00"],
+			 "0.00 keeps its declared scale and has no negative zero");
+	status = MADBarcodePrototypeFormat(
+		[NSDecimalNumber decimalNumberWithString:@"-10.50"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"-10.50"],
+			 "-10.50 keeps its sign, trailing zero and ASCII point");
+	status = MADBarcodePrototypeFormat(
+		[NSDecimalNumber decimalNumberWithString:@"9007199254740992.01"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"9007199254740992.01"],
+			 "high-precision decimal survives without double conversion");
+	status = MADBarcodePrototypeFormat(
+		[NSDecimalNumber decimalNumberWithString:@"123456789012345678901234567890.12345678"], MADDataTypeDecimal, 8, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue &&
+			 [payload isEqualToString:@"123456789012345678901234567890.12345678"],
+			 "38-digit exact decimal survives at its declared scale");
+	status = MADBarcodePrototypeFormat(
+		[NSDecimalNumber decimalNumberWithString:@"12345678901234567890123456789012345678"], MADDataTypeDecimal, 0, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue &&
+			 [payload isEqualToString:@"12345678901234567890123456789012345678"],
+			 "large integers survive exactly");
+	status = MADBarcodePrototypeFormat(@(9007199254740993LL), MADDataTypeLongLong, 0, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"9007199254740993"],
+			 "a typed 64-bit integer above the double exact range survives exactly");
+	status = MADBarcodePrototypeFormat(
+		[NSDecimalNumber decimalNumberWithString:@"1234.5"], MADDataTypeDecimal, 2, deDE, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"1234.50"],
+			 "no grouping or currency symbols are introduced for a German locale");
+
+	// Strings are preserved verbatim, including leading zeros.
+	status = MADBarcodePrototypeFormat(@"000123", MADDataTypeString, 0, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"000123"],
+			 "leading-zero string identifiers are preserved verbatim");
+	status = MADBarcodePrototypeFormat(@"", MADDataTypeString, 0, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@""],
+			 "an empty string is a value with an empty payload");
+
+	// Absent and NULL keep the current blank-payload meaning, distinguished by status.
+	status = MADBarcodePrototypeFormat(nil, MADDataTypeDecimal, 2, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusAbsent && [payload isEqualToString:@""],
+			 "an absent value is blank and explicit");
+	status = MADBarcodePrototypeFormat([NSNull null], MADDataTypeDecimal, 2, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusNull && [payload isEqualToString:@""],
+			 "SQL NULL is blank and explicit");
+
+	// Lossy conversions and unsupported types are refused, never rounded or guessed.
+	payload = @"sentinel";
+	reason = nil;
+	status = MADBarcodePrototypeFormat(
+		[NSDecimalNumber decimalNumberWithString:@"10.505"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusLossyConversion && payload == nil && reason.length > 0,
+			 "a decimal with non-zero digits beyond the declared scale is refused");
+	status = MADBarcodePrototypeFormat(
+		[NSDecimalNumber decimalNumberWithString:@"10.500"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"10.50"],
+			 "trailing zeros beyond the declared scale are exact, not lossy");
+	status = MADBarcodePrototypeFormat(@10.5, MADDataTypeNumber, 2, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusUnsupportedType && payload == nil,
+			 "a binary floating-point field is unsupported");
+	status = MADBarcodePrototypeFormat([NSData data], MADDataTypeBlob, 0, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusUnsupportedType && payload == nil,
+			 "binary data has no canonical decimal payload rule");
+	status = MADBarcodePrototypeFormat(@YES, MADDataTypeString, 0, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusUnsupportedType && payload == nil,
+			 "a boolean is not a string value");
+	status = MADBarcodePrototypeFormat([NSDate date], MADDataTypeDate, 0, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusUnsupportedType && payload == nil,
+			 "a date has no implicit canonical numeric payload");
+
+	// Two slots: each formatted independently, concatenated with no separator added.
+	status = MADBarcodePrototypeFormatSlots(@"000123", MADDataTypeString, 0,
+											[NSDecimalNumber decimalNumberWithString:@"10.50"], MADDataTypeDecimal, 2,
+											enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"00012310.50"],
+			 "two slots preserve a leading-zero string and an exact scaled decimal");
+	status = MADBarcodePrototypeFormatSlots(@"000123", MADDataTypeString, 0, nil, MADDataTypeDecimal, 2,
+											enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"000123"],
+			 "an absent second slot adds nothing and is not an error");
+	status = MADBarcodePrototypeFormatSlots([NSDecimalNumber decimalNumberWithString:@"-10.50"], MADDataTypeDecimal, 2,
+											[NSDecimalNumber decimalNumberWithString:@"0.00"], MADDataTypeDecimal, 2,
+											deDE, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"-10.500.00"],
+			 "two decimal slots format independently under the same canonical rules");
+	status = MADBarcodePrototypeFormatSlots([NSDecimalNumber decimalNumberWithString:@"10.505"], MADDataTypeDecimal, 2,
+											@"x", MADDataTypeString, 0, enUS, &payload, &reason);
+	MAD_PASS(status == MADBarcodePrototypeStatusLossyConversion && payload == nil,
+			 "a lossy slot refuses the whole two-slot payload");
+}
+
 MAD_TEST_MAIN("MADBarcodeExportTests",
 	MAD_TEST(testTheHTMLExportCarriesTheSymbolAsADataURI),
 	MAD_TEST(testTheJSONReportCarriesTheBarcodeLine),
@@ -616,4 +996,5 @@ MAD_TEST_MAIN("MADBarcodeExportTests",
 	MAD_TEST(testBarcodeElementUsesSharedResolutionForBothSlots),
 	MAD_TEST(testBarcodeElementPropagatesReadErrorBeforeEncoding),
 	MAD_TEST(testBarcodeElementExplicitOutputKeyMissNeverFallsBack),
-	MAD_TEST(testBarcodePayloadCharacterization));
+	MAD_TEST(testBarcodePayloadCharacterization),
+	MAD_TEST(testBarcodeCanonicalPayloadPrototypeExactDecimalsAndLocales));
