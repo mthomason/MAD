@@ -24,6 +24,18 @@ historical; the "Stage 3E.2 implemented image resources" section below records
 the current lifecycle, source anchors, errors, backend differences, tests,
 measurements, barcode prototype proposal and database-BLOB feasibility work.
 
+**Stage 3E.2B update (2026-12-17):** the Stage 3E.2B assignment implements
+cooperative export cancellation with operation-owned staging cleanup, the
+canonical barcode payload policy with explicit legacy preservation, field-backed
+PNG presentation with pre-decode admission ceilings, the small-object cache
+allowance (32 base entries plus up to 128 small entries within a 1 MiB accounted
+byte allowance), store revision 6, and independent document capabilities on
+branch `feat/mad-elements-3e2b` from base
+`1a6fa4f502eff9287ec3b944460acfd0b1f823df`. The earlier prototype and
+design-only sections above are historical; the "Stage 3E.2B implemented
+elements: cancellation and payload policy" section below records current
+behaviour, ownership, compatibility, authoring paths and measured evidence.
+
 ## Extension boundaries
 
 | Boundary | Current contract | Extension cost | Evidence |
@@ -1180,3 +1192,563 @@ storage itself stays opaque SQLite BLOB and no such change is made here.
   green; sentinel/diagnostics behavior unaffected). Production barcode payload
   canonicalization remains an owner decision; database BLOBs remain opaque with
   no field-backed image feature.
+
+## Stage 3E.2B implemented elements: cancellation and payload policy
+
+This section records the Stage 3E.2B implementation on branch
+`feat/mad-elements-3e2b` from base `1a6fa4f502eff9287ec3b944460acfd0b1f823df`
+(PR #120 merged; PR #119 `6ba0385f5583fa0176f0e854cfdf82a75b75e93b` included).
+**Verified** notes below describe this branch; until the PR is merged they are
+not shipped behaviour. Earlier Stage 3E.0–3E.2 sections remain the historical
+record.
+
+### Five engineering questions
+
+1. **What problem is being solved?** Interrupted long exports could leave an
+   operation's `.mad-pdf-*.part` staging file behind; legacy barcode formatting
+   silently rounded declared-scale decimals (`10.50` → `11`) and varied with
+   locale; database BLOBs had no explicit bounded presentation; cyclic working
+   sets just above 32 small images re-decoded per placement while byte ceilings
+   sat far below their limits; and large field-supplied PNGs could allocate
+   full pixels before admission.
+2. **Why is the boundary where it is?** Cancellation is a process/operation
+   concern implemented by a scoped token checked by exporters and the shared
+   writer immediately before atomic replacement; a signal handler only cancels
+   that token and re-raises the original signal. Barcode conversion is a
+   presentation policy of the barcode element, not a provider or exporter
+   concern. BLOB interpretation is opt-in on an image element's explicit
+   `presentation = FieldPNG` and `referencesField` binding; drivers, query
+   execution, caches and composition keep BLOBs opaque. Image admission lives in
+   the operation-scoped `MADImageResourceStore`, before decode, using the same
+   resource owner all image presentations share.
+3. **What changes?** Shared export writer/exporters gain cooperative
+   cancellation; the CLI handles SIGINT/SIGTERM with async-signal-safe dispatch
+   sources; `MADImageResourceStore` gains pre-decode field admission and a
+   byte-accounted small-object allowance; `RptqDocumentElementBarcode` gains
+   `payloadMode`; `RptqDocumentElementImage` gains `presentation` and
+   `referencesField`; the archive records independent capabilities
+   `barcode-canonical-payload` and `field-image-png`; layout CLI, Mac designer,
+   barcode/image renderers and store revision 6 support them.
+4. **What invariants must hold?** Destination bytes are preserved until the
+   atomic rename boundary; only this operation's owned staging path is removed;
+   signal death semantics are preserved; old documents open/read unchanged and
+   old elements stay on the legacy adapter until explicitly upgraded; canonical
+   values are exact, locale-independent and refuse lossy/unsupported input
+   rather than rounding or partially drawing; SQL NULL in a configured field
+   suppresses the whole barcode; SQL NULL for a field image is blank geometry
+   while zero-length/corrupt/unsupported/wrong-type/read failures are distinct
+   errors; static embedded photos keep their existing oversized bypass; the
+   resource cache remains bounded and operation-local; no total process memory
+   cap is claimed.
+5. **What evidence supports it?** Linux unit suites, CLI process scripts
+   including an unmodified base reader (`1a6fa4f50`) for old-reader refusal and a
+   base-binary SIGINT reproduction, paired clean Release benchmarks with
+   interleaved samples and diagnostics counters, Apple simulator tests, and
+   isolated Windows core tests. Exact commands, raw measurements and
+   limitations are retained in the private Stage 3E.2B evidence directory;
+   section "Tests and evidence (Stage 3E.2B)" below summarizes them and marks
+   skipped or partial checks.
+
+### Data Field examples
+
+The layout interchange kind remains `data-field`; `showAs` selects presentation.
+Text insertion/formatting is unchanged and is the default when `showAs` is
+omitted.
+
+| Goal | Layout element example | Result |
+|---|---|---|
+| Ordinary text data field | `{"kind":"data-field", "field":"i.name", "text":"[i.name]"}` or `showAs: "text"` | Existing text formatting and raw exports unchanged; a BLOB field is not reinterpreted. |
+| Field-backed PNG | `{"kind":"data-field", "showAs":"image-png", "field":"i.photo", "frame":{"x":8,"y":30,"width":48,"height":48}}` | Selected binary column bytes are validated as PNG and drawn as an image per row; SQL NULL is blank; unselected BLOB columns stay unselected/pruned. |
+| Static embedded image | `{"kind":"image", "data":"<base64 PNG>", ...}` | Existing static path; never subject to field admission ceilings or field lookup; `chooseImage` is hidden for field-backed images. |
+| Legacy barcode | `{"kind":"barcode", "barcode":{"type":20, "field":"i.amount", "payloadMode":"legacy"}}` | Historical formatter adapter; `10.50` at scale 2 can reach the encoder as `11`; old readers open it. |
+| Canonical barcode | `{"kind":"barcode", "barcode":{"type":20, "field":"i.amount", "payloadMode":"canonical"}}` | Exact typed input (`10.50` stays `10.50`); lossy/missing-scale values refuse; document requires `barcode-canonical-payload`. New barcodes default to canonical when creation omits `payloadMode`. |
+
+Machine-payload examples verified in tests: decimal field scale 2 `10.50` →
+`10.50`; scale 3 → `10.500`; exact integer `9007199254740993` → plain base ten;
+string `"  A B  "`, `"000123"`, `"-10.50"`, `"Café"` stay verbatim; `10.505`
+at scale 2 → `LossyConversion`; missing scale → `MissingScale`; binary float →
+`UnsupportedType`; configured SQL NULL → whole symbol suppressed (no drawing
+object, no error); unconfigured optional slot contributes nothing; empty total
+payload → `EmptyPayload`; encoder refusal → `EncodingFailed` with the existing
+`MADReportRenderOperationErrorKey = "barcode"`, element id, page index, field
+key (`MADReportRenderFieldKey`) and underlying payload error. Human-readable
+labels continue to use the existing formatting path independently.
+
+### Target and implemented data flow diagrams
+
+Target element/presentation boundary (intended architecture; presentation is
+declared, never inferred from bytes):
+
+```mermaid
+flowchart LR
+  DB[(SQLite / provider)] -->|selected typed column only| Row[Pinned generation row reader]
+  Row --> Val[Typed value resolution / NULL preservation]
+  Val --> Presenter{Element presentation}
+  Presenter -->|image + embedded| Static[Static image resource owner]
+  Presenter -->|image + FieldPNG + referencesField| Field[Field image resolver]
+  Field -->|selected-column read| Admission[Pre-decode admission: 8 MiB encoded / 16 MiB planned pixels]
+  Admission --> Store[Operation-scoped MADImageResourceStore]
+  Static --> Store
+  Store --> Page[Page builder / line representation]
+  Page --> Exporter[PDF / HTML / JSON / accessibility]
+```
+
+Implemented Stage 3E.2B flow (actual classes and enforcement points):
+
+```mermaid
+flowchart TD
+  Doc[RptqDocumentElementImage / Barcode] --> StoreR6[Store revision 6 only when a feature value is persisted]
+  Doc --> Caps[ArchiveManager capabilities: field-image-png / barcode-canonical-payload]
+  Caps --> Reader[Old reader prerequisites check before unpack/output]
+  Doc --> Layout[CLI layout emit/apply/check + Mac inspector]
+  Layout --> DataRef[MADDocumentObjectDataReference + valueFieldKeyForQueryField]
+  DataRef --> PageElem[MADPrintPageElementImage / MADPrintPageElementBarcode]
+  PageElem -->|FieldPNG| Read[datasource dataForRow:column:error: one read]
+  Read --> Resolve[MADResolveRowValue: NULL blank; absent/wrong type/read error structured refusal]
+  Resolve --> FieldStore[resourceForFieldPNGData:error:]
+  FieldStore --> Inspect[MADInspectPNGData + checked stride/pixel planning before decode]
+  Inspect --> Pool[MADImageResourceStore: 32 base + <=128 small entries within 1 MiB accounted bytes]
+  PageElem -->|canonical| Canon[MADBarcodeCanonicalFormatValue typed exact text]
+  Canon --> Encoder[MADBarcode newBarcode:input1:input2 + renderedPNGData validation]
+  Canon -->|SQL NULL in configured slot| Suppress[Suppress entire symbol]
+  Encoder --> Line[MADReportLineRepresentation / exporters]
+  Pool --> Line
+  Line --> Atomic[Export staging write -> cancellation poll -> atomic replacement]
+```
+
+### Ownership and lifetime map
+
+| State / resource | Owner | Lifetime | Cleanup / failure behaviour |
+|---|---|---|---|
+| Cancellation token (`MADReportExportCancellation`) | Export/publish operation, scoped on the calling thread via `NSThread.threadDictionary` stack | Push at export start, pop on all return paths | CLI SIGINT/SIGTERM dispatch source calls `-cancel` (async-signal-safe handler only sets cancellation); writer/exporters poll; errors return `MADReportExportErrorCancelled` before rename. |
+| Outer export staging path | `MADCLIReportCommands` / exporter writing to operation staging | Created for the operation, renamed into destination at commit | Cancellation/failure unlinks only the operation's owned path; no wildcard deletion; unrelated similarly named files untouched. |
+| PDF exporter inner staging `.mad-pdf-<uuid>.part` | Backend exporter (`MADReportExporterPDFCairo` / Apple PDF) | Staging write until atomic replace | Unwound through normal failure path on cancellation; destination untouched before rename boundary; `SIGKILL`/power loss outside guarantee. |
+| Field image bytes (`NSData`) | Datasource row read / resolved row dictionary | Autoreleased per row/column read; snapshotted by resource store on admission | No per-placement blob history; unselected BLOBs are not selected into cache/exports; no network on paging/export. |
+| Validated image resource (`MADStaticImageResource`) | Operation-scoped `MADImageResourceStore` attached to the page builder / export operation | Retained LRU entry or bypassed resource while page lines live, then released with operation store | Evicted entries stay valid for existing callers until released; store `removeAllResources`/teardown releases accounting; metadata 256 B/entry + 64 B index bytes counted. |
+| Page elements / line representations | Page builder and page pool | One render operation | Holds resources per placement only for that operation; does not persist decoded pixels into document or cache. |
+| Store revision-6 feature columns | Document store transaction | Written when a canonical barcode/field image is saved; legacy-only writes stay revision ≤5 and skip absent columns | Failed transaction rolls back schema migration and row writes; legacy-only documents remain readable by older readers. |
+| Capability prerequisites (`requirements.plist`) | 1.1 archive container (`MADArchiveManager`) | Persisted with document | Independent strings `field-image-png` and `barcode-canonical-payload`; absent/legacy documents carry no new requirement; old reader refuses required unsupported capability before extraction/output. |
+| Signal disposition | CLI process | Saved when installing dispatch sources, restored before re-raise | Re-raises original `SIGINT`/`SIGTERM` with default disposition; Python/server observes signal death (`-signal`), not a fake success. |
+
+### Adding another presenter without changing pagination
+
+Pagination and row iteration stay in `MADReportExportSource`,
+`MADDocumentRenderDataSource`, `MADReportPageBuilder` and the barcode/page
+elements. A new presenter (for example a future GIS geometry or document
+preview) follows the existing extension seam:
+
+1. Persist an explicit presentation selector and any binding/identity on the
+   element model; add store schema attributes only through a revision-gated,
+   presence-guarded migration and keep the selector opt-in.
+2. Resolve selected values through the shared field-key/row path
+   (`valueFieldKeyForQueryField:`, `MADResolveRowValue`) without adding a
+   per-row wrapper or changing row selection, pagination, grouping or cache
+   schema.
+3. Implement a `MADPrintPageElement` subclass or presentation branch that
+   validates/normalizes the value before drawing, uses the operation-scoped
+   resource owner for reusable content, and returns structured render errors
+   with element/page/field/operation context.
+4. Extend capability recording and layout interchange/CLI validation
+   (`showAs`-style selector, `kind-capability` checks) plus the authoring
+   inspector(s). Old readers then refuse via container requirements.
+5. Exporters continue to read `MADReportLineRepresentation`; add format-specific
+   rendering only where the existing protocol needs a new token (as HTML/JSON
+   already do for image/barcode) rather than branching the pagination loop.
+
+### Cooperative export cancellation (BUG-006)
+
+`MADReportExportCancellation` and thread-local scoping live in
+`MADReportExporting.h` / `MADReportExportWriter.m`. `MADReportExportErrorCancelled`
+(code 11) is returned by writers/exporters when cancelled before commit. The
+shared writer checks before each write/finish; Cairo and Apple PDF exporters
+check before staging creation, per page, and immediately before the atomic
+replace; HTML, HTML-flow, JSON, JSON-report, CSV and text exporters poll in their
+row/page/finish loops. The CLI installs `SIGINT`/`SIGTERM` GCD dispatch sources
+(handler does only async-signal-safe `dispatch_source`/`cancel`; no file I/O in
+the handler) that cancel the scoped token, remove only the operation-owned outer
+staging path, restore the prior disposition and re-raise the signal
+(`MADCLIReraiseExportInterrupt`, preserving signal death status).
+
+Atomic replacement boundary: destination is untouched until the final rename
+inside `MADReportPDFReplaceFile` (or equivalent writer finish). Everything before
+that point is removable staging; if cancellation is observed after staging was
+created and before rename, staging is unlinked and the destination remains
+byte-identical or absent. On ordinary failure the same ownership rule applies;
+a retry succeeds; concurrent exports keep separate owned paths. `SIGKILL` and
+other failure modes that bypass the process (power loss, external deletion)
+cannot be cleaned by cooperative code and are not claimed. Backends that write
+through `MADReportExportWriter` share the writer boundary; tests cover Cairo PDF,
+Apple PDF writer boundary, HTML/JSON/CSV/text writer paths.
+
+### Canonical barcode payload policy (BUG-004 / DESIGN-001)
+
+Implemented in `MADPrintPageElementBarcode.m` (`MADBarcodeCanonicalFormatValue`)
+with `MADBarcodePayloadErrorDomain` codes `MissingField`, `ReadFailed`,
+`MissingScale`, `UnsupportedType`, `InvalidNumber`, `LossyConversion`,
+`EmptyPayload`, `EncodingFailed`. `MADDocumentObjectDataReferenceBarcode` exposes
+`payloadMode`, `inputIsConfigured:`, `inputUsesStaticValue:`, `inputDataType:`
+and `inputDeclaredScale:`; it has no provider authority. `MADBarcodePayloadMode`
+is persisted as `payloadMode` on `RptqDocumentElementBarcode` (0 legacy, 1
+canonical); missing/0 keeps the narrow legacy adapter unchanged.
+
+Rules verified by tests:
+
+- Strings are preserved verbatim including leading zeros, whitespace, signs
+  and non-ASCII characters; no trimming or locale normalization.
+- Exact integers encode in plain base ten; exact decimals use the field's
+  declared scale with `0`–`9` ASCII digits, an optional leading `-`, and a `.`
+  decimal point only when scale > 0 (scale 2 `10.50`; scale 3 `10.500`); no
+  grouping, currency, exponent, rounding or binary-float conversion.
+  `NSDecimalNumber`, exact decimal text, and non-floating exact `NSNumber`
+  integers are accepted for decimal/number fields; binary floats are refused.
+  Values with more fractional digits than the declared scale (for example
+  `10.505` at scale 2) refuse as `LossyConversion`; negative/absent scale
+  refuses as `MissingScale`.
+- Unsupported types (BLOB, boolean in string, date/time, geometry, etc.) refuse
+  as `UnsupportedType`; missing row column refuses `MissingField`; read/no
+  datasource failure refuses `ReadFailed`; empty configured payload refuses
+  `EmptyPayload`.
+- Two configured slots join using the existing conventions; an unconfigured
+  optional slot contributes nothing; configured SQL NULL in either slot
+  suppresses the entire symbol (text `@""`, no drawing object, no error).
+- The encoder result is validated by constructing the real `MADBarcode` and
+  calling `renderedPNGData`; zint warnings/refusals (for example QR ECI warning
+  for Japanese text under the existing wrapper) become `EncodingFailed` rather
+  than a partial/misleading symbol. Symbology/capacity constraints are checked
+  by the existing encoder.
+- Human-readable labels remain independently formatted; scanned payload/format
+  changes never flow back into text labels or raw CSV/JSON column values.
+
+Legacy compatibility and migration: unmarked old barcodes keep the legacy
+adapter (`formattedString:...` path; `10.50` → `11` observed baseline remains
+pinned for explicit legacy/old documents); no new legacy formatter is added.
+New barcode creation through `RptqDocumentElementBarcode+Extras` (used by Mac and
+iOS authoring paths) defaults to canonical unless the layout interchange
+explicitly says `payloadMode: "legacy"`. Opening/editing unrelated fields/Save
+As does not silently upgrade a legacy element; `layout emit` preserves legacy
+and `layout apply/check` warns (`barcode-payload-upgrade`) when an existing
+legacy element id changes to canonical, including the `10.50`/`11` example.
+Mac inspector offers a Payload popup (Legacy/Canonical), shows an `NSAlert`
+warning with Cancel for upgrade/downgrade, and registers undo actions. The
+canonical capability is independent of field-image; old readers refuse
+canonical-marked documents through container prerequisites before unpacking or
+writing output, while legacy-only documents remain readable by the unmodified
+base binary.
+
+XML/JSON raw exports, scanner/type mapping and ordinary text labels are
+unchanged.
+
+### Field-backed PNG presentation (DESIGN-002)
+
+`RptqDocumentElementImage` carries `presentation` (`MADImageElementPresentation`
+Embedded=0, FieldPNG=1) and `referencesField` (to-one `RptqQueryField`, inverse
+`inFieldImage`). Field identity follows the shared query field binding (stable
+identity; schema rename mapping updates the field and rebinding through
+`RptqDocument+Extras` composition rebind). `MADQueryActiveQueryFields` includes
+the image's `referencesField` for projection; table deletion/conflict checks in
+`MADocument`, `MADHeadlessDocument` and `MADSQLQueryCompiler` include field-image
+references; MADQL authoring/persistence reference scans/validation gate the new
+column by store version/PRAGMA so legacy MADQL stores are untouched.
+
+Rendering in `MADPrintPageElement.m`:
+
+- Resolves field key via `valueFieldKeyForQueryField:`; resolves row value via
+  `MADResolveRowValue`; performs one selected-column datasource read
+  (`dataForRow:column:error:`) per placement.
+- SQL NULL in the field is blank geometry, no error, no resource.
+- Distinct refusals with structured `MADFieldImageErrorDomain` / underlying
+  errors and render context (element identifier, page index, operation `"image"`,
+  field key where available; `MADReportRenderFieldKeyErrorKey`):
+  `MissingBinding` (no field binding/unresolved key), `ReadFailed` (no
+  datasource or read error; preserves underlying error), `ValueAbsent`
+  (configured column missing from row), `WrongType` (non-`NSData`), zero-length
+  data (`MADImageResourceErrorEmptyData`), corrupt/unsupported/wrong-format PNG
+  (`UnsupportedFormat`/`MalformedData`), and `UnsupportedPresentation` for
+  unknown persisted values. Nothing is silently omitted; failure prevents the
+  page/export from claiming success and preserves destination on export.
+- Valid bytes reuse the operation-scoped `MADImageResourceStore` via
+  `resourceForFieldPNGData:error:`; content dedup/validation runs once per
+  distinct byte digest; Apple exposes the decoded native image and original
+  bytes, Cairo/validation-only keep the validated original bytes; field images
+  use the same resource store as static embedded images, and repeated field
+  placements hit the validated resource without re-decoding.
+- No MIME inference, URL fetch, GIS parsing, sample-row detection or arbitrary
+  binary interpretation is added. Store/cache/composition/driver semantics stay
+  opaque; unselected BLOBs stay unselected and absent from cache/exports; raw
+  exports and text labels are unchanged; no per-placement blob history exists
+  and paging/export requires no network access (cached generation reads).
+
+DEBT-003 admission ceilings for field PNGs (engineering defaults, not measured
+capacity): encoded limit `MADImageResourceFieldEncodedByteLimit = 8 MiB` checked
+before PNG inspection/decode; planned combined pixel-buffer limit
+`MADImageResourceFieldPixelBufferByteLimit = 16 MiB` checked after header
+inspection and checked stride/pixel multiplication (`MADPlanPixelBuffers`:
+Cairo stride=width*bytesPerPixel, single=stride*height, combined=single; Apple conservative
+64-byte row alignment, combined=2×single for decoded buffer plus complete-pixel
+validation copy; bytesPerPixel is 4 for 8-bit/lower PNGs and a conservative 8
+for 16-bit PNGs (covering ImageIO 16-bit RGB/RGBA 6–8 bytes/pixel)) and before any full decode. Boundary tests cover just
+below/at/above with synthetic headers and real payloads (`2048x2049` refused
+before decode; `2048x2048` real solid PNG exactly 16 MiB planned admitted on
+Cairo; Apple `1024x2048` planned boundary; `8 MiB+1` encoded refused before
+inspection; zero-length vs SQL NULL distinct). Static embedded assets are not
+subjected to field ceilings and preserve the existing oversized bypass (static
+1600×1400 decodes once/8,960,000 B high-water, `bypasses=1`, retained decoded 0,
+unchanged before/after); no new static-image policy is imposed. Proposed static
+ceilings (documented, not imposed) remain the DEBT-003 options: 8 MiB encoded,
+16 MiB planned/transient combined pixels, or an explicit owner-selected policy
+with paired measurements. Driver result buffering and per-row copies remain
+bounded by existing row/output safety layers; this is not a total process
+memory cap.
+
+### Store revision 6 and independent document capabilities
+
+`MADStoreFeatureVersion = 6` adds three guarded columns on the shared
+`RptqDocumentElement` table: `payloadMode`, `presentation`,
+`referencesField_identifier` (plus any missing composition columns on a
+lower-revision store). Migration applies only when a saved object carries a
+non-default feature value or field reference; a legacy-only save never advances
+revision or adds columns, and row writes skip absent revision-gated columns so
+ordinary legacy edits/Save As stay old-reader readable. Open validation treats a
+revision-6 store as MADQL only when `RptqMADQLProgram` exists. `MADStore`
+maximum readable version is 6; unknown future versions (tested with 7) are
+refused.
+
+`MADArchiveManager` records capabilities in the 1.1 container
+`requirements.plist`: existing `query-composition`, `madql-definition`,
+`madql-extended`, plus independent `field-image-png`
+(`MADDocumentCapabilityFieldImagePNG`) and `barcode-canonical-payload`
+(`MADDocumentCapabilityCanonicalBarcode`). A document containing either/both
+upgrades archive minor version to 1 and lists required capabilities (both
+present independently); legacy-only documents carry no new capability. Old
+readers check prerequisites before extraction/output and refuse with an
+actionable capability message. `MADEngineSupportsCapability` includes both.
+
+### Authoring paths, interaction design and parity targets
+
+- **Mac (implemented, verified build):** `Mac/Source/MADMacDesignerViewController.m`
+  adds inspector rows **Show as** (Embedded Image / Field (PNG)) and **Format:
+  PNG required** for field-backed images, a **Payload** popup (Legacy (existing
+  documents) / Canonical (machine payload)) with warning `NSAlert`, Cancel and
+  undo; Data Field insertion for a binary field prompts **“Choose a
+  presentation for this field”** with **Image (PNG)**, **Text**, **Cancel**;
+  text Data Field insertion/formatting is unchanged; `chooseImage` is hidden for
+  field images; non-binary selection for Image (PNG) is refused with an alert;
+  controls use localized strings, tooltips and accessibility labels; duplicate
+  preserves payload mode/slots/presentation/reference. Tests cover shared Mac
+  model/store paths; native interaction is covered by build + smoke scripts
+  (no UI automation suite for this inspector is added).
+- **iOS parity target (not edited in Stage 3E.2B):** long-press/selection
+  inspector in `MADDesigner/Source/MADDesignerViewController.m`
+  (`selectedElementIDs`, `selectedElementViews`, toolbox presentation around
+  lines 805–869 and 1019–1062) plus element insertion/picker
+  `MADDesigner/Source/MADDesignerElementPickerViewController.m` (image/barcode
+  cases lines 110–170 with `MTIdentifierSeguePushBarcodeLabelNew`). Target
+  interaction: long-press a Data Field bound to a binary schema field →
+  context action **Show as → Image (PNG)** with a localizable confirmation
+  showing the existing text presentation's behavior; barcode selection shows
+  **Payload → Canonical** with the same `10.50`/`11` warning sheet and Cancel;
+  picking a non-binary field for Image (PNG) is disabled with explanatory
+  footer; new barcode insertion creates canonical mode. Uses the shared
+  `RptqDocumentElementImage.presentation/referencesField` and
+  `RptqDocumentElementBarcode.payloadMode` APIs already exercised by shared
+  tests, so no engine change is needed for parity.
+- **WPF parity target (not edited in Stage 3E.2B):** Designer palette/commands
+  in `Windows/App/Mad.Designer.Windows/ViewModels/DesignerViewModel.cs`
+  (`AddDataFieldCommand`/`AddImageCommand`/`AddBarcodeCommand` around lines
+  46–52, `InsertDataFieldAsync` around line 715, barcode properties around
+  lines 580–630) and layout model in
+  `Windows/App/Mad.Designer.Windows/Models/LayoutModel.cs`
+  (`ImageContent`, `BarcodeContent`, element fields around lines 133–246).
+  Target interaction: double-clicking/dragging a binary field opens the same
+  **Show as → Image (PNG) / Text / Cancel** choice; selected field image shows
+  **Show as** and **Format: PNG required** in the property grid; barcode
+  properties add **Payload** (Legacy/Canonical) with confirmation dialog and
+  undo; layout JSON must round-trip `showAs: "image-png"` and `payloadMode`
+  with explicit legacy default only for old elements. Existing WPF layout
+  interchange already accepts the new JSON keys through the CLI adapter; UI
+  controls and localization remain future work.
+- **Not changed:** database toolbox commands, scanner output interpretation,
+  WPF/iOS XAML/storyboards, unrelated document revision/schema, runtime plugin
+  discovery or general Designer UI rewrite.
+
+### Tests and evidence (Stage 3E.2B)
+
+- Linux unit suites/gates (final integrated source): `./Linux/build.sh` passed
+  **135/135 test executables (0 failed, 9 needs)** on the clean rerun and
+  `./Linux/build.sh --verify` passed **MADSERVE 399 passed, 0 failed** and
+  **MADVERIFY 53 passed, 0 failed** in the pinned toolchain/runtime images. One
+  preceding full-build attempt hit the known GNUstep parallel secure-temp-dir
+  race in `MADDataTableBaseTests` (`/tmp/GNUstepSecure0`), an environment
+  flake unrelated to the change that passed on rerun; both logs are retained
+  privately. Affected suites
+  `MADImageElementTests` (17 tests), `MADBarcodeExportTests` (10),
+  `MADPDFExportTests` (10), `MADArchiveManagerTests` (19),
+  `MADStoreMigrationTests` (7), `MADQLDocumentPersistenceTests` (12).
+- CLI process scripts in the Linux image: `CLI/Tests/run-elements-3e2b-tests.py`
+  **181 passed, 0 failed** with `--mad` candidate Release and `--old-mad`
+  unmodified base `1a6fa4f50` binary (legacy-only opens/renders in old reader;
+  canonical-only, field-image-only and combined documents carry independent
+  capabilities and are refused by old reader before output; field image
+  rendering/NULL/refusals/4 MiB/pathological/cache selected/unselected/rename/
+  removal; canonical/legacy barcode via layout/CLI/export; recovery/round-trip).
+  `CLI/Tests/run-export-interrupt-tests.py` against base **23 passed, 6 failed**
+  (reproduces leftover `.mad-pdf-*.part` on SIGINT for existing/absent
+  destination, concurrent and HTML; destination bytes unchanged), against
+  candidate **29 passed, 0 failed** (ordinary failure, retry, cancellation
+  after staging before commit, concurrent exports, unrelated similarly named
+  files, signal-death status).
+- Apple: final iOS Simulator `MADTests.xctest` **958 tests, 0 failures** at the
+  updated suites (including new canonical barcode and Apple field-image tests);
+  final native Mac app/framework build and smoke suite (all PASS, exit 0) and
+  native `mad` CLI rebuild (`./Mac/build.sh --cli --no-frameworks`, exit 0)
+  passed in isolated derived data; native macOS CLI scripts passed elements
+  **155 passed, 0 failed** (old-reader checks skipped: no macOS base binary)
+  and interrupt **29 passed, 0 failed**. Physical devices and Core Graphics
+  raster memory are not measured.
+- Windows: isolated source-built checkout `C:\dev\MAD-3e2b-cand` (initial
+  archive plus final review-fix patch; `C:\dev\MAD` untouched) built with
+  `Windows/Engine/build.ps1 -SkipToolchain` against cached pinned dependency
+  libraries: **BUILD OK — 135 executable(s), 0 failures**; **134 `MADTEST`
+  suites, 1,574 tests, 13 needs, 118 skips (no live servers), 0 failures**
+  (the new compact Windows canonical barcode static/refusal test and field
+  image admission/refusal test are included; `MADImageElementTests` 8 tests,
+  `MADBarcodeExportTests` 3 tests, `MADQLDocumentPersistenceTests` 12 tests).
+  Windows ported suites retain older coverage (DEBT-001), so Windows core
+  checks are partial and reported as such. The first pre-fix Windows build
+  exposed the Windows copy of the revision-6 future-version test; updated to
+  revision 7 and the final build passed.
+- Benchmarks: see "Measurement summary (Stage 3E.2B)" below; clean Release
+  binaries, binary SHA-256 identities, warm-up plus interleaved samples and raw
+  per-sample data are in the private evidence directory.
+
+### Measurement summary (Stage 3E.2B)
+
+Evidence binaries (clean Release builds, Linux toolchain image
+`mad-linux:phase-b`): baseline `mad` at `1a6fa4f50` SHA-256
+`cf63b034ea216dc76daa55db96f7af26ca664b1028e9d50adb8e7d2be082b295`; review-fixed
+candidate `mad` at this branch SHA-256
+`997ca89a4d03893a7cbb682bb954059813456830503168933e6c4d8a237c85cc`;
+instrumented candidate (same source + `MAD_BENCHMARK_IMAGE_RESOURCE_DIAGNOSTICS=ON`,
+never a production/default build) SHA-256 `55310940dda7edd3eee294a3dd550bd1795a104e79e7f3ab465c29b233dac27e`
+(stored in the private evidence manifest). Production and instrumented
+outputs matched byte-for-byte for every boundary cell/operation (48 output
+digests across eight rotating boundary cases, `output_sha256` equal, bytes
+equal); the production binary ignored `MAD_IMAGE_RESOURCE_STATS` in sentinel
+tests (missing path absent, existing sentinel byte-identical).
+
+**Small-object allowance boundaries (DEBT-004), instrumented rotating workload**
+(rows 2 and 10, export_pdf; 16×16 distinct PNGs except over-budget 64×64;
+counter sample for `rotating-10` export; PDF structure from `pdf-artifact`):
+
+| Unique entries / case | Retained entries | PDF decodes | Evictions | Hits | Retained bytes high-water | Retained decoded high-water | PDF placements / primary objects / masks |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 31 | 31 | 31 | 0 | 280 | 44,629 | 31,744 | 327 / 31 / 0 |
+| 32 | 32 | 32 | 0 | 289 | 46,069 | 32,768 | 337 / 32 / 0 |
+| 33 | 33 | 33 | 0 | 298 | 47,508 | 33,792 | 347 / 33 / 0 |
+| 40 | 40 | 40 | 0 | 361 | 57,586 | 40,960 | 407 / 40 / 0 |
+| 127 | 127 | 127 | 0 | 1,144 | 182,829 | 130,048 | 1,277 / 127 / 0 |
+| 128 | 128 | 128 | 0 | 1,153 | 184,269 | 131,072 | 1,287 / 128 / 0 |
+| 129 | 128 | 1,290 | 1,162 | 1 | 184,270 | 131,072 | fallback/cyclic re-decode; 128 retained |
+| 128 × 64×64 (over 1 MiB accounted) | 50 (grows until budget, then LRU) | 1,280 | 1,230 | 1 | 1,044,720 (≤1,048,576 budget) | 999,424 | bounded eviction within byte allowance |
+
+The 129-entry case falls back to the 128-entry cap and cycles every row
+(1,162 evictions over the sampled rows); the over-budget 128×64×64 case stays
+within **both** the 128-entry cap and the 1 MiB accounted allowance (decoded
+999,424 B high-water, total retained 1,044,720 B high-water), preserving both
+8 MiB retained-decoded/encoded ceilings (8,388,608 B each). 33/40 entries now
+retain instead of evicting at the old 32 cap.
+
+**Paired production Release comparison** (base `cf63b034` vs candidate
+`fd4d08df`, interleaved 3 measured runs per side after 1 warm-up per cell;
+rows 20 and 200; medians; outputs unchanged and byte-identical unless noted):
+
+| Mode (200 rows) | Operation | Wall ms base → cand | CPU user ms base → cand | Peak RSS MB base → cand | Output bytes base → cand | Digest equal | PDF placements / primary / masks (candidate) |
+|---|---|---:|---:|---:|---:|---|---|
+| none | export_pdf | 192.9 → 195.0 | 137.4 → 140.4 | 55.4 → 55.3 | 21,801 → 21,801 | yes | 0/0/0 |
+| none | export_html | 182.0 → 182.6 | 140.8 → 143.5 | 50.0 → 50.0 | 154,896 → 154,896 | yes | — |
+| none | export_json_report | 182.2 → 184.9 | 142.0 → 141.5 | 50.4 → 50.6 | 109,317 → 109,317 | yes | — |
+| repeated | export_pdf | 299.8 → 309.6 | 202.2 → 205.5 | 55.7 → 55.8 | 34,205 → 34,205 | yes | 806/1/0 |
+| distinct | export_pdf | 299.3 → 308.8 | 199.5 → 205.2 | 55.8 → 55.9 | 37,388 → 37,388 | yes | 806/5/0 |
+| photo | export_pdf | 301.7 → 309.1 | 197.2 → 204.6 | 55.8 → 55.8 | 38,550 → 38,550 | yes | 806/5/0 |
+| transparent | export_pdf | 304.6 → 312.0 | 205.5 → 208.0 | 55.7 → 55.9 | 34,594 → 34,594 | yes | 806/1/1 |
+| sizes | export_pdf | 309.2 → 319.4 | 200.4 → 208.0 | 55.6 → 55.8 | 43,116 → 43,116 | yes | 814/1/0 |
+| rotating (40) | export_pdf | **3,674.3 → 1,264.0** | **879.6 → 768.3** | **61.4 → 57.6** | **2,750,565 → 158,874** | expected difference | **8,008 / 40 / 0** (base 8,000 primary) |
+| rotating (40) | export_html | 890.5 → 910.0 | 811.0 → 824.6 | 52.7 → 52.7 | 3,269,318 → 3,269,318 | yes | — |
+| rotating (40) | export_json_report | 823.5 → 833.7 | 739.6 → 759.2 | 53.6 → 53.5 | 596,425 → 596,425 | yes | — |
+| oversized (1600×1400) | export_pdf | 220.0 → 220.9 | 161.3 → 156.8 | 68.3 → 68.3 | 45,755 → 45,755 | yes | 1/1/0 (static bypass preserved) |
+| oversized (1600×1400) | export_html | 190.7 → 193.6 | 148.2 → 148.4 | 56.6 → 56.8 | 184,958 → 184,958 | yes | — |
+| oversized (1600×1400) | export_json_report | 190.0 → 193.3 | 148.8 → 156.3 | 57.1 → 57.2 | 109,918 → 109,918 | yes | — |
+
+(The same table for 20 rows is in `perf/paired/run/summary.json`; CSV and
+refresh remained parity/byte-identical; all non-rotating PDFs kept exact
+geometry and content validation. Rotating PDF is the expected corrected path:
+40 unique primary image objects instead of 8,000 embedded copies per placement;
+8008 placements and page count 8 are unchanged. Exact bytes, CPU system time,
+workdir/tmp peaks and per-sample raw data are in the evidence directory.)
+
+**Field-backed PNG photos (many distinct realistic photos, candidate Release +
+instrumented counters):** 128 distinct 32×32 photo-like PNGs (gradient/mosaic/
+noise; encoded ~3.15 KB each) in 128 rows and 1,024 rows cycling the 128
+photos; detail field image one per row; cached exports:
+
+| Rows | Operation | Wall ms | CPU user ms | Peak RSS MB | Output bytes | Field-store stats |
+|---:|---|---:|---:|---:|---:|---|
+| 128 | export_json_report (page build proxy) | 178.8 | 149.9 | 52.3 | 608,121 | — |
+| 128 | export_html | 131.6 | 106.7 | 52.1 | 651,850 | — |
+| 128 | export_pdf | 191.9 | 110.7 | 57.6 | 452,682 | 128 decodes, 0 hits/evictions, 128 entries, 968,647 B retained high-water (decoded 524,288, encoded 403,399, metadata 32,768, index 8,192); 128 PDF primary, 0 masks |
+| 1024 | export_json_report (page build proxy) | 1,022.0 | 988.3 | 58.8 | 4,861,983 | — |
+| 1024 | export_html | 648.9 | 610.4 | 57.9 | 5,212,637 | — |
+| 1024 | export_pdf | 789.4 | 592.1 | 61.4 | 537,812 | 128 decodes, **896 hits**, 0 evictions, 128 entries, same 968,647 B retained high-water; 1,024 placements / 128 primary / 0 masks |
+
+The 1,024-row case decodes each distinct field photo once and hits the
+validated content for the remaining 896 placements; retained accounted bytes
+stay under the 1 MiB small-object allowance and both 8 MiB store ceilings.
+No large 500k/1m payroll or WPF/iOS native UI benchmark was run in this pass;
+those are reported as pending/skipped rather than claimed. Static oversized
+reference traces remain the earlier DEBT-003 1600×1400 result
+(`decodedAllocationHighWaterBytes` 8,960,000 B, `bypasses=1`, retained 0) and
+the paired oversized rows above confirm unchanged output/RSS.
+
+**Admission boundaries (DEBT-003):** synthetic/real PNG tests refuse `8 MiB+1`
+encoded before inspection/decode, `2048×2049` header (16,785,408 planned B)
+before decode, and a real one-row-over `2048×2049` solid PNG before decode;
+exactly `2048×2048` real solid PNG (16,777,216 planned B) on Cairo is admitted
+at the 16 MiB ceiling; static embedded images bypass field ceilings unchanged.
+The Apple 64-byte-alignment/combined-copy formula is compiled/tested through the
+Apple field-image path but the exact Apple 16 MiB boundary cell was not run on
+a device/simulator in this pass (the boundary test is a headless Linux test
+with an `__APPLE__` planned size branch). No total process memory cap is
+claimed.
+
+### Decisions, limits and next steps
+
+- **Approved within assignment:** canonical opt-in/default-for-new barcode
+  policy with legacy adapter/upgrade warning (`DESIGN-001`/`BUG-004`);
+  explicit field-backed PNG declaration B1 with independent capability
+  (`DESIGN-002`); cooperative cancellation cleanup for BUG-006; 8 MiB/16 MiB
+  field admission defaults; small-object allowance up to 128 entries/1 MiB
+  accounted bytes (ship only if paired measurements show benefit; revert to 32
+  if weak — final decision recorded after measurements).
+- **Not shipped / prototype only:** none of the three Stage 3E.2B features is
+  test-only; earlier Stage 3E.2 barcode prototype was removed from
+  `Linux/Tests/MADBarcodeExportTests.m` and promoted into production. iOS/WPF
+  authoring UI parity remains a documented target with source anchors; static
+  oversized image ceiling remains documented but not imposed pending owner
+  decision; private `Compressor/library` copied only in local build worktree
+  (gitignored, not tracked).
+- **Known limits:** `SIGKILL`/power-loss staging cannot be cleaned by the
+  process; signal cleanup is claimed only for backends sharing the changed
+  writer/exporter paths; legacy barcodes remain intentionally lossy until
+  upgraded; canonical encoding depends on existing zint wrapper limits
+  (non-ASCII ECI warning refusal); field image presentation is PNG-only with no
+  MIME/GIS/URL inference and no total memory cap; Apple has transient
+  complete-pixel validation copy and physical-device memory was not measured;
+  Windows ported test coverage lags (DEBT-001). A separate pre-existing concurrency defect discovered while building
+  the cancellation tests is recorded as `BUG-009`: simultaneous cached exports
+  of the same document can crash or fail with SQLite lock errors on both base
+  and candidate; cancellation tests use separate refreshed copies and no
+  concurrency fix is claimed.
+- **Next smallest actions:** review/merge PR after final head gates; if desired,
+  owner decides static-image pre-decode ceilings from paired measurements; port
+  iOS long-press inspector and WPF designer controls per anchors above; extend
+  Windows ported tests toward shared coverage.
