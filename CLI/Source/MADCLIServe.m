@@ -55,6 +55,7 @@
 #import <MAD/MADOperationRefresh.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/MADReportExporting.h>
+#import <MAD/MADReportFormatter.h>
 #import <MAD/MADRefreshTelemetry.h>
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADReportExportSource.h>
@@ -2451,6 +2452,10 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		return;
 	} else {
 		ok = [exporter exportDocument: document toURL: outURL options: exportOptions error: &error];
+	}
+	if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
+		MADReportFormatter *formatter = ((id <MADDocumentRenderProtocol>)document).reportFormatter;
+		[formatter discardScratchCaches];
 	}
 	if (!ok) {
 		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];

@@ -238,6 +238,10 @@ def main() -> int:
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         observed, names = wait_for_staging_count([proc_a, proc_b], out, 2)
         check("two same-document PDF exports both stage before commit", observed, names)
+        active_scratch = [p for p in tmp.rglob("mad-report-*") if p.is_dir()]
+        check("active formatter scratch directories are private 0700",
+              bool(active_scratch) and all((p.stat().st_mode & 0o777) == 0o700 for p in active_scratch),
+              [(str(p.relative_to(tmp)), oct(p.stat().st_mode & 0o777)) for p in active_scratch])
         if observed and proc_a.poll() is None:
             proc_a.send_signal(signal.SIGINT)
         try:

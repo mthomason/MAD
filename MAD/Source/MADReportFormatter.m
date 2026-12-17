@@ -97,27 +97,34 @@ typedef NSComparisonResult (*MADGroupLevelComparator)(id value, id value2, MADDa
 static NSMutableArray<NSString *> *MADReportFormatterScratchPaths = nil;
 static void MADReportFormatterCleanupScratchPaths(void) {
 	NSArray<NSString *> *paths = nil;
-	@synchronized (MADReportFormatterScratchPaths) {
-		paths = [MADReportFormatterScratchPaths copy];
-		[MADReportFormatterScratchPaths removeAllObjects];
+	NSMutableArray<NSString *> *registry = MADReportFormatterScratchPaths;
+	if (registry == nil) return;
+	@synchronized (registry) {
+		paths = [registry copy];
+		[registry removeAllObjects];
 	}
 	for (NSString *path in paths) {
 		[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
 	}
 }
-static void MADReportFormatterRegisterScratchPath(NSString *path) {
+static NSMutableArray<NSString *> *MADReportFormatterScratchRegistry(void) {
 	static dispatch_once_t onceToken;
 	dispatch_once(&onceToken, ^{
 		MADReportFormatterScratchPaths = [NSMutableArray array];
 		atexit(MADReportFormatterCleanupScratchPaths);
 	});
-	@synchronized (MADReportFormatterScratchPaths) {
-		if (path.length > 0) [MADReportFormatterScratchPaths addObject: path];
+	return MADReportFormatterScratchPaths;
+}
+static void MADReportFormatterRegisterScratchPath(NSString *path) {
+	NSMutableArray<NSString *> *registry = MADReportFormatterScratchRegistry();
+	@synchronized (registry) {
+		if (path.length > 0) [registry addObject: path];
 	}
 }
 static void MADReportFormatterUnregisterScratchPath(NSString *path) {
-	@synchronized (MADReportFormatterScratchPaths) {
-		if (path.length > 0) [MADReportFormatterScratchPaths removeObject: path];
+	NSMutableArray<NSString *> *registry = MADReportFormatterScratchRegistry();
+	@synchronized (registry) {
+		if (path.length > 0) [registry removeObject: path];
 	}
 }
 
@@ -175,12 +182,23 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 	[self.reportLayout finalizeDatabase];
 	self.reportIndexes = nil;
 	self.reportLayout = nil;
-	self.scratchCache = nil;
-	if (_scratchCacheDirectory != nil) {
-		NSString *path = _scratchCacheDirectory.path;
+	if (_scratchCacheDirectory == nil) {
+		self.scratchCache = nil;
+		return;
+	}
+	NSString *path = _scratchCacheDirectory.path;
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSError *removeError = nil;
+	BOOL exists = [manager fileExistsAtPath: path];
+	if (!exists || [manager removeItemAtPath: path error: &removeError]) {
+		self.scratchCache = nil;
 		MADReportFormatterUnregisterScratchPath(path);
-		[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
 		_scratchCacheDirectory = nil;
+	} else {
+		// Keep the path registered and the cache delegate usable for a later
+		// attempt so a lingering open file cannot orphan scratch permanently.
+		os_log_error(OS_LOG_DEFAULT, "Report formatter scratch cache cleanup deferred: %@",
+					 removeError.localizedDescription);
 	}
 }
 
@@ -684,9 +702,14 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 				NSURL *directory = [[NSURL fileURLWithPath: temporary isDirectory: YES]
 					URLByAppendingPathComponent: name isDirectory: YES];
 				NSError *directoryError = nil;
+#if defined(_WIN32)
+				NSDictionary *attributes = nil;
+#else
+				NSDictionary *attributes = @{ NSFilePosixPermissions: @0700 };
+#endif
 				if ([[NSFileManager defaultManager] createDirectoryAtURL: directory
 											 withIntermediateDirectories: YES
-															  attributes: nil
+															  attributes: attributes
 																   error: &directoryError]) {
 					MADReportFormatterScratchCache *scratch = [[MADReportFormatterScratchCache alloc] init];
 					scratch.directory = directory;

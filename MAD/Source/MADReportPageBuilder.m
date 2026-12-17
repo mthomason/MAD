@@ -147,6 +147,8 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 	BOOL canPinForRenderPass = [document respondsToSelector: @selector(pinRenderResult:)] &&
 							   [document respondsToSelector: @selector(makeRenderResultPinImplicit)];
 	BOOL preparedRootPin = NO;
+	MADReportFormatter *reportFormatter = document.reportFormatter;
+	NSString *previousOverrideIdentifier = reportFormatter.overrideIdentifier;
 	// Windows Clang 20.1.8 + GNUstep-2.2 + ARC skips @finally on the normal return
 	// path; clean up in @catch and again after the block instead (MADQLExecutor).
 	@try {
@@ -180,7 +182,6 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 		if (!nodeScoped && !explicitlyPinned && renderResult == nil && renderTable == nil) {
 			renderTable = document.dataTable;
 		}
-		MADReportFormatter *reportFormatter = document.reportFormatter;
 		if (renderQuery != nil && renderTable != nil) {
 			// A node-scoped render reads the pinned node result table, whose order must
 			// be the node's own group order.  A standard report's table is sorted the
@@ -192,12 +193,19 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 		}
 		CGRect bounds = [self pageBoundsForDocument: document];
 		CGRect trimBox = [self pageTrimBoxForDocument: document];
+		// Each prepared render is one layout operation: release any previous
+		// operation's private layout scratch and start a fresh one, and restore
+		// the caller's cache namespace after the layout has been built so later
+		// normal formatting is not left on the preview namespace.
+		[reportFormatter discardScratchCaches];
 		reportFormatter.overrideIdentifier = renderQueryIdentifier != 0 ? [NSString stringWithFormat: @"madpreview-q%lld", renderQueryIdentifier] : @"madpreview";
 		reportFormatter.didRefresh = YES;
 		reportFormatter.layoutSize = bounds.size;
 		[reportFormatter setMarginUsingPrintableRect: trimBox];
 		[document format];
+		reportFormatter.overrideIdentifier = previousOverrideIdentifier;
 	} @catch (NSException *exception) {
+		reportFormatter.overrideIdentifier = previousOverrideIdentifier;
 		if (preparedRootPin) {
 			[document makeRenderResultPinImplicit];
 		}
