@@ -453,18 +453,25 @@ classDiagram
     MADPrintPageElementText <|-- MADPrintPageElementAggregate
     MADPrintPageElementText <|-- MADPrintPageElementTextGroupKey
     MADPrintPageElementText o-- MADDocumentObjectDataReference : weak definition
-    MADPrintPageElementBarcode o-- MADDocumentObjectDataReferenceBarcode : fieldKey1/2 and two inputs
+    MADPrintPageElementBarcode ..> MADDocumentObjectDataReferenceBarcode : init reads fieldKey1/2 and inputs (not retained)
     MADPrintPageElementBarcode o-- MADBarcode : encoded drawing object
-    MADDocumentObjectDataReferenceBarcode ..> MADResolutionHelpers : shared key and row lookup
+    MADPrintPageElementBarcode ..> MADResolutionHelpers : one row lookup and error helper
+    MADDocumentObjectDataReferenceBarcode ..> MADResolutionHelpers : shared key resolution
 ```
 
 `MADResolutionHelpers` in the diagram denotes the private declarations in
 `MADValueProvider.h` implemented by `MADDocumentObjectDataReference`:
 `-valueFieldKeyForQueryField:`, the C function `MADResolveRowValue(...)`,
 `MADPrintPageElementDataError(...)`, and the private `setRenderError:` category.
-The barcode reference is not a `MADValueProvider`; it uses the shared key/row
-helpers for its two independent slots, static flags, legacy fallback and optional
-second input, and resolves both slots from one per-row dictionary.
+The barcode reference is not a `MADValueProvider`; it resolves its two independent
+slot keys through the shared key resolver and keeps the existing static flags,
+legacy fallback and optional second input. The barcode element reads the row
+itself (not the reference) through `MADResolveRowValue`, using one per-row
+dictionary for both slots, and retains only the encoded `MADBarcode` drawing object
+and the finished string — its initializer does not store the definition reference.
+Aggregate and group-key elements retain their own pre-existing resolution and
+error branches, including their group/aggregate context; they are outside the
+constant/field provider scope of this change.
 
 ### Source-to-role map
 
@@ -512,7 +519,10 @@ second input, and resolves both slots from one per-row dictionary.
   stops and returns the error; rendered formats reject the export, keep a
   pre-existing destination byte-for-byte and remove staging files. Barcode
   failures name the first live field key (`fieldKey1`, else `fieldKey2`), element
-  identifier, page and operation; no `MADBarcode` is constructed/encoded.
+  identifier, page and operation; no `MADBarcode` is constructed/encoded. The
+  provider contract requires `Failure` to supply a non-nil `NSError`; both current
+  conformers pass the datasource read error, which `MADPrintPageElementDataError`
+  wraps into the render domain.
 - **Barcode intentional fixes:** an explicit composed `outputKey` now resolves
   and no alias fallback occurs when it misses (previously a composed root barcode
   produced a blank/alias-keyed payload); an actual datasource row-read error now
@@ -581,11 +591,22 @@ decisions and were not scaffolded.
   barcodes across `json-report`, `html`, `html-flow` and `pdf`, verifying exact
   error context, underlying error, unchanged destination sentinels and no staging
   files.
-- All previous element/export baseline tests were preserved and re-run on both
-  platforms (Linux affected suites: `MADReportExporterTests` 66 tests/1346
-  checks, `MADBarcodeExportTests` 7/83, label reference suites 5+9, reference/
-  aggregate/image/barcode suites green; Apple focused/full suites green as
-  recorded in the private evidence).
+- Baseline element/export suites were re-run on both platforms. One obsolete
+  Apple barcode test that pinned the old encode-after-error behavior
+  (`testBarcodeElementStillBuildsWhenTheDataSourceReportsAnError`) was replaced
+  by the new error-propagation tests
+  (`testBarcodeElementReadErrorSetsRenderErrorBeforeEncoding` and
+  `testBarcodeElementReportsTheDataSourceErrorForALiveSecondSlot`); the Linux
+  suites and all other baseline element/export tests were preserved. Linux
+  affected suites: `MADReportExporterTests` 66 tests/1346 checks,
+  `MADBarcodeExportTests` 7/83, label reference suites 5+9, reference/aggregate/
+  image/barcode suites green; Apple focused/full suites green as recorded in the
+  private evidence.
+- The element-level `testBarcodeElementExplicitKeyMissDoesNotFallBackToTheAliasSlot`
+  check feeds resolved keys directly through its definition double, so by itself
+  it is insensitive to the old key resolver; the sensitive coverage is the real
+  reference check `testEachFieldKeyUsesItsExplicitComposedOutputKey` and the
+  composed duplicate-alias export tests, which failed on the pre-fix code.
 
 ### Measurements (private Stage 3E.1 evidence)
 
@@ -621,10 +642,38 @@ separately from the rendered paths. A whole-process malloc interposer run on the
 same refresh-then-json-report workload at 100/1000 rows recorded baseline
 `161401/161041` and `729708/729358`, candidate `161439/161071` and `729726/729376`
 mallocs; the candidate delta (+18 to +38 calls) is within run-to-run variation
-(~360 calls) and does not scale with the 72/720 placements, so there is no new
-wrapper allocation per cell. Apple drawing is exercised by the simulator tests
-(static and dynamic repeated draws into image contexts, composed exports), not
-by this headless CLI benchmark; no physical device measurement was made.
+(~360 calls) and does not scale with placement count (about 606 and 6,042
+placements at 100 and 1,000 rows: six per row plus two per page on the 3 and 21
+pages), so there is no new wrapper allocation per cell. The separate 12-row
+bounded page-builder test produces 72 lines. Apple drawing is exercised by
+the simulator tests (static and dynamic repeated draws into image contexts,
+composed exports), not by this headless CLI benchmark; no physical device
+measurement was made.
+
+Platform and payroll verification on the candidate head:
+
+- macOS clean CLI build (`./Mac/build.sh --cli --no-frameworks`) and app smoke
+  (`./Mac/build.sh --smoke-test --no-frameworks`) passed; `mad version --json`
+  reported the candidate commit with `sourceDirty=false`.
+- Apple iOS simulator `MAD` suite: 948 tests, 0 failures; Linux full build:
+  135/135 test executables passed, runtime `./Linux/build.sh --verify` reported
+  `MADSERVE 399 passed, 0 failed` and `MADVERIFY 53 passed, 0 failed`.
+- The deterministic payroll bench on macOS clean dev provenance (candidate
+  head, `--skip-madql`) at 500,000 and 1,000,000 rows matched the canonical
+  `GrossCents` totals **149,998,513,733** and **299,998,064,842** in expected,
+  composed, ordinary and CSV results; CSV exports were 43,781,252 and
+  87,673,563 bytes. The bench's 100k-row cap skipped PDF export. Cached text
+  control exports (data-half row export; bypasses the page builder) took
+  17.606 s / 78,500,197 bytes / 500,003 lines and 33.680 s / 157,000,198 bytes /
+  1,000,003 lines.
+- Windows native engine verification from the isolated exact candidate archive
+  (`f6d93d73c`; `Windows/Engine/build.ps1 -SkipToolchain` via `ssh mad`) exited
+  0 with `BUILD OK - 135 executable(s), 0 failures`: 134 `MADTEST` suites,
+  1,566 tests, 13 needs, 118 skips (no live provider servers), 0 failures. The
+  existing ported Windows suites are older copies (for example 56 exporter and 2
+  barcode-export tests); new Stage 3E.1 tests were not duplicated under
+  `Windows/Engine/Tests`, and the Apple simulator and Linux suites remain the
+  behavioral arbiters for them.
 
 ### Next-stage notes and open findings reconciled
 
