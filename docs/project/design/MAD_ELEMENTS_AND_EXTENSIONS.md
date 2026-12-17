@@ -896,7 +896,7 @@ Key paired medians (wall ms baseline → candidate [range only where useful],
 RSS MB base/cand, output bytes base/cand, pages, placements, PDF primary
 resources base/cand):
 
-| Cell | Op | Wall ms base → cand | RSS MB | Bytes base → cand | Pages | Placements | PDF primary |
+| Cell | Op | Wall ms base → cand | RSS MB | Bytes base → cand | Pages | Placements | PDF primary cand/base |
 |---|---|---:|---:|---:|---:|---:|---:|
 | none-100 | export_pdf | 131.8 → 132.1 | 55.2/55.2 | 18,253 → 18,253 | 3 | 0 | 0/0 |
 | repeated-100 | export_pdf | 328.8 → 186.5 | 58.1/55.6 | 191,735 → 24,682 | 3 | 403 | 1/403 |
@@ -1065,12 +1065,13 @@ storage itself stays opaque SQLite BLOB and no such change is made here.
 
 ### Platform summary and remaining risks
 
-- Linux full build/tests: `./Linux/build.sh` exited 0 with 135/135 test
-  executables passed, 9 needs, 0 failures; affected suites
+- Linux full build/tests (final clean head, `logs/linux-full-build-final.log`):
+  `./Linux/build.sh` exited 0 with 135/135 test executables passed, 9 needs,
+  0 failures; affected suites
   `MADImageElementTests` 10, `MADReportExporterTests` 69,
   `MADBarcodeExportTests` 8 (`logs/linux-full-build.log`). Runtime
   `./Linux/build.sh --verify` exited 0 (`MADSERVE 399 passed, 0 failed`;
-  `MADVERIFY 53 passed, 0 failed`; `logs/linux-verify.log`). These gates ran
+  `MADVERIFY 53 passed, 0 failed`; `logs/linux-verify-final.log`). These gates ran
   in the image built from the integrated source dirty at `1b1d79737` (only
   documentation/benchmark/Windows-test edits followed; compiled Linux sources
   equal final commit `81ee971f9`).
