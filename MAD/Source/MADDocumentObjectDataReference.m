@@ -285,6 +285,11 @@ MADValueResolutionStatus MADResolveRowValue(NSDictionary<NSString *, id> *rowDat
 											value:(id __autoreleasing *)value {
 	if (value != NULL) *value = nil;
 	NSString *fieldKey = self.fieldKey;
+	// A field that cannot be resolved to a column key is genuinely absent.  Never
+	// hand a nil or empty key to the datasource: a strict table treats it as an
+	// invalid column (an error instead of Absent), and a lenient one could widen
+	// the read to a whole row.
+	if (fieldKey.length == 0) return MADValueResolutionStatusAbsent;
 	NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = self.datasource;
 	if (datasource == nil) return MADValueResolutionStatusAbsent;
 	NSError *readError = nil;

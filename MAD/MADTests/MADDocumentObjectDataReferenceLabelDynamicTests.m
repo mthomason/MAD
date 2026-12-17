@@ -64,8 +64,12 @@
 @property (nonatomic, strong) NSError *rowError;
 @property (nonatomic, assign) NSUInteger columnReads;
 @property (nonatomic, assign) NSUInteger rowReads;
+@property (nonatomic, assign) NSUInteger invalidColumnReads;
 @property (nonatomic, assign) NSUInteger lastRowID;
 @property (nonatomic, copy) NSString *lastColumnKey;
+// YES models the real MADDataTableFast: a nil or empty column key is an invalid
+// column request and fails with an error rather than resolving as absent.
+@property (nonatomic, assign) BOOL strictColumnKey;
 @end
 
 @implementation MADDataReferenceLabelDynamicDatasourceDouble
@@ -89,6 +93,15 @@
 	self.columnReads++;
 	self.lastRowID = rowID;
 	self.lastColumnKey = columnKey;
+	if (self.strictColumnKey && columnKey.length == 0) {
+		self.invalidColumnReads++;
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADDataTableFast" code:8927 userInfo:@{
+				NSLocalizedDescriptionKey: @"Missing results",
+				NSLocalizedFailureReasonErrorKey: @"Error" }];
+		}
+		return nil;
+	}
 	if (self.rowError != nil) {
 		if (error != NULL) *error = self.rowError;
 		return nil;
@@ -494,6 +507,83 @@
 	XCTAssertEqualObjects(failing.renderError.userInfo[MADReportRenderPageIndexErrorKey], @1);
 	XCTAssertEqualObjects(failing.renderError.userInfo[MADReportRenderElementIdentifierErrorKey],
 						 @(failingReference.item.identifier));
+}
+
+- (void)testDynamicProviderTreatsUnresolvedFieldKeyAsAbsentWithoutRead {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *unboundField = [self queryFieldNamed:@"Name" tableName:@"Invoice" context:context document:document];
+	MADDataReferenceLabelDynamicDatasourceDouble *datasource = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	datasource.strictColumnKey = YES;
+	datasource.rowData = @{ @"Invoice0.Name": @"Should not be read" };
+
+	MADDocumentObjectDataReferenceLabelDynamic *missingField =
+		[self referenceForField:nil context:context datasource:datasource];
+	id<MADValueProvider> provider = missingField;
+	NSError *error = nil;
+	id rawValue = @"sentinel";
+	MADValueResolutionStatus status = [provider resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusAbsent);
+	XCTAssertNil(error);
+	XCTAssertNil(rawValue);
+	XCTAssertEqual(datasource.columnReads, (NSUInteger)0);
+	XCTAssertEqual(datasource.invalidColumnReads, (NSUInteger)0);
+	XCTAssertEqual(datasource.rowReads, (NSUInteger)0);
+
+	RptqQueryField *emptyNameField = [self queryFieldNamed:@"" tableName:@"Invoice" context:context document:document];
+	MADDocumentObjectDataReferenceLabelDynamic *emptyKeyReference =
+		[self referenceForField:emptyNameField context:context datasource:datasource];
+	XCTAssertEqual(emptyKeyReference.fieldKey.length, (NSUInteger)0);
+	error = nil;
+	rawValue = @"sentinel";
+	status = [emptyKeyReference resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusAbsent);
+	XCTAssertNil(error);
+	XCTAssertNil(rawValue);
+	XCTAssertEqual(datasource.columnReads, (NSUInteger)0);
+	XCTAssertEqual(datasource.invalidColumnReads, (NSUInteger)0);
+
+	datasource.strictColumnKey = NO;
+	datasource.rowError = nil;
+	datasource.rowData = @{ @"Invoice0.Name": @"Alias" };
+	unboundField.outputKey = @"explicit_missing";
+	MADDocumentObjectDataReferenceLabelDynamic *explicit =
+		[self referenceForField:unboundField context:context datasource:datasource];
+	error = nil;
+	status = [explicit resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusAbsent);
+	XCTAssertNil(error);
+	XCTAssertEqual(datasource.columnReads, (NSUInteger)1);
+	XCTAssertEqualObjects(datasource.lastColumnKey, @"explicit_missing");
+
+	NSError *readError = [NSError errorWithDomain:@"MADProviderTestRead" code:91 userInfo:@{
+		NSLocalizedDescriptionKey: @"strict read failed" }];
+	datasource.rowError = readError;
+	error = nil;
+	rawValue = @"sentinel";
+	status = [explicit resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusFailure);
+	XCTAssertEqualObjects(error, readError);
+	XCTAssertNil(rawValue);
+
+	datasource.rowError = nil;
+	RptqQueryField *boundField = [self queryFieldNamed:@"Amount" tableName:@"Invoice" context:context document:document];
+	boundField.databaseSchemaField.dataType = MADDataTypeDecimal;
+	boundField.databaseSchemaField.decimals = 2;
+	MADDocumentObjectDataReferenceLabelDynamic *bound = [self referenceForField:boundField context:context datasource:datasource];
+	datasource.rowData = @{ @"Invoice0.Amount": [NSNull null] };
+	error = nil;
+	rawValue = nil;
+	status = [bound resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusNull);
+	XCTAssertEqualObjects(rawValue, [NSNull null]);
+	datasource.rowData = @{ @"Invoice0.Amount": @0 };
+	error = nil;
+	rawValue = nil;
+	status = [bound resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusValue);
+	XCTAssertEqualObjects(rawValue, @0);
 }
 
 @end
