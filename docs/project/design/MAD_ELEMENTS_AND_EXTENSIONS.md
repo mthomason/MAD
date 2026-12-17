@@ -1065,16 +1065,15 @@ storage itself stays opaque SQLite BLOB and no such change is made here.
 
 ### Platform summary and remaining risks
 
-- Linux full build/tests (final clean head, `logs/linux-full-build-final.log`):
-  `./Linux/build.sh` exited 0 with 135/135 test executables passed, 9 needs,
-  0 failures; affected suites
+- Linux full build/tests (clean head `d9c4b0b0c`,
+  `logs/linux-full-build-final.log`): `./Linux/build.sh` exited 0 with 135/135
+  test executables passed, 9 needs, 0 failures; affected suites
   `MADImageElementTests` 10, `MADReportExporterTests` 69,
-  `MADBarcodeExportTests` 8 (`logs/linux-full-build.log`). Runtime
-  `./Linux/build.sh --verify` exited 0 (`MADSERVE 399 passed, 0 failed`;
-  `MADVERIFY 53 passed, 0 failed`; `logs/linux-verify-final.log`). These gates ran
-  in the image built from the integrated source dirty at `1b1d79737` (only
-  documentation/benchmark/Windows-test edits followed; compiled Linux sources
-  equal final commit `81ee971f9`).
+  `MADBarcodeExportTests` 8. Runtime `./Linux/build.sh --verify` exited 0
+  (`MADSERVE 399 passed, 0 failed`; `MADVERIFY 53 passed, 0 failed`;
+  `logs/linux-verify-final.log`). The earlier intermediate build logs are kept
+  privately as historical records; the only later commit is a documentation
+  table-label correction.
 - Apple simulator: full `MADTests.xctest` 953 tests, 0 failures
   (`logs/apple-full-simulator-final.log`); macOS native focused image tests
   passed (10 image tests + exporter draw-placement test,
