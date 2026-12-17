@@ -7,6 +7,7 @@
 //
 
 #import "MADDocumentObjectDataReferenceBarcode.h"
+#import "MADValueProvider.h"
 #import "RptqDocumentElement+Extras.h"
 #import "RptqDocumentElementAggregate.h"
 #import "RptqDocumentElementBarcode+Extras.h"
@@ -17,7 +18,6 @@
 #import "RptqQuery.h"
 #import "MADPrintPageRendererDataSource.h"
 #import "MADReportFormatter.h"
-#import <MADFoundation/madlog.h>
 
 #import <MADAPI/MADDatabase.h>
 
@@ -57,21 +57,11 @@
 }
 
 - (NSString *)fieldKey1 {
-	RptqQueryField *field = self.item.referencesField1;
-	NSString *queryAlias = [field.inQueryTable queryAlias];
-	NSString *fieldName = field.databaseSchemaField.name;
-	MADDatabase *database = [self.datasource.reportFormatter databaseForQuery: field.inQueryTable.inQuery] ?: self.datasource.database;
-	MADSafeQueryField *fieldKey = [database queryKey: fieldName table: queryAlias];
-	return fieldKey;
+	return [self valueFieldKeyForQueryField: self.item.referencesField1];
 }
 
 - (NSString *)fieldKey2 {
-	RptqQueryField *field = self.item.referencesField2;
-	NSString *queryAlias = [field.inQueryTable queryAlias];
-	NSString *fieldName = field.databaseSchemaField.name;
-	MADDatabase *database = [self.datasource.reportFormatter databaseForQuery: field.inQueryTable.inQuery] ?: self.datasource.database;
-	MADSafeQueryField *fieldKey = [database queryKey: fieldName table: queryAlias];
-	return fieldKey;
+	return [self valueFieldKeyForQueryField: self.item.referencesField2];
 }
 
 - (NSString *)formattedStringForValue1:(id)value {

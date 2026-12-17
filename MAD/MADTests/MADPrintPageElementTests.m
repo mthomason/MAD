@@ -47,6 +47,7 @@ typedef UIFont MADElementTestFont;
 #import "MADPrintPageElement.h"
 #import "MADPrintPageElement+Constructor.h"
 #import "MADPrintPageRendererDataSource.h"
+#import "MADValueProvider.h"
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import "MADStore.h"
 #import "MADAggregateFunctionGroupByType.h"
@@ -259,6 +260,13 @@ typedef UIFont MADElementTestFont;
 
 - (NSString *)formattedStringForValue:(id)value {
 	return value != nil ? [value description] : @"";
+}
+
+- (MADValueResolutionStatus)resolveValueWithError:(NSError * __autoreleasing *)error
+											value:(id __autoreleasing *)value {
+	if (error != NULL) *error = nil;
+	if (value != NULL) *value = self.text ?: @"";
+	return MADValueResolutionStatusValue;
 }
 
 - (NSString *)fieldKeyWithError:(NSError * __autoreleasing *)error {

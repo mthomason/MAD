@@ -49,6 +49,7 @@
 @property (nonatomic, strong) MADReportFormatter *reportFormatter;
 @property (nonatomic, strong) NSDictionary *rowData;
 @property (nonatomic, assign) NSUInteger lastRowID;
+@property (nonatomic, assign) NSUInteger rowReads;
 @property (nonatomic, strong) NSError *reportedError;
 
 @end
@@ -62,6 +63,7 @@
 - (NSDictionary <NSString *, MADResult *> *)dataForRow:(NSUInteger)rowID
 												 error:(NSError * __autoreleasing *)error {
 	self.lastRowID = rowID;
+	self.rowReads++;
 	if (error != NULL) {
 		*error = self.reportedError;
 	}
@@ -294,6 +296,7 @@
 
 	// Both inputs answer from the element, so no row is read and no field is formatted.
 	XCTAssertEqual(source.lastRowID, (NSUInteger)0);
+	XCTAssertEqual(source.rowReads, (NSUInteger)0);
 	XCTAssertNil(definition.firstValueSeen);
 	XCTAssertNil(definition.secondValueSeen);
 	XCTAssertEqualObjects(element.text, @"123456note");
@@ -317,9 +320,86 @@
 
 	// One live input is enough to need the row, but only the field-backed input is formatted.
 	XCTAssertEqual(source.lastRowID, (NSUInteger)7);
+	XCTAssertEqual(source.rowReads, (NSUInteger)1);
 	XCTAssertNil(definition.firstValueSeen);
 	XCTAssertEqualObjects(definition.secondValueSeen, @"note");
 	XCTAssertEqualObjects(element.text, @"123456note");
+}
+
+- (void)testBarcodeElementWithTwoFieldInputsReadsTheRowOnce {
+	MADBarcodeElementTestDefinition *definition = [self definitionWithFields];
+	MADBarcodeElementTestSource *source = (MADBarcodeElementTestSource *)definition.testDatasource;
+	source.rowData = @{ @"Invoice0.Code" : @"000123", @"Invoice0.Note" : @"note" };
+	definition.testBarcode.barcodeType = 8;
+
+	MADPrintPageElementBarcode *element = [[MADPrintPageElementBarcode alloc] initWithDefinition:definition];
+
+	XCTAssertEqual(source.rowReads, (NSUInteger)1, @"two dynamic inputs share one row read");
+	XCTAssertEqualObjects(definition.firstValueSeen, @"000123");
+	XCTAssertEqualObjects(definition.secondValueSeen, @"note");
+	XCTAssertEqualObjects(element.text, @"000123note");
+	NSObject *drawing = [element valueForKey:@"_drawingObject"];
+	XCTAssertEqualObjects([drawing valueForKey:@"input"], @"000123");
+	XCTAssertEqualObjects([drawing valueForKey:@"primaryData"], @"note");
+}
+
+- (void)testBarcodeElementWithAFieldFirstInputAndStaticSecondInput {
+	MADBarcodeElementTestDefinition *definition = [self definitionWithFields];
+	MADBarcodeElementTestSource *source = (MADBarcodeElementTestSource *)definition.testDatasource;
+	source.rowData = @{ @"Invoice0.Code" : @"123456", @"Invoice0.Note" : @"FIELD" };
+	definition.testUsesStaticInput2 = YES;
+	definition.testStaticInput2 = @"note";
+	definition.testBarcode.barcodeType = 8;
+
+	MADPrintPageElementBarcode *element = [[MADPrintPageElementBarcode alloc] initWithDefinition:definition];
+
+	XCTAssertEqual(source.rowReads, (NSUInteger)1);
+	XCTAssertEqualObjects(definition.firstValueSeen, @"123456");
+	XCTAssertNil(definition.secondValueSeen);
+	XCTAssertEqualObjects(element.text, @"123456note");
+	NSObject *drawing = [element valueForKey:@"_drawingObject"];
+	XCTAssertEqualObjects([drawing valueForKey:@"input"], @"123456");
+	XCTAssertEqualObjects([drawing valueForKey:@"primaryData"], @"note");
+}
+
+- (void)testBarcodeElementReadErrorSetsRenderErrorBeforeEncoding {
+	MADBarcodeElementTestDefinition *definition = [self definitionWithFields];
+	MADBarcodeElementTestSource *source = (MADBarcodeElementTestSource *)definition.testDatasource;
+	source.rowData = @{ @"Invoice0.Code" : @"X", @"Invoice0.Note" : @"Y" };
+	definition.testBarcode.barcodeType = 8;
+	NSError *readError = [NSError errorWithDomain:@"MADBarcodeElementTest" code:1 userInfo:@{
+		NSLocalizedDescriptionKey: @"row read failed" }];
+	source.reportedError = readError;
+
+	MADPrintPageElementBarcode *element = [[MADPrintPageElementBarcode alloc] initWithDefinition:definition];
+
+	XCTAssertEqual(source.rowReads, (NSUInteger)1);
+	XCTAssertNil([element valueForKey:@"_drawingObject"], @"a failed read must not encode or build a barcode");
+	XCTAssertEqualObjects(element.text, @"");
+	XCTAssertNotNil(element.renderError);
+	XCTAssertEqualObjects(element.renderError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(element.renderError.code, MADReportRenderErrorPageBuildFailed);
+	XCTAssertEqualObjects(element.renderError.userInfo[NSUnderlyingErrorKey], readError);
+	XCTAssertEqualObjects(element.renderError.userInfo[MADReportRenderAggregateFieldErrorKey], @"Invoice0.Code");
+	XCTAssertEqualObjects(element.renderError.userInfo[MADReportRenderPageIndexErrorKey], @0);
+	XCTAssertEqualObjects(element.renderError.userInfo[MADReportRenderOperationErrorKey], @"data");
+	XCTAssertNil(definition.firstValueSeen);
+	XCTAssertNil(definition.secondValueSeen);
+}
+
+- (void)testBarcodeElementExplicitKeyMissDoesNotFallBackToTheAliasSlot {
+	MADBarcodeElementTestDefinition *definition = [self definitionWithFields];
+	MADBarcodeElementTestSource *source = (MADBarcodeElementTestSource *)definition.testDatasource;
+	source.rowData = @{ @"Invoice0.Code" : @"WRONG", @"composed_code" : @"RIGHT" };
+	definition.testFieldKey1 = @"missing_composed_code";
+	definition.testFieldKey2 = @"composed_code";
+	definition.testBarcode.barcodeType = 8;
+
+	MADPrintPageElementBarcode *element = [[MADPrintPageElementBarcode alloc] initWithDefinition:definition];
+
+	XCTAssertNil(definition.firstValueSeen, @"a missing explicit key does not fall back to the alias column");
+	XCTAssertEqualObjects(definition.secondValueSeen, @"RIGHT");
+	XCTAssertEqualObjects(element.text, @"RIGHT");
 }
 
 #pragma mark - Text
@@ -356,22 +436,30 @@
 	XCTAssertEqualObjects(element.text, @"123456");
 }
 
-#pragma mark - Logging contract
+#pragma mark - Error propagation
 
-- (void)testBarcodeElementStillBuildsWhenTheDataSourceReportsAnError {
+- (void)testBarcodeElementReportsTheDataSourceErrorForALiveSecondSlot {
 	MADBarcodeElementTestDefinition *definition = [self definitionWithFields];
 	MADBarcodeElementTestSource *source = (MADBarcodeElementTestSource *)definition.testDatasource;
 	source.rowData = @{ @"Invoice0.Code" : @"X", @"Invoice0.Note" : @"Y" };
-	definition.testBarcode.barcodeType = 0;
+	definition.testUsesStaticInput1 = YES;
+	definition.testStaticInput1 = @"123456";
+	definition.testBarcode.barcodeType = 8;
+	NSError *readError = [NSError errorWithDomain:@"MADBarcodeElementTest" code:2 userInfo:@{
+		NSLocalizedDescriptionKey: @"row read failed" }];
+	source.reportedError = readError;
 
-	// The element always passes a valid NSError** down; the source handing an error
-	// back only produces a log line, never a change in the built object.
-	source.reportedError = [NSError errorWithDomain:@"MADBarcodeElementTest" code:1 userInfo:nil];
+	MADPrintPageElementBarcode *element = [[MADPrintPageElementBarcode alloc] initWithDefinition:definition];
 
-	MADPrintPageElementBarcode *element;
-	element = [[MADPrintPageElementBarcode alloc] initWithDefinition:definition];
-
-	XCTAssertNil([element valueForKey:@"_drawingObject"]);
+	XCTAssertEqual(source.rowReads, (NSUInteger)1);
+	XCTAssertNil([element valueForKey:@"_drawingObject"], @"a failed read must not encode a barcode");
+	XCTAssertEqualObjects(element.text, @"");
+	XCTAssertNotNil(element.renderError);
+	XCTAssertEqualObjects(element.renderError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqualObjects(element.renderError.userInfo[MADReportRenderAggregateFieldErrorKey], @"Invoice0.Note");
+	XCTAssertEqualObjects(element.renderError.userInfo[NSUnderlyingErrorKey], readError);
+	XCTAssertNil(definition.firstValueSeen);
+	XCTAssertNil(definition.secondValueSeen);
 }
 
 @end

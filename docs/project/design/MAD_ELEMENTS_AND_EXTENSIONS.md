@@ -9,6 +9,13 @@ Design intent and open proposals are labelled separately from verified facts.
 owner's engineering principles (historical draft). **Proposal** = open option,
 not adopted.
 
+**Stage 3E.1 update (2026-12-17):** the private value-provider boundary, shared
+scoped field-key/row resolution and the two barcode corrections are implemented
+on branch `feat/mad-elements-3e1` (commits `eb676d111`, `f284f7554`,
+`9e6a4c225`). The PR #116/#117 baseline observations in the earlier sections
+remain the historical record; the "Stage 3E.1 implemented value boundary"
+section below records the current behaviour, diagrams, tests and measurements.
+
 ## Extension boundaries
 
 | Boundary | Current contract | Extension cost | Evidence |
@@ -339,3 +346,344 @@ decision package; no shared descriptor or registry is adopted here.
    or persistence), with the new characterization tests as the safety net and
    a reversible feature toggle/rollback; detailed file list, risks and
    decision comparison are in the private owner decision package.
+
+## Stage 3E.1 implemented value boundary (2026-12-17)
+
+This section records the limited Option C implementation. The baseline sections
+above remain the PR #116/#117 record; where they describe barcode field keys
+ignoring `outputKey`, row-read errors being logged, or `fieldKey1/2` being built
+independently, those observations are superseded for the items below. The two
+barcode corrections and the private text boundary are the complete scope; schema,
+persisted identifiers, public headers, factory/initializer signatures, exporters
+and pagination were not changed.
+
+### Conceptual direction (labels for roles, not shipped classes)
+
+The first diagram names the owner's mobile-first presentation roles. Only the
+existing `MADPrintPageElement` hierarchy and its text, image, aggregate, group-key
+and barcode drawing objects exist; the style classes, shape/chart roles and the
+provider kinds other than constant/field are future decisions.
+
+```mermaid
+classDiagram
+    MADReportElement <|-- MADTextElement
+    MADReportElement <|-- MADBarcodeElement
+    MADReportElement <|-- MADImageElement
+    MADReportElement <|-- MADShapeElement
+    MADReportElement <|-- MADChartElement
+    MADReportElement o-- "0..*" MADValueProvider
+    MADReportElement o-- MADElementAppearance
+    MADTextElement o-- MADTextStyle
+    MADTextElement o-- MADValueFormatter
+    MADBarcodeElement o-- MADBarcodeStyle
+    MADImageElement o-- MADImageStyle
+    class MADValueProvider {
+        <<protocol>>
+    }
+```
+
+The second diagram names the conceptual value sources. Only constant resolution
+(a static literal) and field resolution (a selected-column read) are implemented
+in this stage; formula, aggregate, system and resource providers are not
+scaffolded. The implemented protocol is private (`MADValueProvider`, below), not
+a public API.
+
+```mermaid
+classDiagram
+    class MADValueProvider {
+        <<protocol>>
+        resolveValueInContext()
+    }
+    MADValueProvider <|.. MADConstantValue
+    MADValueProvider <|.. MADFieldValue
+    MADValueProvider <|.. MADFormulaValue
+    MADValueProvider <|.. MADAggregateValue
+    MADValueProvider <|.. MADSystemValue
+    MADValueProvider <|.. MADResourceValue
+```
+
+### Implemented types and helpers
+
+Actual classes in the tree after the change:
+
+```mermaid
+classDiagram
+    class MADDocumentObjectDataReference
+    class MADDocumentObjectDataReferenceLabelStatic
+    class MADDocumentObjectDataReferenceLabelDynamic
+    class MADDocumentObjectDataReferenceBarcode
+    class MADPrintPageElement
+    class MADPrintPageElementText
+    class MADPrintPageElementTextStatic
+    class MADPrintPageElementTextDynamic
+    class MADPrintPageElementBarcode
+    class MADPrintPageElementAggregate
+    class MADPrintPageElementTextGroupKey
+    class MADPrintPageElementImage
+    class MADValueProvider {
+        <<private protocol>>
+        +resolveValueWithError(error, value) MADValueResolutionStatus
+        +formattedStringForValue(value) NSString
+        +valueFieldKey() NSString
+    }
+    class MADValueResolutionStatus {
+        <<enumeration>>
+        Value
+        Null
+        Absent
+        Failure
+    }
+    class MADBarcode
+    class MADBarcodeProtocol {
+        <<protocol>>
+    }
+    class MADResolutionHelpers {
+        <<private helpers>>
+    }
+    MADDocumentObjectDataReference <|-- MADDocumentObjectDataReferenceLabelStatic
+    MADDocumentObjectDataReference <|-- MADDocumentObjectDataReferenceLabelDynamic
+    MADDocumentObjectDataReference <|-- MADDocumentObjectDataReferenceBarcode
+    MADValueProvider <|.. MADDocumentObjectDataReferenceLabelStatic : category conformance
+    MADValueProvider <|.. MADDocumentObjectDataReferenceLabelDynamic : category conformance
+    MADPrintPageElement <|-- MADPrintPageElementText
+    MADPrintPageElement <|-- MADPrintPageElementImage
+    MADPrintPageElementText <|-- MADPrintPageElementTextStatic
+    MADPrintPageElementText <|-- MADPrintPageElementTextDynamic
+    MADPrintPageElementText <|-- MADPrintPageElementBarcode
+    MADPrintPageElementText <|-- MADPrintPageElementAggregate
+    MADPrintPageElementText <|-- MADPrintPageElementTextGroupKey
+    MADPrintPageElementText o-- MADDocumentObjectDataReference : weak definition
+    MADPrintPageElementBarcode ..> MADDocumentObjectDataReferenceBarcode : init reads fieldKey1/2 and inputs (not retained)
+    MADPrintPageElementBarcode o-- MADBarcode : encoded drawing object
+    MADPrintPageElementBarcode ..> MADResolutionHelpers : one row lookup and error helper
+    MADDocumentObjectDataReferenceBarcode ..> MADResolutionHelpers : shared key resolution
+```
+
+`MADResolutionHelpers` in the diagram denotes the private declarations in
+`MADValueProvider.h` implemented by `MADDocumentObjectDataReference`:
+`-valueFieldKeyForQueryField:`, the C function `MADResolveRowValue(...)`,
+`MADPrintPageElementDataError(...)`, and the private `setRenderError:` category.
+The barcode reference is not a `MADValueProvider`; it resolves its two independent
+slot keys through the shared key resolver and keeps the existing static flags,
+legacy fallback and optional second input. The barcode element reads the row
+itself (not the reference) through `MADResolveRowValue`, using one per-row
+dictionary for both slots, and retains only the encoded `MADBarcode` drawing object
+and the finished string — its initializer does not store the definition reference.
+Aggregate and group-key elements retain their own pre-existing resolution and
+error branches, including their group/aggregate context; they are outside the
+constant/field provider scope of this change.
+
+### Source-to-role map
+
+| Source | Role in this implementation |
+|---|---|
+| `MAD/Source/MADValueProvider.h` | New **private** header (project header, not imported by `MAD.h` or the Public Headers phase): `MADValueResolutionStatus`, the `MADValueProvider` protocol, private conformance categories for the two label references, shared key/row/error helper declarations and the private `setRenderError:` category. |
+| `MAD/Source/MADDocumentObjectDataReference.m` | `-valueFieldKeyForQueryField:` prefers a nonempty explicit `outputKey`, otherwise the field's owning database `queryKey:table:` for the query alias and schema field name; nil when unavailable, never another node/alias/caption. `MADResolveRowValue` returns `Value`/`Null` (`[NSNull null]`)/`Absent`; no nil dictionary key. Static and dynamic providers implement resolution/formatting in category implementations on the existing references (no wrapper instance). Dynamic resolution keeps the selected-column read and preserves copy/error semantics. |
+| `MAD/Source/MADPrintPageElement.m` | One shared `MADPrintPageElementResolveText` path calls the provider's raw resolution, then its separate formatting operation; both static and dynamic text initializers use it. Static formatting returns the literal verbatim; dynamic formatting keeps `formattedString:forValue:decimals:` with schema type/scale/locale. `MADPrintPageElementDataError` is shared with barcode and wraps foreign errors into `MADReportRenderErrorDomain`/`MADReportRenderErrorPageBuildFailed` with element ID, page, field and `operation=data`. |
+| `MAD/Source/MADDocumentObjectDataReferenceBarcode.m` | `fieldKey1`/`fieldKey2` delegate to the shared scoped resolver; existing barcode formatting (`formattedStringForValue1/2:`) is unchanged. |
+| `MAD/Source/MADPrintPageElementBarcode.m` | Computes both keys, reads the row once only when a slot is live, resolves each slot through the shared row helper, propagates a read error through `MADPrintPageElementDataError` before constructing `MADBarcode`, and otherwise keeps the existing input joining, optional second input, symbology and drawing object. |
+| `MAD/Source/MADReportPageBuilder.m` | Unchanged page walk: builds each `MADDocumentObjectDataReference`, then `MADPrintPageElement`; checks `renderError`; records frame/style; no provider-kind branch. |
+| `MAD/Source/MADReportLineRepresentation.m`, exporters, `RptqDocumentElement+Extras.m` | Unchanged consumers of the finished text/image and the existing element formatter. The formatter switch on `MADDataType` stays presentation-owned conversion, separate from resolution. |
+
+### Ownership, dispatch and error boundaries
+
+- **Loading discriminator kept:** `MADDocumentObjectDataReference +newDocumentObjectDataReference:...`
+  still switches on the persisted element type, and
+  `MADPrintPageElement +newDocumentObject:` still switches on the reference type.
+  Those switches map persisted definitions to the existing classes; the page loop
+  itself has no provider-kind switch. `MADDocumentObjectDataReferenceLabelDynamic -fieldKey`
+  now delegates to the shared resolver; `MADDocumentObjectDataReferenceBarcode`
+  uses the same resolver for both slots.
+- **No wrapper per placement:** the reference object is the provider; tests assert
+  `(id)provider == (id)reference`, runtime conformance on the existing classes,
+  and only two classes directly conforming to `MADValueProvider`. No provider
+  global state exists.
+- **Resolution context and lifetime:** the reference already holds the weak
+  datasource/query context (`datasource`, `item`, `pageIndex`, `detailRowId`).
+  Resolution happens during element construction inside the page's read
+  transaction. Static literals make zero reads; dynamic labels make one
+  selected-column read per placement; barcode makes one whole-row read for one
+  or two dynamic slots and zero for two constants. The drawing element copies the
+  finished string (existing `copy` semantics); no raw value is added to a public
+  line, no row is retained, and drawing/exporting a constructed line performs no
+  query. A new render builds new lines/values.
+- **Null/absent/failure boundary:** the existing datasource represents SQL NULL
+  as `[NSNull null]` in a non-nil row dictionary; a nil row/dictionary, absent key
+  or absent datasource is `Absent`; a datasource error is `Failure` with the
+  underlying `NSError`. The API cannot distinguish a missing row from a missing
+  column value when the datasource returns no dictionary/key; documented here
+  rather than changing the database API. Text renders both `Null` and `Absent`
+  as empty text (preserving historical blanks); a real read failure is never
+  silently blanked.
+- **Errors:** `renderError` is set before drawing/publishing; the page builder
+  stops and returns the error; rendered formats reject the export, keep a
+  pre-existing destination byte-for-byte and remove staging files. Barcode
+  failures name the first live field key (`fieldKey1`, else `fieldKey2`), element
+  identifier, page and operation; no `MADBarcode` is constructed/encoded. The
+  provider contract requires `Failure` to supply a non-nil `NSError`; both current
+  conformers pass the datasource read error, which `MADPrintPageElementDataError`
+  wraps into the render domain.
+- **Barcode intentional fixes:** an explicit composed `outputKey` now resolves
+  and no alias fallback occurs when it misses (previously a composed root barcode
+  produced a blank/alias-keyed payload); an actual datasource row-read error now
+  fails the render before encoding (previously it was logged and the element still
+  built/encoded with nil inputs). Already valid payloads, static flags, legacy
+  static fallback, conversion and the optional second input are preserved.
+- **Barcode payload characterization (decision pending):** a `DECIMAL(38,2)`
+  `NSDecimalNumber` `10.50` currently reaches the encoder as `11` (expected
+  `10.50`) because barcode conversion calls `formattedString:forValue:` without
+  the source field's scale, so the default numeric `decimalCount` 0 applies
+  `MADDecimalStringAtScale` at scale 0. String columns keep `10.50` and leading
+  zeros (`000123`) exactly. With the element's numeric format enabled, locale
+  formatting is part of the payload (observed `de_DE` → `1.234,50 €`, `en_US` →
+  `$1,234.50`). These behaviours are unchanged and pinned by characterization
+  tests; changing decimal payload rules (for example passing the schema decimals
+  or restricting identifiers to string columns) requires a separate decision.
+  NULL and empty inputs remain blank outputs without a render error.
+
+### Adding an element without changing pagination
+
+The page layout, measurement, grouping, page breaks and row loops in
+`MADReportFormatter`/`MADReportPageBuilder` never know which provider a
+presentation used. A text presentation consumes any `MADValueProvider` through
+the single resolution → format path and keeps its finished string; a future image
+or barcode can consume field resolution/typed values without becoming a text
+label. Adding a genuinely new persisted element kind still needs the model/store
+and the two loading-discriminator switches (`newDocumentObjectDataReference:` and
+`newDocumentObject:`), its drawing object, line/export token spelling and
+client palette/inspector work, but no branch in section paging or the page loop:
+the element resolves in its initializer and exposes the existing line
+representation seam (`text`, `renderedImageData`, frame/style). Formula, chart,
+new aggregate/system/resource providers and database images remain future
+decisions and were not scaffolded.
+
+### Tests added (Apple XCTest + headless GNUstep)
+
+- `MADDocumentObjectDataReferenceLabelStaticTests` (Apple/Linux): static literals
+  including Unicode, empty, numeric-looking and spaced text resolve verbatim with
+  zero datasource reads; literal never formatted as a number/field; provider is
+  the existing reference; immutable copy and repeated draw with no requery; Apple
+  `NSImage`/UIKit drawing context exercises the draw path.
+- `MADDocumentObjectDataReferenceLabelDynamicTests` (Apple/Linux): raw typed
+  `NSDecimalNumber` exact object (no double rounding), scaled `0.10`/high
+  precision formatting, zero/empty/NULL/absent-row/absent-key/read-error statuses,
+  exact selected row/column and no whole-row read, explicit `outputKey` without
+  alias fallback, Unicode/date/locale formatting through the existing element
+  settings, per-render snapshots, concurrent independent contexts and full
+  render-error context; Apple draws repeated times into a real image context.
+- `MADDocumentObjectDataReferenceBarcodeTests`, `MADPrintPageElementBarcodeTests`
+  and Linux `MADBarcodeExportTests` element/export cases: both slots'
+  explicit/ordinary keys, nil field safety, field/field one row read,
+  static/static zero reads, static/field and field/static, optional second input,
+  encoder inputs via `_drawingObject input/primaryData`, independent PNG equality,
+  explicit-key miss with no alias fallback, read-error propagation with no
+  `_drawingObject`/image, leading-zero/NULL/empty/decimal/locale payload
+  characterization, and red-before/green-after evidence for the two authorized
+  fixes (baseline failures captured privately: alias values read instead of
+  composed output keys; error read still encoded and set no `renderError`).
+- `MADReportExporterTests` (Apple/Linux): composed duplicate-alias document whose
+  barcode slots use explicit output keys, checking JSON-report line text,
+  HTML data-URI/alt text, PDF signature/image XObject and save/reopen re-export
+  of the reviewed values; bounded mixed static/dynamic page-builder report at 12
+  rows verifying 72 lines, 48 selected-column reads, zero whole-row reads, exact
+  repeated literal/decimal placement counts and exactly two provider-conforming
+  classes; real datasource read failures injected after good rows for labels and
+  barcodes across `json-report`, `html`, `html-flow` and `pdf`, verifying exact
+  error context, underlying error, unchanged destination sentinels and no staging
+  files.
+- Baseline element/export suites were re-run on both platforms. One obsolete
+  Apple barcode test that pinned the old encode-after-error behavior
+  (`testBarcodeElementStillBuildsWhenTheDataSourceReportsAnError`) was replaced
+  by the new error-propagation tests
+  (`testBarcodeElementReadErrorSetsRenderErrorBeforeEncoding` and
+  `testBarcodeElementReportsTheDataSourceErrorForALiveSecondSlot`); the Linux
+  suites and all other baseline element/export tests were preserved. Linux
+  affected suites: `MADReportExporterTests` 66 tests/1346 checks,
+  `MADBarcodeExportTests` 7/83, label reference suites 5+9, reference/aggregate/
+  image/barcode suites green; Apple focused/full suites green as recorded in the
+  private evidence.
+- The element-level `testBarcodeElementExplicitKeyMissDoesNotFallBackToTheAliasSlot`
+  check feeds resolved keys directly through its definition double, so by itself
+  it is insensitive to the old key resolver; the sensitive coverage is the real
+  reference check `testEachFieldKeyUsesItsExplicitComposedOutputKey` and the
+  composed duplicate-alias export tests, which failed on the pre-fix code.
+
+### Measurements (private Stage 3E.1 evidence)
+
+Clean Release Linux CLI binaries built from the same Docker toolchain image on
+the same host (`aarch64`, Linux, default US Letter paper, `en` locale): baseline
+`a18496eea` SHA-256 `2a7bd923931d33b8ce857903b25be46bc066dbd1673fd2414c7bec9221d2a779`;
+candidate `9e6a4c225` SHA-256 `6d21603787ec8a3f269a77bd763d8c83049ac52abb675103983cd105ccad578b`.
+The bounded mixed report has 2 static + 4 dynamic placements per row (formatted
+`MAD_DECIMAL(38,2)` amount repeated twice), 2 header static placements per page,
+and scales 100/1000 rows (3 pages/21 pages). Each operation was warmed once per
+side and measured three interleaved runs per side; JSON-report, HTML, PDF and
+text output digests matched byte-for-byte between baseline and candidate and
+across repeats.
+
+| Rows | Operation | Baseline wall ms median [min–max] | Candidate wall ms median [min–max] | RSS MB base/cand | Output bytes | Pages |
+|---:|---|---:|---:|---:|---:|---:|
+| 100 | refresh | 52.1 [50.8–53.2] | 52.2 [51.6–53.4] | 48.9/48.9 | 0 | 3 |
+| 100 | export json-report | 124.9 [123.6–125.4] | 125.0 [120.8–125.6] | 50.2/50.4 | 63,525 | 3 |
+| 100 | export html | 122.5 [121.8–124.0] | 122.3 [121.2–123.6] | 50.2/50.2 | 114,056 | 3 |
+| 100 | export pdf | 134.4 [134.2–136.1] | 131.5 [130.0–131.6] | 55.6/55.6 | 12,449 | 3 |
+| 100 | export text (control) | 41.2 [41.2–41.2] | 41.3 [41.3–41.4] | 48.2/48.4 | 3,067 | 3 |
+| 1000 | refresh | 60.4 [54.1–61.5] | 60.2 [56.4–60.5] | 49.1/48.9 | 0 | 21 |
+| 1000 | export json-report | 770.3 [758.2–787.4] | 765.2 [758.1–777.7] | 51.7/51.6 | 625,305 | 21 |
+| 1000 | export html | 761.6 [759.9–762.4] | 754.2 [753.1–766.9] | 51.2/51.0 | 1,132,081 | 21 |
+| 1000 | export pdf | 781.5 [777.5–782.9] | 783.9 [782.2–794.2] | 56.1/56.0 | 36,186 | 21 |
+| 1000 | export text (control) | 56.1 [55.9–76.9] | 55.5 [55.4–56.3] | 48.5/48.4 | 30,068 | 21 |
+
+All median wall/CPU/RSS changes are within measurement noise (max absolute
+change: wall 2.2%, CPU 0.9%, RSS 0.45%); raw samples, CPU user/sys, preparation
+times and fixture/template/source SHA-256s are retained privately. The text
+export control bypasses the page builder (data-half row export) and is reported
+separately from the rendered paths. A whole-process malloc interposer run on the
+same refresh-then-json-report workload at 100/1000 rows recorded baseline
+`161401/161041` and `729708/729358`, candidate `161439/161071` and `729726/729376`
+mallocs; the candidate delta (+18 to +38 calls) is within run-to-run variation
+(~360 calls) and does not scale with placement count (about 606 and 6,042
+placements at 100 and 1,000 rows: six per row plus two per page on the 3 and 21
+pages), so there is no new wrapper allocation per cell. The separate 12-row
+bounded page-builder test produces 72 lines. Apple drawing is exercised by
+the simulator tests (static and dynamic repeated draws into image contexts,
+composed exports), not by this headless CLI benchmark; no physical device
+measurement was made.
+
+Platform and payroll verification on the candidate head:
+
+- macOS clean CLI build (`./Mac/build.sh --cli --no-frameworks`) and app smoke
+  (`./Mac/build.sh --smoke-test --no-frameworks`) passed; `mad version --json`
+  reported the candidate commit with `sourceDirty=false`.
+- Apple iOS simulator `MAD` suite: 948 tests, 0 failures; Linux full build:
+  135/135 test executables passed, runtime `./Linux/build.sh --verify` reported
+  `MADSERVE 399 passed, 0 failed` and `MADVERIFY 53 passed, 0 failed`.
+- The deterministic payroll bench on macOS clean dev provenance (candidate
+  head, `--skip-madql`) at 500,000 and 1,000,000 rows matched the canonical
+  `GrossCents` totals **149,998,513,733** and **299,998,064,842** in expected,
+  composed, ordinary and CSV results; CSV exports were 43,781,252 and
+  87,673,563 bytes. The bench's 100k-row cap skipped PDF export. Cached text
+  control exports (data-half row export; bypasses the page builder) took
+  17.606 s / 78,500,197 bytes / 500,003 lines and 33.680 s / 157,000,198 bytes /
+  1,000,003 lines.
+- Windows native engine verification from the isolated exact candidate archive
+  (`f6d93d73c`; `Windows/Engine/build.ps1 -SkipToolchain` via `ssh mad`) exited
+  0 with `BUILD OK - 135 executable(s), 0 failures`: 134 `MADTEST` suites,
+  1,566 tests, 13 needs, 118 skips (no live provider servers), 0 failures. The
+  existing ported Windows suites are older copies (for example 56 exporter and 2
+  barcode-export tests); new Stage 3E.1 tests were not duplicated under
+  `Windows/Engine/Tests`, and the Apple simulator and Linux suites remain the
+  behavioral arbiters for them.
+
+### Next-stage notes and open findings reconciled
+
+- Stage 3E.1 addresses the `outputKey`/error-propagation parts of finding 5;
+  decimal-scale/locale barcode payload rules remain open per the characterization
+  above and need a separate owner decision.
+- **Next stage:** every PDF placement and embedded resource must be counted
+  independently (one placement per page walk line; resource bytes/objects are not
+  the same measure as element definitions or placements). Do not compare this text
+  report's CLI numbers directly with graphical/image workloads.
+- Image benchmarks, image caching/optimization, new element providers, formula
+  runtime, stored schema changes, UI, MCP and public command changes remain
+  outside this change.

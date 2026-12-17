@@ -14,14 +14,27 @@
 //  for everything else.
 //
 
+#include <TargetConditionals.h>
 #import <XCTest/XCTest.h>
+#import <Foundation/NSDecimalNumber.h>
+
+#if TARGET_OS_OSX
+#import <AppKit/AppKit.h>
+#else
+#import <UIKit/UIGraphics.h>
+#import <UIKit/UIImage.h>
+#endif
 
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseField.h>
 #import <MADFoundation/MADDataType.h>
 
 #import "MADDocumentObjectDataReference.h"
+#import "MADDocumentObjectType.h"
+#import "MADPrintPageElement.h"
+#import "MADPrintPageElement+Constructor.h"
 #import "MADPrintPageRendererDataSource.h"
+#import "MADValueProvider.h"
 #import "MADMock.h"
 #import "MADStore.h"
 #import "RptqStoreContext.h"
@@ -37,13 +50,22 @@
 #import "RptqDatabaseSchemaTable.h"
 #import "RptqDatabaseSchemaTable+Extras.h"
 #import "RptqDocumentElementLabelDataField.h"
+#import "RptqNumericFormat.h"
 #import "RptqDocumentElement+Extras.h"
 
-// The smallest datasource the reference actually asks questions of: `database` only.
+// The smallest datasource the reference actually asks questions of: `database`,
+// plus configured selected-column answers and read counters so the tests see the
+// exact row, column and count of every read.
 @interface MADDataReferenceLabelDynamicDatasourceDouble : NSObject <MADPrintPageRendererDataSourceProtocol>
 @property (nonatomic, strong) MADDatabase *database;
 @property (nonatomic, strong) MADDataTableFast *dataTable;
 @property (nonatomic, strong) MADReportFormatter *reportFormatter;
+@property (nonatomic, strong) NSDictionary *rowData;
+@property (nonatomic, strong) NSError *rowError;
+@property (nonatomic, assign) NSUInteger columnReads;
+@property (nonatomic, assign) NSUInteger rowReads;
+@property (nonatomic, assign) NSUInteger lastRowID;
+@property (nonatomic, copy) NSString *lastColumnKey;
 @end
 
 @implementation MADDataReferenceLabelDynamicDatasourceDouble
@@ -53,14 +75,26 @@
 - (NSArray<NSString *> *)groupLevelKeyNames { return @[]; }
 
 - (NSDictionary<NSString *, MADResult *> *)dataForRow:(__unused NSUInteger)rowID
-												error:(__unused NSError * __autoreleasing *)error { return nil; }
+												error:(__unused NSError * __autoreleasing *)error {
+	self.rowReads++;
+	return nil;
+}
 - (NSDictionary *)dataForRowReportFirst { return nil; }
 - (NSDictionary *)dataForRowReportLast { return nil; }
 - (NSDictionary *)dataForRowPageFirst:(__unused NSUInteger)pageIndex { return nil; }
 - (NSDictionary *)dataForRowPageLast:(__unused NSUInteger)pageIndex { return nil; }
-- (NSDictionary *)dataForRow:(__unused NSUInteger)rowID
-					  column:(__unused NSString *)columnKey
-					   error:(__unused NSError * __autoreleasing *)error { return nil; }
+- (NSDictionary *)dataForRow:(NSUInteger)rowID
+					  column:(NSString *)columnKey
+					   error:(NSError * __autoreleasing *)error {
+	self.columnReads++;
+	self.lastRowID = rowID;
+	self.lastColumnKey = columnKey;
+	if (self.rowError != nil) {
+		if (error != NULL) *error = self.rowError;
+		return nil;
+	}
+	return self.rowData;
+}
 - (NSArray<__kindof NSDictionary *> *)dataForGroups:(__unused NSArray *)groupKeys
 											groupID:(__unused int64_t)groupID { return @[]; }
 - (__kindof NSObject<NSCopying> *)dataForRows:(__unused NSArray *)rowIDs
@@ -213,6 +247,253 @@
 	// The element's numeric format is the default (count 0), so the field's
 	// DECIMAL(10,2) scale supplies the fraction digits instead of rounding to "102".
 	XCTAssertEqualObjects([reference formattedStringForValue:@(101.5)], @"101.50");
+}
+
+- (void)testDynamicProviderResolvesRawValuesAndDistinguishesStatuses {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *field = [self queryFieldNamed:@"Amount" tableName:@"Invoice" context:context document:document];
+	field.databaseSchemaField.dataType = MADDataTypeDecimal;
+	field.databaseSchemaField.decimals = 2;
+	MADDataReferenceLabelDynamicDatasourceDouble *datasource = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	MADDocumentObjectDataReferenceLabelDynamic *reference = [self referenceForField:field context:context datasource:datasource];
+	id<MADValueProvider> provider = reference;
+
+	XCTAssertTrue([(id)provider conformsToProtocol:@protocol(MADValueProvider)]);
+	XCTAssertTrue((id)provider == (id)reference, @"the provider is the existing reference, not a wrapper");
+	XCTAssertEqualObjects(reference.valueFieldKey, @"Invoice0.Amount");
+
+	NSDecimalNumber *exact = [NSDecimalNumber decimalNumberWithString:@"9007199254740992.01"];
+	datasource.rowData = @{ @"Invoice0.Amount": exact };
+	NSError *error = nil;
+	id rawValue = nil;
+	MADValueResolutionStatus status = [provider resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusValue);
+	XCTAssertNil(error);
+	XCTAssertTrue([rawValue isKindOfClass:[NSDecimalNumber class]]);
+	XCTAssertTrue(rawValue == exact, @"the raw value is the datasource's exact decimal object");
+	XCTAssertEqualObjects([provider formattedStringForValue:rawValue], @"9007199254740992.01");
+	XCTAssertEqual(datasource.lastRowID, (NSUInteger)7);
+	XCTAssertEqualObjects(datasource.lastColumnKey, @"Invoice0.Amount");
+	XCTAssertEqual(datasource.columnReads, (NSUInteger)1);
+	XCTAssertEqual(datasource.rowReads, (NSUInteger)0);
+
+	field.databaseSchemaField.dataType = MADDataTypeInteger;
+	field.databaseSchemaField.decimals = 0;
+	datasource.rowData = @{ @"Invoice0.Amount": @0 };
+	rawValue = nil;
+	status = [provider resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusValue);
+	XCTAssertEqualObjects(rawValue, @0);
+	XCTAssertEqualObjects([provider formattedStringForValue:rawValue], @"0");
+
+	field.databaseSchemaField.dataType = MADDataTypeString;
+	datasource.rowData = @{ @"Invoice0.Amount": @"" };
+	rawValue = nil;
+	status = [provider resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusValue);
+	XCTAssertEqualObjects(rawValue, @"");
+	XCTAssertEqualObjects([provider formattedStringForValue:rawValue], @"");
+
+	datasource.rowData = @{ @"Invoice0.Amount": [NSNull null] };
+	rawValue = @"sentinel";
+	error = nil;
+	status = [provider resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusNull);
+	XCTAssertEqualObjects(rawValue, [NSNull null]);
+	XCTAssertNil(error);
+	XCTAssertEqualObjects([provider formattedStringForValue:rawValue], @"");
+
+	datasource.rowData = nil;
+	rawValue = @"sentinel";
+	error = nil;
+	status = [provider resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusAbsent);
+	XCTAssertNil(rawValue);
+	XCTAssertNil(error);
+
+	datasource.rowData = @{ @"other": @"x" };
+	rawValue = @"sentinel";
+	status = [provider resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusAbsent);
+	XCTAssertNil(rawValue);
+
+	NSError *readError = [NSError errorWithDomain:@"MADProviderTestRead" code:77 userInfo:@{
+		NSLocalizedDescriptionKey: @"read failed" }];
+	datasource.rowError = readError;
+	datasource.rowData = @{ @"Invoice0.Amount": @"ignored" };
+	rawValue = @"sentinel";
+	error = nil;
+	status = [provider resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusFailure);
+	XCTAssertNil(rawValue);
+	XCTAssertEqualObjects(error, readError);
+	XCTAssertEqual(datasource.rowReads, (NSUInteger)0);
+}
+
+- (void)testDynamicProviderUsesExplicitOutputKeyAndNeverFallsBack {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *field = [self queryFieldNamed:@"Name" tableName:@"Invoice" context:context document:document];
+	field.outputKey = @"explicit_name";
+	MADDataReferenceLabelDynamicDatasourceDouble *datasource = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	MADDocumentObjectDataReferenceLabelDynamic *reference = [self referenceForField:field context:context datasource:datasource];
+	id<MADValueProvider> provider = reference;
+
+	datasource.rowData = @{ @"explicit_name": @"Composed", @"Invoice0.Name": @"Alias" };
+	NSError *error = nil;
+	id rawValue = nil;
+	MADValueResolutionStatus status = [provider resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusValue);
+	XCTAssertEqualObjects(rawValue, @"Composed");
+	XCTAssertEqualObjects(datasource.lastColumnKey, @"explicit_name");
+	XCTAssertEqual(datasource.columnReads, (NSUInteger)1);
+	XCTAssertEqual(datasource.rowReads, (NSUInteger)0);
+
+	datasource.rowData = @{ @"Invoice0.Name": @"Alias" };
+	rawValue = @"sentinel";
+	status = [provider resolveValueWithError:&error value:&rawValue];
+	XCTAssertEqual(status, MADValueResolutionStatusAbsent,
+				   @"a missing explicit key does not read another column");
+	XCTAssertNil(rawValue);
+	XCTAssertEqualObjects(datasource.lastColumnKey, @"explicit_name");
+	XCTAssertEqual(datasource.columnReads, (NSUInteger)2);
+	XCTAssertEqual(datasource.rowReads, (NSUInteger)0);
+}
+
+- (void)testDynamicProviderPreservesUnicodeDateAndSecondLocaleFormatting {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	MADDataReferenceLabelDynamicDatasourceDouble *datasource = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+
+	RptqQueryField *nameField = [self queryFieldNamed:@"Name" tableName:@"Invoice" context:context document:document];
+	MADDocumentObjectDataReferenceLabelDynamic *nameReference = [self referenceForField:nameField context:context datasource:datasource];
+	datasource.rowData = @{ @"Invoice0.Name": @"Café — 日本" };
+	NSError *error = nil;
+	id raw = nil;
+	XCTAssertEqual([nameReference resolveValueWithError:&error value:&raw], MADValueResolutionStatusValue);
+	XCTAssertEqualObjects(raw, @"Café — 日本");
+	XCTAssertEqualObjects([nameReference formattedStringForValue:raw], @"Café — 日本");
+
+	RptqQueryField *dateField = [self queryFieldNamed:@"Created" tableName:@"Invoice" context:context document:document];
+	dateField.databaseSchemaField.dataType = MADDataTypeDate;
+	dateField.databaseSchemaField.decimals = 0;
+	MADDocumentObjectDataReferenceLabelDynamic *dateReference = [self referenceForField:dateField context:context datasource:datasource];
+	datasource.rowData = @{ @"Invoice0.Created": @1700000000 };
+	raw = nil;
+	XCTAssertEqual([dateReference resolveValueWithError:&error value:&raw], MADValueResolutionStatusValue);
+	XCTAssertTrue([raw isKindOfClass:[NSNumber class]] && [(NSNumber *)raw longLongValue] == 1700000000);
+	RptqDocumentElementLabelDataField *dateElement = (RptqDocumentElementLabelDataField *)dateReference.item;
+	NSString *directDate = [dateElement formattedString:MADDataTypeDate
+											   forValue:raw
+											   decimals:dateField.databaseSchemaField.decimals];
+	XCTAssertEqualObjects([dateReference formattedStringForValue:raw], directDate);
+	XCTAssertGreaterThan(directDate.length, 0u);
+
+	RptqQueryField *amountField = [self queryFieldNamed:@"Amount" tableName:@"Invoice" context:context document:document];
+	amountField.databaseSchemaField.dataType = MADDataTypeNumber;
+	amountField.databaseSchemaField.decimals = 2;
+	MADDocumentObjectDataReferenceLabelDynamic *amountReference = [self referenceForField:amountField context:context datasource:datasource];
+	RptqDocumentElementLabelDataField *amountElement = (RptqDocumentElementLabelDataField *)amountReference.item;
+	XCTAssertNotNil(amountElement.numericFormat);
+	if (amountElement.numericFormat == nil) return;
+	amountElement.numericFormat.enabled = YES;
+	amountElement.numericFormat.decimalCount = 2;
+	amountElement.numericFormat.locale = [NSLocale localeWithLocaleIdentifier:@"de_DE"];
+	NSString *german = [amountReference formattedStringForValue:@1234.5];
+	NSString *directGerman = [amountElement formattedString:MADDataTypeNumber
+												   forValue:@1234.5
+												   decimals:amountField.databaseSchemaField.decimals];
+	XCTAssertEqualObjects(german, directGerman);
+	amountElement.numericFormat.locale = [NSLocale localeWithLocaleIdentifier:@"en_US"];
+	NSString *english = [amountReference formattedStringForValue:@1234.5];
+	XCTAssertGreaterThan(german.length, 0u);
+	XCTAssertGreaterThan(english.length, 0u);
+	XCTAssertFalse([german isEqualToString:english]);
+}
+
+- (void)testDynamicTextSnapshotsLifetimeAndFailureContext {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *field = [self queryFieldNamed:@"Name" tableName:@"Invoice" context:context document:document];
+	MADDataReferenceLabelDynamicDatasourceDouble *datasource = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	datasource.rowData = @{ @"Invoice0.Name": @"First" };
+
+	MADDocumentObjectDataReferenceLabelDynamic *firstReference = [self referenceForField:field context:context datasource:datasource];
+	MADPrintPageElement *first = [MADPrintPageElement newDocumentObject:firstReference];
+	XCTAssertEqualObjects(NSStringFromClass([first class]), @"MADPrintPageElementTextDynamic");
+	XCTAssertEqualObjects([(MADPrintPageElementText *)first text], @"First");
+	XCTAssertNil(first.renderError);
+	XCTAssertEqual(datasource.columnReads, (NSUInteger)1);
+	XCTAssertEqual(datasource.rowReads, (NSUInteger)0);
+
+	datasource.rowData = @{ @"Invoice0.Name": @"Second" };
+#if TARGET_OS_OSX
+	NSImage *canvas = [[NSImage alloc] initWithSize:NSMakeSize(60.0, 20.0)];
+	[canvas lockFocus];
+	[first drawInRect:CGRectMake(0.0, 0.0, 60.0, 20.0)];
+	[first drawInRect:CGRectMake(0.0, 0.0, 60.0, 20.0)];
+	[canvas unlockFocus];
+	XCTAssertNotNil(canvas);
+#else
+	UIGraphicsBeginImageContextWithOptions(CGSizeMake(60.0, 20.0), NO, 1.0);
+	[first drawInRect:CGRectMake(0.0, 0.0, 60.0, 20.0)];
+	[first drawInRect:CGRectMake(0.0, 0.0, 60.0, 20.0)];
+	UIImage *canvas = UIGraphicsGetImageFromCurrentImageContext();
+	UIGraphicsEndImageContext();
+	XCTAssertNotNil(canvas);
+#endif
+	XCTAssertEqualObjects([(MADPrintPageElementText *)first text], @"First");
+	XCTAssertEqual(datasource.columnReads, (NSUInteger)1);
+	XCTAssertEqual(datasource.rowReads, (NSUInteger)0);
+
+	MADDocumentObjectDataReferenceLabelDynamic *secondReference = [self referenceForField:field context:context datasource:datasource];
+	MADPrintPageElement *second = [MADPrintPageElement newDocumentObject:secondReference];
+	XCTAssertEqualObjects([(MADPrintPageElementText *)second text], @"Second");
+	XCTAssertEqualObjects([(MADPrintPageElementText *)first text], @"First");
+
+	MADDataReferenceLabelDynamicDatasourceDouble *datasourceA = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasourceA.database = [MADMock mockDatabase];
+	datasourceA.rowData = @{ @"Invoice0.Name": @"Thread A" };
+	MADDataReferenceLabelDynamicDatasourceDouble *datasourceB = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasourceB.database = [MADMock mockDatabase];
+	datasourceB.rowData = @{ @"Invoice0.Name": @"Thread B" };
+	MADDocumentObjectDataReferenceLabelDynamic *referenceA = [self referenceForField:field context:context datasource:datasourceA];
+	MADDocumentObjectDataReferenceLabelDynamic *referenceB = [self referenceForField:field context:context datasource:datasourceB];
+	__block BOOL matchesA = NO;
+	__block BOOL matchesB = NO;
+	dispatch_apply(2, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t index) {
+		@autoreleasepool {
+			if (index == 0) {
+				MADPrintPageElement *element = [MADPrintPageElement newDocumentObject:referenceA];
+				matchesA = [((MADPrintPageElementText *)element).text isEqualToString:@"Thread A"];
+			} else {
+				MADPrintPageElement *element = [MADPrintPageElement newDocumentObject:referenceB];
+				matchesB = [((MADPrintPageElementText *)element).text isEqualToString:@"Thread B"];
+			}
+		}
+	});
+	XCTAssertTrue(matchesA && matchesB);
+
+	NSError *readError = [NSError errorWithDomain:@"MADProviderTestRead" code:88 userInfo:@{
+		NSLocalizedDescriptionKey: @"row read failed" }];
+	datasource.rowError = readError;
+	MADDocumentObjectDataReferenceLabelDynamic *failingReference = [self referenceForField:field context:context datasource:datasource];
+	MADPrintPageElement *failing = [MADPrintPageElement newDocumentObject:failingReference];
+	XCTAssertEqualObjects([(MADPrintPageElementText *)failing text], @"");
+	XCTAssertNotNil(failing.renderError);
+	XCTAssertEqualObjects(failing.renderError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(failing.renderError.code, MADReportRenderErrorPageBuildFailed);
+	XCTAssertEqualObjects(failing.renderError.userInfo[NSUnderlyingErrorKey], readError);
+	XCTAssertEqualObjects(failing.renderError.userInfo[MADReportRenderAggregateFieldErrorKey], @"Invoice0.Name");
+	XCTAssertEqualObjects(failing.renderError.userInfo[MADReportRenderOperationErrorKey], @"data");
+	XCTAssertEqualObjects(failing.renderError.userInfo[MADReportRenderPageIndexErrorKey], @1);
+	XCTAssertEqualObjects(failing.renderError.userInfo[MADReportRenderElementIdentifierErrorKey],
+						 @(failingReference.item.identifier));
 }
 
 @end

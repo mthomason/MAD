@@ -175,6 +175,38 @@
 	XCTAssertEqualObjects(reference.fieldKey2, @"Customer0.Code");
 }
 
+- (void)testEachFieldKeyUsesItsExplicitComposedOutputKey {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *field1 = [self queryFieldNamed:@"Name" tableName:@"Invoice" context:context document:document];
+	RptqQueryField *field2 = [self queryFieldNamed:@"Code" tableName:@"Customer" context:context document:document];
+	field1.outputKey = @"composed_name";
+	field2.outputKey = @"composed_code";
+	RptqDocumentElementBarcode *element = [self barcodeElementInContext:context field1:field1 field2:field2];
+	MADDataReferenceBarcodeDatasourceDouble *datasource = [[MADDataReferenceBarcodeDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+
+	MADDocumentObjectDataReferenceBarcode *reference = [self referenceForElement:element datasource:datasource];
+
+	XCTAssertEqualObjects(reference.fieldKey1, @"composed_name");
+	XCTAssertEqualObjects(reference.fieldKey2, @"composed_code");
+	// An explicit key needs no datasource or alias.
+	XCTAssertEqualObjects([self referenceForElement:element datasource:nil].fieldKey1, @"composed_name");
+	XCTAssertEqualObjects([self referenceForElement:element datasource:nil].fieldKey2, @"composed_code");
+}
+
+- (void)testAFieldKeyIsNilWhenTheFieldReferenceIsAbsent {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocumentElementBarcode *element = [self barcodeElementInContext:context field1:nil field2:nil];
+	MADDataReferenceBarcodeDatasourceDouble *datasource = [[MADDataReferenceBarcodeDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+
+	MADDocumentObjectDataReferenceBarcode *reference = [self referenceForElement:element datasource:datasource];
+
+	XCTAssertNil(reference.fieldKey1);
+	XCTAssertNil(reference.fieldKey2);
+}
+
 - (void)testFieldKeysAreNilWithoutADatasource {
 	RptqStoreContext *context = [self inMemoryContext];
 	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
