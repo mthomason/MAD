@@ -89,6 +89,8 @@
 		4C9372CF1BACFF0F00D6BD62 /* MADDataColumn.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C9372CD1BACFF0F00D6BD62 /* MADDataColumn.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C9372D01BACFF0F00D6BD62 /* MADDataColumn.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C9372CE1BACFF0F00D6BD62 /* MADDataColumn.m */; };
 		4CB98D781F43D4770043B583 /* MADOperation.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CB98D761F43D4770043B583 /* MADOperation.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		A1B2C3D60000000000000002 /* MADProgressTracker.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D60000000000000001 /* MADProgressTracker.m */; };
+		A1B2C3D60000000000000004 /* MADProgressTracker.h in Headers */ = {isa = PBXBuildFile; fileRef = A1B2C3D60000000000000003 /* MADProgressTracker.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CB98D791F43D4770043B583 /* MADOperation.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CB98D771F43D4770043B583 /* MADOperation.m */; };
 		4CB98D7E1F43D48E0043B583 /* MADBlockOperation.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CB98D7A1F43D48E0043B583 /* MADBlockOperation.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CB98D7F1F43D48E0043B583 /* MADBlockOperation.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CB98D7B1F43D48E0043B583 /* MADBlockOperation.m */; };
@@ -233,6 +235,8 @@
 		4C9372CE1BACFF0F00D6BD62 /* MADDataColumn.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADDataColumn.m; sourceTree = "<group>"; };
 		4CB98D761F43D4770043B583 /* MADOperation.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADOperation.h; sourceTree = "<group>"; };
 		4CB98D771F43D4770043B583 /* MADOperation.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADOperation.m; sourceTree = "<group>"; };
+		A1B2C3D60000000000000001 /* MADProgressTracker.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADProgressTracker.m; sourceTree = "<group>"; };
+		A1B2C3D60000000000000003 /* MADProgressTracker.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADProgressTracker.h; sourceTree = "<group>"; };
 		4CB98D7A1F43D48E0043B583 /* MADBlockOperation.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADBlockOperation.h; sourceTree = "<group>"; };
 		4CB98D7B1F43D48E0043B583 /* MADBlockOperation.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADBlockOperation.m; sourceTree = "<group>"; };
 		4CB98D7C1F43D48E0043B583 /* MADGroupOperation.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADGroupOperation.h; sourceTree = "<group>"; };
@@ -399,6 +403,8 @@
 				4CB98D841F43D4BA0043B583 /* MADOperationCondition.h */,
 				4CB98D8C1F43D4DA0043B583 /* MADOperationObserver.h */,
 				4CB98D761F43D4770043B583 /* MADOperation.h */,
+				A1B2C3D60000000000000003 /* MADProgressTracker.h */,
+				A1B2C3D60000000000000001 /* MADProgressTracker.m */,
 				4CB98D771F43D4770043B583 /* MADOperation.m */,
 				4CB98D7A1F43D48E0043B583 /* MADBlockOperation.h */,
 				4CB98D7B1F43D48E0043B583 /* MADBlockOperation.m */,
@@ -485,6 +491,7 @@
 				4CB98D781F43D4770043B583 /* MADOperation.h in Headers */,
 				4CB98D8D1F43D4DA0043B583 /* MADOperationObserver.h in Headers */,
 				4C93729E1BACFC9200D6BD62 /* MADFoundation.h in Headers */,
+				A1B2C3D60000000000000004 /* MADProgressTracker.h in Headers */,
 				4C6C0A041F5D30B400EDA039 /* MADKeyChain.h in Headers */,
 				4CB9AAEB1C8C2D3B00420CFF /* MADDataType.h in Headers */,
 				4CDA62DB1D0803ED00E95859 /* MADURLFactory.h in Headers */,
@@ -641,6 +648,7 @@
 				4CB9AAEC1C8C2D3B00420CFF /* MADDataType.m in Sources */,
 				4C9372D01BACFF0F00D6BD62 /* MADDataColumn.m in Sources */,
 				4CB98D911F43D4F70043B583 /* MADOperationQueue.m in Sources */,
+				A1B2C3D60000000000000002 /* MADProgressTracker.m in Sources */,
 				4CB98D791F43D4770043B583 /* MADOperation.m in Sources */,
 				4C7C00D91EE2A46C00E7A5B1 /* MADStringUtilities.m in Sources */,
 				4CB98DA51F43EBA90043B583 /* MADCredential.m in Sources */,

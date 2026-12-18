@@ -1579,6 +1579,8 @@ static BOOL MADReceiptInstallPreparedFile(NSString *preparedPath,
 #endif
 }
 
+static NSSet<NSString *> *MADReceiptOwnPendingMapNames(NSArray<MADDataResult *> *results, NSURL *cacheDirectory);
+
 BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> document,
 												 MADDataResult *pendingResult,
 												 NSDictionary<NSNumber *, MADDataResult *> *nodeResults,
@@ -1757,11 +1759,20 @@ BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> docu
 				previousGeneration = previous[@"generation"];
 			}
 		}
-		BOOL retainedModern = MADPublicationCacheHasRetainedModernGeneration(document);
+		// Only this transaction's own staged maps may be disregarded; a foreign
+		// retained map, a referenced generation or a corrupt/incomplete publication
+		// still counts as modern state that a receipt-less document cannot update.
+		NSMutableArray<MADDataResult *> *ownStagedResults = [NSMutableArray arrayWithObject: pendingResult];
+		for (NSNumber *key in nodeResults) {
+			MADDataResult *node = nodeResults[key];
+			if (node != nil) [ownStagedResults addObject: node];
+		}
+		NSSet<NSString *> *ownPendingMaps = MADReceiptOwnPendingMapNames(ownStagedResults, cacheDirectory);
+		BOOL retainedModern = MADPublicationCacheHasRetainedModernGenerationIgnoring(document, ownPendingMaps);
 		if (!writeReceipt && !unpublished && (hadManifest || hadMarker || retainedModern)) {
 			if (blockError) {
 				*blockError = MADReceiptPublicationError(
-					@"This cache belongs to a modern publication receipt; this document type cannot update it. Refresh it with the headless engine.",
+					@"This cache belongs to a modern publication receipt; this document cannot update it. Refresh it with a current version of MAD.",
 					nil, previousGeneration, nil, NO);
 			}
 			return NO;
@@ -2045,13 +2056,39 @@ BOOL MADPublicationWriteFormatMarker(id<MADDocumentDataProtocol> document,
 	return YES;
 }
 
+/// The exact `.mdcache` leaf names this publication transaction is about to
+/// commit, and only when each result's map really names that directory.  Used
+/// to exclude the transaction's own staged state from the retained-modern scan.
+static NSSet<NSString *> *MADReceiptOwnPendingMapNames(NSArray<MADDataResult *> *results, NSURL *cacheDirectory) {
+	NSMutableSet<NSString *> *names = [NSMutableSet set];
+	NSString *directoryPath = cacheDirectory.path.stringByStandardizingPath;
+	if (directoryPath.length == 0) return names;
+	for (MADDataResult *result in results) {
+		NSString *identifier = result.identifier;
+		NSURL *mapURL = result.columnMapURL;
+		if (identifier.length == 0 || mapURL == nil) continue;
+		NSString *mapDirectory = mapURL.URLByDeletingLastPathComponent.path.stringByStandardizingPath;
+		if (![mapDirectory isEqualToString: directoryPath]) continue;
+		NSString *expected = [identifier stringByAppendingPathExtension:@"mdcache"];
+		if (![mapURL.lastPathComponent isEqualToString: expected]) continue;
+		[names addObject: expected];
+	}
+	return names;
+}
+
 BOOL MADPublicationCacheHasRetainedModernGeneration(id<MADDocumentDataProtocol> document) {
+	return MADPublicationCacheHasRetainedModernGenerationIgnoring(document, nil);
+}
+
+BOOL MADPublicationCacheHasRetainedModernGenerationIgnoring(id<MADDocumentDataProtocol> document,
+																							  NSSet<NSString *> *ignoredFileNames) {
 	NSURL *directory = MADReceiptCacheDirectory(document);
 	NSString *stableName = document.urlDataTableCache.lastPathComponent;
 	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory.path error: NULL];
 	for (NSString *name in names) {
 		if ([name.pathExtension isEqualToString: @"mdcache"] &&
-			(stableName.length == 0 || ![name isEqualToString: stableName])) {
+			(stableName.length == 0 || ![name isEqualToString: stableName]) &&
+			![ignoredFileNames containsObject: name]) {
 			return YES;
 		}
 	}
@@ -2350,15 +2387,15 @@ BOOL MADPublicationInstallGeneration(id<MADDocumentDataProtocol> document,
 	if (![document respondsToSelector: @selector(loadResultFromColumnMapURL:error:)] ||
 		![document respondsToSelector: @selector(installResult:forQueryIdentifier:isRoot:error:)]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-			@"Pinned generations need the headless document; use the native, Linux or Windows build.",
+			@"This document cannot read a published generation; refresh it under a current build.",
 			@"result", nil, nil);
 		return NO;
 	}
-	MADHeadlessDocument *headless = (MADHeadlessDocument *)document;
+	id reader = (id)document;
 	int64_t queryIdentifier = MADPublicationQueryIdentifierForGeneration(manifest, generation);
-	MADDataResult *result = [headless loadResultFromColumnMapURL: mapURL error: error];
+	MADDataResult *result = [reader loadResultFromColumnMapURL: mapURL error: error];
 	if (result == nil) return NO;
-	return [headless installResult: result
+	return [reader installResult: result
 			   forQueryIdentifier: queryIdentifier
 						   isRoot: queryIdentifier == 0
 							  error: error];

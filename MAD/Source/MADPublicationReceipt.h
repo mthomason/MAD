@@ -243,7 +243,13 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable MADPublicationReadFor
 		id<MADDocumentDataProtocol> document,
 		BOOL * _Nullable exists,
 		NSError * _Nullable * _Nullable error);
+/// YES when the cache directory holds a retained modern generation map.  The
+/// commit path supplies the exact pending map names produced by its own
+/// transaction so its just-staged `.mdcache` is not mistaken for a foreign
+/// retained generation; readers pass nil and count every non-stable map.
 FOUNDATION_EXPORT BOOL MADPublicationCacheHasRetainedModernGeneration(id<MADDocumentDataProtocol> document);
+FOUNDATION_EXPORT BOOL MADPublicationCacheHasRetainedModernGenerationIgnoring(id<MADDocumentDataProtocol> document,
+																							  NSSet<NSString *> * _Nullable ignoredFileNames);
 
 NS_ASSUME_NONNULL_END
 

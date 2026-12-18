@@ -394,8 +394,11 @@
 		4C0DB0A1000000000000E006 /* MADDocumentDataProtocol.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000E001 /* MADDocumentDataProtocol.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C0DB0A1000000000000E007 /* MADDocumentStore.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000E002 /* MADDocumentStore.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C0DB0A1000000000000E009 /* MADDocumentStore.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000E003 /* MADDocumentStore.m */; };
+		A1B2C3D50000000000000002 /* MADDocumentExecution.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D50000000000000001 /* MADDocumentExecution.m */; };
 		4C4D51F10000000000000001 /* MADPublication.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D51F10000000000000011 /* MADPublication.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C4D51F10000000000000002 /* MADPublication.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51F10000000000000012 /* MADPublication.m */; };
+		A1B2C3D50000000000000004 /* MADDocumentExecution.h in Headers */ = {isa = PBXBuildFile; fileRef = A1B2C3D50000000000000003 /* MADDocumentExecution.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		A1B2C3D50000000000000005 /* MADocumentResult.h in Headers */ = {isa = PBXBuildFile; fileRef = A1B2C3D50000000000000006 /* MADocumentResult.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C4D51F10000000000000003 /* MADPublicationReceipt.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D51F10000000000000013 /* MADPublicationReceipt.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C4D51F10000000000000004 /* MADPublicationReceipt.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51F10000000000000014 /* MADPublicationReceipt.m */; };
 		4C0DF1000000000000000004 /* MADDocumentRecoveryStore.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DF1000000000000000003 /* MADDocumentRecoveryStore.m */; };
@@ -1040,7 +1043,10 @@
 		4CB98DB21F43F0A00043B583 /* MADOperationUniqueUrlForFilename.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADOperationUniqueUrlForFilename.m; sourceTree = "<group>"; };
 		4C0DB0A1000000000000E001 /* MADDocumentDataProtocol.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADDocumentDataProtocol.h; sourceTree = "<group>"; };
 		4C0DB0A1000000000000E002 /* MADDocumentStore.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADDocumentStore.h; sourceTree = "<group>"; };
+		A1B2C3D50000000000000003 /* MADDocumentExecution.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADDocumentExecution.h; sourceTree = "<group>"; };
+		A1B2C3D50000000000000006 /* MADocumentResult.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADocumentResult.h; sourceTree = "<group>"; };
 		4C0DB0A1000000000000E003 /* MADDocumentStore.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADDocumentStore.m; sourceTree = "<group>"; };
+		A1B2C3D50000000000000001 /* MADDocumentExecution.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADDocumentExecution.m; sourceTree = "<group>"; };
 		4C4D51F10000000000000011 /* MADPublication.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADPublication.h; sourceTree = "<group>"; };
 		4C4D51F10000000000000012 /* MADPublication.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADPublication.m; sourceTree = "<group>"; };
 		4C4D51F10000000000000013 /* MADPublicationReceipt.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADPublicationReceipt.h; sourceTree = "<group>"; };
@@ -1659,6 +1665,9 @@
 				4C0DB0A1000000000000E001 /* MADDocumentDataProtocol.h */,
 				4C0DB0A1000000000000E002 /* MADDocumentStore.h */,
 				4C0DB0A1000000000000E003 /* MADDocumentStore.m */,
+				A1B2C3D50000000000000001 /* MADDocumentExecution.m */,
+				A1B2C3D50000000000000003 /* MADDocumentExecution.h */,
+				A1B2C3D50000000000000006 /* MADocumentResult.h */,
 				4C4D51F10000000000000011 /* MADPublication.h */,
 				4C4D51F10000000000000012 /* MADPublication.m */,
 				4C4D51F10000000000000013 /* MADPublicationReceipt.h */,
@@ -2279,6 +2288,8 @@
 				4C5939DF1E3EF7E400582271 /* RptqDocument.h in Headers */,
 				4C0DB0A1000000000000E006 /* MADDocumentDataProtocol.h in Headers */,
 				4C0DB0A1000000000000E007 /* MADDocumentStore.h in Headers */,
+				A1B2C3D50000000000000004 /* MADDocumentExecution.h in Headers */,
+				A1B2C3D50000000000000005 /* MADocumentResult.h in Headers */,
 				4C4D51F10000000000000001 /* MADPublication.h in Headers */,
 				4C4D51F10000000000000003 /* MADPublicationReceipt.h in Headers */,
 				4C0DB0A1000000000000E008 /* MADHeadlessDocument.h in Headers */,
@@ -2548,6 +2559,7 @@
 				4C401DEE1BAE3BD900BAE5FC /* MADQueryFull.m in Sources */,
 				4CB98DC41F43F0A00043B583 /* MADOperationUniqueUrlForFilename.m in Sources */,
 				4C0DB0A1000000000000E009 /* MADDocumentStore.m in Sources */,
+				A1B2C3D50000000000000002 /* MADDocumentExecution.m in Sources */,
 				4C4D51F10000000000000002 /* MADPublication.m in Sources */,
 				4C4D51F10000000000000004 /* MADPublicationReceipt.m in Sources */,
 				4C0DF1000000000000000004 /* MADDocumentRecoveryStore.m in Sources */,

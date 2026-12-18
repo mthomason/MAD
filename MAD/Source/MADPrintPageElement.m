@@ -145,6 +145,29 @@ static void MADPrintPageElementResolveText(MADPrintPageElementText *element,
 		element.text = @"";
 		return;
 	}
+	if (status == MADValueResolutionStatusAbsent) {
+		// Design preview only: an absent field is distinct from SQL NULL and an
+		// empty string, and is shown as an explicit placeholder instead of a blank.
+		// A missing row or key in final rendering keeps the characterised blank.
+		NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = definition.datasource;
+		BOOL preview = NO;
+		if ([datasource respondsToSelector: @selector(isDesignPreviewMode)]) {
+			preview = [(id)datasource isDesignPreviewMode];
+		}
+		if (preview) {
+			NSString *fieldKey = nil;
+			if ([provider respondsToSelector: @selector(valueFieldKey)]) {
+				fieldKey = [provider valueFieldKey];
+			}
+			NSString *placeholder = fieldKey.length > 0
+				? [NSString localizedStringWithFormat:
+					NSLocalizedString(@"[Missing field: %@]", @"Design preview placeholder for a field absent from the prior result rows; %@ is the result column key."),
+					fieldKey]
+				: NSLocalizedString(@"[Missing field]", @"Design preview placeholder for an unbound data field.");
+			element.text = [placeholder copy];
+			return;
+		}
+	}
 	NSString *text = @"";
 	if (status == MADValueResolutionStatusValue) {
 		text = [provider formattedStringForValue: rawValue] ?: @"";

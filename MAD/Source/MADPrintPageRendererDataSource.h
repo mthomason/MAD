@@ -99,6 +99,12 @@ extern NSString * const MADReportRenderFieldKeyErrorKey;
 
 @optional
 
+/// YES while the formatter is producing a clearly labelled design preview of a
+/// prior result whose row semantics still match the working definition.  A
+/// missing result field renders as an explicit placeholder in this mode; final
+/// rendering, verification and export never set it.
+- (BOOL)isDesignPreviewMode;
+
 /// Error-reporting forms of the aggregate and row reads.  A data source that
 /// implements these reports SQL and conversion failures through @c error; the
 /// page walk prefers them and falls back to the required selectors only for test

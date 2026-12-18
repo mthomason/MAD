@@ -15,6 +15,7 @@ FOUNDATION_EXPORT const unsigned char MADVersionString[];
 
 #if TARGET_OS_IPHONE
 #import <MAD/MADocument.h>
+#import <MAD/MADocumentResult.h>
 #endif
 #import <MAD/MADActivityProtocol.h>
 #import <MAD/MADActivityItemProviderDelegate.h>
@@ -140,6 +141,7 @@ FOUNDATION_EXPORT const unsigned char MADVersionString[];
 #if TARGET_OS_IPHONE
 #import <MAD/MADImageThumbnail.h>
 #endif
+#import <MAD/MADDocumentExecution.h>
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADKeyChainKeyValueProtocol.h>
 #import <MAD/MADModel.h>

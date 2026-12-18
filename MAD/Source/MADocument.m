@@ -23,6 +23,8 @@
 #import "MADDocumentStore.h"
 #import "MADPublication.h"
 #import "MADPublicationReceipt.h"
+#import "MADDocumentExecution.h"
+#import "MADocumentResult.h"
 #import "RptqStoreContext.h"
 #import "MADNotificationFileUpdate.h"
 #import "RptqDataHelper.h"
@@ -63,6 +65,7 @@
 #import "RptqQuery+Extras.h"
 #import "RptqTextStyle.h"
 #import "RptqQueryGroup.h"
+#import "RptqQuerySort.h"
 #import "RptqQueryGroup+Extras.h"
 #import "RptqQueryTable.h"
 #import "RptqQueryTable+Extras.h"
@@ -114,6 +117,8 @@ typedef void (^MTCompletionHandlerSuccess)(BOOL success);
 NSString * const MADMimeType									= @"application/vnd.everydayapps.mad";
 NSString * const MADDocumentInfoKeyThumbnail					= @"thumbnail";
 
+NSString * const MADocumentErrorDomain = @"com.everydayapps.mad.document";
+
 static NSString * const MADDocumentInfoKeyVersion				= @"version";
 static NSString * const MADDocumentInfoKeyGenerator				= @"generator";
 
@@ -127,7 +132,7 @@ void fail(char *__unused err, const char *__unused err2, int __unused n) { }
 void msg(const char *__unused err) { }
 void madwarn(char *__unused err,  const char *__unused err2) { }
 
-@interface MADocument () <MADReportFormatterDataSource, MADCacheProtocol, MADDatabaseResultsProtocol, MADocumentDesignerProtocol>
+@interface MADocument () <MADReportFormatterDataSource, MADCacheProtocol, MADDatabaseResultsProtocol, MADocumentDesignerProtocol, MADDocumentExecutionHost>
 
 @property (readwrite, nonatomic, strong) MADReportFormatter *printingReportFormatter;
 
@@ -140,12 +145,21 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, readwrite, strong) NSMutableDictionary *extraInformation;
 @property (nonatomic, readwrite, strong) UIImage *thumbnail;
 
-@property (nonatomic, readwrite, strong) MADDataTableFast *dataTable;
-@property (nonatomic, assign) BOOL suppressCacheLoad;
-@property (nonatomic, readwrite, strong, nullable) MADDataResult *currentResult;
-@property (nonatomic, readwrite, strong, nullable) MADDataResult *pendingResult;
-@property (nonatomic, strong) NSMutableSet<NSString *> *preservedStagedIdentifiers;
-@property (nonatomic, readwrite, copy) NSDictionary<NSNumber *, MADDataResult *> *nodeResults;
+@property (nonatomic, strong, readonly) MADDocumentExecution *execution;
+@property (nonatomic, copy, nullable) NSString *sourceDigestAtOpen;
+@property (nonatomic, assign) NSUInteger resultQueryChangeRevision;
+@property (nonatomic, assign) BOOL resultVerified;
+@property (nonatomic, copy, nullable) NSString *resultExpectedDiskDigest;
+@property (nonatomic, copy, nullable) NSString *resultRowSemanticsSnapshot;
+@property (nonatomic, copy, nullable) NSString *refreshExpectedRowSemanticsSnapshot;
+@property (nonatomic, copy, nullable) NSURL *sessionCacheDirectory;
+@property (nonatomic, copy, nullable) NSURL *ownedSessionCacheDirectory;
+@property (nonatomic, copy, nullable) NSString *refreshExpectedDefinitionDigest;
+@property (nonatomic, assign) NSUInteger refreshExpectedQueryRevision;
+@property (nonatomic, assign) NSUInteger refreshExpectedDefinitionRevision;
+@property (nonatomic, copy, nullable) NSDictionary<NSString *, id> *refreshExpectedParameters;
+@property (nonatomic, assign) BOOL refreshSessionOnly;
+@property (nonatomic, assign) BOOL refreshPrepared;
 @property (nonatomic, readwrite, strong) MADDatabase *database;
 @property (nonatomic, readwrite, strong) MADQueryFull *mainQuery;
 
@@ -156,7 +170,6 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, readwrite, assign) BOOL hasExplicitPaperType;
 @property (nonatomic, readwrite, assign) MTPaperType explicitPaperType;
 
-@property (nonatomic, readwrite, copy) NSURL *urlDataTableCache;
 // The latest explicitly saved destination.  UIDocument's fileURL is readonly and
 // this document owns its own writing, so Save As records its target here for a
 // later save or close.
@@ -168,26 +181,100 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, readwrite, strong) MADDesignerQuery *designerQuery;
 @property (nonatomic, readwrite, strong) MADDesignerLayout *designerLayout;
 @property (nonatomic, readwrite, strong) MADDesignerViewer *designerViewer;
-@property (nonatomic, strong) NSRecursiveLock *publicationGateLock;
-@property (nonatomic, strong) NSRecursiveLock *publicationStateLock;
 
 @end
 
+static NSArray *MADocumentSortedObjects(NSSet *objects) {
+	if (objects.count == 0) return @[];
+	return [objects.allObjects sortedArrayUsingComparator:^NSComparisonResult(id left, id right) {
+		long long l = [[left valueForKey:@"identifier"] longLongValue];
+		long long r = [[right valueForKey:@"identifier"] longLongValue];
+		if (l < r) return NSOrderedAscending;
+		if (l > r) return NSOrderedDescending;
+		return NSOrderedSame;
+	}];
+}
+
+static NSString *MADocumentFieldSemantics(RptqQueryField *field) {
+	if (field == nil) return @"-";
+	return [NSString stringWithFormat:@"%lld/%@/%@", (long long)field.identifier,
+		field.outputKey ?: @"", field.databaseSchemaField.name ?: @""];
+}
+
+/// The parts of an ordinary query definition that determine which rows, how many,
+/// and in which order they come back.  The selected output columns are omitted on
+/// purpose: adding or removing a display column changes the result's available
+/// fields, not the row set.  Any change to a source, custom SQL, table/alias,
+/// join, predicate, grouping, sort or published parameter value changes this
+/// snapshot and therefore refuses a design preview of the prior rows.
+static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
+	RptqDocument *model = document.activeDocumentModel;
+	if (model == nil) {
+		model = [RptqDocument newDocumentReadFromManagedObjectContext: document.storeContext];
+	}
+	NSMutableString *snapshot = [NSMutableString stringWithString:@"v1\n"];
+	NSArray<RptqDatabase *> *databases = [MADocumentSortedObjects(model.hasDatabaseSchemas) copy];
+	for (RptqDatabase *database in databases) {
+		RptqDatabaseCredentals *cred = database.ownedByUser;
+		[snapshot appendFormat:@"db:%lld:%@:%d:%@:%@:%lld:%@:%@:%@:%@\n",
+			(long long)database.identifier, database.databaseDriverType ?: @"", (int)database.databaseDriverTypeEnum,
+			cred.driverID ?: @"", cred.dbname ?: @"", (long long)cred.port, cred.host ?: @"",
+			cred.server ?: @"", cred.domain ?: @"", cred.url ?: @""];
+		NSArray<RptqQuery *> *queries = [MADocumentSortedObjects(database.hasQueries) copy];
+		for (RptqQuery *query in queries) {
+			[snapshot appendFormat:@"q:%lld:override=%d:sql=%@:overrideSql=%@\n",
+				(long long)query.identifier, query.override ? 1 : 0,
+				query.sqlSourceText ?: @"", query.overrideText ?: @""];
+			for (RptqQueryTable *table in MADocumentSortedObjects(query.hasQueryTables)) {
+				[snapshot appendFormat:@"  t:%lld:alias=%@:drop=%lld:schema=%lld:%@:upstream=%lld\n",
+					(long long)table.identifier, table.alias ?: @"", (long long)table.dropIndex,
+					(long long)table.databaseSchemaTable.identifier, table.databaseSchemaTable.name ?: @"",
+					(long long)table.upstreamQuery.identifier];
+			}
+			for (RptqQueryLinks *link in MADocumentSortedObjects(query.hasQueryLinks)) {
+				[snapshot appendFormat:@"  l:%lld:type=%d:%@:%@:left=%@:%@:right=%@:%@\n",
+					(long long)link.identifier, (int)link.type,
+					link.tableLeftID ?: @"", link.tableRightID ?: @"",
+					link.fieldLeftID ?: @"", MADocumentFieldSemantics(link.hasLeftField),
+					link.fieldRightID ?: @"", MADocumentFieldSemantics(link.hasRightField)];
+			}
+			for (RptqQueryPredicate *predicate in MADocumentSortedObjects(query.hasQueryPredicate)) {
+				[snapshot appendFormat:@"  p:%lld:cmp=%d:left=%@:%@:right=%@:%@\n",
+					(long long)predicate.identifier, (int)predicate.comparson,
+					predicate.leftFieldID ?: @"", MADocumentFieldSemantics(predicate.hasLeftField),
+					predicate.rigthFieldID ?: @"", MADocumentFieldSemantics(predicate.hasRightField)];
+			}
+			for (RptqQueryGroup *group in MADocumentSortedObjects(query.hasQueryGroups)) {
+				[snapshot appendFormat:@"  g:%lld:sort=%d:weight=%d:field=%@\n",
+					(long long)group.identifier, (int)group.sort, (int)group.weight,
+					MADocumentFieldSemantics(group.hasField)];
+			}
+			RptqQuerySort *sort = query.hasQuerySort;
+			if (sort != nil) {
+				[snapshot appendFormat:@"  s:%lld:asc=%d:field=%@\n",
+					(long long)sort.identifier, sort.ascending ? 1 : 0,
+					MADocumentFieldSemantics(sort.hasField)];
+			}
+		}
+	}
+	NSDictionary<NSString *, id> *parameters = document.publicationParameterValues;
+	for (NSString *key in [parameters.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+		[snapshot appendFormat:@"param:%@=%@\n", key, parameters[key]];
+	}
+	return [snapshot copy];
+}
+
 @implementation MADocument
 @synthesize renderQueryIdentifier = _renderQueryIdentifier;
-@synthesize publicationParameterValues = _publicationParameterValues;
 
 @dynamic filename;
 @dynamic refreshed;
 
 @synthesize sectionLayoutManagers = _sectionLayoutManagers;
 @synthesize database = _database;
-@synthesize dataTable = _dataTable;
 @synthesize reportFormatter = _reportFormatter;
 @synthesize cachedData = _cachedData;
-@synthesize currentResult = _currentResult;
-@synthesize pendingResult = _pendingResult;
-@synthesize nodeResults = _nodeResults;
+@synthesize execution = _execution;
 
 #pragma mark -
 #pragma mark Adjust
@@ -196,29 +283,11 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	return _reportFormatter != nil ? _reportFormatter.numberOfPages : 0;
 }
 
-- (MADDataTableFast *)dataTable {
-	[_publicationStateLock lock];
-	MADDataTableFast *table = _dataTable;
-	[_publicationStateLock unlock];
-	return table;
-}
-
-- (void)setDataTable:(MADDataTableFast *)dataTable {
-	[_publicationStateLock lock];
-	_dataTable = dataTable;
-	[_publicationStateLock unlock];
-}
-
 - (NSUInteger)numberOfResults {
 	MADDataTableFast *table = self.dataTable;
 	return table != nil ? table.rowCounter : 0;
 }
 
-// -paper, not _paper.  The ivar stays nil until the lazy -paper accessor builds it from
-// activeDocumentModel.paperType, so reading the ivar answered {0, 0} to whoever asked first.
-// A zero layout size makes PrintableHeightForPage negative and the formatter starts a new
-// page on every row -- 3503 rows produced 11602 pages for the CLI, which is the only caller
-// that asks before something else has touched -paper.  See docs/project/registers/BUGS.md.
 - (CGSize)paperSize {
 	return self.paper.paperSize;
 }
@@ -241,333 +310,367 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	[self.reportFormatter format:self.paperSize contentChanged:NO];
 }
 
-#pragma mark -
-#pragma mark NSObject
-
 - (void)dealloc {
+	[_execution clearInstalledResult];
+	if (_ownedSessionCacheDirectory != nil) {
+		[[NSFileManager defaultManager] removeItemAtURL:_ownedSessionCacheDirectory error:NULL];
+	}
 	[RptqDataHelper cleanup];
 	_thumbnail = nil;
 }
 
+- (MADDataTableFast *)dataTable {
+	return self.execution.dataTable;
+}
+
+- (void)setDataTable:(MADDataTableFast *)dataTable {
+	[self.execution setDataTable:dataTable];
+}
+
+#pragma mark - Publication and cache state (shared execution)
+
 - (void)resetCache {
-	[_publicationGateLock lock];
-	MADDataTableFast *datatable = [[MADDataTableFast alloc] initWithId:self.documentStore.cacheNamespaceHash];
-	[datatable prepareForReadOnlyCache];
-	datatable.cacheDelegate = self;
-	if (self.suppressCacheLoad) {
-		self.dataTable = datatable;
-		self.currentResult = nil;
-		self.nodeResults = nil;
-		[_renderDataSource clearImplicitPin];
-		[_publicationGateLock unlock];
+	if (self.execution.suppressCacheLoad) {
+		[self.execution resetCache];
 		return;
 	}
 	NSError *error = nil;
-	NSURL *cacheURL = self.urlDataTableCache;
-	BOOL loaded = [datatable loadFromCacheWithUrl:cacheURL error:&error];
-	if (error != nil && error.code != -215) {
-		os_log_error(GetMadLog(), "Error: %@", error);
+	[self.execution loadPublishedResultWithParameters:self.effectivePublicationParameterValues error:&error];
+	if (error != nil) {
+		os_log_error(GetMadLog(), "Publication read: %@", error);
 	}
-	MADDataResult *loadedResult = loaded ? [MADDataResult resultWithDataTable: datatable
-																columnMapURL: cacheURL] : nil;
-	if (loadedResult != nil) {
-		MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecar(loadedResult.identifier,
-			cacheURL.URLByDeletingLastPathComponent);
-		if (telemetry != nil && [telemetry.generationIdentifier isEqualToString: loadedResult.identifier]) {
-			loadedResult.refreshTelemetry = telemetry;
+	[self captureLoadedResultIdentity];
+}
+
+- (NSDictionary<NSString *, id> *)effectivePublicationParameterValues {
+	id host = self;
+	if ([host conformsToProtocol:@protocol(MADDocumentPublicationParameterConfiguration)]) {
+		NSDictionary<NSString *, id> *values =
+			((id<MADDocumentPublicationParameterConfiguration>)host).publicationParameterValues;
+		return values.count > 0 ? [values copy] : nil;
+	}
+	return nil;
+}
+
+- (void)captureLoadedResultIdentity {
+	RptqStoreContext *context = self.documentStore.context;
+	self.resultQueryChangeRevision = context != nil ? context.queryChangeRevision : 0;
+	self.resultRowSemanticsSnapshot = self.currentResult != nil ? MADocumentRowSemanticsSnapshot(self) : nil;
+	self.resultVerified = (self.execution.publicationLoadState == MADDocumentPublicationLoadStateVerified &&
+						   self.currentResult != nil);
+	self.resultExpectedDiskDigest = [self.fileURL.path length] > 0 && self.execution.publicationLoadState == MADDocumentPublicationLoadStateVerified
+		? MADPublicationFileSHA256(self.fileURL) : nil;
+	if (self.execution.publicationLoadState == MADDocumentPublicationLoadStateVerified) {
+		// The current definition bytes must equal the receipt's fingerprint; a
+		// failure here leaves the result unverified rather than blessing it.
+		NSError *verifyError = nil;
+		if (![self.execution verifyResult:self.currentResult
+						   queryIdentifier:0
+								parameters:self.effectivePublicationParameterValues
+									 error:&verifyError]) {
+			self.resultVerified = NO;
+			self.resultExpectedDiskDigest = nil;
 		}
 	}
-	self.dataTable = datatable;
-	self.currentResult = loadedResult;
-	self.nodeResults = nil;
-	[_renderDataSource clearImplicitPin];
-	[_publicationGateLock unlock];
 }
 
-#pragma mark - Publication
-
-- (NSDictionary<NSString *, id> *)publicationParameterValues {
-	[_publicationStateLock lock];
-	NSDictionary<NSString *, id> *values = _publicationParameterValues;
-	[_publicationStateLock unlock];
-	return values;
+- (MADDocumentPublicationLoadState)publicationLoadState {
+	return self.execution.publicationLoadState;
 }
 
-- (void)setPublicationParameterValues:(NSDictionary<NSString *, id> *)publicationParameterValues {
-	[_publicationStateLock lock];
-	_publicationParameterValues = [publicationParameterValues copy];
-	[_publicationStateLock unlock];
+- (NSError *)publicationLoadError {
+	return self.execution.publicationLoadError;
 }
 
-- (MADDataResult *)currentResult {
-	[_publicationStateLock lock];
-	MADDataResult *result = _currentResult;
-	[_publicationStateLock unlock];
-	return result;
+- (BOOL)isCurrentResultStaleForQueryChange {
+	RptqStoreContext *context = self.storeContext;
+	if (context == nil) return NO;
+	return context.queryChangeRevision != self.resultQueryChangeRevision;
 }
 
-- (void)setCurrentResult:(MADDataResult *)result {
-	[_publicationStateLock lock];
-	_currentResult = result;
-	[_publicationStateLock unlock];
+- (BOOL)resultVerified {
+	// A query change after the refresh makes the installed rows describe a
+	// definition that no longer exists.  The rows may still be previewed under a
+	// clearly labelled previous/design state, but they are never verified for the
+	// changed query.
+	return _resultVerified && !self.isCurrentResultStaleForQueryChange;
 }
 
-- (MADDataResult *)pendingResult {
-	[_publicationStateLock lock];
-	MADDataResult *result = _pendingResult;
-	[_publicationStateLock unlock];
-	return result;
+- (BOOL)canDesignPreviewCurrentResult {
+	if (self.currentResult == nil) return NO;
+	if (!self.isCurrentResultStaleForQueryChange) return YES;
+	if (self.resultRowSemanticsSnapshot.length == 0) return NO;
+	NSString *current = MADocumentRowSemanticsSnapshot(self);
+	return current.length > 0 && [current isEqualToString:self.resultRowSemanticsSnapshot];
 }
 
-- (void)setPendingResult:(MADDataResult *)result {
-	[_publicationStateLock lock];
-	_pendingResult = result;
-	[_publicationStateLock unlock];
+- (BOOL)isDesignPreviewMode {
+	return self.currentResult != nil &&
+		self.isCurrentResultStaleForQueryChange &&
+		[self canDesignPreviewCurrentResult];
 }
 
-- (NSDictionary<NSNumber *, MADDataResult *> *)nodeResults {
-	[_publicationStateLock lock];
-	NSDictionary<NSNumber *, MADDataResult *> *results = _nodeResults;
-	[_publicationStateLock unlock];
-	return results;
-}
-
-- (void)setNodeResults:(NSDictionary<NSNumber *, MADDataResult *> *)results {
-	[_publicationStateLock lock];
-	_nodeResults = [results copy];
-	[_publicationStateLock unlock];
-}
-
-- (MADDataResult *)beginRefreshResultWithError:(NSError * __autoreleasing *)error {
-	[_publicationGateLock lock];
-	// Establish the last published result from the cache before staging the next
-	// one, so a failed refresh has something to leave usable.
-	if (self.currentResult == nil) {
-		[self resetCache];
+- (nullable NSURL *)ensureOwnedSessionCacheDirectoryWithError:(NSError * _Nullable * _Nullable)error {
+	if (self.ownedSessionCacheDirectory != nil &&
+		[[NSFileManager defaultManager] fileExistsAtPath:self.ownedSessionCacheDirectory.path]) {
+		return self.ownedSessionCacheDirectory;
 	}
-
-	NSString *generation = NSUUID.UUID.UUIDString;
-	NSURL *stagingDirectory = self.cachedFilesDirectory;
-	NSError *leaseError = nil;
-	if (!MADPublicationBeginStaging(stagingDirectory, generation, &leaseError)) {
-		[_publicationGateLock unlock];
-		if (error) *error = leaseError;
+	NSURL *directory = [NSURL fileURLWithPath:
+		[NSTemporaryDirectory() stringByAppendingPathComponent:
+			[NSString stringWithFormat:@"mad-session-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
+	NSError *createError = nil;
+	if (![[NSFileManager defaultManager] createDirectoryAtURL:directory
+								  withIntermediateDirectories:YES
+												   attributes:@{ NSFilePosixPermissions: @(0700) }
+														error:&createError]) {
+		if (error) *error = createError;
 		return nil;
 	}
-	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
-	table.cacheFileIdentifier = generation;
-	table.cacheDelegate = self;
-	NSURL *columnMapURL = [stagingDirectory URLByAppendingPathComponent:
-		[generation stringByAppendingPathExtension:@"mdcache"]];
-
-	MADDataResult *pending = [[MADDataResult alloc] initWithIdentifier: generation
-															dataTable: table
-													   rowDatabaseURL: table.rowDatabaseURL
-														 columnMapURL: columnMapURL];
-	[_publicationStateLock lock];
-	_pendingResult = pending;
-	[_publicationStateLock unlock];
-	[_publicationGateLock unlock];
-	return pending;
+	self.ownedSessionCacheDirectory = directory;
+	return directory;
 }
 
-- (BOOL)publishPendingResultWithError:(NSError * __autoreleasing *)error {
-	return [self publishPendingResult: self.pendingResult
-				installingNodeResults: nil
-					 refreshTelemetry: nil
-								error: error];
+- (void)removeOwnedSessionCacheDirectory {
+	NSURL *owned = self.ownedSessionCacheDirectory;
+	self.ownedSessionCacheDirectory = nil;
+	if (owned != nil) {
+		[[NSFileManager defaultManager] removeItemAtURL:owned error:NULL];
+	}
 }
 
-- (BOOL)publishPendingResult:(MADDataResult *)pendingResult
-		   installingNodeResults:(NSDictionary<NSNumber *, MADDataResult *> *)nodeResults
-				refreshTelemetry:(MADRefreshTelemetry *)telemetry
-						   error:(NSError * __autoreleasing *)error {
-	if (pendingResult == nil) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain: NSStringFromClass([self class])
-										  code: 1
-									  userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"There is no pending refresh result.", @"No result to publish.") }];
-		}
-		return NO;
-	}
-	[_publicationStateLock lock];
-	BOOL stillStaged = (_pendingResult == pendingResult);
-	[_publicationStateLock unlock];
-	if (!stillStaged) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain: NSStringFromClass([self class])
-										  code: 7
-									  userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"A newer refresh superseded the staged result; it was not published.", @"Stale publication refused.") }];
-		}
-		return NO;
-	}
-	if (telemetry != nil && telemetry.generationIdentifier.length > 0 &&
-		![telemetry.generationIdentifier isEqualToString: pendingResult.identifier]) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain: NSStringFromClass([self class])
-										  code: 6
-									  userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The refresh telemetry does not belong to the staged generation.", @"Telemetry/generation mismatch on publication.") }];
-		}
-		return NO;
-	}
-	NSMutableSet<NSString *> *protectedIdentifiers = [NSMutableSet set];
-	void (^protectResult)(MADDataResult *) = ^(MADDataResult *result) {
-		if (result.identifier.length > 0) [protectedIdentifiers addObject: result.identifier];
-	};
-	protectResult(self.currentResult);
-	protectResult(self.renderDataSource.result);
-	for (MADDataResult *node in self.nodeResults.allValues) protectResult(node);
-	__block NSError *publishError = nil;
-	[_publicationGateLock lock];
-	BOOL published = MADPublicationCommitPendingResult(self,
-		pendingResult,
-		nodeResults,
-		telemetry,
-		^BOOL(NSData *columnMapData, NSURL *stableURL, NSError **mapError) {
-			return [self writePublishedColumnMapData: columnMapData toURL: stableURL error: mapError];
-		},
-		^(MADDataResult *publishedResult, MADRefreshTelemetry *publishedTelemetry) {
-			(void)publishedTelemetry;
-			[_publicationStateLock lock];
-			_dataTable = publishedResult.dataTable;
-			_currentResult = publishedResult;
-			if (nodeResults != nil) {
-				_nodeResults = [nodeResults copy];
+- (BOOL)prepareForRefreshWithError:(NSError * _Nullable * _Nullable)error {
+	@synchronized (self) {
+		NSFileManager *fileManager = [NSFileManager defaultManager];
+		NSURL *target = self.saveTargetURL ?: self.fileURL;
+		RptqStoreContext *context = self.storeContext;
+		BOOL fileExists = target != nil && [fileManager fileExistsAtPath:target.path];
+		BOOL cleanSaved = target != nil && fileExists && !self.hasUnsavedChanges &&
+			(context == nil || !context.hasChanges);
+		if (cleanSaved) {
+			if (self.sourceDigestAtOpen.length == 0) {
+				self.sourceDigestAtOpen = MADPublicationFileSHA256(target);
 			}
-			_pendingResult = nil;
-			_suppressCacheLoad = NO;
-			[_publicationStateLock unlock];
-		},
-		[protectedIdentifiers copy],
-		&publishError);
-	[_publicationGateLock unlock];
-	if (!published) {
-		if ([publishError.userInfo[@"MADCLIPublicationRollbackFailed"] boolValue]) {
-			[self preserveStagedFilesForResult: pendingResult nodeResults: nodeResults];
+			NSString *currentDigest = MADPublicationFileSHA256(target);
+			if (currentDigest == nil ||
+				(self.sourceDigestAtOpen.length > 0 &&
+				 ![currentDigest isEqualToString:self.sourceDigestAtOpen])) {
+				if (error) {
+					*error = [NSError errorWithDomain:MADocumentErrorDomain
+												 code:MADocumentErrorSourceChanged
+											 userInfo:@{ NSLocalizedDescriptionKey:
+						NSLocalizedString(@"The report changed on disk since it was opened. Reopen it before refreshing.",
+							@"Refresh refusal when the saved report was replaced or removed externally.") }];
+				}
+				self.refreshExpectedDefinitionDigest = nil;
+				return NO;
+			}
+			self.sessionCacheDirectory = nil;
+			self.refreshExpectedDefinitionDigest = currentDigest;
+		} else {
+			NSError *sessionError = nil;
+			NSURL *owned = [self ensureOwnedSessionCacheDirectoryWithError:&sessionError];
+			if (owned == nil) {
+				if (error) *error = sessionError ?: [NSError errorWithDomain:MADocumentErrorDomain
+																		 code:MADocumentErrorRefreshPreparationFailed
+																	 userInfo:nil];
+				return NO;
+			}
+			self.sessionCacheDirectory = owned;
+			self.refreshExpectedDefinitionDigest = nil;
 		}
-		if (error != NULL) *error = publishError ?: [NSError errorWithDomain: NSStringFromClass([self class]) code: 5 userInfo: nil];
+		self.refreshPrepared = YES;
+		self.refreshSessionOnly = !cleanSaved;
+		self.refreshExpectedQueryRevision = context != nil ? context.queryChangeRevision : 0;
+		self.refreshExpectedDefinitionRevision = context != nil ? context.changeRevision : 0;
+		self.refreshExpectedParameters = [self.effectivePublicationParameterValues copy];
+		self.refreshExpectedRowSemanticsSnapshot = MADocumentRowSemanticsSnapshot(self);
+		return YES;
+	}
+}
+
+- (BOOL)verifyCurrentResultForExportWithError:(NSError * _Nullable * _Nullable)error {
+	MADDataResult *result = self.currentResult;
+	if (result == nil) {
+		if (error) *error = [NSError errorWithDomain:MADocumentErrorDomain
+												code:MADocumentErrorResultMissing
+											userInfo:@{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"There is no report result to print or export. Refresh the report first.",
+				@"Export refusal when no result is installed.") }];
+		return NO;
+	}
+	RptqStoreContext *context = self.storeContext;
+	if (context != nil && context.queryChangeRevision != self.resultQueryChangeRevision) {
+		if (error) *error = [NSError errorWithDomain:MADocumentErrorDomain
+												code:MADocumentErrorResultStale
+											userInfo:@{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The query changed after this result was refreshed. Refresh the report before printing or exporting.",
+				@"Export refusal after a query edit made the result stale.") }];
+		return NO;
+	}
+	NSError *verifyError = nil;
+	NSDictionary<NSString *, id> *parameters = self.resultVerified
+		? self.effectivePublicationParameterValues : nil;
+	BOOL verified = [self.execution verifyResult:result
+								 queryIdentifier:0
+									  parameters:parameters
+										   error:&verifyError];
+	if (!verified) {
+		if (error) {
+			NSMutableDictionary *info = [NSMutableDictionary dictionary];
+			info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The saved result could not be verified. Refresh the report before printing or exporting.",
+				@"Export refusal when a cached or prior result fails verification.");
+			if (verifyError != nil) {
+				info[NSLocalizedFailureReasonErrorKey] = verifyError.localizedDescription;
+				info[NSUnderlyingErrorKey] = verifyError;
+			}
+			*error = [NSError errorWithDomain:MADocumentErrorDomain
+										 code:MADocumentErrorResultNotVerified
+									 userInfo:info];
+		}
 		return NO;
 	}
 	return YES;
 }
 
-- (void)preserveStagedFilesForResult:(MADDataResult *)pending
-						 nodeResults:(nullable NSDictionary<NSNumber *, MADDataResult *> *)nodes {
-	if (pending == nil) return;
-	[_publicationStateLock lock];
-	if (self.preservedStagedIdentifiers == nil) self.preservedStagedIdentifiers = [NSMutableSet set];
-	if (pending.identifier.length > 0) [self.preservedStagedIdentifiers addObject: pending.identifier];
-	for (MADDataResult *node in nodes.allValues) {
-		if (node.identifier.length > 0) [self.preservedStagedIdentifiers addObject: node.identifier];
+- (NSDictionary<NSString *, id> *)publicationParameterValues {
+	return self.execution.publicationParameterValues;
+}
+
+- (void)setPublicationParameterValues:(NSDictionary<NSString *, id> *)publicationParameterValues {
+	self.execution.publicationParameterValues = publicationParameterValues;
+}
+
+- (MADDataResult *)currentResult {
+	return self.execution.currentResult;
+}
+
+- (MADDataResult *)pendingResult {
+	return self.execution.pendingResult;
+}
+
+- (NSDictionary<NSNumber *, MADDataResult *> *)nodeResults {
+	return self.execution.nodeResults;
+}
+
+- (void)setNodeResults:(NSDictionary<NSNumber *, MADDataResult *> *)results {
+	[self.execution setNodeResults:results];
+}
+
+- (MADDataResult *)beginRefreshResultWithError:(NSError * __autoreleasing *)error {
+	return [self.execution beginRefreshResultWithError:error];
+}
+
+- (BOOL)publishPendingResultWithError:(NSError * __autoreleasing *)error {
+	return [self publishPendingResult:self.pendingResult
+				installingNodeResults:nil
+					 refreshTelemetry:nil
+								error:error];
+}
+
+- (BOOL)publishPendingResult:(MADDataResult *)pendingResult
+	   installingNodeResults:(NSDictionary<NSNumber *, MADDataResult *> *)nodeResults
+			refreshTelemetry:(MADRefreshTelemetry *)telemetry
+					   error:(NSError * __autoreleasing *)error {
+	MADPublicationCommitValidationBlock validator = nil;
+	NSString *expectedDigest = self.refreshExpectedDefinitionDigest;
+	if (expectedDigest.length > 0) {
+		__weak typeof(self) weakSelf = self;
+		validator = ^BOOL(NSURL *__unused cacheDirectory, NSString *definitionFingerprint, NSError **validationError) {
+			MADocument *strongSelf = weakSelf;
+			NSString *currentExpected = nil;
+			@synchronized (strongSelf) {
+				currentExpected = strongSelf.refreshExpectedDefinitionDigest;
+			}
+			if (currentExpected.length > 0 && definitionFingerprint != nil &&
+				[definitionFingerprint isEqualToString:currentExpected]) {
+				return YES;
+			}
+			if (validationError) {
+				*validationError = [NSError errorWithDomain:MADocumentErrorDomain
+													   code:MADocumentErrorSourceChanged
+												   userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The report changed on disk while it was refreshing. Refresh the report again to publish a verified result.",
+						@"Refresh refusal when the saved report changed between preparation and publication.") }];
+			}
+			return NO;
+		};
 	}
-	[_publicationStateLock unlock];
+	BOOL published = [self.execution publishPendingResult:pendingResult
+								 installingNodeResults:nodeResults
+										  refreshTelemetry:telemetry
+											validateCommit:validator
+												didCommit:nil
+													 error:error];
+	if (published) {
+		[self captureCommittedResultIdentity];
+	}
+	return published;
+}
+
+- (void)captureCommittedResultIdentity {
+	RptqStoreContext *context = self.storeContext;
+	NSUInteger queryRevision = context != nil ? context.queryChangeRevision : 0;
+	NSUInteger expectedQueryRevision = self.refreshExpectedQueryRevision;
+	NSDictionary<NSString *, id> *expectedParameters = self.refreshExpectedParameters;
+	BOOL sessionOnly = self.refreshSessionOnly;
+	self.resultQueryChangeRevision = expectedQueryRevision;
+	self.resultRowSemanticsSnapshot = self.refreshExpectedRowSemanticsSnapshot
+		?: MADocumentRowSemanticsSnapshot(self);
+	self.resultVerified = NO;
+	self.resultExpectedDiskDigest = nil;
+	MADDataResult *current = self.currentResult;
+	if (current == nil) return;
+	if (queryRevision != expectedQueryRevision) {
+		// The query definition changed while the refresh ran; the materialized
+		// rows describe the earlier definition and must not be treated as current.
+		return;
+	}
+	if (sessionOnly) {
+		// A session result is not a durable publication; its files are still
+		// checked when used, and the next clean refresh publishes durably.
+		return;
+	}
+	NSError *verifyError = nil;
+	if ([self.execution verifyResult:current
+						 queryIdentifier:0
+							  parameters:expectedParameters ?: self.effectivePublicationParameterValues
+								   error:&verifyError]) {
+		self.resultVerified = YES;
+		NSURL *diskURL = self.saveTargetURL ?: self.fileURL;
+		self.resultExpectedDiskDigest = diskURL != nil ? MADPublicationFileSHA256(diskURL) : nil;
+	} else {
+		os_log_error(GetMadLog(), "Committed result failed verification: %@", verifyError);
+	}
 }
 
 - (void)discardPendingResult {
-	MADDataResult *pending = nil;
-	[_publicationGateLock lock];
-	[_publicationStateLock lock];
-	pending = _pendingResult;
-	_pendingResult = nil;
-	[_publicationStateLock unlock];
-	[_publicationGateLock unlock];
-	(void)[self removeStagedResultFiles: pending];
-}
-
-- (BOOL)resultIsInstalledGenerationLocked:(MADDataResult *)candidate {
-	if (candidate == nil) return NO;
-	NSString *identifier = candidate.identifier;
-	NSString *rowPath = candidate.rowDatabaseURL.path;
-	MADDataResult *current = _currentResult;
-	if (current == candidate ||
-		(identifier.length > 0 && [current.identifier isEqualToString: identifier]) ||
-		(rowPath.length > 0 && [current.rowDatabaseURL.path isEqualToString: rowPath])) {
-		return YES;
-	}
-	for (MADDataResult *node in _nodeResults.allValues) {
-		if (node == candidate ||
-			(identifier.length > 0 && [node.identifier isEqualToString: identifier]) ||
-			(rowPath.length > 0 && [node.rowDatabaseURL.path isEqualToString: rowPath])) {
-			return YES;
-		}
-	}
-	return NO;
+	[self.execution discardPendingResult];
 }
 
 - (NSError *)discardPendingResult:(MADDataResult *)pendingResult {
-	if (pendingResult == nil) return nil;
-	BOOL wasPending = NO;
-	BOOL isInstalledGeneration = NO;
-	[_publicationGateLock lock];
-	[_publicationStateLock lock];
-	if (_pendingResult == pendingResult) {
-		_pendingResult = nil;
-		wasPending = YES;
-	} else {
-		// A superseded staging result still belongs to this cleanup path, but a
-		// result that has become the document's current generation (or a node
-		// result) must never be closed or deleted by a stale discard.
-		isInstalledGeneration = [self resultIsInstalledGenerationLocked: pendingResult];
-	}
-	[_publicationStateLock unlock];
-	[_publicationGateLock unlock];
-	if (!wasPending && isInstalledGeneration) return nil;
-	return [self removeStagedResultFiles: pendingResult];
+	return [self.execution discardPendingResult:pendingResult];
 }
 
-- (NSError *)removeStagedResultFiles:(MADDataResult *)pending {
-	if (pending == nil) return nil;
-	NSURL *rowDatabaseURL = pending.rowDatabaseURL;
-	NSURL *columnMapURL = pending.columnMapURL;
-	NSString *stagedIdentifier = [pending.identifier copy];
-	NSURL *stagedDirectory = columnMapURL.URLByDeletingLastPathComponent ?: rowDatabaseURL.URLByDeletingLastPathComponent;
-	MADDataTableFast *table = pending.dataTable;
-	[table closeConnections];
-	pending = nil;
-	// A publication whose rollback failed may be committed; never delete its
-	// generation files from a cleanup path.
-	[_publicationStateLock lock];
-	BOOL preserved = stagedIdentifier.length > 0 &&
-		[self.preservedStagedIdentifiers containsObject: stagedIdentifier];
-	[_publicationStateLock unlock];
-	if (preserved) return nil;
+- (MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL error:(NSError **)error {
+	return [self.execution loadResultFromColumnMapURL:columnMapURL error:error];
+}
 
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	NSError *removeError = nil;
-	NSError *firstFailure = nil;
-	if (rowDatabaseURL != nil && [fileManager fileExistsAtPath: rowDatabaseURL.path]) {
-		if (![fileManager removeItemAtURL: rowDatabaseURL error: &removeError]) {
-			os_log_error(GetMadLog(), "Failed to remove the staged row file %@: %@",
-						 rowDatabaseURL.lastPathComponent, removeError.localizedDescription);
-			firstFailure = removeError;
-		}
-	}
-	if (columnMapURL != nil && [fileManager fileExistsAtPath: columnMapURL.path]) {
-		if (![fileManager removeItemAtURL: columnMapURL error: &removeError]) {
-			os_log_error(GetMadLog(), "Failed to remove the staged column map %@: %@",
-						 columnMapURL.lastPathComponent, removeError.localizedDescription);
-			if (firstFailure == nil) firstFailure = removeError;
-		}
-	}
-	if (stagedIdentifier.length > 0 && stagedDirectory != nil) {
-		MADPublicationEndStaging(stagedDirectory, stagedIdentifier);
-	}
-	return firstFailure;
+- (BOOL)installResult:(MADDataResult *)result
+   forQueryIdentifier:(int64_t)queryIdentifier
+			   isRoot:(BOOL)isRoot
+				error:(NSError **)error {
+	return [self.execution installResult:result
+					 forQueryIdentifier:queryIdentifier
+								  isRoot:isRoot
+								   error:error];
 }
 
 - (MADRefreshTelemetry *)refreshTelemetryForResult:(MADDataResult *)result {
-	if (result == nil) return nil;
-	if (result.refreshTelemetry != nil) return result.refreshTelemetry;
-	NSURL *mapURL = result.columnMapURL;
-	NSURL *cacheDirectory = mapURL.URLByDeletingLastPathComponent ?: [self cachedFilesDirectory];
-	MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecarForResult(result.identifier, cacheDirectory);
-	if (telemetry != nil &&
-		([telemetry.generationIdentifier isEqualToString: result.identifier] ||
-		 [telemetry.nodeGenerationIdentifiers containsObject: result.identifier])) {
-		result.refreshTelemetry = telemetry;
-		return telemetry;
-	}
-	return nil;
+	return [self.execution refreshTelemetryForResult:result];
+}
+
+- (nullable NSDate *)publishedAtForResult:(nullable MADDataResult *)result {
+	return [self.execution publishedAtForResult:result];
 }
 
 - (BOOL)writePublishedColumnMapData:(NSData *)data toURL:(NSURL *)url error:(NSError * __autoreleasing *)error {
@@ -622,35 +725,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 		_autosaveEnabled = YES;
 		_saveTargetURL = url.copy;
 		_documentStore = [MADDocumentStore storeForDocumentURL: url];
-		_publicationGateLock = [[NSRecursiveLock alloc] init];
-		_publicationStateLock = [[NSRecursiveLock alloc] init];
-		
-		NSUInteger dataTableIdHash = self.documentStore.cacheNamespaceHash;
-		
-		MADDataTableFast *datatable = [[MADDataTableFast alloc] initWithId:dataTableIdHash];
-		[datatable prepareForReadOnlyCache];
-		datatable.cacheDelegate = self;
-		
-		NSString *cacheName = [datatable newFilenameMDCache];
-		NSURL *cacheUrl = [self newUrlCacheForFilename:cacheName];
-		self.urlDataTableCache = cacheUrl;
-		
-		NSError *error = nil;
-		BOOL loaded = [datatable loadFromCacheWithUrl:cacheUrl error:&error];
-		if (error != nil) {
-			os_log_error(GetMadLog(), "Error: %@", error);
-		}
-		self.dataTable = datatable;
-		MADDataResult *loadedResult = loaded ? [MADDataResult resultWithDataTable: datatable
-																	columnMapURL: cacheUrl] : nil;
-		if (loadedResult != nil) {
-			MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecar(loadedResult.identifier,
-				cacheUrl.URLByDeletingLastPathComponent);
-			if (telemetry != nil && [telemetry.generationIdentifier isEqualToString: loadedResult.identifier]) {
-				loadedResult.refreshTelemetry = telemetry;
-			}
-		}
-		self.currentResult = loadedResult;
+		_execution = [[MADDocumentExecution alloc] initWithHost:self];
 		
 		MADocumentState *documentState = [[MADocumentState alloc] init];
 		self.documentStatus = documentState;
@@ -772,13 +847,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 }
 
 - (NSURL *)urlDataTableCache {
-	NSString *cacheName = [self.dataTable newFilenameMDCache];
-	return [self newUrlCacheForFilename:cacheName];
-}
-
-- (NSURL *)newUrlCacheForFilename:(NSString *)filename {
-	return [self.cachedFilesDirectory URLByAppendingPathComponent: filename
-													  isDirectory: NO];
+	return self.execution.urlDataTableCache;
 }
 
 - (NSURL *)urlGuts {
@@ -793,7 +862,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 #pragma mark MADCacheProtocol
 
 - (NSURL *)cachedFilesDirectory {
-	return self.documentStore.cacheDirectory;
+	return self.sessionCacheDirectory ?: self.documentStore.cacheDirectory;
 }
 
 #pragma mark -
@@ -842,7 +911,18 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 	if (success) {
 		NSError *error = nil;
 		success = [self openPortableStoreWithError:&error];
-		if (success) [self readDocumentMetadata];
+		if (success) {
+			[self readDocumentMetadata];
+			self.sessionCacheDirectory = nil;
+			[self removeOwnedSessionCacheDirectory];
+			self.sourceDigestAtOpen = MADPublicationFileSHA256(url);
+			self.resultQueryChangeRevision = self.storeContext.queryChangeRevision;
+			self.resultVerified = NO;
+			self.resultExpectedDiskDigest = nil;
+			self.refreshPrepared = NO;
+			self.refreshExpectedDefinitionDigest = nil;
+			[self resetCache];
+		}
 		if (!success && error != nil && outError != NULL) {
 			*outError = error;
 		}
@@ -977,6 +1057,9 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		}
 	}
 	[self.documentStore close];
+	[self.execution clearInstalledResult];
+	self.sessionCacheDirectory = nil;
+	[self removeOwnedSessionCacheDirectory];
 
 	// A document that was never opened through UIDocument (or is already closed) has
 	// no file presenter to release and no state to move, and UIDocument's close
@@ -999,6 +1082,32 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 /// previous document is never written by it.
 - (BOOL)writeStoreAndArchiveToURL:(NSURL *)destinationURL
 							error:(NSError * __autoreleasing *)outError {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *target = destinationURL ?: (self.saveTargetURL ?: self.fileURL);
+	if (target == nil) {
+		if (outError != nil) {
+			*outError = [NSError errorWithDomain:MADocumentErrorDomain
+											code:MADocumentErrorSaveDestinationUnavailable
+										userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The document has no destination to save to.", @"Save error when no destination URL is available.") }];
+		}
+		return NO;
+	}
+	NSURL *previousTarget = self.saveTargetURL ?: self.fileURL;
+	BOOL pathChanged = previousTarget == nil || !MADocumentURLsReferToSamePath(previousTarget, target);
+	BOOL refreshInFlight = self.pendingResult != nil;
+	if (pathChanged && refreshInFlight) {
+		if (outError != nil) {
+			*outError = [NSError errorWithDomain:MADocumentErrorDomain
+											code:MADocumentErrorSaveDuringRefresh
+										userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"Wait for the current refresh to finish before saving under a different name.",
+					@"Save As refusal while a refresh is still running.") }];
+		}
+		return NO;
+	}
+	NSString *previousDigest = (previousTarget != nil && [fileManager fileExistsAtPath:previousTarget.path])
+		? MADPublicationFileSHA256(previousTarget) : nil;
 	// A composed document has an explicit root query.  Check the document row
 	// directly rather than through -activeDocumentModel, which asserts when the
 	// document has not been inserted yet (the create flow saves before it does).
@@ -1023,16 +1132,6 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	}
 	[self writeDocumentMetadata];
 
-	NSURL *target = destinationURL ?: (self.saveTargetURL ?: self.fileURL);
-	if (target == nil) {
-		if (outError != nil) {
-			*outError = [NSError errorWithDomain: NSStringFromClass([self class])
-											code: 20
-										userInfo: @{ NSLocalizedDescriptionKey:
-				NSLocalizedString(@"The document has no destination to save to.", @"Save error when no destination URL is available.") }];
-		}
-		return NO;
-	}
 	MADArchiveManager *archiveManager = [[MADArchiveManager alloc] initWithFileWrapperURL:self.urlGuts
 																		   archiveURL:target];
 	archiveManager.checkpointed = YES;
@@ -1051,32 +1150,64 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		}
 		return NO;
 	}
-	BOOL targetChanged = self.saveTargetURL != nil &&
-		!MADocumentURLsReferToSamePath(self.saveTargetURL, target);
+	NSString *committedDigest = MADPublicationFileSHA256(target);
 	self.saveTargetURL = target;
-	if (targetChanged) {
-		[_publicationGateLock lock];
+	if (pathChanged) {
 		// Relative sources resolve against the saved document's directory, so a
 		// Save As to another location must rebuild the connection from the new
 		// target on the next use.  The cache/publication namespace follows the new
 		// document identity; a result from the old identity is not published under
 		// it (and a cache at the destination may belong to the previous file there).
-		[self discardPendingResult];
 		self.database = nil;
 		[self resetMainQuery];
-		MADDataTableFast *oldTable = self.dataTable;
-		[oldTable closeConnections];
 		[self.documentStore rebindDocumentURL: target];
-		MADDataTableFast *datatable = [[MADDataTableFast alloc] initWithId:self.documentStore.cacheNamespaceHash];
-		[datatable prepareForReadOnlyCache];
-		datatable.cacheDelegate = self;
-		self.urlDataTableCache = [self newUrlCacheForFilename:[datatable newFilenameMDCache]];
-		self.dataTable = datatable;
-		self.currentResult = nil;
-		self.nodeResults = nil;
-		[_renderDataSource clearImplicitPin];
-		self.suppressCacheLoad = YES;
-		[_publicationGateLock unlock];
+		[self.execution rebindCacheNamespace];
+		self.sessionCacheDirectory = nil;
+		[self removeOwnedSessionCacheDirectory];
+		self.sourceDigestAtOpen = committedDigest;
+		self.resultQueryChangeRevision = self.storeContext.queryChangeRevision;
+		self.resultVerified = NO;
+		self.resultExpectedDiskDigest = nil;
+		self.refreshPrepared = NO;
+		@synchronized (self) {
+			self.refreshExpectedDefinitionDigest = nil;
+		}
+		return YES;
+	}
+	self.sourceDigestAtOpen = committedDigest;
+	RptqStoreContext *context = self.storeContext;
+	NSUInteger queryRevision = context != nil ? context.queryChangeRevision : 0;
+	NSUInteger definitionRevision = context != nil ? context.changeRevision : 0;
+	if (refreshInFlight && self.refreshPrepared) {
+		// A same-path save during an in-flight refresh may update the bytes the
+		// commit expects only when the definition the refresh is testing is the
+		// one that was saved.  Otherwise the commit validator keeps the earlier
+		// digest and the refresh fails closed.
+		@synchronized (self) {
+			if (self.pendingResult != nil &&
+				queryRevision == self.refreshExpectedQueryRevision &&
+				definitionRevision == self.refreshExpectedDefinitionRevision) {
+				self.refreshExpectedDefinitionDigest = committedDigest;
+			}
+		}
+	}
+	if (self.resultVerified &&
+		queryRevision == self.resultQueryChangeRevision &&
+		previousDigest.length > 0 && committedDigest.length > 0 &&
+		![previousDigest isEqualToString:committedDigest]) {
+		NSError *restampError = nil;
+		if ([self.execution restampReceiptAfterSaveFromDigest:previousDigest
+													 toDigest:committedDigest
+														error:&restampError]) {
+			self.resultExpectedDiskDigest = committedDigest;
+		} else {
+			os_log_error(GetMadLog(), "Could not bind the saved result to the new archive bytes: %@", restampError);
+			self.resultVerified = NO;
+			self.resultExpectedDiskDigest = nil;
+		}
+	} else if (self.resultVerified && queryRevision != self.resultQueryChangeRevision) {
+		self.resultVerified = NO;
+		self.resultExpectedDiskDigest = nil;
 	}
 	return YES;
 }
@@ -1360,6 +1491,14 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 // for is MADDocumentRenderDataSource's, one implementation shared with the headless
 // document (docs/developers/build/linux.md §9 Phase E).  These forward, so the app's callers keep asking
 // the document and the answers stay exactly what they were.
+
+- (BOOL)usesVerifiedPublicationReads {
+	return YES;
+}
+
+- (void)executionClearImplicitRenderPin {
+	[_renderDataSource clearImplicitPin];
+}
 
 - (MADDocumentRenderDataSource *)renderDataSource {
 	if (_renderDataSource == nil) {

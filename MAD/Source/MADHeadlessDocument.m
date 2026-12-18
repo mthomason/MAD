@@ -23,6 +23,7 @@
 #import "MADConstants.h"
 #import "MADPublication.h"
 #import "MADPublicationReceipt.h"
+#import "MADDocumentExecution.h"
 #import "MADDatabase+Constructor.h"
 #import "MADDatabaseConnection+Constructor.h"
 #import "MADDocumentRenderDataSource.h"
@@ -91,8 +92,8 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	return [temporaryDirectory URLByAppendingPathComponent: name isDirectory: YES];
 }
 
-@interface MADHeadlessDocument ()
-@property (nonatomic, assign) BOOL suppressCacheLoad;
+@interface MADHeadlessDocument () <MADDocumentExecutionHost>
+@property (nonatomic, strong, readonly) MADDocumentExecution *execution;
 - (BOOL)workingDefinitionIsComposed;
 - (BOOL)archiveWorkingStoreToURL:(NSURL *)url reproducible:(BOOL)reproducible
 						  composed:(BOOL)composed error:(NSError * _Nullable __autoreleasing *)error;
@@ -103,10 +104,6 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	RptqDocument *_activeDocumentModel;
 	MADQueryFull *_mainQuery;
 	MADDatabase *_database;
-	MADDataTableFast *_dataTable;
-	MADDataResult *_currentResult;
-	MADDataResult *_pendingResult;
-	NSDictionary<NSNumber *, MADDataResult *> *_nodeResults;
 	int64_t _renderQueryIdentifier;
 	BOOL _refreshed;
 	NSMutableDictionary<NSNumber *, NSDictionary<NSString *, id> *> *_transportConfigurations;
@@ -118,12 +115,8 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	MTPaper *_paper;
 	BOOL _hasExplicitPaperType;
 	MTPaperType _explicitPaperType;
-	NSRecursiveLock *_publicationGateLock;
-	NSRecursiveLock *_publicationStateLock;
-	NSDictionary<NSString *, id> *_publicationParameterValues;
 	MADHeadlessPublicationCommitValidator _publicationCommitValidator;
 	MADHeadlessPublicationCommitObserver _publicationCommitObserver;
-	NSMutableSet<NSString *> *_preservedStagedIdentifiers;
 }
 
 + (instancetype)documentWithContentsOfURL:(NSURL *)url error:(NSError * __autoreleasing *)error {
@@ -255,17 +248,13 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 		_documentStore = [MADDocumentStore storeForDocumentURL: url
 													   gutsURL: MADHeadlessDocumentGutsURL(url)];
 
-		MADDataTableFast *dataTable = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
-		[dataTable prepareForReadOnlyCache];
-		dataTable.cacheDelegate = self;
-		_dataTable = dataTable;
-		_publicationGateLock = [[NSRecursiveLock alloc] init];
-		_publicationStateLock = [[NSRecursiveLock alloc] init];
+		_execution = [[MADDocumentExecution alloc] initWithHost:self];
 	}
 	return self;
 }
 
 - (void)dealloc {
+	[_execution clearInstalledResult];
 	[_documentStore close];
 	[[NSFileManager defaultManager] removeItemAtURL: _documentStore.gutsURL error: NULL];
 }
@@ -419,45 +408,28 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	// A recovered checkpoint was read from the recovery directory, but it is the
 	// unsaved working copy of `url`: relative sources and a later save resolve
 	// against the original, while the store keeps working from its private guts.
-	[_publicationGateLock lock];
 	NSURL *previous = _fileURL;
 	_fileURL = [url copy];
 	if (url == nil || _documentStore == nil) {
-		[_publicationGateLock unlock];
 		return;
 	}
 	if (previous != nil &&
 		[previous.path.stringByStandardizingPath isEqualToString: url.path.stringByStandardizingPath]) {
-		[_publicationGateLock unlock];
 		return;
 	}
 	// The cache/publication namespace follows the document identity.  A result
 	// materialized under the old identity must not be published under another
 	// document's namespace (and a cache left under the new identity may belong to
 	// the previous file at that path); reset to a fresh table for the new identity.
-	[self discardPendingResult];
-	MADDataTableFast *oldTable = nil;
-	[_publicationStateLock lock];
-	oldTable = _dataTable;
-	[_publicationStateLock unlock];
-	[oldTable closeConnections];
+	[self.execution discardPendingResult];
 	[self.documentStore rebindDocumentURL: url];
-	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
-	[table prepareForReadOnlyCache];
-	table.cacheDelegate = self;
-	[_publicationStateLock lock];
-	_dataTable = table;
-	_currentResult = nil;
-	_nodeResults = nil;
-	[_publicationStateLock unlock];
+	[self.execution rebindCacheNamespace];
 	[_renderDataSource clearImplicitPin];
 	_sessionCacheDirectory = nil;
 	_database = nil;
 	_mainQuery = nil;
 	_activeDocumentModel = nil;
 	_refreshed = NO;
-	_suppressCacheLoad = YES;
-	[_publicationGateLock unlock];
 }
 
 #pragma mark - The definition
@@ -509,47 +481,39 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 }
 
 - (NSDictionary<NSString *, id> *)publicationParameterValues {
-	[_publicationStateLock lock];
-	NSDictionary<NSString *, id> *values = _publicationParameterValues;
-	[_publicationStateLock unlock];
-	return values;
+	return self.execution.publicationParameterValues;
 }
 
 - (void)setPublicationParameterValues:(NSDictionary<NSString *, id> *)publicationParameterValues {
-	[_publicationStateLock lock];
-	_publicationParameterValues = [publicationParameterValues copy];
-	[_publicationStateLock unlock];
+	self.execution.publicationParameterValues = publicationParameterValues;
 }
 
 - (MADHeadlessPublicationCommitValidator)publicationCommitValidator {
-	[_publicationStateLock lock];
-	MADHeadlessPublicationCommitValidator validator = _publicationCommitValidator;
-	[_publicationStateLock unlock];
-	return validator;
+	@synchronized (self) {
+		return _publicationCommitValidator;
+	}
 }
 
 - (void)setPublicationCommitValidator:(MADHeadlessPublicationCommitValidator)validator {
-	[_publicationStateLock lock];
-	_publicationCommitValidator = [validator copy];
-	[_publicationStateLock unlock];
+	@synchronized (self) {
+		_publicationCommitValidator = [validator copy];
+	}
 }
 
 - (MADHeadlessPublicationCommitObserver)publicationCommitObserver {
-	[_publicationStateLock lock];
-	MADHeadlessPublicationCommitObserver observer = _publicationCommitObserver;
-	[_publicationStateLock unlock];
-	return observer;
+	@synchronized (self) {
+		return _publicationCommitObserver;
+	}
 }
 
 - (void)setPublicationCommitObserver:(MADHeadlessPublicationCommitObserver)observer {
-	[_publicationStateLock lock];
-	_publicationCommitObserver = [observer copy];
-	[_publicationStateLock unlock];
+	@synchronized (self) {
+		_publicationCommitObserver = [observer copy];
+	}
 }
 
 - (NSURL *)urlDataTableCache {
-	NSString *cacheName = [self.dataTable newFilenameMDCache];
-	return [self.cachedFilesDirectory URLByAppendingPathComponent: cacheName isDirectory: NO];
+	return self.execution.urlDataTableCache;
 }
 
 - (NSURL *)cachedFilesDirectory {
@@ -755,10 +719,11 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 #pragma mark - The rows
 
 - (MADDataTableFast *)dataTable {
-	[_publicationStateLock lock];
-	MADDataTableFast *table = _dataTable;
-	[_publicationStateLock unlock];
-	return table;
+	return self.execution.dataTable;
+}
+
+- (void)setDataTable:(MADDataTableFast *)dataTable {
+	[self.execution setDataTable:dataTable];
 }
 
 - (void)setTransportConfiguration:(NSDictionary<NSString *, id> *)configuration
@@ -772,118 +737,39 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 }
 
 - (void)resetCache {
-	[_publicationGateLock lock];
-	MADDataTableFast *dataTable = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
-	[dataTable prepareForReadOnlyCache];
-	dataTable.cacheDelegate = self;
-	if (_suppressCacheLoad) {
-		[_publicationStateLock lock];
-		_dataTable = dataTable;
-		_currentResult = nil;
-		_nodeResults = nil;
-		[_publicationStateLock unlock];
-		[_renderDataSource clearImplicitPin];
-		[_publicationGateLock unlock];
-		return;
-	}
-	NSError *error = nil;
-	BOOL loaded = [dataTable loadFromCacheWithUrl: self.urlDataTableCache error: &error];
-	// -215 is "no cache file yet", which is the normal state of a document that has
-	// never been refreshed where this runs; MADocument filters it the same way.
-	if (error != nil && error.code != -215) {
-		os_log_error(GetMadLog(), "Error: %@", error);
-	}
-	MADDataResult *loadedResult = loaded ? [MADDataResult resultWithDataTable: dataTable
-																columnMapURL: self.urlDataTableCache] : nil;
-	if (loadedResult != nil) {
-		MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecar(loadedResult.identifier,
-			loadedResult.columnMapURL.URLByDeletingLastPathComponent);
-		if (telemetry != nil && [telemetry.generationIdentifier isEqualToString: loadedResult.identifier]) {
-			loadedResult.refreshTelemetry = telemetry;
-		}
-	}
-	[_publicationStateLock lock];
-	_dataTable = dataTable;
-	_currentResult = loadedResult;
-	_nodeResults = nil;
-	[_publicationStateLock unlock];
-	[_renderDataSource clearImplicitPin];
-	[_publicationGateLock unlock];
+	[self.execution resetCache];
 }
 
 #pragma mark - Publication
 
 - (MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL error:(NSError **)error {
-	if (columnMapURL == nil) {
-		if (error) *error = [NSError errorWithDomain: @"MADHeadlessDocument" code: 17 userInfo: @{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"No generation column map was supplied.", @"Error when a pinned generation read is asked for without a column map.") }];
-		return nil;
-	}
-	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
-	[table prepareForReadOnlyCache];
-	table.cacheDelegate = self;
-	if (![table loadFromCacheWithUrl: columnMapURL error: error]) return nil;
-	MADDataResult *result = [MADDataResult resultWithDataTable: table columnMapURL: columnMapURL];
-	MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecarForResult(result.identifier,
-		columnMapURL.URLByDeletingLastPathComponent);
-	if (telemetry != nil &&
-		([telemetry.generationIdentifier isEqualToString: result.identifier] ||
-		 [telemetry.nodeGenerationIdentifiers containsObject: result.identifier])) {
-		result.refreshTelemetry = telemetry;
-	}
-	return result;
+	return [self.execution loadResultFromColumnMapURL:columnMapURL error:error];
 }
 
 - (BOOL)installResult:(MADDataResult *)result
    forQueryIdentifier:(int64_t)queryIdentifier
 			   isRoot:(BOOL)isRoot
 				error:(NSError **)error {
-	if (result == nil) {
-		if (error) *error = [NSError errorWithDomain: @"MADHeadlessDocument" code: 18 userInfo: @{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"No result generation was supplied.", @"Error when a pinned result is installed without one.") }];
-		return NO;
-	}
-	if (isRoot) {
-		[_publicationStateLock lock];
-		_dataTable = result.dataTable;
-		_currentResult = result;
-		[_publicationStateLock unlock];
-		return YES;
-	}
-	[_publicationStateLock lock];
-	NSMutableDictionary<NSNumber *, MADDataResult *> *nodes =
-		[_nodeResults mutableCopy] ?: [NSMutableDictionary dictionary];
-	nodes[@(queryIdentifier)] = result;
-	_nodeResults = nodes;
-	[_publicationStateLock unlock];
-	return YES;
+	return [self.execution installResult:result
+					 forQueryIdentifier:queryIdentifier
+								  isRoot:isRoot
+								   error:error];
 }
 
 - (MADDataResult *)currentResult {
-	[_publicationStateLock lock];
-	MADDataResult *result = _currentResult;
-	[_publicationStateLock unlock];
-	return result;
+	return self.execution.currentResult;
 }
 
 - (MADDataResult *)pendingResult {
-	[_publicationStateLock lock];
-	MADDataResult *result = _pendingResult;
-	[_publicationStateLock unlock];
-	return result;
+	return self.execution.pendingResult;
 }
 
 - (NSDictionary<NSNumber *, MADDataResult *> *)nodeResults {
-	[_publicationStateLock lock];
-	NSDictionary<NSNumber *, MADDataResult *> *results = _nodeResults;
-	[_publicationStateLock unlock];
-	return results;
+	return self.execution.nodeResults;
 }
 
 - (void)setNodeResults:(NSDictionary<NSNumber *, MADDataResult *> *)results {
-	[_publicationStateLock lock];
-	_nodeResults = [results copy];
-	[_publicationStateLock unlock];
+	[self.execution setNodeResults:results];
 }
 
 - (int64_t)renderQueryIdentifier {
@@ -895,38 +781,7 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 }
 
 - (MADDataResult *)beginRefreshResultWithError:(NSError * __autoreleasing *)error {
-	// Hold the publication gate across establishing the prior cache and staging
-	// the new result so this cannot overwrite a concurrent first publication.
-	[_publicationGateLock lock];
-	// Establish the last published result from the cache before staging the next
-	// one, so a failed refresh has something to leave usable.
-	if (self.currentResult == nil) {
-		[self resetCache];
-	}
-
-	NSString *generation = NSUUID.UUID.UUIDString;
-	NSURL *stagingDirectory = self.cachedFilesDirectory;
-	NSError *leaseError = nil;
-	if (!MADPublicationBeginStaging(stagingDirectory, generation, &leaseError)) {
-		[_publicationGateLock unlock];
-		if (error) *error = leaseError;
-		return nil;
-	}
-	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
-	table.cacheFileIdentifier = generation;
-	table.cacheDelegate = self;
-	NSURL *columnMapURL = [stagingDirectory URLByAppendingPathComponent:
-		[generation stringByAppendingPathExtension:@"mdcache"]];
-
-	MADDataResult *pending = [[MADDataResult alloc] initWithIdentifier: generation
-															dataTable: table
-													   rowDatabaseURL: table.rowDatabaseURL
-														 columnMapURL: columnMapURL];
-	[_publicationStateLock lock];
-	_pendingResult = pending;
-	[_publicationStateLock unlock];
-	[_publicationGateLock unlock];
-	return pending;
+	return [self.execution beginRefreshResultWithError:error];
 }
 
 - (BOOL)publishPendingResultWithError:(NSError * __autoreleasing *)error {
@@ -940,202 +795,26 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 		   installingNodeResults:(NSDictionary<NSNumber *, MADDataResult *> *)nodeResults
 				refreshTelemetry:(MADRefreshTelemetry *)telemetry
 						   error:(NSError * __autoreleasing *)error {
-	if (pendingResult == nil) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain: NSStringFromClass([self class])
-										  code: 1
-									  userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"There is no pending refresh result.", @"No result to publish.") }];
-		}
-		return NO;
-	}
-	[_publicationStateLock lock];
-	BOOL stillStaged = (_pendingResult == pendingResult);
-	[_publicationStateLock unlock];
-	if (!stillStaged) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain: NSStringFromClass([self class])
-										  code: 7
-									  userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"A newer refresh superseded the staged result; it was not published.", @"Stale publication refused.") }];
-		}
-		return NO;
-	}
-	if (telemetry != nil && telemetry.generationIdentifier.length > 0 &&
-		![telemetry.generationIdentifier isEqualToString: pendingResult.identifier]) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain: NSStringFromClass([self class])
-										  code: 6
-									  userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The refresh telemetry does not belong to the staged generation.", @"Telemetry/generation mismatch on publication.") }];
-		}
-		return NO;
-	}
-
-	NSMutableSet<NSString *> *protectedIdentifiers = [NSMutableSet set];
-	void (^protectResult)(MADDataResult *) = ^(MADDataResult *result) {
-		if (result.identifier.length > 0) [protectedIdentifiers addObject: result.identifier];
-	};
-	protectResult(self.currentResult);
-	protectResult(self.renderDataSource.result);
-	for (MADDataResult *node in self.nodeResults.allValues) protectResult(node);
-	__block NSError *publishError = nil;
 	MADHeadlessPublicationCommitValidator validator = self.publicationCommitValidator;
 	MADHeadlessPublicationCommitObserver observer = self.publicationCommitObserver;
-	[_publicationGateLock lock];
-	BOOL published = MADPublicationCommitPendingResultWithHooks(self,
-		pendingResult,
-		nodeResults,
-		telemetry,
-		^BOOL(NSData *columnMapData, NSURL *stableURL, NSError **mapError) {
-			return [self writePublishedColumnMapData: columnMapData toURL: stableURL error: mapError];
-		},
-		^(MADDataResult *publishedResult, MADRefreshTelemetry *publishedTelemetry) {
-			(void)publishedTelemetry;
-			[_publicationStateLock lock];
-			_dataTable = publishedResult.dataTable;
-			_currentResult = publishedResult;
-			if (nodeResults != nil) {
-				_nodeResults = [nodeResults copy];
-			}
-			_pendingResult = nil;
-			_suppressCacheLoad = NO;
-			[_publicationStateLock unlock];
-		},
-		[protectedIdentifiers copy],
-		validator,
-		observer,
-		&publishError);
-	[_publicationGateLock unlock];
-	if (!published) {
-		if ([publishError.userInfo[@"MADCLIPublicationRollbackFailed"] boolValue]) {
-			[self preserveStagedFilesForResult: pendingResult nodeResults: nodeResults];
-		}
-		if (error != NULL) *error = publishError ?: [NSError errorWithDomain: NSStringFromClass([self class]) code: 5 userInfo: nil];
-		return NO;
-	}
-	return YES;
-}
-
-- (void)preserveStagedFilesForResult:(MADDataResult *)pending
-						 nodeResults:(nullable NSDictionary<NSNumber *, MADDataResult *> *)nodes {
-	if (pending == nil) return;
-	[_publicationStateLock lock];
-	if (_preservedStagedIdentifiers == nil) _preservedStagedIdentifiers = [NSMutableSet set];
-	if (pending.identifier.length > 0) [_preservedStagedIdentifiers addObject: pending.identifier];
-	for (MADDataResult *node in nodes.allValues) {
-		if (node.identifier.length > 0) [_preservedStagedIdentifiers addObject: node.identifier];
-	}
-	[_publicationStateLock unlock];
+	return [self.execution publishPendingResult:pendingResult
+						installingNodeResults:nodeResults
+							 refreshTelemetry:telemetry
+								 validateCommit:validator
+									 didCommit:observer
+										  error:error];
 }
 
 - (void)discardPendingResult {
-	MADDataResult *pending = nil;
-	[_publicationGateLock lock];
-	[_publicationStateLock lock];
-	pending = _pendingResult;
-	_pendingResult = nil;
-	[_publicationStateLock unlock];
-	[_publicationGateLock unlock];
-	(void)[self removeStagedResultFiles: pending];
-}
-
-- (BOOL)resultIsInstalledGenerationLocked:(MADDataResult *)candidate {
-	if (candidate == nil) return NO;
-	NSString *identifier = candidate.identifier;
-	NSString *rowPath = candidate.rowDatabaseURL.path;
-	MADDataResult *current = _currentResult;
-	if (current == candidate ||
-		(identifier.length > 0 && [current.identifier isEqualToString: identifier]) ||
-		(rowPath.length > 0 && [current.rowDatabaseURL.path isEqualToString: rowPath])) {
-		return YES;
-	}
-	for (MADDataResult *node in _nodeResults.allValues) {
-		if (node == candidate ||
-			(identifier.length > 0 && [node.identifier isEqualToString: identifier]) ||
-			(rowPath.length > 0 && [node.rowDatabaseURL.path isEqualToString: rowPath])) {
-			return YES;
-		}
-	}
-	return NO;
+	[self.execution discardPendingResult];
 }
 
 - (NSError *)discardPendingResult:(MADDataResult *)pendingResult {
-	if (pendingResult == nil) return nil;
-	BOOL wasPending = NO;
-	BOOL isInstalledGeneration = NO;
-	[_publicationGateLock lock];
-	[_publicationStateLock lock];
-	if (_pendingResult == pendingResult) {
-		_pendingResult = nil;
-		wasPending = YES;
-	} else {
-		// A superseded staging result still belongs to this cleanup path, but a
-		// result that has become the document's current generation (or a node
-		// result) must never be closed or deleted by a stale discard.
-		isInstalledGeneration = [self resultIsInstalledGenerationLocked: pendingResult];
-	}
-	[_publicationStateLock unlock];
-	[_publicationGateLock unlock];
-	if (!wasPending && isInstalledGeneration) return nil;
-	return [self removeStagedResultFiles: pendingResult];
-}
-
-- (NSError *)removeStagedResultFiles:(MADDataResult *)pending {
-	if (pending == nil) return nil;
-	NSURL *rowDatabaseURL = pending.rowDatabaseURL;
-	NSURL *columnMapURL = pending.columnMapURL;
-	NSString *stagedIdentifier = [pending.identifier copy];
-	NSURL *stagedDirectory = columnMapURL.URLByDeletingLastPathComponent ?: rowDatabaseURL.URLByDeletingLastPathComponent;
-	MADDataTableFast *table = pending.dataTable;
-	// Close the staged table's handles before removing its files: Windows cannot
-	// delete a file whose handle is still open, and the reader otherwise stays open
-	// for the table's whole lifetime (holding the space on Apple).
-	[table closeConnections];
-	pending = nil;
-	// A publication whose rollback failed may be committed; never delete its
-	// generation files from a cleanup path.
-	[_publicationStateLock lock];
-	BOOL preserved = stagedIdentifier.length > 0 &&
-		[_preservedStagedIdentifiers containsObject: stagedIdentifier];
-	[_publicationStateLock unlock];
-	if (preserved) return nil;
-
-	// A removal failure is observable but must not clobber the refresh's own error;
-	// the discard is a cleanup, so its result is logged, not returned.
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	NSError *removeError = nil;
-	NSError *firstFailure = nil;
-	if (rowDatabaseURL != nil && [fileManager fileExistsAtPath: rowDatabaseURL.path]) {
-		if (![fileManager removeItemAtURL: rowDatabaseURL error: &removeError]) {
-			os_log_error(GetMadLog(), "Failed to remove the staged row file %@: %@",
-						 rowDatabaseURL.lastPathComponent, removeError.localizedDescription);
-			firstFailure = removeError;
-		}
-	}
-	if (columnMapURL != nil && [fileManager fileExistsAtPath: columnMapURL.path]) {
-		if (![fileManager removeItemAtURL: columnMapURL error: &removeError]) {
-			os_log_error(GetMadLog(), "Failed to remove the staged column map %@: %@",
-						 columnMapURL.lastPathComponent, removeError.localizedDescription);
-			if (firstFailure == nil) firstFailure = removeError;
-		}
-	}
-	if (stagedIdentifier.length > 0 && stagedDirectory != nil) {
-		MADPublicationEndStaging(stagedDirectory, stagedIdentifier);
-	}
-	return firstFailure;
+	return [self.execution discardPendingResult:pendingResult];
 }
 
 - (MADRefreshTelemetry *)refreshTelemetryForResult:(MADDataResult *)result {
-	if (result == nil) return nil;
-	if (result.refreshTelemetry != nil) return result.refreshTelemetry;
-	NSURL *mapURL = result.columnMapURL;
-	NSURL *cacheDirectory = mapURL.URLByDeletingLastPathComponent ?: [self cachedFilesDirectory];
-	MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecarForResult(result.identifier, cacheDirectory);
-	if (telemetry != nil &&
-		([telemetry.generationIdentifier isEqualToString: result.identifier] ||
-		 [telemetry.nodeGenerationIdentifiers containsObject: result.identifier])) {
-		result.refreshTelemetry = telemetry;
-		return telemetry;
-	}
-	return nil;
+	return [self.execution refreshTelemetryForResult:result];
 }
 
 - (BOOL)writePublishedColumnMapData:(NSData *)data toURL:(NSURL *)url error:(NSError * __autoreleasing *)error {
@@ -1148,16 +827,12 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 }
 
 - (void)dataTableSetDataDelegate:(id <MADDataProtocol>)delegate {
-	[_publicationStateLock lock];
-	MADDataTableFast *table = _pendingResult.dataTable ?: _dataTable;
-	[_publicationStateLock unlock];
+	MADDataTableFast *table = self.pendingResult.dataTable ?: self.dataTable;
 	table.dataDelegate = delegate;
 }
 
 - (void)dataTableSort:(RptqQuery *)query {
-	[_publicationStateLock lock];
-	MADDataTableFast *table = _pendingResult.dataTable ?: _dataTable;
-	[_publicationStateLock unlock];
+	MADDataTableFast *table = self.pendingResult.dataTable ?: self.dataTable;
 	[table sortUsingDescriptors: [query sortDescriptorsForDatabase: self.database]];
 }
 
@@ -1226,6 +901,10 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	// The designer's per-section collection-view layout managers have no headless
 	// counterpart; the formatter asks for the reset so a re-pagination cannot be
 	// drawn from a stale layout, and there is nothing here to be stale.
+}
+
+- (void)executionClearImplicitRenderPin {
+	[_renderDataSource clearImplicitPin];
 }
 
 - (MADDocumentRenderDataSource *)renderDataSource {

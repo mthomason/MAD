@@ -11,8 +11,20 @@
 #import <XCTest/XCTest.h>
 #import <MAD/MADPublication.h>
 #import <MAD/MADPublicationReceipt.h>
+#import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADQLStatement.h>
 #import <MAD/MADQLDocumentPersistence.h>
+
+@interface MADPITestCacheDocument : MADHeadlessDocument
+@property (nonatomic, copy) NSURL *testCacheURL;
+@end
+
+@implementation MADPITestCacheDocument
+@synthesize testCacheURL = _testCacheURL;
+- (NSURL *)urlDataTableCache {
+	return _testCacheURL;
+}
+@end
 
 @interface MADPublicationIntegrityTests : XCTestCase
 @end
@@ -171,6 +183,48 @@
 	// The lock file is advisory and never unlinked.
 	XCTAssertTrue(MADPublicationWithLock(directory, 0, &error, ^BOOL(NSError **lockError) { (void)lockError; return YES; }));
 	XCTAssertTrue([fileManager fileExistsAtPath: [directory.path stringByAppendingPathComponent: @".publication.lock"]]);
+	[fileManager removeItemAtURL: directory error: NULL];
+}
+
+- (void)testOwnPendingMapIsIgnoredOnlyByExactNameWhileForeignGenerationsStillCount {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *directory = [NSURL fileURLWithPath: [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"mad-pending-map-%@", NSUUID.UUID.UUIDString]] isDirectory: YES];
+	XCTAssertTrue([fileManager createDirectoryAtURL: directory withIntermediateDirectories: YES attributes: nil error: NULL]);
+	NSURL *stableMapURL = [directory URLByAppendingPathComponent: @"stable.mdcache"];
+	XCTAssertTrue([fileManager createFileAtPath: stableMapURL.path contents: [NSData data] attributes: nil]);
+	MADPITestCacheDocument *document = [[MADPITestCacheDocument alloc] initWithFileURL:
+		[directory URLByAppendingPathComponent: @"fixture.mad"]];
+	document.testCacheURL = stableMapURL;
+
+	// Only the stable map: no retained modern generation.
+	XCTAssertFalse(MADPublicationCacheHasRetainedModernGeneration(document));
+	XCTAssertFalse(MADPublicationCacheHasRetainedModernGenerationIgnoring(document, nil));
+
+	NSString *ownMap = [NSUUID.UUID.UUIDString stringByAppendingPathExtension: @"mdcache"];
+	XCTAssertTrue([fileManager createFileAtPath: [directory.path stringByAppendingPathComponent: ownMap]
+									   contents: [NSData data] attributes: nil]);
+	// Without naming it, a UUID map looks like a foreign retained modern generation.
+	XCTAssertTrue(MADPublicationCacheHasRetainedModernGeneration(document));
+	// Naming the transaction's exact own leaf ignores only it.
+	XCTAssertFalse(MADPublicationCacheHasRetainedModernGenerationIgnoring(document, [NSSet setWithObject: ownMap]));
+	XCTAssertTrue(MADPublicationCacheHasRetainedModernGenerationIgnoring(document, [NSSet setWithObject: @"different.mdcache"]));
+	XCTAssertTrue(MADPublicationCacheHasRetainedModernGenerationIgnoring(document,
+		[NSSet setWithObject: [@"prefix" stringByAppendingString: ownMap]]));
+
+	// A concurrent/foreign generation map is never ignored, even when it is an
+	// empty or incomplete file: the scan is about ownership, not readability.
+	NSString *foreignMap = [NSUUID.UUID.UUIDString stringByAppendingPathExtension: @"mdcache"];
+	XCTAssertTrue([fileManager createFileAtPath: [directory.path stringByAppendingPathComponent: foreignMap]
+									   contents: [NSData data] attributes: nil]);
+	XCTAssertTrue(MADPublicationCacheHasRetainedModernGenerationIgnoring(document, [NSSet setWithObject: ownMap]));
+	XCTAssertFalse(MADPublicationCacheHasRetainedModernGenerationIgnoring(document,
+		[NSSet setWithObjects: ownMap, foreignMap, nil]));
+	// Removing the own map leaves the foreign one counted with no ignore set.
+	XCTAssertTrue([fileManager removeItemAtPath: [directory.path stringByAppendingPathComponent: ownMap] error: NULL]);
+	XCTAssertTrue(MADPublicationCacheHasRetainedModernGeneration(document));
+	XCTAssertTrue(MADPublicationCacheHasRetainedModernGenerationIgnoring(document, [NSSet setWithObject: ownMap]),
+				  @"ignoring a missing own map does not hide a foreign generation");
 	[fileManager removeItemAtURL: directory error: NULL];
 }
 
