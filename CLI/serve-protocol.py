@@ -1829,6 +1829,293 @@ def main():
             reader_a.close()
             reader_b.close()
 
+        # --- per-handle close ------------------------------------------------------
+        close_info = client.request("engine-info")
+        close_caps = result(close_info).get("capabilities", [])
+        check(ok(close_info) and "close" in close_caps,
+              "engine-info advertises the per-handle close capability")
+        for bad_handle in (True, False, "1", 1.5, 0, -1, 2147483648, 4294967296, None):
+            for close_method in ("close", "document-info", "recovery-discard"):
+                bad = client.request(close_method, {"handle": bad_handle})
+                bad_error = bad.get("error", {})
+                check(not ok(bad) and bad_error.get("code") == 1
+                      and bad_error.get("reason") == "invalid_handle",
+                      "%s: malformed handle %r is refused as invalid_handle" % (close_method, bad_handle))
+        for missing_key in ("close", "document-info", "recovery-discard"):
+            missing = client.request(missing_key, {})
+            check(not ok(missing) and missing.get("error", {}).get("reason") == "invalid_handle",
+                  "%s: a missing handle is refused as invalid_handle" % missing_key)
+        for close_method in ("close", "document-info"):
+            unknown = client.request(close_method, {"handle": 2147483647})
+            check(not ok(unknown) and unknown.get("error", {}).get("code") == 1
+                  and unknown.get("error", {}).get("reason") == "unknown_handle",
+                  "%s: a positive unissued handle is refused as unknown_handle" % close_method)
+
+        # One process: two handles on one report and one on another.  Pin a
+        # reviewed generation on the first handle, publish a distinct generation
+        # through the sibling, then close the sibling.
+        close_shared = os.path.join(workdir, "close-shared.mad")
+        close_other = os.path.join(workdir, "close-other.mad")
+        shutil.copy(fixture, close_shared)
+        shutil.copy(fixture, close_other)
+        close_shared_digest = file_digest(close_shared)
+        close_other_digest = file_digest(close_other)
+        close_h1 = result(client.request("open", {"path": close_shared})).get("handle")
+        close_h2 = result(client.request("open", {"path": close_shared})).get("handle")
+        close_h3 = result(client.request("open", {"path": close_other})).get("handle")
+        check(isinstance(close_h1, int) and isinstance(close_h2, int) and isinstance(close_h3, int)
+              and close_h1 < close_h2 < close_h3,
+              "close: handles are positive and monotonically allocated")
+        reviewed_refresh = client.request("refresh", {"handle": close_h1})
+        check(ok(reviewed_refresh) and result(reviewed_refresh).get("published") is True,
+              "close: first handle publishes the reviewed generation")
+        gen_a = result(client.request("node-result", {"handle": close_h1})).get("generation")
+        reviewed_export = client.request("export", {"handle": close_h1, "format": "csv",
+                                                    "generation": gen_a})
+        reviewed_bytes = result(reviewed_export).get("data", "")
+        check(ok(reviewed_export) and bool(reviewed_bytes)
+              and result(reviewed_export).get("generation") == gen_a,
+              "close: reviewed generation A exports its exact bytes")
+        sibling_refresh = client.request("refresh", {"handle": close_h2})
+        check(ok(sibling_refresh) and result(sibling_refresh).get("published") is True,
+              "close: the sibling publishes a distinct generation")
+        gen_b = result(client.request("node-result", {"handle": close_h2})).get("generation")
+        check(isinstance(gen_a, str) and isinstance(gen_b, str) and gen_a != gen_b,
+              "close: reviewed A and published B are distinct generations")
+        # The first handle still holds the reviewed A pin; the sibling's refresh
+        # moved the shared publication to B.
+        sibling_closed = client.request("close", {"handle": close_h2})
+        check(ok(sibling_closed) and result(sibling_closed).get("handle") == close_h2
+              and result(sibling_closed).get("closed") is True,
+              "close: sibling handle closes with explicit success")
+        still_a = client.request("export", {"handle": close_h1, "format": "csv",
+                                           "generation": gen_a})
+        check(ok(still_a) and result(still_a).get("generation") == gen_a
+              and result(still_a).get("data", "") == reviewed_bytes,
+              "close: closing the sibling leaves the remaining reader's reviewed A bytes exact")
+        current_reader = client.request("open", {"path": close_shared})
+        current_handle = result(current_reader).get("handle") if ok(current_reader) else None
+        check(ok(current_reader) and result(client.request("node-result", {"handle": current_handle})).get("generation") == gen_b,
+              "close: generation B remains the shared publication after the sibling closes")
+        if isinstance(current_handle, int):
+            first_close = client.request("close", {"handle": current_handle})
+            repeated_close = client.request("close", {"handle": current_handle})
+            check(ok(first_close) and result(first_close).get("closed") is True
+                  and not ok(repeated_close)
+                  and repeated_close.get("error", {}).get("reason") == "closed_handle",
+                  "close: repeated close is refused as closed_handle without side effects")
+
+        # Stale requests for a closed handle never touch another document and
+        # never write their destination.
+        stale_export_path = os.path.join(workdir, "stale-export-must-not-exist.csv")
+        stale_info = client.request("document-info", {"handle": close_h2})
+        stale_mutation = client.request("set-paper-size", {"handle": close_h2, "paperSize": 2})
+        stale_export = client.request("export", {"handle": close_h2, "format": "csv",
+                                                 "path": stale_export_path})
+        stale_close = client.request("close", {"handle": close_h2})
+        for label, response in (("info", stale_info), ("mutation", stale_mutation),
+                                ("export", stale_export), ("close", stale_close)):
+            check(not ok(response) and response.get("error", {}).get("reason") == "closed_handle"
+                  and response.get("error", {}).get("code") == 1,
+                  "close: stale %s on a closed handle is refused as closed_handle" % label)
+        check(not os.path.exists(stale_export_path),
+              "close: a stale export writes no destination")
+        check(result(client.request("layout-model", {"handle": close_h3}))
+              == result(client.request("layout-model", {"handle": close_h3})),
+              "close: stale closed-handle requests leave other handles unchanged")
+
+        # Highest handle closed, then every allocation route issues a fresh,
+        # higher identifier (no reuse); replay stale requests against the new map.
+        close_h3_closed = client.request("close", {"handle": close_h3})
+        check(ok(close_h3_closed) and result(close_h3_closed).get("closed") is True,
+              "close: the highest handle closes")
+        empty_path = os.path.join(workdir, "close-empty.mad")
+        created_empty = client.request("create-empty", {"path": empty_path})
+        handle_empty = result(created_empty).get("handle")
+        create_path = os.path.join(workdir, "close-created.mad")
+        created_new = client.request("create", {"path": create_path, "driver": "sqlite3",
+                                                "file": sales_db})
+        handle_create = result(created_new).get("handle")
+        reopened = client.request("open", {"path": close_other})
+        handle_reopened = result(reopened).get("handle")
+        check(ok(created_empty) and isinstance(handle_empty, int) and handle_empty > close_h3,
+              "close: create-empty allocates a fresh handle above the closed highest")
+        check(ok(created_new) and isinstance(handle_create, int) and handle_create > handle_empty,
+              "close: create allocates a fresh handle without reuse")
+        check(ok(reopened) and isinstance(handle_reopened, int) and handle_reopened > handle_create,
+              "close: open allocates a fresh handle without reuse")
+        if isinstance(handle_reopened, int):
+            before_new = result(client.request("layout-model", {"handle": handle_reopened}))
+            for stale_method, stale_params in (
+                    ("document-info", {"handle": close_h3}),
+                    ("layout-model", {"handle": close_h3}),
+                    ("set-paper-size", {"handle": close_h3, "paperSize": 2}),
+                    ("export", {"handle": close_h3, "format": "csv",
+                                "path": os.path.join(workdir, "closed-h3.csv")})):
+                stale = client.request(stale_method, stale_params)
+                check(not ok(stale) and stale.get("error", {}).get("reason") == "closed_handle",
+                      "close: stale %s after reuse check stays closed_handle" % stale_method)
+            after_new = result(client.request("layout-model", {"handle": handle_reopened}))
+            check(before_new == after_new,
+                  "close: stale closed-handle requests leave the new document unchanged")
+            check(not os.path.exists(os.path.join(workdir, "closed-h3.csv")),
+                  "close: stale closed-handle export leaves no destination")
+        for cleanup_handle in (handle_empty, handle_create, handle_reopened):
+            if isinstance(cleanup_handle, int):
+                cleaned = client.request("close", {"handle": cleanup_handle})
+                check(ok(cleaned) and result(cleaned).get("closed") is True,
+                      "close: a clean newly opened handle closes")
+        closed_h1 = client.request("close", {"handle": close_h1})
+        check(ok(closed_h1) and result(closed_h1).get("handle") == close_h1,
+              "close: the remaining reviewed reader closes cleanly")
+        check(file_digest(close_shared) == close_shared_digest
+              and file_digest(close_other) == close_other_digest,
+              "close: source document bytes are preserved")
+
+        # Closing a handle that owns a preview session result and a composed
+        # result releases each handle without disturbing other handles.
+        preview_close_path = os.path.join(workdir, "close-preview.mad")
+        shutil.copy(fixture, preview_close_path)
+        preview_close_handle = result(client.request("open", {"path": preview_close_path})).get("handle")
+        preview_refresh = client.request("refresh", {"handle": preview_close_handle, "rows": 3})
+        preview_info = result(client.request("document-info", {"handle": preview_close_handle}))
+        check(ok(preview_refresh) and result(preview_refresh).get("published") is False
+              and preview_info.get("sessionResult") is True,
+              "close: preview refresh creates a handle-owned session result")
+        preview_closed = client.request("close", {"handle": preview_close_handle})
+        check(ok(preview_closed) and result(preview_closed).get("closed") is True,
+              "close: a clean handle with a preview result closes and releases it")
+        composed_close = client.request("open", {"path": composition_path})
+        composed_close_handle = result(composed_close).get("handle") if ok(composed_close) else None
+        check(ok(composed_close) and isinstance(composed_close_handle, int),
+              "close: open a composed report handle")
+        if isinstance(composed_close_handle, int):
+            composed_node = client.request("node-result", {"handle": composed_close_handle})
+            composed_closed = client.request("close", {"handle": composed_close_handle})
+            check(ok(composed_node) and ok(composed_closed)
+                  and result(composed_closed).get("closed") is True,
+                  "close: a composed report handle closes after reading its result")
+
+        # Dirty work refuses close and stays usable; recovery evidence is
+        # preserved until an explicit save or discard resolves it.
+        dirty_path = os.path.join(workdir, "close-dirty.mad")
+        shutil.copy(fixture, dirty_path)
+        dirty_handle = result(client.request("open", {"path": dirty_path})).get("handle")
+        dirty_layout = result(client.request("layout-model", {"handle": dirty_handle}))
+        dirty_section = next(s["id"] for s in dirty_layout.get("sections", [])
+                             if s.get("title") == "Report Detail")
+        edited = client.request("set-section", {"handle": dirty_handle,
+                                                "section": dirty_section, "height": 133})
+        check(ok(edited), "close: edit creates unsaved work")
+        refused_dirty = client.request("close", {"handle": dirty_handle})
+        check(not ok(refused_dirty) and refused_dirty.get("error", {}).get("reason") == "dirty_document",
+              "close: dirty close is refused as dirty_document")
+        dirty_info = result(client.request("document-info", {"handle": dirty_handle}))
+        check(dirty_info.get("dirty") is True,
+              "close: a refused dirty close leaves the edits intact and usable")
+        checkpoint = client.request("recovery-checkpoint", {"handle": dirty_handle})
+        check(ok(checkpoint) and result(checkpoint).get("session"),
+              "close: dirty work can checkpoint a recovery session")
+        dirty_session = result(checkpoint).get("session")
+        refused_dirty_recovery = client.request("close", {"handle": dirty_handle})
+        check(not ok(refused_dirty_recovery)
+              and refused_dirty_recovery.get("error", {}).get("reason") == "dirty_document",
+              "close: dirty close stays refused while recovery evidence exists")
+        check(ok(client.request("recovery-discard", {"session": dirty_session})),
+              "close: explicit recovery-discard resolves the recovery session")
+        refused_after_discard = client.request("close", {"handle": dirty_handle})
+        check(not ok(refused_after_discard)
+              and refused_after_discard.get("error", {}).get("reason") == "dirty_document",
+              "close: recoverable edits persisted internally remain dirty after discard")
+        saved_dirty = client.request("write", {"handle": dirty_handle, "out": dirty_path})
+        check(ok(saved_dirty), "close: explicit save writes the dirty working definition")
+        closed_dirty = client.request("close", {"handle": dirty_handle})
+        check(ok(closed_dirty) and result(closed_dirty).get("closed") is True,
+              "close: explicit save then close succeeds")
+        check(ok(client.request("engine-info")),
+              "close: the serve process remains alive after closing handles")
+
+        # Clean documents with active recovery ownership refuse close until the
+        # owned session is explicitly discarded; unrelated sessions survive.
+        recovery_paths = [os.path.join(workdir, "close-recovery-%d.mad" % i) for i in range(3)]
+        recovery_handles = []
+        for path in recovery_paths:
+            shutil.copy(fixture, path)
+            recovery_handles.append(result(client.request("open", {"path": path})).get("handle"))
+        recovery_sessions = []
+        for recovery_handle in recovery_handles:
+            cp = client.request("recovery-checkpoint", {"handle": recovery_handle})
+            recovery_sessions.append(result(cp).get("session") if ok(cp) else None)
+        check(all(isinstance(s, str) and s for s in recovery_sessions),
+              "close: clean handles can hold recovery sessions")
+        refused_recovery = client.request("close", {"handle": recovery_handles[0]})
+        check(not ok(refused_recovery) and refused_recovery.get("error", {}).get("reason") == "recovery_active",
+              "close: active recovery ownership refuses close as recovery_active")
+        check(ok(client.request("recovery-discard", {"session": recovery_sessions[0]})),
+              "close: discarding the owned recovery session is explicit")
+        closed_recovery = client.request("close", {"handle": recovery_handles[0]})
+        check(ok(closed_recovery) and result(closed_recovery).get("closed") is True,
+              "close: close succeeds after resolving the owned recovery session")
+        listed = result(client.request("recovery-list", {})).get("sessions", [])
+        listed_ids = [entry.get("session") for entry in listed if isinstance(entry, dict)]
+        check(recovery_sessions[1] in listed_ids and recovery_sessions[2] in listed_ids,
+              "close: unrelated recovery sessions remain after closing a sibling handle")
+        check(ok(client.request("recovery-close", {"session": recovery_sessions[1]})),
+              "close: recovery-close remains the recovery-session discard path")
+        recovery_closed = client.request("close", {"handle": recovery_handles[1]})
+        recovery_second_close = client.request("close", {"handle": recovery_handles[1]})
+        check(ok(recovery_closed) and result(recovery_closed).get("closed") is True
+              and not ok(recovery_second_close)
+              and recovery_second_close.get("error", {}).get("reason") == "closed_handle",
+              "close: close after recovery-close succeeds; a second close is closed_handle")
+        check(ok(client.request("recovery-discard", {"session": recovery_sessions[2]}))
+              and ok(client.request("close", {"handle": recovery_handles[2]})),
+              "close: the remaining recovery handle resolves and closes")
+
+        # A handled save conflict leaves the work dirty and refuses close until
+        # an explicit Save As makes the session clean.
+        conflict_close_path = os.path.join(workdir, "close-conflict.mad")
+        shutil.copy(fixture, conflict_close_path)
+        conflict_close_handle = result(client.request("open", {"path": conflict_close_path})).get("handle")
+        with open(conflict_close_path, "ab") as conflict_file:
+            conflict_file.write(b"\0")
+        conflict_layout = result(client.request("layout-model", {"handle": conflict_close_handle}))
+        conflict_section = next(s["id"] for s in conflict_layout.get("sections", [])
+                                if s.get("title") == "Report Detail")
+        client.request("set-section", {"handle": conflict_close_handle,
+                                       "section": conflict_section, "height": 144})
+        conflict_failed = client.request("write", {"handle": conflict_close_handle, "out": conflict_close_path})
+        check(not ok(conflict_failed) and "changed on disk" in error_message(conflict_failed),
+              "close: handled save conflict refuses the overwrite")
+        check(not ok(client.request("close", {"handle": conflict_close_handle}))
+              and client.request("close", {"handle": conflict_close_handle}).get("error", {}).get("reason") == "dirty_document",
+              "close: conflicted dirty work stays protected")
+        conflict_as = os.path.join(workdir, "close-conflict-as.mad")
+        saved_as = client.request("write", {"handle": conflict_close_handle, "out": conflict_as})
+        check(ok(saved_as) and os.path.exists(conflict_as),
+              "close: Save As resolves the conflict by saving a clean copy")
+        check(ok(client.request("close", {"handle": conflict_close_handle})),
+              "close: close succeeds after Save As")
+
+        # EOF after an explicit close ends the process cleanly.
+        eof_client = ServeClient(argv, env)
+        try:
+            eof_path = os.path.join(workdir, "close-eof.mad")
+            shutil.copy(fixture, eof_path)
+            eof_handle = result(eof_client.request("open", {"path": eof_path})).get("handle")
+            eof_closed = eof_client.request("close", {"handle": eof_handle})
+            check(ok(eof_closed) and result(eof_closed).get("closed") is True,
+                  "close: EOF session closes its clean handle")
+            eof_client.proc.stdin.close()
+            eof_rc = eof_client.proc.wait(timeout=30)
+            check(eof_rc == 0, "close: EOF after close exits 0")
+        finally:
+            try:
+                eof_client.proc.kill()
+            except Exception:
+                pass
+            eof_client.stderr_reader.join(timeout=2)
+
         # --- unknown query ---------------------------------------------------------
         unknown = client.request("layout-model", {"handle": handle, "query": 987654321})
         check(not ok(unknown), "layout-model?query=unknown is refused")

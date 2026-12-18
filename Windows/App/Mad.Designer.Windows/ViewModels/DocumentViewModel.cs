@@ -525,6 +525,7 @@ public sealed class DocumentViewModel : ObservableObject
 
     private async Task LoadAsync(OpenResult open, string path)
     {
+        int previousHandle = _handle;
         _handle = open.Handle;
         _recoveryEpoch++;
         _automaticSavePaused = false;
@@ -599,6 +600,23 @@ public sealed class DocumentViewModel : ObservableObject
         _hasRefreshed = false;
         StartStatePolling();
         StatusText = Localizer.Format("Document.Opened", FileName);
+        if (previousHandle >= 0 && previousHandle != open.Handle)
+        {
+            // Retire the replaced document only after the replacement loaded and
+            // any old-handle work settled.  Older engines do not advertise close
+            // (CloseAsync returns false); a dirty replaced document is refused by
+            // the engine and stays intact until process shutdown rather than losing
+            // unsaved edits.  Window close terminates the engine process instead.
+            try
+            {
+                await _engine.CloseAsync(previousHandle);
+            }
+            catch (Exception)
+            {
+                // A refusal or an engine without close must never turn a successful
+                // document switch into a failure.
+            }
+        }
     }
 
     /// <summary>Runs the query, refreshes the rows and renders the Viewer's preview. Answers

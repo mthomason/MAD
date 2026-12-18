@@ -1196,6 +1196,16 @@ static void madqpTestCanonicalRoundTripAndStructureAuthority(void) {
 		MADQLDocumentStoredProgram *program = [MADQLDocumentPersistence readProgramFromStore: store error: &error];
 		MADQP_CHECK(program != nil, "the stored definition reads and validates");
 		if (program == nil) { MADQPRemoveURL(root); return; }
+#if __has_feature(objc_arc)
+		// A rebuild's recursive blocks must not keep the reconstructed statement
+		// graph alive after the read returns (BUG-020).
+		__weak MADQLStatement *releasedStatement = nil;
+		@autoreleasepool {
+			MADQLDocumentStoredProgram *transient = [MADQLDocumentPersistence readProgramFromStore: store error: NULL];
+			releasedStatement = transient.statement;
+		}
+		MADQP_CHECK(releasedStatement == nil, "a rebuilt statement graph is released after the read");
+#endif
 		NSString *canonical = program.canonicalText;
 		MADQP_CHECK(canonical.length > 0, "the stored program has canonical text");
 		MADQLStatementParseResult *reparsed = MADQLParseStatement(canonical);

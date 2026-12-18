@@ -668,6 +668,72 @@ static BOOL MADQLFormulaIsBareIdentifier(NSString *text) {
 	return YES;
 }
 
+BOOL MADQLFormulaScanQuotedReference(NSString *source,
+									   NSUInteger start,
+									   MADQLFormulaReferenceForm *outForm,
+									   NSUInteger *outEnd,
+									   NSString **outContent,
+									   NSString **outErrorDetail) {
+	NSUInteger length = source.length;
+	if (start >= length) return NO;
+	unichar c = [source characterAtIndex: start];
+	MADQLFormulaReferenceForm form;
+	unichar closer = 0;
+	NSUInteger i = start;
+	if (c == '\'') { form = MADQLFormulaReferenceFormSingleQuoted; closer = c; i++; }
+	else if (c == '"') { form = MADQLFormulaReferenceFormDoubleQuoted; closer = c; i++; }
+	else if (c == '`') { form = MADQLFormulaReferenceFormBacktickQuoted; closer = c; i++; }
+	else if (c == '[') { form = MADQLFormulaReferenceFormBracketQuoted; closer = ']'; i++; }
+	else if (c == '{') { form = MADQLFormulaReferenceFormBraceQuoted; closer = '}'; i++; }
+	else if (c == '$' && start + 1 < length && [source characterAtIndex: start + 1] == '{') {
+		form = MADQLFormulaReferenceFormDollarBraceQuoted; closer = '}'; i = start + 2;
+	} else {
+		return NO;
+	}
+	NSMutableString *content = [NSMutableString string];
+	BOOL closed = NO;
+	while (i < length) {
+		unichar q = [source characterAtIndex: i];
+		if (q == 0) {
+			if (outErrorDetail) *outErrorDetail = @"the formula contains a NUL character";
+			return NO;
+		}
+		if (q == closer) {
+			if (i + 1 < length && [source characterAtIndex: i + 1] == closer) {
+				[content appendFormat: @"%C", closer];
+				i += 2;
+				continue;
+			}
+			i++;
+			closed = YES;
+			break;
+		}
+		[content appendFormat: @"%C", q];
+		i++;
+	}
+	if (!closed) {
+		if (outErrorDetail) {
+			switch (form) {
+				case MADQLFormulaReferenceFormSingleQuoted:
+					*outErrorDetail = @"the formula has an unterminated string literal"; break;
+				case MADQLFormulaReferenceFormBracketQuoted:
+					*outErrorDetail = @"the formula has an unterminated bracketed identifier"; break;
+				case MADQLFormulaReferenceFormBraceQuoted:
+					*outErrorDetail = @"the formula has an unterminated braced identifier"; break;
+				case MADQLFormulaReferenceFormDollarBraceQuoted:
+					*outErrorDetail = @"the formula has an unterminated dollar-braced identifier"; break;
+				default:
+					*outErrorDetail = @"the formula has an unterminated quoted identifier"; break;
+			}
+		}
+		return NO;
+	}
+	if (outForm) *outForm = form;
+	if (outEnd) *outEnd = i;
+	if (outContent) *outContent = content;
+	return YES;
+}
+
 static NSArray<MADQLFormulaToken *> *MADQLFormulaTokenize(NSString *source, NSString **errorDetail) {
 	NSMutableArray<MADQLFormulaToken *> *tokens = [NSMutableArray array];
 	NSUInteger length = source.length;
@@ -737,108 +803,32 @@ static NSArray<MADQLFormulaToken *> *MADQLFormulaTokenize(NSString *source, NSSt
 			[tokens addObject: token];
 			continue;
 		}
-		if (c == '\'' || c == '"' || c == '`') {
+		if (c == '\'' || c == '"' || c == '`' || c == '[' || c == '{' ||
+			(c == '$' && i + 1 < length && [source characterAtIndex: i + 1] == '{')) {
 			NSUInteger start = i;
-			unichar quote = c;
-			i++;
-			NSMutableString *content = [NSMutableString string];
-			BOOL closed = NO;
-			while (i < length) {
-				unichar q = [source characterAtIndex: i];
-				if (q == 0) {
-					MADQL_FORMULA_TOKEN_FAIL(@"the formula contains a NUL character");
-				}
-				if (q == quote) {
-					if (i + 1 < length && [source characterAtIndex: i + 1] == quote) {
-						[content appendFormat: @"%C", quote];
-						i += 2;
-						continue;
-					}
-					i++;
-					closed = YES;
-					break;
-				}
-				[content appendFormat: @"%C", q];
-				i++;
+			MADQLFormulaReferenceForm form = MADQLFormulaReferenceFormIdentifier;
+			NSUInteger end = start;
+			NSString *content = nil;
+			NSString *scanError = nil;
+			if (!MADQLFormulaScanQuotedReference(source, start, &form, &end, &content, &scanError)) {
+				MADQL_FORMULA_TOKEN_FAIL(scanError ?: @"the formula could not be tokenized");
 			}
-			if (!closed) {
-				MADQL_FORMULA_TOKEN_FAIL(quote == '\'' ? @"the formula has an unterminated string literal"
-													   : @"the formula has an unterminated quoted identifier");
+			MADQLFormulaTokenKind kind = MADQLFormulaTokenOther;
+			switch (form) {
+				case MADQLFormulaReferenceFormSingleQuoted: kind = MADQLFormulaTokenSingleQuoted; break;
+				case MADQLFormulaReferenceFormDoubleQuoted: kind = MADQLFormulaTokenDoubleQuoted; break;
+				case MADQLFormulaReferenceFormBacktickQuoted: kind = MADQLFormulaTokenBacktickQuoted; break;
+				case MADQLFormulaReferenceFormBracketQuoted: kind = MADQLFormulaTokenBracketQuoted; break;
+				case MADQLFormulaReferenceFormBraceQuoted: kind = MADQLFormulaTokenBraceQuoted; break;
+				case MADQLFormulaReferenceFormDollarBraceQuoted: kind = MADQLFormulaTokenDollarBraceQuoted; break;
+				case MADQLFormulaReferenceFormIdentifier: break;
 			}
 			MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
-			token.kind = quote == '\'' ? MADQLFormulaTokenSingleQuoted :
-				quote == '"' ? MADQLFormulaTokenDoubleQuoted : MADQLFormulaTokenBacktickQuoted;
-			token.range = NSMakeRange(start, i - start);
+			token.kind = kind;
+			token.range = NSMakeRange(start, end - start);
 			token.text = content;
 			[tokens addObject: token];
-			continue;
-		}
-		if (c == '[') {
-			NSUInteger start = i;
-			i++;
-			NSMutableString *content = [NSMutableString string];
-			BOOL closed = NO;
-			while (i < length) {
-				unichar q = [source characterAtIndex: i];
-				if (q == 0) {
-					MADQL_FORMULA_TOKEN_FAIL(@"the formula contains a NUL character");
-				}
-				if (q == ']') {
-					if (i + 1 < length && [source characterAtIndex: i + 1] == ']') {
-						[content appendString: @"]"];
-						i += 2;
-						continue;
-					}
-					i++;
-					closed = YES;
-					break;
-				}
-				[content appendFormat: @"%C", q];
-				i++;
-			}
-			if (!closed) {
-				MADQL_FORMULA_TOKEN_FAIL(@"the formula has an unterminated bracketed identifier");
-			}
-			MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
-			token.kind = MADQLFormulaTokenBracketQuoted;
-			token.range = NSMakeRange(start, i - start);
-			token.text = content;
-			[tokens addObject: token];
-			continue;
-		}
-		if (c == '{' || (c == '$' && i + 1 < length && [source characterAtIndex: i + 1] == '{')) {
-			NSUInteger start = i;
-			BOOL dollarBrace = (c == '$');
-			i += dollarBrace ? 2 : 1;
-			NSMutableString *content = [NSMutableString string];
-			BOOL closed = NO;
-			while (i < length) {
-				unichar q = [source characterAtIndex: i];
-				if (q == 0) {
-					MADQL_FORMULA_TOKEN_FAIL(@"the formula contains a NUL character");
-				}
-				if (q == '}') {
-					if (i + 1 < length && [source characterAtIndex: i + 1] == '}') {
-						[content appendString: @"}"];
-						i += 2;
-						continue;
-					}
-					i++;
-					closed = YES;
-					break;
-				}
-				[content appendFormat: @"%C", q];
-				i++;
-			}
-			if (!closed) {
-				MADQL_FORMULA_TOKEN_FAIL(dollarBrace ? @"the formula has an unterminated dollar-braced identifier"
-													 : @"the formula has an unterminated braced identifier");
-			}
-			MADQLFormulaToken *token = [[MADQLFormulaToken alloc] init];
-			token.kind = dollarBrace ? MADQLFormulaTokenDollarBraceQuoted : MADQLFormulaTokenBraceQuoted;
-			token.range = NSMakeRange(start, i - start);
-			token.text = content;
-			[tokens addObject: token];
+			i = end;
 			continue;
 		}
 		if (MADQLFormulaIsIdentifierStart(c)) {
@@ -1163,33 +1153,47 @@ static NSArray<MADQLFormulaReference *> * _Nullable MADQLApplyParseFormula(NSStr
 	return references;
 }
 
-static NSString *MADQLFormulaReplacementForNewKey(NSString *newKey, MADQLFormulaTokenKind kind) {
+NSString * _Nullable MADQLFormulaReplacementForReferenceForm(NSString *newKey, MADQLFormulaReferenceForm form) {
 	if (newKey.length == 0) return nil;
-	switch (kind) {
-		case MADQLFormulaTokenIdentifier: {
+	switch (form) {
+		case MADQLFormulaReferenceFormIdentifier: {
 			if (!MADQLFormulaIsBareIdentifier(newKey)) return nil;
 			NSString *lowered = newKey.lowercaseString;
 			if ([MADQLFormulaRejectedKeywords() containsObject: lowered] ||
 				[MADQLFormulaAllowedKeywords() containsObject: lowered]) return nil;
 			return newKey;
 		}
-		case MADQLFormulaTokenBracketQuoted:
-			return [NSString stringWithFormat: @"[%@]", [newKey stringByReplacingOccurrencesOfString: @"]"
-																			withString: @"]]"]];
-		case MADQLFormulaTokenBacktickQuoted:
-			return [NSString stringWithFormat: @"`%@`", [newKey stringByReplacingOccurrencesOfString: @"`"
-																					  withString: @"``"]];
-		case MADQLFormulaTokenDoubleQuoted:
+		case MADQLFormulaReferenceFormSingleQuoted:
+			return nil;
+		case MADQLFormulaReferenceFormDoubleQuoted:
 			return [NSString stringWithFormat: @"\"%@\"", [newKey stringByReplacingOccurrencesOfString: @"\""
 																						withString: @"\"\""]];
-		case MADQLFormulaTokenBraceQuoted:
+		case MADQLFormulaReferenceFormBacktickQuoted:
+			return [NSString stringWithFormat: @"`%@`", [newKey stringByReplacingOccurrencesOfString: @"`"
+																					  withString: @"``"]];
+		case MADQLFormulaReferenceFormBracketQuoted:
+			return [NSString stringWithFormat: @"[%@]", [newKey stringByReplacingOccurrencesOfString: @"]"
+																			withString: @"]]"]];
+		case MADQLFormulaReferenceFormBraceQuoted:
 			return [NSString stringWithFormat: @"{%@}", [newKey stringByReplacingOccurrencesOfString: @"}"
 																						  withString: @"}}"]];
-		case MADQLFormulaTokenDollarBraceQuoted:
+		case MADQLFormulaReferenceFormDollarBraceQuoted:
 			return [NSString stringWithFormat: @"${%@}", [newKey stringByReplacingOccurrencesOfString: @"}"
 																							withString: @"}}"]];
-		default:
-			return nil;
+	}
+	return nil;
+}
+
+static MADQLFormulaReferenceForm MADQLFormulaReferenceFormForTokenKind(MADQLFormulaTokenKind kind) {
+	switch (kind) {
+		case MADQLFormulaTokenIdentifier: return MADQLFormulaReferenceFormIdentifier;
+		case MADQLFormulaTokenSingleQuoted: return MADQLFormulaReferenceFormSingleQuoted;
+		case MADQLFormulaTokenDoubleQuoted: return MADQLFormulaReferenceFormDoubleQuoted;
+		case MADQLFormulaTokenBacktickQuoted: return MADQLFormulaReferenceFormBacktickQuoted;
+		case MADQLFormulaTokenBracketQuoted: return MADQLFormulaReferenceFormBracketQuoted;
+		case MADQLFormulaTokenBraceQuoted: return MADQLFormulaReferenceFormBraceQuoted;
+		case MADQLFormulaTokenDollarBraceQuoted: return MADQLFormulaReferenceFormDollarBraceQuoted;
+		default: return MADQLFormulaReferenceFormIdentifier;
 	}
 }
 
@@ -1202,7 +1206,8 @@ static BOOL MADQLApplyRewriteFormula(MADQLApplyFormula *formula,
 		if (output == nil || output.fieldID <= 0) continue;
 		NSString *newKey = newKeyByFieldID[@(output.fieldID)];
 		if (newKey.length == 0 || [newKey isEqualToString: output.key]) continue;
-		NSString *replacement = MADQLFormulaReplacementForNewKey(newKey, reference.fieldToken.kind);
+		NSString *replacement = MADQLFormulaReplacementForReferenceForm(newKey,
+			MADQLFormulaReferenceFormForTokenKind(reference.fieldToken.kind));
 		if (replacement == nil) {
 			if (error) *error = MADQLApplyFormulaError(formula.formulaID, @"formula_rewrite_unrepresentable",
 				[NSString stringWithFormat: @"the output rename '%@' to '%@' cannot be written in the formula's %@ token form.",

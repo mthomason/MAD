@@ -91,6 +91,31 @@ public sealed class EngineServiceTests
     }
 
     [Fact]
+    public async Task CloseAsync_IsCapabilityNegotiated_AndReleasesCleanHandles()
+    {
+        await using var service = new EngineService();
+        var open = await service.OpenAsync(MadPathResolver.DefaultDocument());
+        bool closed = await service.CloseAsync(open.Handle);
+        if (closed)
+        {
+            // A source-built engine that advertises close releases the handle and
+            // refuses stale requests without touching later documents.
+            var stale = await Assert.ThrowsAsync<Mad.Client.MadEngineException>(
+                () => service.DescribeAsync(open.Handle));
+            Assert.Equal(1, stale.Code);
+            var again = await service.OpenAsync(MadPathResolver.DefaultDocument());
+            Assert.True(again.Handle > open.Handle);
+            Assert.NotEmpty((await service.DescribeAsync(again.Handle)).Columns);
+        }
+        else
+        {
+            // An older engine without the close capability is left untouched and
+            // the open handle keeps working; no unknown-method failure occurs.
+            Assert.NotEmpty((await service.DescribeAsync(open.Handle)).Columns);
+        }
+    }
+
+    [Fact]
     public async Task CreateFromSqlite_ThenDescribeRefresh_Completes()
     {
         string sqlite = CopyChinookToTemp();

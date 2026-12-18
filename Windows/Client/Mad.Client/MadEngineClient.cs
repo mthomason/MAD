@@ -298,6 +298,12 @@ public sealed class MadEngineClient : IDisposable
 		return CallOk("open", parameters).GetProperty("handle").GetInt32();
 	}
 
+	/// <summary>`close` -- asks a protocol-2 engine that advertises the `close`
+	/// capability to release one document handle.  Callers must capability-check
+	/// `engine-info` first so older engines never receive an unknown method.</summary>
+	public JsonElement Close(int handle) =>
+		CallOk("close", new Dictionary<string, object?> { ["handle"] = handle });
+
 	/// <summary>`shutdown` -- asks the engine to stop, then waits for the process to exit.</summary>
 	public void Shutdown() => Shutdown(DefaultShutdownTimeout);
 

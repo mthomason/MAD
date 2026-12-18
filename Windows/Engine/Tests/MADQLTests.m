@@ -33,6 +33,7 @@
 #import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
+#import <MADFoundation/MADCredential.h>
 
 #if !__has_feature(objc_arc)
 #define MADQL_TEST_RELEASE(object) do { [(object) release]; (object) = nil; } while (0)
@@ -413,6 +414,62 @@ static MADQLTestOperationGate *MADQLTestActiveOperationGate = nil;
 			NSLocalizedDescriptionKey: @"No test catalog for this source." }];
 	}
 	return tables;
+}
+@end
+
+@interface MADQLTestDialectDatabase : MADDatabaseSqlite3 {
+	NSString *_dialect;
+}
+- (NSString *)dialect;
+- (void)setDialect:(NSString *)dialect;
+@end
+
+@implementation MADQLTestDialectDatabase
+- (NSString *)dialect { return _dialect; }
+- (void)setDialect:(NSString *)dialect { _dialect = dialect; }
+- (MADSafeQueryField *)newSafeIdentifier:(NSString *)fieldOrTableName {
+	NSString *dialect = self.dialect ?: @"";
+	if ([dialect isEqualToString: @"mysql"]) {
+		NSString *escaped = [fieldOrTableName stringByReplacingOccurrencesOfString: @"`" withString: @"``"];
+		return [[NSString alloc] initWithFormat: @"`%@`", escaped];
+	}
+	if ([dialect isEqualToString: @"sqlserver"]) {
+		NSString *escaped = [fieldOrTableName stringByReplacingOccurrencesOfString: @"]" withString: @"]]"];
+		return [[NSString alloc] initWithFormat: @"[%@]", escaped];
+	}
+	return [super newSafeIdentifier: fieldOrTableName];
+}
+- (MADSafeQueryField *)newSafeFieldIdentifier:(NSString *)fieldName {
+	return [self newSafeIdentifier: fieldName];
+}
+@end
+
+@interface MADQLTestDialectProvider : NSObject <MADQLSourceConnectionProvider>
+@property (nonatomic, strong) NSURL *url;
+@property (nonatomic, strong) MADCredential *credential;
+@property (nonatomic) NSUInteger connectionCalls;
+@end
+
+@implementation MADQLTestDialectProvider
+- (instancetype)init {
+	if (self = [super init]) {
+		_credential = [[MADCredential alloc] initWithUsername: @"fixture" andPassword: @"fixture"];
+	}
+	return self;
+}
+- (MADDatabaseConnection *)connectionForSource:(MADQLSourceDescriptor *)__unused source
+										 error:(NSError * __autoreleasing *)__unused error {
+	self.connectionCalls += 1;
+	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: self.url];
+#if !__has_feature(objc_arc)
+	return [connection autorelease];
+#else
+	return connection;
+#endif
+}
+- (MADCredential *)credentialForSource:(MADQLSourceDescriptor *)__unused source
+								 error:(NSError * __autoreleasing *)__unused error {
+	return self.credential;
 }
 @end
 
@@ -4006,6 +4063,268 @@ static void testExecutorResultWorkspaceBudgetAndCleanup(void) {
 }
 
 
+
+static MADDatabase *MADQLTestPlanDatabase = nil;
+static NSString *MADQLTestPlanSourceName = nil;
+
+static NSArray<NSString *> *MADQLDialectExecuteRows(NSString *text,
+													MADQLSourceDescriptor *source,
+													MADQLTestDialectProvider *provider,
+													NSString **outSQL,
+													NSError **error) {
+	MADQLStatementParseResult *parsed = MADQLParseStatement(text);
+	if (!parsed.succeeded) {
+		if (error) *error = MADQLErrorWithDiagnostics(parsed.diagnostics, @"parse");
+		return nil;
+	}
+	NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *bindings = [[NSMutableDictionary alloc] init];
+	bindings[source.logicalName] = source;
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: parsed.statement bindings: bindings catalog: nil];
+	if (!bound.succeeded) {
+		if (error) *error = MADQLErrorWithDiagnostics(bound.diagnostics, @"bind");
+		return nil;
+	}
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																	bindings: bindings
+																	provider: provider
+																	 options: options];
+	MADQueryResult *result = [executor executeWithError: error];
+	NSMutableArray<NSString *> *rows = nil;
+	if (result != nil) rows = [MADQLRowStringsInOrder(result) mutableCopy];
+	if (outSQL != NULL) {
+		NSString *sql = nil;
+		for (MADQLExecutionRecord *record in executor.executionTrace) {
+			if (record.sourceSQL.length > 0) { sql = record.sourceSQL; break; }
+		}
+		*outSQL = sql;
+	}
+	MADQL_TEST_RELEASE(executor);
+	return rows;
+}
+
+static NSString *MADQLDialectPlanSQL(NSString *text, MADQLSourceDescriptor *source, MADDatabase *database) {
+	MADQLStatementParseResult *parsed = MADQLParseStatement(text);
+	if (!parsed.succeeded) return nil;
+	NSMutableDictionary<NSString *, MADQLSourceDescriptor *> *bindings = [[NSMutableDictionary alloc] init];
+	bindings[source.logicalName] = source;
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: parsed.statement bindings: bindings catalog: nil];
+	if (!bound.succeeded) return nil;
+	MADQLTestPlanDatabase = database;
+	MADQLTestPlanSourceName = source.logicalName;
+	NSError *planError = nil;
+	MADQLPlan *plan = MADQLPlanForBoundStatement(bound, ^MADDatabase * _Nullable(NSString *name) {
+		return [name isEqualToString: MADQLTestPlanSourceName] ? MADQLTestPlanDatabase : nil;
+	}, &planError);
+	if (plan == nil) return nil;
+	for (MADQLPlanStage *stage in plan.stages) {
+		if (stage.kind == MADQLPlanStageKindSourceRead && stage.sql.length > 0) return stage.sql;
+	}
+	return nil;
+}
+
+static void MADQLRunSourceOrderLoweringChecks(void) {
+	// Shared decision: native clause drivers, rank-term emulation, refusal.
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"sqlite3", MADQLOrderDirectionAscending, MADQLNullsPlacementLast) == MADQLSourceOrderStrategyNativeClause,
+				  "SQLite uses native NULLS placement");
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"postgres", MADQLOrderDirectionDescending, MADQLNullsPlacementFirst) == MADQLSourceOrderStrategyNativeClause,
+				  "PostgreSQL uses native NULLS placement");
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"mysql", MADQLOrderDirectionAscending, MADQLNullsPlacementLast) == MADQLSourceOrderStrategyRankTerm,
+				  "MySQL ascending NULLS LAST needs a rank term");
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"mysql", MADQLOrderDirectionDescending, MADQLNullsPlacementLast) == MADQLSourceOrderStrategyNativeDirection,
+				  "MySQL descending NULLS LAST is native");
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"mysql", MADQLOrderDirectionAscending, MADQLNullsPlacementFirst) == MADQLSourceOrderStrategyNativeDirection,
+				  "MySQL ascending NULLS FIRST is native");
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"mysql", MADQLOrderDirectionDescending, MADQLNullsPlacementFirst) == MADQLSourceOrderStrategyRankTerm,
+				  "MySQL descending NULLS FIRST needs a rank term");
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"sqlserver", MADQLOrderDirectionAscending, MADQLNullsPlacementLast) == MADQLSourceOrderStrategyRankTerm,
+				  "SQL Server ascending NULLS LAST needs a rank term");
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"sqlserver", MADQLOrderDirectionDescending, MADQLNullsPlacementFirst) == MADQLSourceOrderStrategyRankTerm,
+				  "SQL Server descending NULLS FIRST needs a rank term");
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"sqlserver", MADQLOrderDirectionAscending, MADQLNullsPlacementFirst) == MADQLSourceOrderStrategyNativeDirection,
+				  "SQL Server ascending NULLS FIRST is native");
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"sqlserver", MADQLOrderDirectionDescending, MADQLNullsPlacementLast) == MADQLSourceOrderStrategyNativeDirection,
+				  "SQL Server descending NULLS LAST is native");
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"MySQL", MADQLOrderDirectionAscending, MADQLNullsPlacementLast) == MADQLSourceOrderStrategyRankTerm,
+				  "stored driver token spelling is canonicalized");
+	MADQL3D_CHECK(MADQLSourceOrderStrategyForDriverToken(@"unknown", MADQLOrderDirectionAscending, MADQLNullsPlacementLast) == MADQLSourceOrderStrategyUnsupported,
+				  "unknown drivers remain refused");
+	MADQL3D_CHECK(MADQLSourceOrderTermsForKey(@"x", @"unknown", MADQLOrderDirectionAscending, MADQLNullsPlacementLast) == nil,
+				  "unknown drivers produce no SQL term");
+	MADQL3D_EQ(MADQLSourceOrderTermsForKey(@"t0.\"score\"", @"sqlite3", MADQLOrderDirectionAscending, MADQLNullsPlacementLast),
+			   @"((t0.\"score\") COLLATE BINARY) ASC NULLS LAST", "SQLite term shape is unchanged");
+	MADQL3D_EQ(MADQLSourceOrderTermsForKey(@"t0.\"score\"", @"postgres", MADQLOrderDirectionDescending, MADQLNullsPlacementFirst),
+			   @"t0.\"score\" DESC NULLS FIRST", "PostgreSQL native clause");
+	MADQL3D_EQ(MADQLSourceOrderTermsForKey(@"`t0`.`score`", @"mysql", MADQLOrderDirectionAscending, MADQLNullsPlacementLast),
+			   @"CASE WHEN (`t0`.`score`) IS NULL THEN 1 ELSE 0 END ASC, `t0`.`score` ASC",
+			   "MySQL rank term for ascending NULLS LAST");
+	MADQL3D_EQ(MADQLSourceOrderTermsForKey(@"`t0`.`score`", @"mysql", MADQLOrderDirectionDescending, MADQLNullsPlacementFirst),
+			   @"CASE WHEN (`t0`.`score`) IS NULL THEN 0 ELSE 1 END ASC, `t0`.`score` DESC",
+			   "MySQL rank term for descending NULLS FIRST");
+	MADQL3D_EQ(MADQLSourceOrderTermsForKey(@"[t0].[score]", @"sqlserver", MADQLOrderDirectionAscending, MADQLNullsPlacementLast),
+			   @"CASE WHEN ([t0].[score]) IS NULL THEN 1 ELSE 0 END ASC, [t0].[score] ASC",
+			   "SQL Server rank term for ascending NULLS LAST");
+	MADQL3D_EQ(MADQLSourceOrderTermsForKey(@"[t0].[score]", @"sqlserver", MADQLOrderDirectionDescending, MADQLNullsPlacementLast),
+			   @"[t0].[score] DESC", "SQL Server descending NULLS LAST is native direction");
+
+	NSURL *fixture = MADQLCreateSQLiteFile(@"order-lowering.sqlite3", @[
+		@"CREATE TABLE Items(id INTEGER PRIMARY KEY, score INTEGER);",
+		@"INSERT INTO Items VALUES (1,NULL),(2,5),(3,-2),(4,NULL),(5,5),(6,0);",
+		@"CREATE TABLE Lefts(lid INTEGER PRIMARY KEY);",
+		@"INSERT INTO Lefts VALUES (1),(2),(3);",
+		@"CREATE TABLE Rights(rid INTEGER PRIMARY KEY, lid INTEGER, note TEXT);",
+		@"INSERT INTO Rights VALUES (10,1,NULL),(11,2,'x');",
+	]);
+	NSArray<NSString *> *ascLast = @[ @"3|-2", @"6|0", @"2|5", @"5|5", @"1|NULL", @"4|NULL" ];
+	NSArray<NSString *> *descLast = @[ @"2|5", @"5|5", @"6|0", @"3|-2", @"1|NULL", @"4|NULL" ];
+	NSArray<NSString *> *ascFirst = @[ @"1|NULL", @"4|NULL", @"3|-2", @"6|0", @"2|5", @"5|5" ];
+	NSArray<NSString *> *descFirst = @[ @"1|NULL", @"4|NULL", @"2|5", @"5|5", @"6|0", @"3|-2" ];
+	for (NSString *token in @[ @"mysql", @"sqlserver" ]) {
+		BOOL mysql = [token isEqualToString: @"mysql"];
+		MADQLSourceDescriptor *source = [[MADQLSourceDescriptor alloc]
+			initWithLogicalName: @"hr"
+					driverToken: token
+						   host: @"127.0.0.1"
+						   port: mysql ? 3306 : 1433
+					   database: @"fixture"
+					   instance: nil
+					   filePath: nil];
+		MADQLTestDialectProvider *provider = [[MADQLTestDialectProvider alloc] init];
+		provider.url = fixture;
+		NSString *sql = nil;
+		NSError *error = nil;
+
+		NSArray<NSString *> *rows = MADQLDialectExecuteRows(
+			@"SELECT i.id, i.score FROM hr.Items AS i ORDER BY i.score ASC, i.id ASC;",
+			source, provider, &sql, &error);
+		MADQL3D_CHECK(rows != nil && error == nil, "ordered flat query executes for the emulated driver");
+		MADQL3D_EQ(rows, ascLast, "ascending default NULLS LAST order");
+		MADQL3D_CHECK([sql rangeOfString: @"CASE WHEN ("].location != NSNotFound,
+					  "rank term is emitted for ascending NULLS LAST");
+		MADQL3D_CHECK([sql rangeOfString: @"NULLS FIRST"].location == NSNotFound &&
+					  [sql rangeOfString: @"NULLS LAST"].location == NSNotFound,
+					  "emulated dialect never receives the unsupported NULLS clause");
+
+		error = nil;
+		rows = MADQLDialectExecuteRows(
+			@"SELECT i.id, i.score FROM hr.Items AS i ORDER BY i.score DESC, i.id ASC;",
+			source, provider, &sql, &error);
+		MADQL3D_EQ(rows, descLast, "descending default NULLS LAST order");
+		MADQL3D_CHECK([sql rangeOfString: @"\"score\") IS NULL"].location == NSNotFound,
+					  "descending NULLS LAST uses the native direction without ranking the value");
+
+		error = nil;
+		rows = MADQLDialectExecuteRows(
+			@"SELECT i.id, i.score FROM hr.Items AS i ORDER BY i.score ASC NULLS FIRST, i.id ASC;",
+			source, provider, &sql, &error);
+		MADQL3D_EQ(rows, ascFirst, "ascending NULLS FIRST order");
+		MADQL3D_CHECK([sql rangeOfString: @"\"score\") IS NULL"].location == NSNotFound,
+					  "ascending NULLS FIRST uses the native direction without ranking the value");
+
+		error = nil;
+		rows = MADQLDialectExecuteRows(
+			@"SELECT i.id, i.score FROM hr.Items AS i ORDER BY i.score DESC NULLS FIRST, i.id ASC;",
+			source, provider, &sql, &error);
+		MADQL3D_EQ(rows, descFirst, "descending NULLS FIRST order");
+		MADQL3D_CHECK([sql rangeOfString: @"THEN 0 ELSE 1 END ASC"].location != NSNotFound,
+					  "descending NULLS FIRST emits the reversed rank term");
+
+		error = nil;
+		rows = MADQLDialectExecuteRows(
+			@"SELECT i.id, i.score FROM hr.Items AS i ORDER BY i.score ASC NULLS FIRST, i.id DESC;",
+			source, provider, NULL, &error);
+		MADQL3D_EQ(rows, (@[ @"4|NULL", @"1|NULL", @"3|-2", @"6|0", @"5|5", @"2|5" ]),
+				   "mixed key direction and explicit NULL policy preserve precedence");
+
+		error = nil;
+		rows = MADQLDialectExecuteRows(
+			@"SELECT i.id AS ident, i.score AS total FROM hr.Items AS i ORDER BY total ASC, ident ASC;",
+			source, provider, &sql, &error);
+		MADQL3D_EQ(rows, ascLast, "ordering by output aliases resolves to the source field");
+		MADQL3D_CHECK([sql rangeOfString: @"CASE WHEN ("].location != NSNotFound,
+					  "alias ordering still emits the rank term");
+
+		error = nil;
+		rows = MADQLDialectExecuteRows(
+			@"SELECT i.id FROM hr.Items AS i ORDER BY i.score ASC, i.id ASC;",
+			source, provider, &sql, &error);
+		MADQL3D_EQ(rows, (@[ @"3", @"6", @"2", @"5", @"1", @"4" ]),
+				   "hidden order key is sorted without becoming an output column");
+
+		error = nil;
+		rows = MADQLDialectExecuteRows(
+			@"SELECT l.lid, r.note FROM hr.Lefts AS l LEFT OUTER JOIN hr.Rights AS r ON l.lid = r.lid "
+			@"ORDER BY r.note ASC, l.lid ASC;",
+			source, provider, &sql, &error);
+		MADQL3D_EQ(rows, (@[ @"2|x", @"1|NULL", @"3|NULL" ]),
+				   "outer-join-introduced NULLs follow MADQL NULLS LAST");
+
+		error = nil;
+		rows = MADQLDialectExecuteRows(
+			@"SELECT l.lid, r.note FROM hr.Lefts AS l LEFT OUTER JOIN hr.Rights AS r ON l.lid = r.lid "
+			@"ORDER BY r.note DESC NULLS FIRST, l.lid ASC;",
+			source, provider, NULL, &error);
+		MADQL3D_EQ(rows, (@[ @"1|NULL", @"3|NULL", @"2|x" ]),
+				   "outer-join NULLs follow explicit NULLS FIRST");
+
+		error = nil;
+		rows = MADQLDialectExecuteRows(
+			@"SELECT i.id FROM hr.Items AS i WHERE i.id > 100 ORDER BY i.score ASC;",
+			source, provider, NULL, &error);
+		MADQL3D_CHECK(rows != nil && error == nil && rows.count == 0, "empty ordered result succeeds");
+
+		error = nil;
+		rows = MADQLDialectExecuteRows(
+			@"SELECT i.id FROM hr.Items AS i ORDER BY i.missing ASC;",
+			source, provider, NULL, &error);
+		MADQL3D_CHECK(rows == nil && error != nil, "unknown order field is refused");
+		id orderFailureCode = error.userInfo[MADQLDiagnosticCodeErrorKey];
+		MADQL3D_CHECK([orderFailureCode isEqualToString: @"E_REFERENCE"] ||
+					  [orderFailureCode isEqualToString: @"E_FIELD"] ||
+					  [orderFailureCode isEqualToString: @"E_SOURCE"],
+					  "unknown order field reports a structured diagnostic");
+
+		MADQLTestDialectDatabase *planDatabase = [[MADQLTestDialectDatabase alloc] init];
+		planDatabase.dialect = token;
+		NSString *planSQL = MADQLDialectPlanSQL(
+			@"SELECT i.id, i.score FROM hr.Items AS i ORDER BY i.score ASC, i.id ASC;",
+			source, planDatabase);
+		MADQL3D_CHECK(planSQL.length > 0, "plan SQL is generated for the emulated driver");
+		MADQL3D_CHECK([planSQL rangeOfString: @"CASE WHEN ("].location != NSNotFound,
+					  "plan SQL uses the same rank-term lowering");
+		MADQL3D_CHECK([planSQL rangeOfString: @"NULLS FIRST"].location == NSNotFound &&
+					  [planSQL rangeOfString: @"NULLS LAST"].location == NSNotFound,
+					  "plan SQL never emits an unsupported NULLS clause");
+		if (mysql) {
+			MADQL3D_CHECK([planSQL rangeOfString: @"`score`"].location != NSNotFound &&
+						  [planSQL rangeOfString: @"`t0`"].location != NSNotFound,
+						  "MySQL plan SQL uses backtick quoting from the dialect");
+		} else {
+			MADQL3D_CHECK([planSQL rangeOfString: @"[score]"].location != NSNotFound &&
+						  [planSQL rangeOfString: @"[t0]"].location != NSNotFound,
+						  "SQL Server plan SQL uses bracket quoting from the dialect");
+		}
+		MADQL_TEST_RELEASE(planDatabase);
+	}
+
+	// SQLite control keeps its native clause and exact ordering.
+	MADQLSourceDescriptor *sqliteSource = MADQLSQLiteSource(@"hr", fixture);
+	MADQLTestDialectProvider *sqliteProvider = [[MADQLTestDialectProvider alloc] init];
+	sqliteProvider.url = fixture;
+	NSString *sql = nil;
+	NSError *error = nil;
+	NSArray<NSString *> *rows = MADQLDialectExecuteRows(
+		@"SELECT i.id, i.score FROM hr.Items AS i ORDER BY i.score ASC, i.id ASC;",
+		sqliteSource, sqliteProvider, &sql, &error);
+	MADQL3D_EQ(rows, ascLast, "SQLite control keeps the same NULLS LAST ordering");
+	MADQL3D_CHECK([sql rangeOfString: @"NULLS LAST"].location != NSNotFound,
+				  "SQLite control keeps the native NULLS clause");
+}
+
+static void testSourceOrderLoweringAcrossDrivers(void) {
+	MADQLRunSourceOrderLoweringChecks();
+}
+
 static void testStage3DParserPrinterAndBinder(void) {
 	MADQL3DRunParserPrinterChecks();
 }
@@ -4031,6 +4350,7 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testBinderCatalogValidation),
 	MAD_TEST(testPlanShapeWithoutConnecting),
 	MAD_TEST(testExecutorSingleSourceAndNullPlacement),
+	MAD_TEST(testSourceOrderLoweringAcrossDrivers),
 	MAD_TEST(testExecutorNestedFixture),
 	MAD_TEST(testExecutorChildQueriesAndEmptyChild),
 	MAD_TEST(testExecutorThirdNestingLevel),

@@ -572,6 +572,10 @@ expr_ids = insert_elements("Grouped-Expressions.mad", [
      "source": "IF(s.amount > 0, 'amount', s.amount + 1)"},
     {"key": "quoted", "kind": "formula", "name": "Quoted Formula",
      "source": "ROUND([s].[amount], 2) + \"amount\""},
+    {"key": "braces", "kind": "formula", "name": "Brace Formula",
+     "source": "{amount} + ${amount} + {s}.{amount} + [amount] + `amount` + \"amount\""},
+    {"key": "brace_literal", "kind": "formula", "name": "Brace Literal Comments",
+     "source": "'{amount}' + \"${amount}\" /* {amount} */ -- ${amount}\n + {amount} + ${amount} + {amount}"},
     {"key": "noop", "kind": "formula", "name": "amount", "source": "1 + 1"},
     {"key": "static_amount", "kind": "static-label", "text": "amount"},
     {"key": "static_field", "kind": "static-label", "text": "s.amount"},
@@ -751,6 +755,12 @@ assert elements[ids["if"]]["formula"] == {
     "name": "Amount Formula", "source": "IF(s.gross > 0, 'amount', s.gross + 1)"}, elements[ids["if"]]
 assert elements[ids["quoted"]]["formula"] == {
     "name": "Quoted Formula", "source": "ROUND([s].[gross], 2) + \"amount\""}, elements[ids["quoted"]]
+assert elements[ids["braces"]]["formula"] == {
+    "name": "Brace Formula",
+    "source": "{gross} + ${gross} + {s}.{gross} + [gross] + `gross` + \"amount\""}, elements[ids["braces"]]
+assert elements[ids["brace_literal"]]["formula"] == {
+    "name": "Brace Literal Comments",
+    "source": "'{amount}' + \"${amount}\" /* {amount} */ -- ${amount}\n + {gross} + ${gross} + {gross}"}, elements[ids["brace_literal"]]
 assert elements[ids["noop"]]["formula"] == {
     "name": "amount", "source": "1 + 1"}, elements[ids["noop"]]
 assert elements[ids["static_amount"]]["text"] == "amount"
@@ -1012,6 +1022,8 @@ specs = {
     "Bad-Dangling.mad": ("dangling", "s.amount + s.missing", "Bad Dangling"),
     "Bad-Unknown.mad": ("unknown", "missing", "Bad Unknown"),
     "Bad-SQL.mad": ("sql", "SELECT amount FROM sales", "Bad SQL"),
+    "Bad-Brace-Syntax.mad": ("brace", "s.amount + {amount", "Bad Brace"),
+    "Bad-Dollar-Brace-Syntax.mad": ("dollar", "s.amount + ${amount", "Bad Dollar Brace"),
 }
 ids = {}
 for name, (key, source, title) in specs.items():
@@ -1048,7 +1060,8 @@ import json, os, subprocess, sys
 work = sys.argv[1]
 mad = sys.argv[2]
 env = dict(os.environ)
-for name in ("Bad-Syntax", "Bad-Dangling", "Bad-Unknown", "Bad-SQL"):
+for name in ("Bad-Syntax", "Bad-Dangling", "Bad-Unknown", "Bad-SQL",
+             "Bad-Brace-Syntax", "Bad-Dollar-Brace-Syntax"):
     plan = os.path.join(work, f"{name}.plan.json")
     subprocess.run([mad, "sources", "compare", f"{name}.mad", "--source", "1",
                     "--target", "sales", "--bindings", "grouped-new-bindings.json",
@@ -1066,12 +1079,14 @@ for name in ("Bad-Syntax", "Bad-Dangling", "Bad-Unknown", "Bad-SQL"):
 PYBADPLANS
 if [[ $? -eq 0 ]]; then pass bad-formula-plans; else fail bad-formula-plans "plan build failed"; fi
 
-for bad in Bad-Syntax Bad-Dangling Bad-Unknown Bad-SQL; do
+for bad in Bad-Syntax Bad-Dangling Bad-Unknown Bad-SQL Bad-Brace-Syntax Bad-Dollar-Brace-Syntax; do
 	case "${bad}" in
 		Bad-Syntax)  bad_key=syntax ;;
 		Bad-Dangling) bad_key=dangling ;;
 		Bad-Unknown) bad_key=unknown ;;
 		Bad-SQL)     bad_key=sql ;;
+		Bad-Brace-Syntax) bad_key=brace ;;
+		Bad-Dollar-Brace-Syntax) bad_key=dollar ;;
 	esac
 	BAD_ID="$(json_value "${WORK}/bad-formula-ids.json" "${bad_key}")"
 	BAD_DIGEST="$(python3 -I - "${WORK}/${bad}.mad" <<'PYHASH'

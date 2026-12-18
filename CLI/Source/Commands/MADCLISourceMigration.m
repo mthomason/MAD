@@ -40,6 +40,7 @@
 #import <MAD/RptqDocumentElementGroupKey.h>
 #import <MAD/RptqDocumentElementImage.h>
 #import <MAD/RptqDocumentElement+Extras.h>
+#import <MAD/MADQLDocumentAuthoring.h>
 #import <MADAPI/MADDatabaseField.h>
 #import <MADFoundation/MADDataType.h>
 
@@ -102,6 +103,8 @@ typedef NS_ENUM(NSInteger, MADCLISourceTokenKind) {
 	MADCLISourceTokenDoubleQuoted,
 	MADCLISourceTokenBracketQuoted,
 	MADCLISourceTokenBacktickQuoted,
+	MADCLISourceTokenBraceQuoted,
+	MADCLISourceTokenDollarBraceQuoted,
 	MADCLISourceTokenDot,
 	MADCLISourceTokenLParen,
 	MADCLISourceTokenRParen,
@@ -202,67 +205,32 @@ static NSArray<MADCLISourceToken *> *MADCLISourceTokenize(NSString *source,
 			[tokens addObject: token];
 			continue;
 		}
-		if (c == '\'' || c == '"' || c == '`') {
+		if (c == '\'' || c == '"' || c == '`' || c == '[' || c == '{' ||
+			(c == '$' && i + 1 < length && [source characterAtIndex: i + 1] == '{')) {
 			NSUInteger start = i;
-			unichar quote = c;
-			i++;
-			NSMutableString *content = [NSMutableString string];
-			BOOL closed = NO;
-			while (i < length) {
-				unichar q = [source characterAtIndex: i];
-				if (q == quote) {
-					if (i + 1 < length && [source characterAtIndex: i + 1] == quote) {
-						[content appendFormat: @"%C", quote];
-						i += 2;
-						continue;
-					}
-					i++;
-					closed = YES;
-					break;
-				}
-				[content appendFormat: @"%C", q];
-				i++;
+			MADQLFormulaReferenceForm form = MADQLFormulaReferenceFormIdentifier;
+			NSUInteger end = start;
+			NSString *content = nil;
+			NSString *scanError = nil;
+			if (!MADQLFormulaScanQuotedReference(source, start, &form, &end, &content, &scanError)) {
+				MADCLI_TOKEN_FAIL(@"unsupported-expression", scanError ?: @"the formula could not be tokenized");
 			}
-			if (!closed) {
-				MADCLI_TOKEN_FAIL(@"unsupported-expression", quote == '\'' ? @"the formula has an unterminated string literal"
-															: @"the formula has an unterminated quoted identifier");
+			MADCLISourceTokenKind kind = MADCLISourceTokenOther;
+			switch (form) {
+				case MADQLFormulaReferenceFormSingleQuoted: kind = MADCLISourceTokenSingleQuoted; break;
+				case MADQLFormulaReferenceFormDoubleQuoted: kind = MADCLISourceTokenDoubleQuoted; break;
+				case MADQLFormulaReferenceFormBacktickQuoted: kind = MADCLISourceTokenBacktickQuoted; break;
+				case MADQLFormulaReferenceFormBracketQuoted: kind = MADCLISourceTokenBracketQuoted; break;
+				case MADQLFormulaReferenceFormBraceQuoted: kind = MADCLISourceTokenBraceQuoted; break;
+				case MADQLFormulaReferenceFormDollarBraceQuoted: kind = MADCLISourceTokenDollarBraceQuoted; break;
+				case MADQLFormulaReferenceFormIdentifier: break;
 			}
 			MADCLISourceToken *token = [[MADCLISourceToken alloc] init];
-			token.kind = quote == '\'' ? MADCLISourceTokenSingleQuoted :
-				quote == '"' ? MADCLISourceTokenDoubleQuoted : MADCLISourceTokenBacktickQuoted;
-			token.range = NSMakeRange(start, i - start);
+			token.kind = kind;
+			token.range = NSMakeRange(start, end - start);
 			token.text = content;
 			[tokens addObject: token];
-			continue;
-		}
-		if (c == '[') {
-			NSUInteger start = i;
-			i++;
-			NSMutableString *content = [NSMutableString string];
-			BOOL closed = NO;
-			while (i < length) {
-				unichar q = [source characterAtIndex: i];
-				if (q == ']') {
-					if (i + 1 < length && [source characterAtIndex: i + 1] == ']') {
-						[content appendString: @"]"];
-						i += 2;
-						continue;
-					}
-					i++;
-					closed = YES;
-					break;
-				}
-				[content appendFormat: @"%C", q];
-				i++;
-			}
-			if (!closed) {
-				MADCLI_TOKEN_FAIL(@"unsupported-expression", @"the formula has an unterminated bracketed identifier");
-			}
-			MADCLISourceToken *token = [[MADCLISourceToken alloc] init];
-			token.kind = MADCLISourceTokenBracketQuoted;
-			token.range = NSMakeRange(start, i - start);
-			token.text = content;
-			[tokens addObject: token];
+			i = end;
 			continue;
 		}
 		if (MADCLISourceIsIdentifierStart(c)) {
@@ -355,7 +323,9 @@ static BOOL MADCLISourceIsIdentifierAtom(MADCLISourceToken *token) {
 	return token.kind == MADCLISourceTokenIdentifier ||
 		token.kind == MADCLISourceTokenDoubleQuoted ||
 		token.kind == MADCLISourceTokenBracketQuoted ||
-		token.kind == MADCLISourceTokenBacktickQuoted;
+		token.kind == MADCLISourceTokenBacktickQuoted ||
+		token.kind == MADCLISourceTokenBraceQuoted ||
+		token.kind == MADCLISourceTokenDollarBraceQuoted;
 }
 
 static NSSet<NSString *> *MADCLISourceAllowedKeywords(void) {
@@ -386,26 +356,17 @@ static NSSet<NSString *> *MADCLISourceRejectedKeywords(void) {
 }
 
 static NSString *MADCLISourceQuoteReplacement(NSString *newName, MADCLISourceToken *token) {
+	MADQLFormulaReferenceForm form;
 	switch (token.kind) {
-		case MADCLISourceTokenIdentifier: {
-			if (!MADCLISourceIsBareIdentifier(newName)) return nil;
-			NSString *lowered = newName.lowercaseString;
-			if ([MADCLISourceRejectedKeywords() containsObject: lowered] ||
-				[MADCLISourceAllowedKeywords() containsObject: lowered]) return nil;
-			return newName;
-		}
-		case MADCLISourceTokenBracketQuoted:
-			return [NSString stringWithFormat: @"[%@]", [newName stringByReplacingOccurrencesOfString: @"]"
-																					withString: @"]]"]];
-		case MADCLISourceTokenBacktickQuoted:
-			return [NSString stringWithFormat: @"`%@`", [newName stringByReplacingOccurrencesOfString: @"`"
-																					  withString: @"``"]];
-		case MADCLISourceTokenDoubleQuoted:
-			return [NSString stringWithFormat: @"\"%@\"", [newName stringByReplacingOccurrencesOfString: @"\""
-																						withString: @"\"\""]];
-		default:
-			return nil;
+		case MADCLISourceTokenIdentifier: form = MADQLFormulaReferenceFormIdentifier; break;
+		case MADCLISourceTokenDoubleQuoted: form = MADQLFormulaReferenceFormDoubleQuoted; break;
+		case MADCLISourceTokenBacktickQuoted: form = MADQLFormulaReferenceFormBacktickQuoted; break;
+		case MADCLISourceTokenBracketQuoted: form = MADQLFormulaReferenceFormBracketQuoted; break;
+		case MADCLISourceTokenBraceQuoted: form = MADQLFormulaReferenceFormBraceQuoted; break;
+		case MADCLISourceTokenDollarBraceQuoted: form = MADQLFormulaReferenceFormDollarBraceQuoted; break;
+		default: return nil;
 	}
+	return MADQLFormulaReplacementForReferenceForm(newName, form);
 }
 
 #pragma mark - Formula field resolution

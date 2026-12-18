@@ -24,6 +24,35 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Lexical form of one formula field-reference token.  Shared by MADQL apply
+/// and `sources apply` so both paths accept and escape the same quoted forms.
+typedef NS_ENUM(NSInteger, MADQLFormulaReferenceForm) {
+	MADQLFormulaReferenceFormIdentifier = 0,
+	MADQLFormulaReferenceFormSingleQuoted,
+	MADQLFormulaReferenceFormDoubleQuoted,
+	MADQLFormulaReferenceFormBacktickQuoted,
+	MADQLFormulaReferenceFormBracketQuoted,
+	MADQLFormulaReferenceFormBraceQuoted,
+	MADQLFormulaReferenceFormDollarBraceQuoted,
+};
+
+/// Scans one quoted or braced reference token starting at `start` (the opening
+/// delimiter).  On success fills the form, the end index (exclusive), and the
+/// unescaped token content (doubled closers collapse to one character).  On a
+/// NUL byte or unterminated token returns NO and fills `errorDetail`.
+FOUNDATION_EXPORT BOOL MADQLFormulaScanQuotedReference(NSString *source,
+													   NSUInteger start,
+													   MADQLFormulaReferenceForm * _Nullable outForm,
+													   NSUInteger * _Nullable outEnd,
+													   NSString * _Nullable * _Nullable outContent,
+													   NSString * _Nullable * _Nullable outErrorDetail);
+
+/// Writes `newKey` in `form`, applying the form's escaping rules; returns nil
+/// when the form cannot represent the name (bare identifier requires a plain
+/// non-keyword spelling; a single-quoted literal is never an identifier form).
+FOUNDATION_EXPORT NSString * _Nullable MADQLFormulaReplacementForReferenceForm(NSString *newKey,
+																			  MADQLFormulaReferenceForm form);
+
 /// A catalog over the schema rows stored in a document model, keyed by logical
 /// source name.  The offline counterpart of the live provider catalog used when
 /// a stored definition is re-bound without connecting to any source.

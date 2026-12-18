@@ -5072,15 +5072,47 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 			return NO;
 		}
 		NSArray<MADQLBoundOrderKey *> *orderKeys = [self effectiveOrderKeysForNode: node];
-		if (orderKeys.count > 0 &&
-			![descriptor.driverToken isEqualToString: @"sqlite3"] &&
-			![descriptor.driverToken isEqualToString: @"postgres"]) {
-			if (error) {
-				*error = MADQLMakeError(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-										@"A source-local order with NULLS placement is not shown equivalent for this driver; lower with a derived query or use SQLite/PostgreSQL.",
-										@"execute", descriptor.logicalName, node.nodeID, @"null_ordering_unavailable");
+		NSString *driverToken = descriptor.driverToken ?: node.driverToken;
+		for (MADQLBoundOrderKey *key in orderKeys) {
+			MADQLSourceOrderStrategy strategy = MADQLSourceOrderStrategyForDriverToken(driverToken, key.direction, key.nullsPlacement);
+			if (strategy == MADQLSourceOrderStrategyUnsupported) {
+				if (error) {
+					*error = MADQLMakeError(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+											@"A source-local order with NULLS placement is not shown equivalent for this driver; lower with a derived query or use SQLite/PostgreSQL.",
+											@"execute", descriptor.logicalName, node.nodeID, @"null_ordering_unavailable");
+				}
+				return NO;
 			}
-			return NO;
+			if (strategy != MADQLSourceOrderStrategyNativeClause &&
+				key.referenceBindingKind == MADQLReferenceBindingKindOutputKey) {
+				MADQLBoundOutput *output = nil;
+				for (MADQLBoundOutput *candidate in node.outputs) {
+					if ([candidate.key isEqualToString: key.outputKey] ||
+						MADQLASCIIFoldEqual(candidate.key, key.outputKey)) {
+						output = candidate;
+						break;
+					}
+				}
+				BOOL resolvable = output.isSimpleField && output.sourceAlias.length > 0 && output.sourceField.length > 0;
+				if (resolvable) {
+					resolvable = NO;
+					for (MADQLBoundInput *candidate in node.inputs) {
+						if ([candidate.alias isEqualToString: output.sourceAlias] ||
+							MADQLASCIIFoldEqual(candidate.alias, output.sourceAlias)) {
+							resolvable = YES;
+							break;
+						}
+					}
+				}
+				if (!resolvable) {
+					if (error) {
+						*error = MADQLMakeError(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+												@"A source-local order by an output alias is not shown equivalent for this driver; lower with a derived query or use SQLite/PostgreSQL.",
+												@"execute", descriptor.logicalName, node.nodeID, @"null_ordering_unavailable");
+					}
+					return NO;
+				}
+			}
 		}
 	}
 	return YES;
@@ -7632,18 +7664,17 @@ static BOOL MADQLExpressionContainsOffsetAwareTimestamptz(MADQLExpression *expre
 	NSArray<MADQLBoundOrderKey *> *keys = [self effectiveOrderKeysForNode: node];
 	if (keys.count == 0) return @"";
 	NSString *driverToken = descriptor.driverToken ?: context.driverToken;
-	BOOL supportsNullsPlacement = [driverToken isEqualToString: @"sqlite3"] ||
-								  [driverToken isEqualToString: @"postgres"];
-	if (!supportsNullsPlacement) {
-		if (error) {
-			*error = MADQLMakeError(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-									@"A source-local order with NULLS placement is not shown equivalent for this driver; lower with a derived query or use SQLite/PostgreSQL.",
-									context.phase, descriptor.logicalName, node.nodeID, @"null_ordering_unavailable");
-		}
-		return nil;
-	}
 	NSMutableArray<NSString *> *terms = [NSMutableArray arrayWithCapacity: keys.count];
 	for (MADQLBoundOrderKey *key in keys) {
+		MADQLSourceOrderStrategy strategy = MADQLSourceOrderStrategyForDriverToken(driverToken, key.direction, key.nullsPlacement);
+		if (strategy == MADQLSourceOrderStrategyUnsupported) {
+			if (error) {
+				*error = MADQLMakeError(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										@"A source-local order with NULLS placement is not shown equivalent for this driver; lower with a derived query or use SQLite/PostgreSQL.",
+										context.phase, descriptor.logicalName, node.nodeID, @"null_ordering_unavailable");
+			}
+			return nil;
+		}
 		BOOL isOutputKey = NO;
 		NSUInteger outputIndex = 0;
 		NSString *inputAlias = nil;
@@ -7658,9 +7689,29 @@ static BOOL MADQLExpressionContainsOffsetAwareTimestamptz(MADQLExpression *expre
 			return nil;
 		}
 		NSString *expressionSQL = nil;
-		if (isOutputKey) {
+		if (isOutputKey && strategy == MADQLSourceOrderStrategyNativeClause) {
 			expressionSQL = [context.database newSafeIdentifier:
 							 [NSString stringWithFormat: @"o%lu", (unsigned long)outputIndex]];
+		} else if (isOutputKey) {
+			// MySQL and SQL Server cannot use a select alias inside a CASE
+			// expression (and not inside an expression at all on SQL Server).
+			// Source-local outputs are verified simple field references, so
+			// order by the underlying dialect-quoted source field instead.
+			MADQLBoundOutput *output = outputIndex < node.outputs.count ? node.outputs[outputIndex] : nil;
+			MADQLBoundInput *input = output.sourceAlias.length > 0
+				? MADQLLookupName(context.inputsByAlias, output.sourceAlias, NULL) : nil;
+			NSString *sqlAlias = input != nil ? context.sqlAliasByInputAlias[input.alias] : nil;
+			if (output == nil || !output.isSimpleField || output.sourceField.length == 0 || sqlAlias.length == 0) {
+				if (error) {
+					*error = MADQLMakeError(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+											@"A source-local order by an output alias is not shown equivalent for this driver; lower with a derived query or use SQLite/PostgreSQL.",
+											context.phase, descriptor.logicalName, node.nodeID, @"null_ordering_unavailable");
+				}
+				return nil;
+			}
+			expressionSQL = [NSString stringWithFormat: @"%@.%@",
+							 [context.database newSafeIdentifier: sqlAlias],
+							 [context.database newSafeFieldIdentifier: output.sourceField]];
 		} else {
 			MADQLBoundInput *input = MADQLLookupName(context.inputsByAlias, inputAlias, NULL);
 			NSString *sqlAlias = input != nil ? context.sqlAliasByInputAlias[input.alias] : nil;
@@ -7676,12 +7727,16 @@ static BOOL MADQLExpressionContainsOffsetAwareTimestamptz(MADQLExpression *expre
 							 [context.database newSafeIdentifier: sqlAlias],
 							 [context.database newSafeFieldIdentifier: fieldName]];
 		}
-		if ([driverToken isEqualToString: @"sqlite3"]) {
-			expressionSQL = [NSString stringWithFormat: @"((%@) COLLATE BINARY)", expressionSQL];
+		NSString *term = MADQLSourceOrderTermsForKey(expressionSQL, driverToken, key.direction, key.nullsPlacement);
+		if (term == nil) {
+			if (error) {
+				*error = MADQLMakeError(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+										@"A source-local order with NULLS placement is not shown equivalent for this driver; lower with a derived query or use SQLite/PostgreSQL.",
+										context.phase, descriptor.logicalName, node.nodeID, @"null_ordering_unavailable");
+			}
+			return nil;
 		}
-		NSString *direction = key.direction == MADQLOrderDirectionDescending ? @"DESC" : @"ASC";
-		NSString *nulls = key.nullsPlacement == MADQLNullsPlacementFirst ? @"NULLS FIRST" : @"NULLS LAST";
-		[terms addObject: [NSString stringWithFormat: @"%@ %@ %@", expressionSQL, direction, nulls]];
+		[terms addObject: term];
 	}
 	return [terms componentsJoinedByString: @", "];
 }

@@ -18,6 +18,7 @@ public sealed class EngineService : IAsyncDisposable
     private readonly string? _gnustepBin;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private MadEngineClient? _client;
+    private bool? _supportsClose;
 
     public EngineService(string? madExe = null, string? gnustepBin = null)
     {
@@ -694,6 +695,45 @@ public sealed class EngineService : IAsyncDisposable
         return new WriteResult(
             result.GetProperty("path").GetString() ?? "",
             result.GetProperty("bytes").GetInt64());
+    }
+
+    /// <summary>Releases one document handle when the running engine advertises
+    /// the `close` capability.  Older engines answer false without receiving an
+    /// unknown method; a refusal (for example a dirty document) throws
+    /// <see cref="MadEngineException"/> so the caller can leave the handle alive.</summary>
+    public async Task<bool> CloseAsync(int handle)
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            EnsureStarted();
+            MadEngineClient client = _client!;
+            if (_supportsClose == null)
+            {
+                try
+                {
+                    EngineInfo info = await Task.Run(() => client.EngineInfo()).ConfigureAwait(false);
+                    bool advertised = false;
+                    foreach (string capability in info.Capabilities)
+                    {
+                        if (capability == "close") { advertised = true; break; }
+                    }
+                    _supportsClose = advertised;
+                }
+                catch
+                {
+                    // An engine too old to answer engine-info has no close method.
+                    _supportsClose = false;
+                }
+            }
+            if (_supportsClose != true) return false;
+            await Task.Run(() => client.Close(handle)).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task ShutdownAsync()

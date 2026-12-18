@@ -150,10 +150,20 @@ verify-full trust policy to pass without a session override.
 template DOC` use it; `credentials template`
   accepts explicit `--transport`, `--server-name`, `--trust` and `--ca` like
   `credentials add` so a service-map binding can match a chosen runtime policy.
-- MySQL source-local ordering on drivers other than SQLite/PostgreSQL retains
-  the documented conservative `null_ordering_unavailable` refusal for
-  single-source queries; cross-source direct joins and compound/expression
-  queries order locally and are unaffected.
+- Flat source-local ordering is lowered from one shared ordering decision used by
+  planning, validation and SQL generation. SQLite and PostgreSQL use their native
+  `NULLS FIRST`/`NULLS LAST` clause (SQLite keeps its binary collation wrapper).
+  MySQL and SQL Server use the native direction only when the requested NULL placement
+  matches the driver's implicit NULL-lowest order; other placements add a deterministic
+  null-rank `CASE WHEN (<expr>) IS NULL THEN 1 ELSE 0 END ASC` (or the inverse for
+  `NULLS FIRST`) before the directed value term. Output aliases resolve to their
+  bound simple source field and are dialect-quoted inside the ranked term; hidden
+  sort keys are added to the source projection so they remain usable without
+  appearing as public outputs. Ordering precedes `LIMIT`/`TOP`. Unsupported drivers
+  or order expressions that cannot be resolved as a bound field still refuse with
+  `E_UNSUPPORTED` / `null_ordering_unavailable` rather than emitting guessed SQL.
+  Stage 3E.2E covers the lowering with the SQLite-dialect unit matrix (Apple, Linux,
+  Windows test doubles) and live MySQL/SQL Server/PostgreSQL/SQLite controls.
 
 ## 3. Performance and reliability notes
 
@@ -219,9 +229,10 @@ original formula model, schema and history are untouched.
 
 - `INTERSECT ALL`/`EXCEPT ALL` are refused (`unsupported_set_variant`);
   multiplicity was deliberately not enabled without a complete contract/tests.
-- Source-local ordering on MySQL/SQL Server single-source queries remains
-  conservatively refused for NULL placement equivalence; ordering is available
-  locally through cross-source/compound/derived forms or SQLite/PostgreSQL.
+- Source-local ordering on MySQL/SQL Server now supports the validated null-rank
+  lowering described in §2.5 for simple bound fields, mixed directions and
+  `NULLS FIRST`/`NULLS LAST`; cross-source/compound/derived forms and SQLite/PostgreSQL
+  keep their existing paths.
 - Network MADQL documents carry no stored transport/trust override by security
   design; a session `--transport`/`--host`/`--credentials` override never
   publishes a generation. Local lab non-TLS verification therefore exercises

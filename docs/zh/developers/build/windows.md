@@ -425,11 +425,14 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 | `recovery-discard` | `session`，可选 `handle` | `discarded`、`session` |
 | `recovery-adopt` | `handle`、`session` | `session`（新的工作会话）、`recoveredFrom`、`sourcePath`、`checkpoint`、`revision`、`sequence`、`dirty` |
 | `recovery-close` | `handle`（`recovery-discard` 的别名） | `discarded`、`session` |
+| `close` | `handle` | `handle`, `closed` |
 | `shutdown` | — | `{}`，然后进程退出 0 |
 
 刷新从不保存工作定义。带有未保存编辑的会话、以 `rows` 封顶的刷新，或使用仅限会话的端点或传输覆盖打开的会话，会把行暂存在私有的会话缓存中，并报告 `published: false`；已保存文档的代不受影响。`rows` 上限只应用于那一次刷新。只有没有覆盖的干净定义才会发布。`write` 是显式保存：它拒绝覆盖磁盘上已被另一个进程更改的文件，在保存内容未变化时报告保存而不重写归档，并在 Save As 时把会话移动到新文件。可选的传输字段为该会话指定一种策略；未提供时，应用驱动文档化的默认值（prefer）。
 
 **工作会话与恢复。** `document-info` 报告 WPF 外壳所呈现的工作状态：`dirty`（未保存的存储更改）、`sessionResult`（可用行来自预览而非发布）、`resultStale`（可用结果早于当前定义）和 `recovery`（`session`、`revision`、`sequence`、`recoveredFrom`、`checkpoint`、`bytes`，以及检查点失败时的 `error`）。恢复会话是由编辑会话而非已保存文档拥有的持久应用存储：`recovery-list` 只返回完整的检查点，对另一进程的近期租约或本进程自己的会话将 `live` 置为 true；`recovery-checkpoint` 写入完整的原子检查点且不触碰已保存文件；`recovery-recover` 将会话解析为可读的检查点路径；`recovery-adopt` 从已打开的检查点创建独立的工作会话，将其报告为 `session`，并将源报告为 `recoveredFrom`，同时标记引擎的工作定义为已修改，因此轮询不会将其报告为干净。源会话会保留到播种的工作检查点持久化。`recovery-discard` 及其 `recovery-close` 别名删除会话目录；丢弃与认领串行化，已丢弃的会话不能被采用。`recovery-discard` 拒绝未知会话。保存会退役其取代的工作会话，并在新文件上启动干净会话。`MAD_RECOVERY_DIR` 为测试和嵌入方隔离存储。
+
+**按句柄关闭。** `engine-info` 声明协议 2 的增量能力 `close`。干净、空闲、已保存的句柄以 `{"handle": N, "closed": true}` 关闭；有未保存更改、无标题、忙碌或拥有恢复会话的句柄会以结构化原因 `dirty_document`、`untitled_document`、`document_busy` 或 `recovery_active` 拒绝，且不改变工作文档、编辑、恢复证据或其他句柄。格式错误的句柄以 `invalid_handle` 拒绝，已分配但已关闭的以 `closed_handle`，正数但从未分配的以 `unknown_handle`，分配器耗竭以 `handle_exhausted`（均为代码 1）。句柄标识在每个进程内从 1 开始单调分配，不复用、不回绕，也不保存墓碑；`open`、`create`、`create-empty` 和 `recovery-adopt` 共用该分配器。关闭只释放该句柄拥有的结果/节点/文档连接、工作存储、预览/会话缓存、格式化器暂存、限域凭据以及在发布锁下的世代 pin；`shutdown`、EOF、`recovery-close` 和 `recovery-discard` 仍是不同操作，不会隐式保存、丢弃、采用或删除恢复数据。WPF 宿主通过 `engine-info` 协商 `close`，在旧引擎缺少该能力时保留回退。
 
 连接方法（`create`、`test-connection`、`connection`、`apply-connection`）
 取一个 `driver` token——`sqlite3` | `mysql` | `sqlserver` | `postgres`——以及
