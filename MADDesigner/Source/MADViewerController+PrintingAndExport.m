@@ -12,7 +12,32 @@
 
 #import "MADViewerController+PrintingAndExport.h"
 
+@interface MADViewerController (PrintingAndExportPrivate)
+- (void)reportPrintFailureWithError:(nullable NSError *)error renderer:(nullable MADPrintPageRenderer *)renderer;
+@end
+
 @implementation MADViewerController (PrintingAndExport)
+
+// UIKit's print path cannot return an error from its void page draw callback and
+// its dialog completion handler may report only a job error. Surface either the
+// completion error or the renderer's recorded page failure to the user. A plain
+// user cancellation (no error, no renderer failure) reports nothing. Reporting
+// happens after UIKit has drawn/spooled; this does not buffer the report to
+// prevent a print job from starting.
+- (void)reportPrintFailureWithError:(nullable NSError *)error renderer:(nullable MADPrintPageRenderer *)renderer {
+	NSError *failure = error ?: renderer.renderError;
+	if (failure == nil) return;
+	NSString *title = NSLocalizedString(@"Could Not Print Report", @"Print alert title when a print job or report page failed.");
+	NSString *fallback = NSLocalizedString(@"The report could not be rendered.", @"Print alert fallback when a print failure has no detail.");
+	NSString *detail = [MADViewerController errorDetailForError:failure fallback:fallback];
+	NSString *message = detail.length > 0 ? detail : fallback;
+	__weak MADViewerController *weakSelf = self;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		MADViewerController *strongSelf = weakSelf;
+		if (strongSelf == nil) return;
+		[strongSelf presentAlertWithTitle:title message:message];
+	});
+}
 
 #pragma mark -
 #pragma mark MADPrintingProtocol
@@ -87,18 +112,19 @@
 					[UIPrintInteractionController sharedPrintController].delegate = document;
 					[UIPrintInteractionController sharedPrintController].printPageRenderer = printPageRenderer;
 					if (self.traitCollection.userInterfaceIdiom != UIUserInterfaceIdiomPad) {
-						
+
 						[MADViewerController setNavigationBarAppearanceHighlighted];
 						MADViewerController * __weak weakself2 = sself;
-						[[UIPrintInteractionController sharedPrintController] presentAnimated:YES completionHandler:^(UIPrintInteractionController *__unused printInteractionController, BOOL animatinCompleted, NSError *__unused error) {
+						[[UIPrintInteractionController sharedPrintController] presentAnimated:YES completionHandler:^(UIPrintInteractionController *__unused printInteractionController, BOOL animatinCompleted, NSError *error) {
+							MADViewerController *sself2 = weakself2;
 							if (animatinCompleted) {
-								MADViewerController *sself2 = weakself2;
 								[MADViewerController setNavigationBarAppearanceTinted];
-								
+
 								sself2.pageSlider.enabled = YES;
 								sself2->_activityExporting = NO;
 								[(MADTabBarController *)sself2.tabBarController enableTabBarItems];
 							}
+							[sself2 reportPrintFailureWithError:error renderer:printPageRenderer];
 						}];
 					}
 				}
@@ -139,17 +165,18 @@
 			MADocument *document = sself.document;
 			document.activityDelegate = sself;
 			[document updatePrintingReportFormatter];
-			UIPrintPageRenderer *printPageRenderer = [[MADPrintPageRenderer alloc] initWithDataSource: document];
+			MADPrintPageRenderer *printPageRenderer = [[MADPrintPageRenderer alloc] initWithDataSource: document];
 			sharedController.printPageRenderer = printPageRenderer;
 			sharedController.delegate = document;
-			
+
 			MADViewerController * __weak weakself2 = sself;
 			[sharedController presentFromBarButtonItem: sself.barButtonItemActivity
 											  animated: YES
-									 completionHandler: ^(UIPrintInteractionController *__unused pic, BOOL __unused completed, NSError *__unused error) {
+									 completionHandler: ^(UIPrintInteractionController *__unused pic, BOOL __unused completed, NSError *error) {
 				MADViewerController *sself2 = weakself2;
 				sself2.pageSlider.enabled = YES;
 				[sself2.tabBarController enableTabBarItems];
+				[sself2 reportPrintFailureWithError:error renderer:printPageRenderer];
 			}];
 		}
 	});

@@ -840,13 +840,15 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 	for (MADStoreRelationship *relationship in entity.allRelationships) {
 		if (relationship.isToMany || !relationship.ownsForeignKey) continue;
 		if (relationship.introducedInVersion > self.writeSchemaVersion) continue;
+		// Always include the foreign-key column, even when the relationship is nil:
+		// an incremental UPSERT that omitted it would leave the previous target in
+		// the row, so clearing a relationship would silently fail to persist.
 		NSNumber *target = [object referenceForName:relationship.name];
-		if (!target) continue;	// !: Converting a pointer value of type 'NSNumber *' to a primitive boolean value; instead, either compare the pointer to nil or call -boolValue
 		MADStoreColumn *column = [MADStoreColumn new];
 		column.name = relationship.column;
 		column.type = MADStoreValueTypeInteger;
 		[columns addObject:column];
-		[values addObject:target];
+		[values addObject:target ?: [NSNull null]];
 	}
 
 	NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:columns.count];

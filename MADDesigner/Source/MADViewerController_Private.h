@@ -112,6 +112,7 @@
 + (void)setNavigationBarAppearanceHighlighted;
 - (void)setDisplayActive;
 - (void)setDisplayInactive;
+- (void)presentAlertWithTitle:(NSString *)title message:(nullable NSString *)message;
 
 @end
 

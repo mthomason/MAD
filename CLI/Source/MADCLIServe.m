@@ -121,6 +121,8 @@
 #import <MAD/RptqDocumentElementImage+Extras.h>
 #import <MAD/RptqDocumentElementBarcode.h>
 #import <MAD/RptqDocumentElementBarcode+Extras.h>
+#import <MAD/RptqDocumentElementFormula.h>
+#import <MAD/MADAggregateFunctionInputType.h>
 
 #import <MADBarcodes/MADBarcode.h>
 #import <MAD/RptqQueryGroup+Extras.h>
@@ -4184,7 +4186,7 @@ static void MADCLIServeSetRootOutputs(NSDictionary *params, NSMutableDictionary 
 		}
 		RptqQueryField *field = (RptqQueryField *)[document.storeContext objectForEntity: NSStringFromClass([RptqQueryField class]) identifier: fieldID];
 		if (field == nil) {
-			MADCLIServeWriteError(requestID, MADCLIExitUsage, [NSString stringWithFormat: @"unknown query field %lld.", fieldID]);
+			MADCLIServeWriteError(requestID, MADCLIExitUsage, [NSString stringWithFormat: @"unknown query field %lld.", (long long)fieldID]);
 			return;
 		}
 		field.outputKey = key;
@@ -4442,6 +4444,8 @@ static NSDictionary *MADCLIServeElementDict(RptqDocumentElement *element, int64_
 	int16_t functionType = 0;
 	int16_t groupType = 0;
 	int32_t groupNumber = 0;
+	NSInteger aggregateInputType = MTAggregateFunctionInputTypeField;
+	NSDictionary *aggregateFormulaInfo = nil;
 	NSDictionary *barcodeInfo = nil;
 	NSDictionary *imageInfo = nil;
 
@@ -4473,19 +4477,43 @@ static NSDictionary *MADCLIServeElementDict(RptqDocumentElement *element, int64_
 			@"useStaticInput": @(bc.useStaticInput1),
 			@"staticInput": bc.inputStatic1 ?: @"",
 			@"field": @(bc.referencesField1 ? bc.referencesField1.identifier : 0),
+			@"payloadMode": @(bc.payloadMode),
+			@"useStaticInput2": @(bc.useStaticInput2),
+			@"staticInput2": bc.inputStatic2 ?: @"",
+			@"field2": @(bc.referencesField2 ? bc.referencesField2.identifier : 0),
 			@"preview": [preview base64EncodedStringWithOptions: 0] ?: @"",
 		};
 	} else if ([element isKindOfClass: [RptqDocumentElementImage class]]) {
 		// The picture itself, in the store's PNG wire format, so the designer's
-		// canvas can show what will print.
-		NSData *png = ((RptqDocumentElementImage *)element).pngData;
-		imageInfo = @{ @"data": [png base64EncodedStringWithOptions: 0] ?: @"" };
+		// canvas can show what will print. A field-backed PNG keeps its
+		// presentation mode and field binding alongside the (empty) embedded bytes.
+		RptqDocumentElementImage *img = (RptqDocumentElementImage *)element;
+		NSData *png = img.pngData;
+		if (img.referencesField) fieldID = img.referencesField.identifier;
+		imageInfo = @{
+			@"data": [png base64EncodedStringWithOptions: 0] ?: @"",
+			@"presentation": @(img.presentation),
+			@"field": @(img.referencesField ? img.referencesField.identifier : 0),
+		};
 	} else if ([element isKindOfClass: [RptqDocumentElementAggregate class]]) {
 		RptqDocumentElementAggregate *agg = (RptqDocumentElementAggregate *)element;
 		functionType = (int16_t)agg.functionType;
 		groupType = (int16_t)agg.groupType;
 		groupNumber = agg.groupNumber;
 		if (agg.aggregateField) fieldID = agg.aggregateField.identifier;
+		if (agg.aggregateField == nil && agg.aggregateFunction != nil) {
+			aggregateInputType = MTAggregateFunctionInputTypeFormula;
+			RptqDocumentElementFormula *formula = agg.aggregateFunction;
+			aggregateFormulaInfo = @{
+				@"id": @(formula.identifier),
+				@"name": formula.name ?: @"",
+				@"source": formula.source ?: @"",
+				@"functionScope": @(formula.functionScope),
+				@"functionType": @(formula.functionType),
+				@"inputType": @(formula.inputType),
+				@"resultType": @(formula.resultType),
+			};
+		}
 	}
 
 	CGFloat borderTop = 0.0, borderBottom = 0.0, borderLeft = 0.0, borderRight = 0.0;
@@ -4527,10 +4555,14 @@ static NSDictionary *MADCLIServeElementDict(RptqDocumentElement *element, int64_
 		@"borderLeft": @(borderLeft), @"borderRight": @(borderRight),
 		@"padding": @(padding), @"margin": @(margin),
 	} mutableCopy];
-	// Only a barcode or image element carries its nested member; every other
-	// element's shape is exactly what it was.
+	// Only a barcode, image or aggregate element carries its nested/input
+	// member; every other element's shape is exactly what it was.
 	if (barcodeInfo != nil) dictionary[@"barcode"] = barcodeInfo;
 	if (imageInfo != nil) dictionary[@"image"] = imageInfo;
+	if ([element isKindOfClass: [RptqDocumentElementAggregate class]]) {
+		dictionary[@"inputType"] = @(aggregateInputType);
+		dictionary[@"formula"] = aggregateFormulaInfo ?: [NSNull null];
+	}
 	return dictionary;
 }
 
@@ -4933,17 +4965,125 @@ static void MADCLIServeSetElementContent(NSDictionary *params, NSMutableDictiona
 		}
 	} else if ([element isKindOfClass: [RptqDocumentElementAggregate class]]) {
 		RptqDocumentElementAggregate *agg = (RptqDocumentElementAggregate *)element;
+		NSInteger inputType = agg.aggregateFunction != nil && agg.aggregateField == nil
+			? MTAggregateFunctionInputTypeFormula : MTAggregateFunctionInputTypeField;
+		BOOL inputTypeSupplied = NO;
+		if ([content[@"inputType"] isKindOfClass: [NSNumber class]]) {
+			inputType = [content[@"inputType"] integerValue];
+			inputTypeSupplied = YES;
+		}
+		NSDictionary *formulaDict = [content[@"formula"] isKindOfClass: [NSDictionary class]] ? content[@"formula"] : nil;
+		BOOL fieldSupplied = [content[@"field"] isKindOfClass: [NSNumber class]];
+		int64_t fieldID = fieldSupplied ? [content[@"field"] longLongValue] : 0;
+		RptqQueryField *requestedField = nil;
+		if (fieldSupplied && fieldID != 0) {
+			RptqObject *fieldObject = [context objectForEntity: NSStringFromClass([RptqQueryField class]) identifier: fieldID];
+			if (![fieldObject isKindOfClass: [RptqQueryField class]]) {
+				MADCLIServeWriteError(requestID, MADCLIExitUsage,
+					[NSString stringWithFormat: @"unknown query field %lld.", (long long)fieldID]);
+				return;
+			}
+			requestedField = (RptqQueryField *)fieldObject;
+		}
+		if (inputType != MTAggregateFunctionInputTypeField && inputType != MTAggregateFunctionInputTypeFormula) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				[NSString stringWithFormat: @"unsupported aggregate inputType %ld.", (long)inputType]);
+			return;
+		}
+		BOOL wantsFormula = (inputType == MTAggregateFunctionInputTypeFormula) || formulaDict != nil;
+		if (wantsFormula && inputTypeSupplied && inputType == MTAggregateFunctionInputTypeField) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				@"an aggregate cannot be bound to both a field and a formula.");
+			return;
+		}
+		if (wantsFormula && fieldSupplied && fieldID != 0) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				@"an aggregate cannot be bound to both a field and a formula.");
+			return;
+		}
+		// Validate the formula request fully before mutating the element or the store.
+		RptqDocumentElementFormula *existingFormula = nil;
+		BOOL createFormula = NO;
+		NSString *formulaName = nil;
+		NSString *formulaSource = nil;
+		int16_t formulaFunctionScope = 0, formulaFunctionType = 0, formulaInputType = 0, formulaResultType = 0;
+		if (wantsFormula) {
+			if (formulaDict != nil) {
+				if ([formulaDict[@"name"] isKindOfClass: [NSString class]] ||
+					[formulaDict[@"source"] isKindOfClass: [NSString class]]) {
+					formulaName = [formulaDict[@"name"] isKindOfClass: [NSString class]] ? formulaDict[@"name"] : @"";
+					formulaSource = [formulaDict[@"source"] isKindOfClass: [NSString class]] ? formulaDict[@"source"] : @"";
+					if ([formulaDict[@"functionScope"] isKindOfClass: [NSNumber class]]) formulaFunctionScope = (int16_t)[formulaDict[@"functionScope"] integerValue];
+					if ([formulaDict[@"functionType"] isKindOfClass: [NSNumber class]]) formulaFunctionType = (int16_t)[formulaDict[@"functionType"] integerValue];
+					if ([formulaDict[@"inputType"] isKindOfClass: [NSNumber class]]) formulaInputType = (int16_t)[formulaDict[@"inputType"] integerValue];
+					if ([formulaDict[@"resultType"] isKindOfClass: [NSNumber class]]) formulaResultType = (int16_t)[formulaDict[@"resultType"] integerValue];
+				}
+				if ([formulaDict[@"id"] isKindOfClass: [NSNumber class]] && [formulaDict[@"id"] longLongValue] != 0) {
+					int64_t formulaID = [formulaDict[@"id"] longLongValue];
+					RptqObject *formulaObject = (RptqObject *)[context objectForEntity: NSStringFromClass([RptqDocumentElementFormula class]) identifier: formulaID];
+					if (![formulaObject isKindOfClass: [RptqDocumentElementFormula class]]) {
+						MADCLIServeWriteError(requestID, MADCLIExitUsage,
+							[NSString stringWithFormat: @"unknown formula %lld.", (long long)formulaID]);
+						return;
+					}
+					existingFormula = (RptqDocumentElementFormula *)formulaObject;
+					RptqDocumentElementAggregate *owner = existingFormula.includedInAggregateObject;
+					if (owner != nil && owner != agg) {
+						if (formulaName == nil && formulaSource == nil) {
+							MADCLIServeWriteError(requestID, MADCLIExitUsage,
+								[NSString stringWithFormat: @"formula %lld belongs to another aggregate and no copy was supplied.", (long long)formulaID]);
+							return;
+						}
+						// Never steal a formula from its original aggregate; a supplied
+						// definition is copied into a fresh formula instead.
+						existingFormula = nil;
+						createFormula = YES;
+					}
+				} else if (formulaName == nil && formulaSource == nil) {
+					MADCLIServeWriteError(requestID, MADCLIExitUsage,
+						@"formula input needs an existing formula id or a name/source definition.");
+					return;
+				} else {
+					createFormula = YES;
+				}
+			} else if (agg.aggregateFunction == nil) {
+				MADCLIServeWriteError(requestID, MADCLIExitUsage,
+					@"formula input needs a formula definition.");
+				return;
+			}
+		}
+
+		// Mutate only after the whole request validated.
 		if ([content[@"function"] isKindOfClass: [NSNumber class]]) agg.functionType = (MTAggregateFunctionType)[content[@"function"] integerValue];
 		if ([content[@"scope"] isKindOfClass: [NSNumber class]]) agg.groupType = (MTAggregateGroupByType)[content[@"scope"] integerValue];
 		if ([content[@"group"] isKindOfClass: [NSNumber class]]) agg.groupNumber = (int32_t)[content[@"group"] integerValue];
-		if ([content[@"field"] isKindOfClass: [NSNumber class]]) {
-			agg.aggregateField = (RptqQueryField *)[context objectForEntity: NSStringFromClass([RptqQueryField class]) identifier: [content[@"field"] longLongValue]];
+		if (wantsFormula) {
+			RptqDocumentElementFormula *formula = existingFormula;
+			if (createFormula) {
+				formula = (RptqDocumentElementFormula *)[context insertObjectForEntity: NSStringFromClass([RptqDocumentElementFormula class]) identifier: 0];
+				formula.type = (int16_t)MADPrintPageElementTypeFormula;
+				formula.name = formulaName;
+				formula.source = formulaSource;
+				formula.functionScope = formulaFunctionScope;
+				formula.functionType = formulaFunctionType;
+				formula.inputType = formulaInputType;
+				formula.resultType = formulaResultType;
+			}
+			if (formula != nil) {
+				agg.aggregateField = nil;
+				agg.aggregateFunction = formula;
+			}
+		} else if (fieldSupplied) {
+			agg.aggregateField = requestedField;
+			agg.aggregateFunction = nil;
 		}
 	} else if ([element isKindOfClass: [RptqDocumentElementImage class]]) {
-		// The picture, base64 PNG; an empty string clears it.
-		if ([content[@"data"] isKindOfClass: [NSString class]]) {
+		RptqDocumentElementImage *img = (RptqDocumentElementImage *)element;
+		// Validate the picture and field binding before mutating anything.
+		BOOL dataSupplied = [content[@"data"] isKindOfClass: [NSString class]];
+		NSData *png = nil;
+		if (dataSupplied) {
 			NSString *dataString = content[@"data"];
-			NSData *png = nil;
 			if (dataString.length > 0) {
 				png = [[NSData alloc] initWithBase64EncodedString: dataString options: 0];
 				if (png == nil) {
@@ -4951,10 +5091,81 @@ static void MADCLIServeSetElementContent(NSDictionary *params, NSMutableDictiona
 					return;
 				}
 			}
-			[(RptqDocumentElementImage *)element setPngData: png];
 		}
+		BOOL presentationSupplied = [content[@"presentation"] isKindOfClass: [NSNumber class]];
+		int16_t presentation = presentationSupplied ? (int16_t)[content[@"presentation"] integerValue] : img.presentation;
+		if (presentation != MADImageElementPresentationEmbedded && presentation != MADImageElementPresentationFieldPNG) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				[NSString stringWithFormat: @"unsupported image presentation %d.", (int)presentation]);
+			return;
+		}
+		BOOL fieldSupplied = [content[@"field"] isKindOfClass: [NSNumber class]];
+		RptqQueryField *field = img.referencesField;
+		if (fieldSupplied) {
+			int64_t fieldID = [content[@"field"] longLongValue];
+			field = nil;
+			if (fieldID != 0) {
+				RptqObject *fieldObject = [context objectForEntity: NSStringFromClass([RptqQueryField class]) identifier: fieldID];
+				if (![fieldObject isKindOfClass: [RptqQueryField class]]) {
+					MADCLIServeWriteError(requestID, MADCLIExitUsage,
+						[NSString stringWithFormat: @"unknown query field %lld.", (long long)fieldID]);
+					return;
+				}
+				field = (RptqQueryField *)fieldObject;
+			}
+		}
+		if (presentation == MADImageElementPresentationFieldPNG && field == nil) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				@"a field-backed PNG image needs a query field.");
+			return;
+		}
+		if (dataSupplied) [img setPngData: png];
+		if (presentationSupplied) img.presentation = presentation;
+		if (fieldSupplied) img.referencesField = field;
 	} else if ([element isKindOfClass: [RptqDocumentElementBarcode class]]) {
 		RptqDocumentElementBarcode *bc = (RptqDocumentElementBarcode *)element;
+		// Validate slot bindings and payload mode before mutating anything.
+		BOOL fieldSupplied = [content[@"field"] isKindOfClass: [NSNumber class]];
+		RptqQueryField *field = bc.referencesField1;
+		if (fieldSupplied) {
+			int64_t fieldID = [content[@"field"] longLongValue];
+			field = nil;
+			if (fieldID != 0) {
+				RptqObject *fieldObject = [context objectForEntity: NSStringFromClass([RptqQueryField class]) identifier: fieldID];
+				if (![fieldObject isKindOfClass: [RptqQueryField class]]) {
+					MADCLIServeWriteError(requestID, MADCLIExitUsage,
+						[NSString stringWithFormat: @"unknown query field %lld.", (long long)fieldID]);
+					return;
+				}
+				field = (RptqQueryField *)fieldObject;
+			}
+		}
+		BOOL field2Supplied = [content[@"field2"] isKindOfClass: [NSNumber class]];
+		RptqQueryField *field2 = bc.referencesField2;
+		if (field2Supplied) {
+			int64_t fieldID = [content[@"field2"] longLongValue];
+			field2 = nil;
+			if (fieldID != 0) {
+				RptqObject *fieldObject = [context objectForEntity: NSStringFromClass([RptqQueryField class]) identifier: fieldID];
+				if (![fieldObject isKindOfClass: [RptqQueryField class]]) {
+					MADCLIServeWriteError(requestID, MADCLIExitUsage,
+						[NSString stringWithFormat: @"unknown query field %lld.", (long long)fieldID]);
+					return;
+				}
+				field2 = (RptqQueryField *)fieldObject;
+			}
+		}
+		BOOL payloadModeSupplied = [content[@"payloadMode"] isKindOfClass: [NSNumber class]];
+		int16_t payloadMode = bc.payloadMode;
+		if (payloadModeSupplied) {
+			payloadMode = (int16_t)[content[@"payloadMode"] integerValue];
+			if (payloadMode != MADBarcodePayloadModeLegacy && payloadMode != MADBarcodePayloadModeCanonical) {
+				MADCLIServeWriteError(requestID, MADCLIExitUsage,
+					[NSString stringWithFormat: @"unsupported barcode payloadMode %d.", (int)payloadMode]);
+				return;
+			}
+		}
+		// Mutate after validation.
 		if ([content[@"barcodeType"] isKindOfClass: [NSNumber class]]) {
 			bc.barcodeType = (int16_t)[content[@"barcodeType"] integerValue];
 		}
@@ -4964,26 +5175,62 @@ static void MADCLIServeSetElementContent(NSDictionary *params, NSMutableDictiona
 		if ([content[@"borderStyle"] isKindOfClass: [NSNumber class]]) {
 			bc.barcodeBorderStyle = (int16_t)[content[@"borderStyle"] integerValue];
 		}
+		if (payloadModeSupplied) bc.payloadMode = payloadMode;
 		// A field binds the input to the query; field 0 (or none) switches back to
-		// the static string, which the text member edits.
-		if ([content[@"field"] isKindOfClass: [NSNumber class]]) {
-			int64_t fieldID = [content[@"field"] longLongValue];
-			RptqQueryField *field = fieldID != 0
-				? (RptqQueryField *)[context objectForEntity: NSStringFromClass([RptqQueryField class]) identifier: fieldID]
-				: nil;
-			if (field != nil) {
-				bc.useStaticInput1 = NO;
-				bc.referencesField1 = field;
-				bc.inputField1 = field.databaseSchemaField.name;
-			} else {
-				bc.useStaticInput1 = YES;
-				bc.referencesField1 = nil;
-			}
+		// the static string, which the text member edits. A field supplied together
+		// with a text snapshot (WPF undo) keeps the field binding rather than being
+		// clobbered by the element's empty display text.
+		BOOL fieldBindingApplied = NO;
+		if (fieldSupplied && field != nil) {
+			bc.useStaticInput1 = NO;
+			bc.referencesField1 = field;
+			bc.inputField1 = field.databaseSchemaField.name;
+			fieldBindingApplied = YES;
 		}
 		if ([content[@"text"] isKindOfClass: [NSString class]]) {
+			NSString *text = content[@"text"];
+			if (!(fieldBindingApplied && text.length == 0)) {
+				bc.useStaticInput1 = YES;
+				bc.referencesField1 = nil;
+				bc.inputStatic1 = text;
+			}
+		} else if (fieldSupplied && field == nil) {
 			bc.useStaticInput1 = YES;
 			bc.referencesField1 = nil;
-			bc.inputStatic1 = content[@"text"];
+		}
+		// The optional second slot: field2 or staticInput2.
+		BOOL slot2FieldApplied = NO;
+		if (field2Supplied && field2 != nil) {
+			bc.useStaticInput2 = NO;
+			bc.referencesField2 = field2;
+			bc.inputField2 = field2.databaseSchemaField.name;
+			slot2FieldApplied = YES;
+		}
+		if ([content[@"staticInput2"] isKindOfClass: [NSString class]]) {
+			NSString *text2 = content[@"staticInput2"];
+			BOOL useStatic2 = [content[@"useStaticInput2"] isKindOfClass: [NSNumber class]]
+				? [content[@"useStaticInput2"] boolValue] : YES;
+			if (useStatic2) {
+				bc.useStaticInput2 = YES;
+				bc.referencesField2 = nil;
+				bc.inputStatic2 = text2;
+				slot2FieldApplied = YES;
+			}
+		} else if ([content[@"useStaticInput2"] isKindOfClass: [NSNumber class]]) {
+			if ([content[@"useStaticInput2"] boolValue]) {
+				bc.useStaticInput2 = YES;
+				bc.referencesField2 = nil;
+				slot2FieldApplied = YES;
+			} else {
+				bc.useStaticInput2 = NO;
+				bc.referencesField2 = field2;
+				if (field2 != nil) bc.inputField2 = field2.databaseSchemaField.name;
+				slot2FieldApplied = field2 != nil;
+			}
+		}
+		if (!slot2FieldApplied && field2Supplied && field2 == nil) {
+			bc.useStaticInput2 = NO;
+			bc.referencesField2 = nil;
 		}
 	}
 
@@ -5140,66 +5387,12 @@ static void MADCLIServeSetPaperSize(NSDictionary *params, NSMutableDictionary <N
 	MADCLIServeWriteResult(requestID, MADCLIServeLayoutModelDict(document, nil));
 }
 
-static RptqDocumentElement *MADCLIServeDuplicateElement(RptqDocumentElement *src, RptqStoreContext *context) {
-	RptqDocumentElement *dst = nil;
-	if ([src isKindOfClass: [RptqDocumentElementLabel class]]) {
-		RptqDocumentElementLabel *dup = (RptqDocumentElementLabel *)[context insertObjectForEntity: NSStringFromClass([RptqDocumentElementLabel class]) identifier: 0];
-		dup.type = src.type;
-		dup.text = [((RptqDocumentElementLabel *)src).text copy];
-		dst = dup;
-	} else if ([src isKindOfClass: [RptqDocumentElementLabelDataField class]]) {
-		RptqDocumentElementLabelDataField *s = (RptqDocumentElementLabelDataField *)src;
-		RptqDocumentElementLabelDataField *dup = (RptqDocumentElementLabelDataField *)[context insertObjectForEntity: NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier: 0];
-		dup.type = src.type;
-		dup.referencesQueryField = s.referencesQueryField;
-		dup.fieldID = [s.fieldID copy];
-		dup.tableID = [s.tableID copy];
-		dup.text = [s.text copy];
-		dst = dup;
-	} else if ([src isKindOfClass: [RptqDocumentElementAggregate class]]) {
-		RptqDocumentElementAggregate *s = (RptqDocumentElementAggregate *)src;
-		RptqDocumentElementAggregate *dup = (RptqDocumentElementAggregate *)[context insertObjectForEntity: NSStringFromClass([RptqDocumentElementAggregate class]) identifier: 0];
-		dup.type = src.type;
-		dup.functionType = s.functionType;
-		dup.groupType = s.groupType;
-		dup.groupNumber = s.groupNumber;
-		dup.aggregateField = s.aggregateField;
-		dst = dup;
-	} else if ([src isKindOfClass: [RptqDocumentElementImage class]]) {
-		RptqDocumentElementImage *s = (RptqDocumentElementImage *)src;
-		RptqDocumentElementImage *dup = (RptqDocumentElementImage *)[context insertObjectForEntity: NSStringFromClass([RptqDocumentElementImage class]) identifier: 0];
-		dup.type = src.type;
-		[dup setPngData: [[s pngData] copy]];
-		dst = dup;
-	} else if ([src isKindOfClass: [RptqDocumentElementBarcode class]]) {
-		RptqDocumentElementBarcode *s = (RptqDocumentElementBarcode *)src;
-		RptqDocumentElementBarcode *dup = (RptqDocumentElementBarcode *)[context insertObjectForEntity: NSStringFromClass([RptqDocumentElementBarcode class]) identifier: 0];
-		dup.type = src.type;
-		dup.barcodeType = s.barcodeType;
-		dup.humanReadable = s.humanReadable;
-		dup.showErrorMessage = s.showErrorMessage;
-		dup.barcodeBorderStyle = s.barcodeBorderStyle;
-		dup.barcodeBorderType = s.barcodeBorderType;
-		dup.barcodeBorderWidth = s.barcodeBorderWidth;
-		dup.barcodeHeight = s.barcodeHeight;
-		dup.whitespaceWidth = s.whitespaceWidth;
-		dup.scale = s.scale;
-		dup.add2dComponent = s.add2dComponent;
-		dup.inputMode = s.inputMode;
-		dup.option1 = s.option1;
-		dup.option2 = s.option2;
-		dup.option3 = s.option3;
-		dup.useStaticInput1 = s.useStaticInput1;
-		dup.useStaticInput2 = s.useStaticInput2;
-		dup.inputStatic1 = [s.inputStatic1 copy];
-		dup.inputStatic2 = [s.inputStatic2 copy];
-		dup.inputField1 = [s.inputField1 copy];
-		dup.inputField2 = [s.inputField2 copy];
-		dup.referencesField1 = s.referencesField1;
-		dup.referencesField2 = s.referencesField2;
-		dst = dup;
-	}
-	return dst;
+static BOOL MADCLIServeElementKindSupportsDuplicate(RptqDocumentElement *src) {
+	return [src isKindOfClass: [RptqDocumentElementLabelDataField class]] ||
+		[src isKindOfClass: [RptqDocumentElementLabel class]] ||
+		[src isKindOfClass: [RptqDocumentElementAggregate class]] ||
+		[src isKindOfClass: [RptqDocumentElementImage class]] ||
+		[src isKindOfClass: [RptqDocumentElementBarcode class]];
 }
 
 static void MADCLIServeCopyElementStyle(RptqDocumentElement *dst, RptqDocumentElement *src) {
@@ -5254,17 +5447,59 @@ static void MADCLIServeDuplicateElements(NSDictionary *params, NSMutableDictiona
 	}
 	[query ensureStructuralSectionsInContext: document.storeContext];
 	RptqStoreContext *context = document.storeContext;
-	for (NSNumber *idNumber in ids) {
-		RptqDocumentElement *src = (RptqDocumentElement *)[context objectForEntity: NSStringFromClass([RptqDocumentElement class]) identifier: [idNumber longLongValue]];
-		if (src == nil) continue;
-		if (!MADCLIServeElementBelongsToQuery(document, query, src)) continue;
+	// Validate the whole selection before changing anything: one unsupported or
+	// inconsistent item refuses the request with no partial duplicates.
+	NSMutableArray <NSDictionary *> *pending = [NSMutableArray arrayWithCapacity: ids.count];
+	for (id idNumber in ids) {
+		if (![idNumber isKindOfClass: [NSNumber class]]) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage, @"elements must be an array of element ids.");
+			return;
+		}
+		int64_t identifier = [idNumber longLongValue];
+		RptqDocumentElement *src = (RptqDocumentElement *)[context objectForEntity: NSStringFromClass([RptqDocumentElement class]) identifier: identifier];
+		if (src == nil) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				[NSString stringWithFormat: @"unknown element %lld.", (long long)identifier]);
+			return;
+		}
+		if (!MADCLIServeElementBelongsToQuery(document, query, src)) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				[NSString stringWithFormat: @"element %lld is not part of query %lld's layout.", (long long)identifier, (long long)query.identifier]);
+			return;
+		}
 		RptqDocumentSection *section = MADCLIServeSectionForElement(document, query, src);
-		if (section == nil) continue;
+		if (section == nil) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				[NSString stringWithFormat: @"element %lld is not placed in a layout section.", (long long)identifier]);
+			return;
+		}
+		if (!MADCLIServeElementKindSupportsDuplicate(src)) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				[NSString stringWithFormat: @"element %lld (%@) cannot be duplicated losslessly.", (long long)identifier, NSStringFromClass([src class])]);
+			return;
+		}
+		NSError *copyError = nil;
+		if (![src canCreateDefinitionCopyWithError: &copyError]) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				[NSString stringWithFormat: @"element %lld cannot be duplicated losslessly: %@", (long long)identifier,
+					copyError.localizedDescription ?: @"unsupported definition"]);
+			return;
+		}
+		[pending addObject: @{ @"source": src, @"section": section }];
+	}
+	for (NSDictionary *item in pending) {
+		RptqDocumentElement *src = item[@"source"];
+		RptqDocumentSection *section = item[@"section"];
 		MADCLIServeEnsureFirstRow(section, context);
 
 		CGRect rect = MADCLIServeElementRect(src);
-		RptqDocumentElement *dup = MADCLIServeDuplicateElement(src, context);
-		if (dup == nil) continue;
+		NSError *copyError = nil;
+		RptqDocumentElement *dup = [src newDefinitionCopyWithError: &copyError];
+		if (dup == nil) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				copyError.localizedDescription ?: @"element duplication failed.");
+			return;
+		}
 		MADCLIServeCopyElementStyle(dup, src);
 		[dup setSizeWidth: (float)rect.size.width height: (float)rect.size.height];
 

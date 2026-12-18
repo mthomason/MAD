@@ -623,6 +623,26 @@ static void testAnOrderedToManyReorderIsWrittenIncrementally(void) {
 	removeTempDirectory(directory);
 }
 
+static void testClearingAToOneRelationshipIsWrittenIncrementally(void) {
+	NSURL *directory = makeTempDirectory();
+	RptqStoreContext *context = savedContextAtPath(directory, @"clear-relationship.sqlite");
+	RptqObject *customers = [context objectForEntity:@"RptqDatabaseSchemaTable" identifier:11];
+	MAD_PASS([customers valueForKey:@"inDatabase"] != nil, "fixture table starts with its database link");
+
+	[customers setValue:nil forKey:@"inDatabase"];
+	MAD_PASS([customers valueForKey:@"inDatabase"] == nil, "the relationship is cleared in memory");
+	MAD_PASS([context save:NULL], "the cleared relationship saves");
+
+	RptqStoreContext *reread = openContextAtPath(directory, @"clear-relationship.sqlite");
+	MAD_PASS([reread loadAllWithError:NULL], "the fresh context loads");
+	RptqObject *readBack = [reread objectForEntity:@"RptqDatabaseSchemaTable" identifier:11];
+	MAD_PASS(readBack != nil, "the table row is read back");
+	MAD_PASS([readBack valueForKey:@"inDatabase"] == nil,
+			 "clearing a to-one relationship persists through an incremental save");
+
+	removeTempDirectory(directory);
+}
+
 static void testDeleteIsPendingUntilSave(void) {
 	NSURL *directory = makeTempDirectory();
 	RptqStoreContext *context = savedContextAtPath(directory, @"delete.sqlite");
@@ -1890,6 +1910,7 @@ MAD_TEST_MAIN("RptqStoreContextTests",
 	MAD_TEST(testACleanSaveLeavesTheStoreFileUntouched),
 	MAD_TEST(testOnePropertyChangeWritesOnlyThatRow),
 	MAD_TEST(testAnOrderedToManyReorderIsWrittenIncrementally),
+	MAD_TEST(testClearingAToOneRelationshipIsWrittenIncrementally),
 	MAD_TEST(testDeleteIsPendingUntilSave),
 	MAD_TEST(testCompositionGraphRoundTripsAndIsRevision3),
 	MAD_TEST(testOrdinaryReportStaysRevision2),

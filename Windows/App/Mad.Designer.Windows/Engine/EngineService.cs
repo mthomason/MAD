@@ -362,6 +362,25 @@ public sealed class EngineService : IAsyncDisposable
         if (content.HumanReadable != null) contentParams["humanReadable"] = content.HumanReadable;
         if (content.BorderStyle != null) contentParams["borderStyle"] = content.BorderStyle;
         if (content.Data != null) contentParams["data"] = content.Data;
+        if (content.Presentation != null) contentParams["presentation"] = content.Presentation;
+        if (content.PayloadMode != null) contentParams["payloadMode"] = content.PayloadMode;
+        if (content.Field2 != null) contentParams["field2"] = content.Field2;
+        if (content.UseStaticInput2 != null) contentParams["useStaticInput2"] = content.UseStaticInput2;
+        if (content.StaticInput2 != null) contentParams["staticInput2"] = content.StaticInput2;
+        if (content.InputType != null) contentParams["inputType"] = content.InputType;
+        if (content.Formula != null)
+        {
+            contentParams["formula"] = new Dictionary<string, object?>
+            {
+                ["id"] = content.Formula.Id,
+                ["name"] = content.Formula.Name,
+                ["source"] = content.Formula.Source,
+                ["functionScope"] = content.Formula.FunctionScope,
+                ["functionType"] = content.Formula.FunctionType,
+                ["inputType"] = content.Formula.InputType,
+                ["resultType"] = content.Formula.ResultType,
+            };
+        }
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["element"] = element, ["content"] = contentParams };
         AddQueryParameter(parameters, query);
         var result = await CallAsync("set-element-content", parameters).ConfigureAwait(false);
@@ -781,6 +800,21 @@ public sealed record ElementContent(string? Text = null, long? Field = null, int
 
     /// <summary>An image element's picture as base64 PNG (empty clears it).</summary>
     public string? Data { get; init; }
+
+    /// <summary>An image element's presentation mode (0 embedded PNG, 1 field-backed PNG).</summary>
+    public int? Presentation { get; init; }
+
+    /// <summary>A barcode's payload mode (0 legacy, 1 canonical).</summary>
+    public int? PayloadMode { get; init; }
+
+    /// <summary>A barcode's optional second-slot binding.</summary>
+    public long? Field2 { get; init; }
+    public bool? UseStaticInput2 { get; init; }
+    public string? StaticInput2 { get; init; }
+
+    /// <summary>An aggregate's input kind (0 field, 1 formula) and stored formula definition.</summary>
+    public int? InputType { get; init; }
+    public FormulaContent? Formula { get; init; }
 }
 
 /// <summary>A bulk typography patch. Only non-null members are sent.</summary>

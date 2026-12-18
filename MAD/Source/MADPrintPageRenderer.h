@@ -29,6 +29,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, strong, readonly) MADReportTextRepresentation *textRepresentation;
 
+/// The first page-build or drawing failure recorded by this renderer, or nil when
+/// every requested page succeeded. The error-returning methods already report the
+/// failure; this lets the UIKit print path (whose draw callback is void) and its
+/// dialog completion handler surface the same failure to the user.
+@property (nonatomic, copy, readonly, nullable) NSError *renderError;
+
 - (instancetype)initWithDataSource:(NSObject <MADPrintPageRendererDataSourceProtocol> *)datasource;
 - (NSInteger)numberOfPages;
 - (void)drawPageAtIndex:(NSInteger)index inRect:(CGRect)pageRect;
