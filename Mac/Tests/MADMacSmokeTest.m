@@ -4295,14 +4295,24 @@ static int MADSmokeSaveIdentitySuite(NSString *appPath, NSString *repoRoot) {
 	if (![[NSData dataWithContentsOfFile:path2] isEqualToData:originalBytes2]) {
 		SAVE_FAIL(20, "FAIL: save identity: Save As changed the original document bytes\n");
 	}
+	// NSDocument marks a newly saved document's extension hidden and presents
+	// its display name with or without ".mad" according to the user's Finder
+	// "show all filename extensions" preference.  The window must follow the
+	// new filename in either form rather than stay on the previous document.
+	NSString *saveAsTitle = doc2.windowControllers.firstObject.window.title;
+	NSString *canonicalTitle = saveAsTitle.precomposedStringWithCanonicalMapping;
+	NSString *canonicalDisplayName = doc2.displayName.precomposedStringWithCanonicalMapping;
+	BOOL titleNamesNewDocument =
+		[canonicalTitle isEqualToString:@"新規レポート-Ω.mad".precomposedStringWithCanonicalMapping] ||
+		[canonicalTitle isEqualToString:@"新規レポート-Ω".precomposedStringWithCanonicalMapping];
 	if (![doc2.fileURL.URLByResolvingSymlinksInPath.path isEqualToString:saveAsURL.URLByResolvingSymlinksInPath.path] ||
 		![doc2.headlessDocument.fileURL.URLByResolvingSymlinksInPath.path isEqualToString:saveAsURL.URLByResolvingSymlinksInPath.path] ||
-		![doc2.windowControllers.firstObject.window.title.precomposedStringWithCanonicalMapping
-		  isEqualToString:@"新規レポート-Ω.mad".precomposedStringWithCanonicalMapping]) {
-		SAVE_FAIL(21, "FAIL: save identity: Save As did not rebind the active document and window (doc=%s headless=%s title=%s display=%s)\n",
+		!titleNamesNewDocument || canonicalDisplayName.length == 0 ||
+		![canonicalTitle isEqualToString:canonicalDisplayName]) {
+		SAVE_FAIL(21, "FAIL: save identity: Save As did not rebind the active document and window (doc=%s headless=%s title=%s display=%s expected=%s)\n",
 				  doc2.fileURL.path.UTF8String, doc2.headlessDocument.fileURL.path.UTF8String,
-				  doc2.windowControllers.firstObject.window.title.UTF8String,
-				  doc2.displayName.UTF8String);
+				  (saveAsTitle ?: @"(nil)").UTF8String,
+				  (doc2.displayName ?: @"(nil)").UTF8String, saveAsPath.lastPathComponent.UTF8String);
 	}
 	if (doc2.headlessDocument.currentResult != nil || doc2.headlessDocument.refreshed) {
 		SAVE_FAIL(22, "FAIL: save identity: Save As kept the old document's result under the new identity\n");
@@ -7301,6 +7311,7 @@ static int MADSmokeCorrectionSuite(NSString *appPath, NSString *repoRoot) {
 		NSString *pathA = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
 		if (pathA.length == 0) CORR_FAIL(170, "FAIL: overlap save destination: fixture failed\n");
 		NSURL *urlA = [NSURL fileURLWithPath:pathA];
+		NSData *originalBytesA = [NSData dataWithContentsOfFile:pathA];
 		NSString *pathB = [dir stringByAppendingPathComponent:@"inner-save-as.mad"];
 		NSURL *urlB = [NSURL fileURLWithPath:pathB];
 		NSString *pathC = [dir stringByAppendingPathComponent:@"outer-failure.mad"];
@@ -7310,21 +7321,26 @@ static int MADSmokeCorrectionSuite(NSString *appPath, NSString *repoRoot) {
 		if (doc == nil) CORR_FAIL(171, "FAIL: overlap save destination: open failed\n");
 		[doc renameQuery:doc.reportQuery to:@"Inner Destination Edit"];
 		doc.nestedURL = urlB;
-		doc.nestedOperation = NSSaveOperation;
+		doc.nestedOperation = NSSaveAsOperation;
 		doc.failOuterAfterNested = YES;
 		doc.triggerNestedBeforeWrite = YES;
 		error = nil;
 		BOOL outerOK = MADSmokeSaveToURLSynchronously(doc, urlC, NSSaveAsOperation, &error);
+		BOOL sourceAExists = [fm fileExistsAtPath:pathA];
+		BOOL sourceAUnchanged = originalBytesA != nil &&
+			[[NSData dataWithContentsOfFile:pathA] isEqualToData:originalBytesA];
 		if (outerOK || doc.nestedStatus != 0 || doc.nestedError != nil ||
 			![fm fileExistsAtPath:pathB] || [fm fileExistsAtPath:pathC] ||
+			!sourceAExists || !sourceAUnchanged ||
 			![doc.fileURL.path isEqualToString:urlB.path] ||
 			![doc.headlessDocument.fileURL.path isEqualToString:urlB.path] ||
 			doc.recoverySession == nil || ![doc.recoverySession.sourceURL.path isEqualToString:urlB.path]) {
-			CORR_FAIL(172, "FAIL: overlap save destination: completed inner save did not own identity/recovery (outerOK=%d nested=%ld nestedErr=%s bExists=%d cExists=%d docURL=%s headlessURL=%s recovery=%s)\n",
+			CORR_FAIL(172, "FAIL: overlap save destination: completed inner save did not own identity/recovery (outerOK=%d nested=%ld nestedErr=%s bExists=%d cExists=%d sourceAExists=%d sourceAUnchanged=%d docURL=%s headlessURL=%s recovery=%s)\n",
 					  outerOK, (long)doc.nestedStatus,
 					  doc.nestedError.localizedDescription.UTF8String ?: "nil",
 					  [fm fileExistsAtPath:pathB],
 					  [fm fileExistsAtPath:pathC],
+					  sourceAExists, sourceAUnchanged,
 					  doc.fileURL.path.UTF8String ?: "nil",
 					  doc.headlessDocument.fileURL.path.UTF8String ?: "nil",
 					  doc.recoverySession.sourceURL.path.UTF8String ?: "nil");
