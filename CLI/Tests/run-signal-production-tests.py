@@ -39,10 +39,13 @@ STAGING_RE = re.compile(r"^\.mad-(?:pdf|export)-.*\.part$")
 SIGNAL_HOOKS = ("MAD_CLI_TEST_SIGNAL_HANDLER_MARKER",
                 "MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS",
                 "MAD_CLI_TEST_FAIL_SIGNAL_SOURCE",
-                "MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS")
-SEAM_STRINGS = SIGNAL_HOOKS + ("MAD_TEST_FAIL_SCRATCH_DIRECTORY", "MAD_TEST_FAIL_ARRAY_CACHE_INIT")
+                "MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS",
+                "MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS")
+SEAM_STRINGS = SIGNAL_HOOKS + ("MAD_TEST_FAIL_SCRATCH_DIRECTORY", "MAD_TEST_FAIL_ARRAY_CACHE_INIT",
+                               "MAD_TEST_FAIL_SCRATCH_REMOVE", "MAD_TEST_THROW_ARRAY_CACHE_INIT")
 SEAM_SYMBOLS = ("MADCLIExportSignalWriteTestMarker", "MADCLIExportSignalTestMarkerPathAllowed",
-                "MADCLIExportSignalDelayMilliseconds", "MADArrayCachingTestFailureHooked")
+                "MADCLIExportSignalDelayMilliseconds", "MADCLISignalSourceFailureHooked",
+                "MADArrayCachingTestFailureHooked")
 
 
 def check(name: str, condition: bool, detail: object = "") -> None:

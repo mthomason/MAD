@@ -1391,7 +1391,11 @@ can delay handlers/teardown, inject source-creation failure, or write an
 exclusive-create marker inside the test-owned temporary directory; the standard
 verification lane runs hook-free production tests (including teardown stress
 and hook-inertness/strings checks) and the opt-in instrumented build runs the
-injection suite. The CLI removes only the operation-owned outer staging path
+injection suite through `CLI/Tests/run-instrumented-hook-tests.sh` (lifecycle
+and scratch-failure injections). During the ownership transition `finish`
+blocks `SIGINT`/`SIGTERM` across disposition restoration and cancellation, so
+a signal arriving in that window stays pending and is recorded and delivered
+under the restored disposition rather than dropped. The CLI removes only the operation-owned outer staging path
 and re-raises the observed signal (`MADCLIReraiseExportInterrupt`, preserving
 signal death status). If the publish rename already committed, the complete
 destination remains and the signal is still re-raised; a post-commit signal is

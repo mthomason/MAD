@@ -49,7 +49,8 @@ def base_env(home: Path, tmp: Path) -> dict:
     tmp.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     for key in ("MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", "MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS",
-                "MAD_CLI_TEST_SIGNAL_HANDLER_MARKER", "MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS"):
+                "MAD_CLI_TEST_SIGNAL_HANDLER_MARKER", "MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS",
+                "MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS"):
         env.pop(key, None)
     env.update({"CFFIXED_USER_HOME": str(home), "TMPDIR": str(tmp), "TMP": str(tmp),
                 "TEMP": str(tmp), "NO_COLOR": "1", "MAD_LOCALE": "en"})
@@ -241,6 +242,34 @@ def main() -> int:
               outside_dest.read_bytes() == sentinel,
               f"outside_exists={outside_marker.exists()} rc={proc.returncode}")
         outside_dest.unlink(missing_ok=True)
+        escape_target = root / "escape-target"
+        escape_target.mkdir(exist_ok=True)
+        symlink_dir = root / "tmp" / "escape-link"
+        symlink_dir.unlink(missing_ok=True)
+        symlink_dir.symlink_to(escape_target, target_is_directory=True)
+        symlink_marker = symlink_dir / "escaped.marker"
+        symlink_dest = out / "symlink-marker.pdf"
+        symlink_dest.write_bytes(sentinel)
+        symlink_env = dict(env, MAD_CLI_TEST_SIGNAL_HANDLER_MARKER=str(symlink_marker),
+                           MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS="10")
+        proc = subprocess.Popen([str(mad), *export_args(long_doc, "pdf", symlink_dest)], cwd=str(root),
+                                env=symlink_env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        observed = wait_for_staging(proc, out)
+        if observed and proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        try:
+            so, se = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill(); so, se = proc.communicate()
+        check("marker hook rejects an intermediate symlink escaping test-owned space",
+              observed and not (escape_target / "escaped.marker").exists() and
+              proc.returncode == -signal.SIGINT and symlink_dest.read_bytes() == sentinel,
+              f"escaped={(escape_target / 'escaped.marker').exists()} rc={proc.returncode}")
+        symlink_marker.unlink(missing_ok=True)
+        symlink_dir.unlink(missing_ok=True)
+        symlink_dest.unlink(missing_ok=True)
+        outside_dest.unlink(missing_ok=True)
 
         # Delayed in-flight handler: commit won while the handler is still
         # delayed; teardown must wait for handler completion, read the signal
@@ -366,6 +395,33 @@ def main() -> int:
             if teardown_dest.exists():
                 teardown_dest.unlink()
 
+        # Transition window: while finish has blocked signals and restored
+        # dispositions, a signal delivered to the process becomes pending and
+        # must still terminate the process by signal with the committed output.
+        for sig, name in ((signal.SIGINT, "SIGINT"), (signal.SIGTERM, "SIGTERM")):
+            transition_dest = out / f"transition-{name}.pdf"
+            transition_dest.unlink(missing_ok=True)
+            transition_env = dict(env, MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS="1500")
+            proc = subprocess.Popen([str(mad), *export_args(small_doc, "pdf", transition_dest)],
+                                    cwd=str(root), env=transition_env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            committed = wait_for_file(transition_dest, 10.0)
+            if committed:
+                time.sleep(0.15)
+            sent = False
+            if committed and proc.poll() is None:
+                proc.send_signal(sig)
+                sent = True
+            try:
+                so, se = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill(); so, se = proc.communicate()
+            check(f"transition {name}: pending signal during ownership transition is not lost",
+                  committed and sent and proc.returncode == -sig and transition_dest.exists() and
+                  transition_dest.read_bytes() == oracle_small and not staging_files(out),
+                  f"committed={committed} sent={sent} rc={proc.returncode} err={se[-300:]}")
+            transition_dest.unlink(missing_ok=True)
+
         # Startup delivery: signal sent immediately when the process starts is
         # never swallowed (either default death or monitored cancellation).
         early_dest = out / "early.pdf"
@@ -421,7 +477,8 @@ def main() -> int:
         check("instrumented binary contains the gated signal test hooks",
               all(token in binary_bytes for token in (
                   b"MAD_CLI_TEST_SIGNAL_HANDLER_MARKER", b"MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS",
-                  b"MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", b"MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS")),
+                  b"MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", b"MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS",
+                  b"MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS")),
               "hook strings missing from opt-in build")
     finally:
         try:

@@ -254,7 +254,10 @@
 	}
 	
 	if (![self isCancelled]) {
-		[document.reportFormatter loadFromCache: document.paper.paperSize];
+		if (![document.reportFormatter loadFromCache: document.paper.paperSize]) {
+			os_log_error(GetDesignerLog(), "Viewer layout cache load failed: %@",
+						 document.reportFormatter.renderError);
+		}
 		
 		[self willChangeValueForKey:NSStringFromSelector(@selector(isFinished))];
 		_finished = YES;

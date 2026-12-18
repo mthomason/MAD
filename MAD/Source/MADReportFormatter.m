@@ -865,10 +865,10 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	return YES;
 }
 
-- (void)loadFromCache:(CGSize)printableSize {
+- (BOOL)loadFromCache:(CGSize)printableSize {
 	self.didRefresh = NO;
 	[self setLayoutSize: printableSize];
-	[self loadLayoutAndIndexesFromCache];
+	return [self loadLayoutAndIndexesFromCache];
 }
 
 #pragma mark -

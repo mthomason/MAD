@@ -87,6 +87,7 @@
 #if !defined(_WIN32)
 #import <dispatch/dispatch.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -110,8 +111,10 @@ static void MADCLIExportSignalDelayMilliseconds(long milliseconds) {
 }
 
 /// Test-build marker: create an empty file only inside the test-owned temp
-/// space and only if nothing already exists at that path (O_EXCL, never
-/// replacing an existing path or following a symlink).
+/// space and only if nothing already exists at that path.  Containment is
+/// checked on the resolved real path of the parent directory, and the final
+/// component is opened with O_EXCL | O_NOFOLLOW, so neither an intermediate
+/// symlink nor a final symlink/existing path can escape or be replaced.
 static BOOL MADCLIExportSignalTestMarkerPathAllowed(NSString *path) {
 	if (path.length == 0) return NO;
 	NSString *root = nil;
@@ -122,10 +125,24 @@ static BOOL MADCLIExportSignalTestMarkerPathAllowed(NSString *path) {
 		root = NSTemporaryDirectory();
 	}
 	if (root.length == 0) return NO;
-	NSString *normalizedRoot = [root stringByStandardizingPath];
-	NSString *normalizedPath = [path stringByStandardizingPath];
-	if (![normalizedRoot hasSuffix: @"/"]) normalizedRoot = [normalizedRoot stringByAppendingString: @"/"];
-	return [normalizedPath hasPrefix: normalizedRoot] && normalizedPath.length > normalizedRoot.length;
+	NSString *last = path.lastPathComponent;
+	if (last.length == 0 || [last isEqualToString: @"."] || [last isEqualToString: @".."]) return NO;
+	NSString *parent = path.stringByDeletingLastPathComponent;
+	if (parent.length == 0) return NO;
+	char *rootReal = realpath(root.fileSystemRepresentation, NULL);
+	char *parentReal = realpath(parent.fileSystemRepresentation, NULL);
+	BOOL allowed = NO;
+	if (rootReal != NULL && parentReal != NULL) {
+		size_t rootLength = strlen(rootReal);
+		while (rootLength > 1 && rootReal[rootLength - 1] == '/') rootLength--;
+		if (strncmp(parentReal, rootReal, rootLength) == 0 &&
+			(parentReal[rootLength] == '\0' || parentReal[rootLength] == '/')) {
+			allowed = YES;
+		}
+	}
+	free(rootReal);
+	free(parentReal);
+	return allowed;
 }
 
 static void MADCLIExportSignalWriteTestMarker(NSString *path) {
@@ -232,18 +249,20 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 	}
 	return self;
 }
-static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 #if defined(MAD_TEST_HOOKS)
+static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 	const char *hook = getenv("MAD_CLI_TEST_FAIL_SIGNAL_SOURCE");
 	if (hook == NULL || hook[0] == '\0') return NO;
 	if (strstr(hook, "both") != NULL) return YES;
 	if (signalNumber == SIGINT && strstr(hook, "interrupt") != NULL) return YES;
 	if (signalNumber == SIGTERM && strstr(hook, "terminate") != NULL) return YES;
-#endif
 	return NO;
 }
+#endif
 - (dispatch_source_t)makeSourceForSignal:(int)signalNumber {
+#if defined(MAD_TEST_HOOKS)
 	if (MADCLISignalSourceFailureHooked(signalNumber)) return NULL;
+#endif
 	dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, signalNumber, 0, _queue);
 	if (source == NULL) return NULL;
 	MADCLIExportSignalState *state = _state;
@@ -315,11 +334,18 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 	if (_queue != NULL && !onSignalQueue) {
 		dispatch_sync(_queue, ^{ });
 	}
-	// Ownership ends here: restore the previous dispositions first, so any
-	// signal delivered from this point on takes its normal disposition (the
-	// default death for the CLI, or a caller's handler) instead of the source's
-	// SIG_IGN.  A signal delivered before this line but merged by libdispatch
-	// just after it still invokes the event handler below and is recorded.
+	// Ownership transition.  Block SIGINT/SIGTERM for the whole transition so a
+	// signal arriving while we restore dispositions and cancel the sources is
+	// pending rather than lost or acted on by the half-transitioned disposition.
+	sigset_t mask;
+	sigset_t previousMask;
+	sigemptyset(&mask);
+	if (_hasPreviousInterrupt) sigaddset(&mask, SIGINT);
+	if (_hasPreviousTerminate) sigaddset(&mask, SIGTERM);
+	BOOL masked = (pthread_sigmask(SIG_BLOCK, &mask, &previousMask) == 0);
+	// Restore the previous dispositions, so any signal delivered from this point
+	// on takes its normal disposition (the default death for the CLI, or a
+	// caller's handler) instead of the source's SIG_IGN.
 	if (_hasPreviousInterrupt) {
 		signal(SIGINT, _previousInterrupt);
 		_hasPreviousInterrupt = NO;
@@ -332,6 +358,18 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		// Let handlers merged around the transition run and record before cancel.
 		dispatch_sync(_queue, ^{ });
 	}
+#if defined(MAD_TEST_HOOKS)
+	// Test-build-only transition window: signals delivered here are blocked and
+	// become pending; the pending capture/allocation below must still preserve
+	// signal death.  Not compiled into production builds.
+	const char *transitionDelay = getenv("MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS");
+	if (transitionDelay != NULL && transitionDelay[0] != '\0') {
+		long milliseconds = strtol(transitionDelay, NULL, 10);
+		if (milliseconds > 0 && milliseconds <= 60000) {
+			MADCLIExportSignalDelayMilliseconds(milliseconds);
+		}
+	}
+#endif
 	dispatch_source_t interruptSource = _interruptSource;
 	dispatch_source_t terminateSource = _terminateSource;
 	void (^cancelSources)(void) = ^{
@@ -349,6 +387,22 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		if (_completionGroup != NULL) {
 			dispatch_group_wait(_completionGroup, DISPATCH_TIME_FOREVER);
 		}
+	}
+	if (masked) {
+		// Consume any signal that arrived during the blocked transition: if one
+		// was pending, record it so it is re-raised after teardown; unblocking
+		// also delivers it under the restored disposition (default death for the
+		// CLI).  Either path preserves signal-death semantics.
+		sigset_t pending;
+		sigemptyset(&pending);
+		if (sigpending(&pending) == 0) {
+			if (sigismember(&pending, SIGINT) == 1) {
+				[_state recordSignal: SIGINT];
+			} else if (sigismember(&pending, SIGTERM) == 1) {
+				[_state recordSignal: SIGTERM];
+			}
+		}
+		pthread_sigmask(SIG_SETMASK, &previousMask, NULL);
 	}
 	_finalSignal = [_state receivedSignal];
 	_interruptSource = NULL;

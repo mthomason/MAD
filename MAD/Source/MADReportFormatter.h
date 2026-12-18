@@ -65,7 +65,10 @@ typedef NS_OPTIONS(NSUInteger, MADReportFormatterOptions) {
 - (void)format:(CGSize)printableSize;
 - (void)format:(CGSize)printableSize contentChanged:(BOOL)contextChanged;
 
-- (void)loadFromCache:(CGSize)printableSize;
+/// Loads the cached page layout/indexes for the current document state.
+/// Returns NO with @c renderError set when the cache could not be initialized;
+/// callers must not present the empty page array as a successful report.
+- (BOOL)loadFromCache:(CGSize)printableSize;
 
 /// Releases the operation-scoped page-layout/index scratch cache and clears
 /// the formatter's page arrays.  Call only after a render/export using this

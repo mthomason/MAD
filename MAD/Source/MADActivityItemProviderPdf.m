@@ -158,7 +158,9 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 		
 		[reportFormatter setMarginUsingPrintableRect:PdfTrimBox(letterRect)];
 		[reportFormatter format:letterRect.size contentChanged:NO];
-		BOOL layoutFailed = reportFormatter.renderError != nil;
+		MADReportFormatter *documentFormatter = sdocument.reportFormatter;
+		BOOL layoutFailed = reportFormatter.renderError != nil ||
+			(documentFormatter != nil && documentFormatter.renderError != nil);
 		
 		
 		[[NSNotificationCenter defaultCenter] removeObserver: sdocument

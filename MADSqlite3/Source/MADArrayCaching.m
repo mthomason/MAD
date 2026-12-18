@@ -127,7 +127,11 @@ void sqliteCallbackFunc(void *foo, const char* statement) {
 	_statementCount = NULL;
 	_statementInsert = NULL;
 	_statementSelect = NULL;
-	//sqlite3_close_v2(_database.databaseHandle);
+	// Close the handle so a caller discarding scratch can remove its files
+	// (Windows refuses to delete a file with an open handle).  The object is
+	// only finalized when it is being discarded; endBulkInserts reopens instead.
+	[self.database closeDatabaseConnectionIfOpen];
+	self.database = nil;
 }
 
 - (instancetype _Nonnull)initWithIdentifier:(nonnull NSString *)identifier
@@ -320,8 +324,14 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 			@autoreleasepool {
 				
 				int prepare_result = sqlite3_prepare_v2(database->_database, queryString.UTF8String, -1, &stmt_insert, NULL);
-				NSAssert(prepare_result == SQLITE_OK, @"sqlite3_prepare_v2 failed (%s).", (char *)sqlite3_errmsg(database->_database));
 				success = prepare_result == SQLITE_OK;
+				if (!success) {
+					os_log_error(caching_log, "sqlite3_prepare_v2 failed (%s).", (char *)sqlite3_errmsg(database->_database));
+					if (stmt_insert != NULL) {
+						sqlite3_finalize(stmt_insert);
+						stmt_insert = NULL;
+					}
+				}
 			}
 		});
 		_statementInsert = stmt_insert;
@@ -343,8 +353,14 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		MADDatabaseSqlite3 *database = self.database;
 		int prepare_result = sqlite3_prepare_v2(database->_database, queryString.UTF8String, -1,
 									 &_statementSelect, NULL);
-		NSAssert(prepare_result == SQLITE_OK, @"sqlite3_prepare_v2 failed (%s).", (char *)sqlite3_errmsg(database->_database));
 		success = prepare_result == SQLITE_OK;
+		if (!success) {
+			os_log_error(caching_log, "sqlite3_prepare_v2 failed (%s).", (char *)sqlite3_errmsg(database->_database));
+			if (_statementSelect != NULL) {
+				sqlite3_finalize(_statementSelect);
+				_statementSelect = NULL;
+			}
+		}
 	}
 	return success;
 
@@ -363,8 +379,14 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 	if (_statementCount == NULL) {
 		MADDatabaseSqlite3 *database = self.database;
 		int prepare_result = sqlite3_prepare_v2(database->_database, queryString.UTF8String, -1, &_statementCount, NULL);
-		NSAssert(prepare_result == SQLITE_OK, @"sqlite3_prepare_v2 failed (%s).", (char *)sqlite3_errmsg(database->_database));
 		success = prepare_result == SQLITE_OK;
+		if (!success) {
+			os_log_error(caching_log, "sqlite3_prepare_v2 failed (%s).", (char *)sqlite3_errmsg(database->_database));
+			if (_statementCount != NULL) {
+				sqlite3_finalize(_statementCount);
+				_statementCount = NULL;
+			}
+		}
 	}
 	return success;
 }
@@ -399,7 +421,6 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		}
 		os_log_error(caching_log, "Error: %@", error != NULL ? *error : executeError);
 	}
-	NSAssert(success, @"%s at %s", sqlite3_errmsg(_database->_database), __PRETTY_FUNCTION__);
 	return success;
 }
 
