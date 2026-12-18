@@ -41,6 +41,11 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef BOOL (^MADHeadlessPublicationCommitValidator)(NSURL *cacheDirectory,
+													  NSString * _Nullable definitionFingerprint,
+													  NSError * _Nullable * _Nullable error);
+typedef void (^MADHeadlessPublicationCommitObserver)(NSURL *cacheDirectory, NSString *rootGeneration);
+
 @interface MADHeadlessDocument : NSObject <MADDocumentDataProtocol, MADDocumentRenderProtocol, MADDataProtocol, MADCacheProtocol, MADDatabaseResultsProtocol, MADSQLQueryDocument, MADDocumentTransportConfiguration, MADDocumentSessionConnectionConfiguration, MADDocumentSessionCacheConfiguration, MADDocumentPublicationParameterConfiguration>
 
 /// Opens `url`: unarchives the container, opens the portable store inside it
@@ -71,6 +76,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// Runtime parameter values used by the publication currently being committed
 /// (optional; set by the MADQL refresh, never persisted as plaintext).
 @property (nonatomic, copy, nullable) NSDictionary<NSString *, id> *publicationParameterValues;
+
+/// Optional hooks for a caller sharing a cache namespace with other publishers.
+/// The validator runs under the shared publication lock before the durable
+/// commit mutates anything; returning NO refuses the commit without changing
+/// the previous publication.  The observer runs under the same lock after a
+/// successful commit and before the lock is released.  Both must be fast and
+/// must not query sources or recursively acquire the publication lock.
+@property (nonatomic, copy, nullable) MADHeadlessPublicationCommitValidator publicationCommitValidator;
+@property (nonatomic, copy, nullable) MADHeadlessPublicationCommitObserver publicationCommitObserver;
 
 /// Unarchive and open.  YES when the document's store is readable.
 - (BOOL)readFromURL:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error;
