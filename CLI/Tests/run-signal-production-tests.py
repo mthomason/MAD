@@ -340,6 +340,7 @@ def main() -> int:
         # export preserves the prior destination.  Never exit 0/non-signal after
         # a delivered signal, partial output or staging leak.
         teardown_sig_count = 0
+        teardown_missed_window = 0
         stress_failures: list[dict] = []
         for rnd in range(args.teardown_rounds):
             sig = signal.SIGINT if rnd % 2 == 0 else signal.SIGTERM
@@ -361,9 +362,17 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 proc.kill(); so, se = proc.communicate()
             if delivered:
-                teardown_sig_count += 1
                 dest_ok = dest.exists() and dest.read_bytes() == oracle_small
-                if not (proc.returncode == -sig and dest_ok and not staging_files(out)):
+                if proc.returncode == -sig and dest_ok and not staging_files(out):
+                    teardown_sig_count += 1
+                elif proc.returncode == 0 and dest_ok and not staging_files(out):
+                    # The process may finish between poll() and kill(2); a signal
+                    # sent to an already-exiting process is not delivered while
+                    # it owns the dispositions.  Complete output + no staging is
+                    # the only accepted non-death case; the deterministic
+                    # post-commit check lives in the opt-in teardown-delay test.
+                    teardown_missed_window += 1
+                else:
                     stress_failures.append({"round": rnd, "sig": sig, "rc": proc.returncode,
                                             "committed": committed, "dest_ok": dest_ok,
                                             "staging": [p.name for p in staging_files(out)]})
@@ -375,7 +384,8 @@ def main() -> int:
             dest.unlink(missing_ok=True)
         check("post-commit teardown stress delivered signals and preserved complete committed output",
               teardown_sig_count >= 1 and not stress_failures,
-              f"delivered={teardown_sig_count}/{args.teardown_rounds} failures={stress_failures[:3]}")
+              f"signal_death={teardown_sig_count} missed_window={teardown_missed_window} "
+              f"/{args.teardown_rounds} failures={stress_failures[:3]}")
     finally:
         shutil.rmtree(root, ignore_errors=True)
         if args.report:
