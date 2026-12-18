@@ -1923,12 +1923,29 @@ def main():
         check(result(client.request("layout-model", {"handle": close_h3}))
               == result(client.request("layout-model", {"handle": close_h3})),
               "close: stale closed-handle requests leave other handles unchanged")
+        stale_recovery_discard = client.request(
+            "recovery-discard", {"session": "00000000-0000-0000-0000-000000000000", "handle": close_h2})
+        stale_recovery_invalid = client.request(
+            "recovery-discard", {"session": "00000000-0000-0000-0000-000000000000", "handle": True})
+        check(not ok(stale_recovery_discard)
+              and stale_recovery_discard.get("error", {}).get("reason") == "closed_handle"
+              and not ok(stale_recovery_invalid)
+              and stale_recovery_invalid.get("error", {}).get("reason") == "invalid_handle",
+              "close: recovery-discard validates a supplied handle before session work")
 
         # Highest handle closed, then every allocation route issues a fresh,
         # higher identifier (no reuse); replay stale requests against the new map.
         close_h3_closed = client.request("close", {"handle": close_h3})
         check(ok(close_h3_closed) and result(close_h3_closed).get("closed") is True,
               "close: the highest handle closes")
+        sentinel_open = client.request("open", {"path": close_other})
+        sentinel_handle = result(sentinel_open).get("handle")
+        sentinel_close = client.request("close", {"handle": sentinel_handle})
+        check(ok(sentinel_open) and isinstance(sentinel_handle, int)
+              and ok(sentinel_close) and result(sentinel_close).get("closed") is True,
+              "close: an issued handle after the closed highest closes cleanly")
+        failed_open = client.request("open", {"path": os.path.join(workdir, "close-missing.mad")})
+        check(not ok(failed_open), "close: a failed open is refused before allocation")
         empty_path = os.path.join(workdir, "close-empty.mad")
         created_empty = client.request("create-empty", {"path": empty_path})
         handle_empty = result(created_empty).get("handle")
@@ -1938,8 +1955,8 @@ def main():
         handle_create = result(created_new).get("handle")
         reopened = client.request("open", {"path": close_other})
         handle_reopened = result(reopened).get("handle")
-        check(ok(created_empty) and isinstance(handle_empty, int) and handle_empty > close_h3,
-              "close: create-empty allocates a fresh handle above the closed highest")
+        check(ok(created_empty) and isinstance(handle_empty, int) and handle_empty == sentinel_handle + 1,
+              "close: a failed open consumes no handle and create-empty allocates the next identifier")
         check(ok(created_new) and isinstance(handle_create, int) and handle_create > handle_empty,
               "close: create allocates a fresh handle without reuse")
         check(ok(reopened) and isinstance(handle_reopened, int) and handle_reopened > handle_create,

@@ -1012,8 +1012,6 @@ static void MADCLIServeOpen(NSDictionary *params, NSMutableDictionary <NSNumber 
 		return;
 	}
 
-	NSInteger handle = MADCLIServeAllocateHandle();
-
 	MADCLIServeDocument *entry = [[MADCLIServeDocument alloc] init];
 	entry.document = cliDocument;
 	entry.sourceURL = url;
@@ -1046,6 +1044,7 @@ static void MADCLIServeOpen(NSDictionary *params, NSMutableDictionary <NSNumber 
 		}
 		MADCLIServeAdoptParameterValues(entry, rawValues, normalizedValues, declarations);
 	}
+	NSInteger handle = MADCLIServeAllocateHandle();
 	documents[@(handle)] = entry;
 
 	MADCLIServeWriteResult(requestID, @{
@@ -1274,7 +1273,7 @@ static void MADCLIServeClose(NSDictionary *params, NSMutableDictionary <NSNumber
 			@"The document has unsaved changes. Save the working definition explicitly with write before closing this handle.");
 		return;
 	}
-	if (entry.recoverySession != nil || entry.recoveryError.length > 0 || entry.recoveredFromSessionID.length > 0) {
+	if (entry.recoverySession != nil || entry.recoveredFromSessionID.length > 0) {
 		MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, @"recovery_active",
 			@"The handle owns or has an unresolved recovery session. Save explicitly or discard that recovery session before closing this handle.");
 		return;

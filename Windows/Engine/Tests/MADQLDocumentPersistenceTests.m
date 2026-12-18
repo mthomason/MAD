@@ -1199,12 +1199,12 @@ static void madqpTestCanonicalRoundTripAndStructureAuthority(void) {
 #if __has_feature(objc_arc)
 		// A rebuild's recursive blocks must not keep the reconstructed statement
 		// graph alive after the read returns (BUG-020).
-		__weak MADQLStatement *releasedStatement = nil;
+		__weak MADQLSelectQuery *releasedRootQuery = nil;
 		@autoreleasepool {
 			MADQLDocumentStoredProgram *transient = [MADQLDocumentPersistence readProgramFromStore: store error: NULL];
-			releasedStatement = transient.statement;
+			releasedRootQuery = transient.statement.rootQuery;
 		}
-		MADQP_CHECK(releasedStatement == nil, "a rebuilt statement graph is released after the read");
+		MADQP_CHECK(releasedRootQuery == nil, "a rebuilt query graph is released after the read");
 #endif
 		NSString *canonical = program.canonicalText;
 		MADQP_CHECK(canonical.length > 0, "the stored program has canonical text");

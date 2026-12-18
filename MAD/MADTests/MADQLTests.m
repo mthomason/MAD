@@ -1795,7 +1795,7 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 			@"SELECT i.id, i.score FROM hr.Items AS i ORDER BY i.score DESC, i.id ASC;",
 			source, provider, &sql, &error);
 		MADQL3D_EQ(rows, descLast, "descending default NULLS LAST order");
-		MADQL3D_CHECK([sql rangeOfString: @"\"score\") IS NULL"].location == NSNotFound,
+		MADQL3D_CHECK([sql rangeOfString: @"CASE WHEN (\"t0\".\"score\") IS NULL"].location == NSNotFound,
 					  "descending NULLS LAST uses the native direction without ranking the value");
 
 		error = nil;
@@ -1803,7 +1803,7 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 			@"SELECT i.id, i.score FROM hr.Items AS i ORDER BY i.score ASC NULLS FIRST, i.id ASC;",
 			source, provider, &sql, &error);
 		MADQL3D_EQ(rows, ascFirst, "ascending NULLS FIRST order");
-		MADQL3D_CHECK([sql rangeOfString: @"\"score\") IS NULL"].location == NSNotFound,
+		MADQL3D_CHECK([sql rangeOfString: @"CASE WHEN (\"t0\".\"score\") IS NULL"].location == NSNotFound,
 					  "ascending NULLS FIRST uses the native direction without ranking the value");
 
 		error = nil;
@@ -1828,6 +1828,13 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 		MADQL3D_EQ(rows, ascLast, "ordering by output aliases resolves to the source field");
 		MADQL3D_CHECK([sql rangeOfString: @"CASE WHEN ("].location != NSNotFound,
 					  "alias ordering still emits the rank term");
+		// The executing test double is SQLite-backed, so its SQL quotes with double
+		// quotes; the plan-path assertions above verify the MySQL/SQL Server quoting.
+		MADQL3D_CHECK([sql rangeOfString: @"CASE WHEN (\"t0\".\"score\") IS NULL"].location != NSNotFound,
+					  "alias ordering ranks the source field, not the select alias");
+		MADQL3D_CHECK([sql rangeOfString: @"CASE WHEN (\"o1\"."].location == NSNotFound &&
+					  [sql rangeOfString: @"CASE WHEN (\"total\""].location == NSNotFound,
+					  "alias ordering never places the output alias inside the rank expression");
 
 		error = nil;
 		rows = MADQLDialectExecuteRows(

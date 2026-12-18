@@ -722,8 +722,10 @@ public sealed class EngineService : IAsyncDisposable
                 }
                 catch
                 {
-                    // An engine too old to answer engine-info has no close method.
-                    _supportsClose = false;
+                    // A transient engine-info failure must not permanently disable
+                    // close; older engines that cannot answer are retried on the
+                    // next call and still receive no unknown method.
+                    return false;
                 }
             }
             if (_supportsClose != true) return false;

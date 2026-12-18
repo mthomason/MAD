@@ -95,8 +95,18 @@ public sealed class EngineServiceTests
     {
         await using var service = new EngineService();
         var open = await service.OpenAsync(MadPathResolver.DefaultDocument());
+        EngineInfo? info = await service.EngineInfoAsync();
+        bool advertised = false;
+        if (info != null)
+        {
+            foreach (string capability in info.Capabilities)
+            {
+                if (capability == "close") { advertised = true; break; }
+            }
+        }
         bool closed = await service.CloseAsync(open.Handle);
-        if (closed)
+        Assert.Equal(advertised, closed);
+        if (advertised)
         {
             // A source-built engine that advertises close releases the handle and
             // refuses stale requests without touching later documents.
@@ -111,6 +121,7 @@ public sealed class EngineServiceTests
         {
             // An older engine without the close capability is left untouched and
             // the open handle keeps working; no unknown-method failure occurs.
+            Assert.True(closed == false);
             Assert.NotEmpty((await service.DescribeAsync(open.Handle)).Columns);
         }
     }
