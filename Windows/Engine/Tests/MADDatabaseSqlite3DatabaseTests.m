@@ -155,7 +155,7 @@ static MADArrayCaching *makeArrayCaching(NSURL *tempDirectory) {
 	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:@"testCache"
 														   cachedDelegate:delegate
 																	 types:types];
-	[cache initializeDatabase];
+	MAD_PASS([cache initializeDatabaseWithError:NULL], "the array cache database initializes");
 	return cache;
 }
 

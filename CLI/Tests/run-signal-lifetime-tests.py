@@ -182,12 +182,72 @@ def main() -> int:
         check("normal PDF export succeeds and is complete", p.returncode == 0 and valid_pdf(normal),
               f"rc={p.returncode} {p.stderr[:300]}")
 
+        # Source guard for the libdispatch API misuse: get_data is only defined
+        # inside the event handler; the CLI records delivery from its handlers.
+        cli_source = (REPO_ROOT / "CLI" / "Source" / "Commands" / "MADCLIReportCommands.m").read_text()
+        check("CLI signal monitor never calls dispatch_source_get_data",
+              re.search(r"dispatch_source_get_data\s*\(", cli_source) is None,
+              "dispatch_source_get_data call present in MADCLIReportCommands.m")
+        cli_tree = "\n".join(path.read_text() for path in (REPO_ROOT / "CLI" / "Source").rglob("*.[mhc]"))
+        check("CLI sources have no dispatch_source_get_data call",
+              re.search(r"dispatch_source_get_data\s*\(", cli_tree) is None, "found in CLI/Source")
+
+        # Opt-in marker is exclusive-create and confined to test-owned temp
+        # space; a pre-existing path is preserved, and a path outside TMPDIR is
+        # not created.
+        existing_marker = root / "tmp" / "existing-marker.sentinel"
+        existing_marker.write_bytes(b"pre-existing marker sentinel")
+        outside_marker = root / "outside-marker.sentinel"
+        if outside_marker.exists():
+            outside_marker.unlink()
+        guard_dest = out / "marker-guard.pdf"
+        guard_dest.write_bytes(sentinel)
+        guard_env = dict(env,
+                         MAD_CLI_TEST_SIGNAL_HANDLER_MARKER=str(existing_marker),
+                         MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS="10")
+        proc = subprocess.Popen([str(mad), *export_args(long_doc, "pdf", guard_dest)], cwd=str(root),
+                                env=guard_env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        observed = wait_for_staging(proc, out)
+        if observed and proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        try:
+            so, se = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill(); so, se = proc.communicate()
+        check("marker hook preserves an existing marker path",
+              observed and existing_marker.read_bytes() == b"pre-existing marker sentinel",
+              f"observed={observed} rc={proc.returncode} bytes={existing_marker.read_bytes()[:80]!r}")
+        check("interrupted export with marker hook still terminates by signal and preserves destination",
+              proc.returncode == -signal.SIGINT and guard_dest.read_bytes() == sentinel and not staging_files(out),
+              f"rc={proc.returncode} dest_ok={guard_dest.read_bytes() == sentinel}")
+        guard_dest.unlink(missing_ok=True)
+        outside_env = dict(env, MAD_CLI_TEST_SIGNAL_HANDLER_MARKER=str(outside_marker),
+                           MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS="10")
+        outside_dest = out / "outside-marker.pdf"
+        outside_dest.write_bytes(sentinel)
+        proc = subprocess.Popen([str(mad), *export_args(long_doc, "pdf", outside_dest)], cwd=str(root),
+                                env=outside_env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        observed = wait_for_staging(proc, out)
+        if observed and proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        try:
+            so, se = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill(); so, se = proc.communicate()
+        check("marker hook refuses paths outside test-owned temp space",
+              observed and not outside_marker.exists() and proc.returncode == -signal.SIGINT and
+              outside_dest.read_bytes() == sentinel,
+              f"outside_exists={outside_marker.exists()} rc={proc.returncode}")
+        outside_dest.unlink(missing_ok=True)
+
         # Delayed in-flight handler: commit won while the handler is still
         # delayed; teardown must wait for handler completion, read the signal
         # and re-raise it, leaving the complete destination intact (SIGINT and
         # SIGTERM; survives under ASan if available).
         for sig, name in ((signal.SIGINT, "SIGINT"), (signal.SIGTERM, "SIGTERM")):
-            marker = root / f"handler-{name}.marker"
+            marker = root / "tmp" / f"handler-{name}.marker"
             if marker.exists():
                 marker.unlink()
             dest = out / f"commit-won-{name}.pdf"
@@ -354,6 +414,15 @@ def main() -> int:
                 dict(env, MAD_CLI_TEST_FAIL_SIGNAL_SOURCE="both"))
         check("failed source creation does not break ordinary export",
               p.returncode == 0 and valid_pdf(fail_normal), f"rc={p.returncode} {p.stderr[:200]}")
+
+        # The opt-in binary carries the test hooks; the production binary checks
+        # in run-signal-production-tests.py assert their absence.
+        binary_bytes = mad.read_bytes()
+        check("instrumented binary contains the gated signal test hooks",
+              all(token in binary_bytes for token in (
+                  b"MAD_CLI_TEST_SIGNAL_HANDLER_MARKER", b"MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS",
+                  b"MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", b"MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS")),
+              "hook strings missing from opt-in build")
     finally:
         try:
             # Remove only scratch directories created during this run; default

@@ -86,15 +86,18 @@
 
 #if !defined(_WIN32)
 #import <dispatch/dispatch.h>
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 static const void *MADCLIExportSignalQueueKey = &MADCLIExportSignalQueueKey;
 
-/// Inert test-hook helper: keep a deterministic delay window open even when a
-/// delivered signal interrupts nanosleep; the handler or teardown proceeds
-/// only after the full requested duration.  Never reached in production runs.
+#if defined(MAD_TEST_HOOKS)
+/// Test-build-only delay helper: keep the deterministic window open across
+/// EINTR so injected handler/teardown delays are measurable.  Not compiled
+/// into production builds.
 static void MADCLIExportSignalDelayMilliseconds(long milliseconds) {
 	if (milliseconds <= 0) return;
 	struct timespec request = { (time_t)(milliseconds / 1000),
@@ -105,6 +108,33 @@ static void MADCLIExportSignalDelayMilliseconds(long milliseconds) {
 		request = remaining;
 	}
 }
+
+/// Test-build marker: create an empty file only inside the test-owned temp
+/// space and only if nothing already exists at that path (O_EXCL, never
+/// replacing an existing path or following a symlink).
+static BOOL MADCLIExportSignalTestMarkerPathAllowed(NSString *path) {
+	if (path.length == 0) return NO;
+	NSString *root = nil;
+	const char *temporary = getenv("TMPDIR");
+	if (temporary != NULL && temporary[0] != '\0') {
+		root = [NSString stringWithUTF8String: temporary];
+	} else {
+		root = NSTemporaryDirectory();
+	}
+	if (root.length == 0) return NO;
+	NSString *normalizedRoot = [root stringByStandardizingPath];
+	NSString *normalizedPath = [path stringByStandardizingPath];
+	if (![normalizedRoot hasSuffix: @"/"]) normalizedRoot = [normalizedRoot stringByAppendingString: @"/"];
+	return [normalizedPath hasPrefix: normalizedRoot] && normalizedPath.length > normalizedRoot.length;
+}
+
+static void MADCLIExportSignalWriteTestMarker(NSString *path) {
+	if (!MADCLIExportSignalTestMarkerPathAllowed(path)) return;
+	int descriptor = open(path.fileSystemRepresentation,
+						  O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	if (descriptor >= 0) close(descriptor);
+}
+#endif
 
 /// Restores the default disposition and re-raises the signal so the process
 /// terminates exactly as it did before cooperative cleanup was installed
@@ -117,10 +147,13 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 
 /// Operation-owned signal state shared by the two dispatch source handlers.
 /// The handlers retain this object (not a stack pointer), the monitor owns the
-/// state and both sources, and teardown cancels both sources then waits on a
-/// completion group whose cancel handlers leave after the serial target queue
-/// has drained any in-flight event handler.  No signal work happens in raw
-/// signal context; libdispatch invokes these handlers on a normal queue.
+/// state and both sources, and teardown restores the previous dispositions,
+/// drains already-submitted event handlers on the serial target queue, cancels
+/// both sources, and waits on a completion group whose cancel handlers leave
+/// after the serial target queue has drained any in-flight event handler.
+///
+/// Only the event handler records a delivery.  `dispatch_source_get_data` is
+/// undefined outside the event handler and is never called here.
 @interface MADCLIExportSignalState : NSObject
 @property (nonatomic, strong, readonly) MADReportExportCancellation *cancellation;
 - (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation;
@@ -146,13 +179,12 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 	[self.cancellation cancel];
 }
 - (void)handleSignal:(int)signalNumber {
-	// Test-only fault injection hooks (inert unless explicitly set).
+#if defined(MAD_TEST_HOOKS)
+	// Test-build-only fault injection hooks.
 	const char *marker = getenv("MAD_CLI_TEST_SIGNAL_HANDLER_MARKER");
 	if (marker != NULL && marker[0] != '\0') {
 		NSString *path = [NSString stringWithUTF8String: marker];
-		if (path.length > 0) {
-			[[NSData data] writeToFile: path atomically: YES];
-		}
+		if (path.length > 0) MADCLIExportSignalWriteTestMarker(path);
 	}
 	const char *delay = getenv("MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS");
 	if (delay != NULL && delay[0] != '\0') {
@@ -161,6 +193,7 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 			MADCLIExportSignalDelayMilliseconds(milliseconds);
 		}
 	}
+#endif
 	[self recordSignal: signalNumber];
 }
 - (int)receivedSignal {
@@ -200,11 +233,13 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 	return self;
 }
 static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
+#if defined(MAD_TEST_HOOKS)
 	const char *hook = getenv("MAD_CLI_TEST_FAIL_SIGNAL_SOURCE");
 	if (hook == NULL || hook[0] == '\0') return NO;
 	if (strstr(hook, "both") != NULL) return YES;
 	if (signalNumber == SIGINT && strstr(hook, "interrupt") != NULL) return YES;
 	if (signalNumber == SIGTERM && strstr(hook, "terminate") != NULL) return YES;
+#endif
 	return NO;
 }
 - (dispatch_source_t)makeSourceForSignal:(int)signalNumber {
@@ -214,6 +249,9 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 	MADCLIExportSignalState *state = _state;
 	dispatch_group_t completion = _completionGroup;
 	dispatch_source_set_event_handler(source, ^{
+		// A signal delivery while the source is active invokes this handler on
+		// the serial queue.  The handler retains the operation-owned state, so
+		// no handler work can reach expired storage.
 		[state handleSignal: signalNumber];
 	});
 	dispatch_source_set_cancel_handler(source, ^{
@@ -254,17 +292,13 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		[self installSignal: SIGTERM];
 	}
 }
-- (void)recordPendingSignalFromSource:(dispatch_source_t)source signalNumber:(int)signalNumber {
-	if (source != NULL && dispatch_source_get_data(source) > 0) {
-		[_state recordSignal: signalNumber];
-	}
-}
 - (int)finish {
 	if (_finished) return _finalSignal;
 	_finished = YES;
-	// Test-only teardown hook (inert unless explicitly set): keeps sources
-	// live briefly so a test can deliver a signal after the export committed
-	// and before restoration/teardown.
+#if defined(MAD_TEST_HOOKS)
+	// Test-build-only teardown hook: keeps sources live briefly so a test can
+	// deliver a signal after the export committed and before the disposition
+	// transition.
 	const char *teardownDelay = getenv("MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS");
 	if (teardownDelay != NULL && teardownDelay[0] != '\0') {
 		long milliseconds = strtol(teardownDelay, NULL, 10);
@@ -272,9 +306,20 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 			MADCLIExportSignalDelayMilliseconds(milliseconds);
 		}
 	}
-	// Restore the previous dispositions before canceling: a signal arriving
-	// during teardown then takes its normal disposition (default death or the
-	// caller's handler) instead of being ignored by the source's SIG_IGN.
+#endif
+	BOOL onSignalQueue = (_queue != NULL &&
+		dispatch_get_specific(MADCLIExportSignalQueueKey) != NULL);
+	// Drain event handlers already submitted for deliveries that happened while
+	// the sources owned the dispositions.  finish is normally called from the
+	// export thread; it must never synchronously wait on its own dispatch queue.
+	if (_queue != NULL && !onSignalQueue) {
+		dispatch_sync(_queue, ^{ });
+	}
+	// Ownership ends here: restore the previous dispositions first, so any
+	// signal delivered from this point on takes its normal disposition (the
+	// default death for the CLI, or a caller's handler) instead of the source's
+	// SIG_IGN.  A signal delivered before this line but merged by libdispatch
+	// just after it still invokes the event handler below and is recorded.
 	if (_hasPreviousInterrupt) {
 		signal(SIGINT, _previousInterrupt);
 		_hasPreviousInterrupt = NO;
@@ -283,23 +328,28 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		signal(SIGTERM, _previousTerminate);
 		_hasPreviousTerminate = NO;
 	}
-	// Drain any event handler already queued on the serial target queue (for
-	// a signal delivered just before restoration) before canceling sources;
-	// otherwise a queued-but-unstarted event could be discarded on cancel.
-	if (_queue != NULL && dispatch_get_specific(MADCLIExportSignalQueueKey) == NULL) {
+	if (_queue != NULL && !onSignalQueue) {
+		// Let handlers merged around the transition run and record before cancel.
 		dispatch_sync(_queue, ^{ });
 	}
-	// Capture any signal already delivered to a source whose queued event
-	// handler has not run yet; canceling the source must not lose it.
-	[self recordPendingSignalFromSource:_interruptSource signalNumber:SIGINT];
-	[self recordPendingSignalFromSource:_terminateSource signalNumber:SIGTERM];
-	if (_interruptSource != NULL) dispatch_source_cancel(_interruptSource);
-	if (_terminateSource != NULL) dispatch_source_cancel(_terminateSource);
-	if (_completionGroup != NULL) {
-		dispatch_group_wait(_completionGroup, DISPATCH_TIME_FOREVER);
+	dispatch_source_t interruptSource = _interruptSource;
+	dispatch_source_t terminateSource = _terminateSource;
+	void (^cancelSources)(void) = ^{
+		if (interruptSource != NULL) dispatch_source_cancel(interruptSource);
+		if (terminateSource != NULL) dispatch_source_cancel(terminateSource);
+	};
+	if (onSignalQueue) {
+		// Cannot synchronously wait for our own queue's cancel handlers; queue
+		// the cancellation behind any pending event handlers and return the
+		// signal recorded so far.  The handler blocks retain the state and the
+		// completion group, so nothing is released out from under them.
+		dispatch_async(_queue, cancelSources);
+	} else {
+		cancelSources();
+		if (_completionGroup != NULL) {
+			dispatch_group_wait(_completionGroup, DISPATCH_TIME_FOREVER);
+		}
 	}
-	[self recordPendingSignalFromSource:_interruptSource signalNumber:SIGINT];
-	[self recordPendingSignalFromSource:_terminateSource signalNumber:SIGTERM];
 	_finalSignal = [_state receivedSignal];
 	_interruptSource = NULL;
 	_terminateSource = NULL;

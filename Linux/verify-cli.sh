@@ -570,16 +570,28 @@ else
 	fail "Stage 3E.2B concurrent export (test script missing)"
 fi
 
-if [[ -f /repo/CLI/Tests/run-signal-lifetime-tests.py ]]; then
+if [[ -f /repo/CLI/Tests/run-signal-production-tests.py ]]; then
 	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
-		python3 -I /repo/CLI/Tests/run-signal-lifetime-tests.py --mad /usr/local/bin/mad > "${WORK}/signal-lifetime.txt" 2>&1; then
-		pass "Stage 3E.2B signal lifetime"
+		python3 -I /repo/CLI/Tests/run-signal-production-tests.py --mad /usr/local/bin/mad > "${WORK}/signal-production.txt" 2>&1; then
+		pass "Stage 3E.2B signal production"
 	else
-		cat "${WORK}/signal-lifetime.txt"
-		fail "Stage 3E.2B signal lifetime"
+		cat "${WORK}/signal-production.txt"
+		fail "Stage 3E.2B signal production"
 	fi
 else
-	fail "Stage 3E.2B signal lifetime (test script missing)"
+	fail "Stage 3E.2B signal production (test script missing)"
+fi
+
+if [[ -f /repo/CLI/Tests/run-scratch-failure-tests.py ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		python3 -I /repo/CLI/Tests/run-scratch-failure-tests.py --mad /usr/local/bin/mad > "${WORK}/scratch-failure.txt" 2>&1; then
+		pass "Stage 3E.2B scratch failure"
+	else
+		cat "${WORK}/scratch-failure.txt"
+		fail "Stage 3E.2B scratch failure"
+	fi
+else
+	fail "Stage 3E.2B scratch failure (test script missing)"
 fi
 
 # --- summary --------------------------------------------------------------

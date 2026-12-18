@@ -22,6 +22,11 @@ cmake_minimum_required(VERSION 3.24)	# for $<LINK_LIBRARY:WHOLE_ARCHIVE,...>
 # flags, so CMake's compiler probe does not test the GCC-runtime default path.
 project(MADFoundationLinux LANGUAGES C)
 
+# Opt-in build for deterministic fault-injection tests only.  Production,
+# Debug and Release builds keep this OFF: the CLI signal hooks and formatter
+# cache fault seams are not compiled or exposed.
+option(MAD_TEST_HOOKS "Compile test-only fault injection hooks (never for production images)" OFF)
+
 set(CMAKE_C_STANDARD 17)	# mirrors the Xcode GCC_C_LANGUAGE_STANDARD = gnu17
 
 set(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
@@ -581,3 +586,8 @@ target_link_libraries(mad-cli PRIVATE
 	"$<LINK_LIBRARY:WHOLE_ARCHIVE,mad>"
 	"$<LINK_LIBRARY:WHOLE_ARCHIVE,madcompat>"
 	${SQLITE3_LIBRARY})
+if (MAD_TEST_HOOKS)
+	target_compile_definitions(mad-cli PRIVATE MAD_TEST_HOOKS=1)
+	target_compile_definitions(mad PRIVATE MAD_TEST_HOOKS=1)
+	target_compile_definitions(madsqlite3 PRIVATE MAD_TEST_HOOKS=1)
+endif()

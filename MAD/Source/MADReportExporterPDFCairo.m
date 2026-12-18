@@ -1049,7 +1049,13 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 
 	// The reload the viewer runs after a refresh, then the page's letter-and-1pt-trim
 	// geometry: the same preparation MADReportExporterPDF's Apple body runs.
-	[MADReportPageBuilder prepareDocumentForRender: renderDocument];
+	NSError *prepareError = nil;
+	if (![MADReportPageBuilder prepareDocumentForRender: renderDocument error: &prepareError]) {
+		if (error) *error = prepareError ?: [NSError errorWithDomain: @"MADReportExport" code: 5
+															   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The report could not be rendered.", @"Error when the report layout cache could not be initialized.") }];
+		return NO;
+	}
 	MADReportFormatter *reportFormatter = renderDocument.reportFormatter;
 
 	CGRect letterRect = [MADReportPageBuilder pageBoundsForDocument: renderDocument];

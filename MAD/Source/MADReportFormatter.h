@@ -73,6 +73,14 @@ typedef NS_OPTIONS(NSUInteger, MADReportFormatterOptions) {
 /// rebuilds the pages.  Published result caches are untouched.
 - (void)discardScratchCaches;
 
+/// The structured failure from the most recent layout/index cache load, or nil
+/// after a successful load.  When an override namespace is set (madpreview /
+/// madpreview-qN / madprinter) and its private scratch cannot be created, or
+/// either cache database cannot be initialized, no shared-cache fallback is
+/// used: this error is set, the page arrays stay empty, and callers must report
+/// the failure rather than treat zero pages as a successful empty report.
+@property (readonly, nonatomic, nullable) NSError *renderError;
+
 - (NSEnumerator <__kindof MADSectionRepresentation *> *)layoutEnumerator:(NSUInteger)pageIndex;
 
 - (CGFloat)heightSection:(NSNumber *)identifier;

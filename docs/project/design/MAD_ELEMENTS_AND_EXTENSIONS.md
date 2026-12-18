@@ -1213,8 +1213,9 @@ record.
    full pixels before admission.
 2. **Why is the boundary where it is?** Cancellation is a process/operation
    concern implemented by a scoped token checked by exporters and the shared
-   writer immediately before atomic replacement; a signal handler only cancels
-   that token and re-raises the original signal. Barcode conversion is a
+   writer immediately before atomic replacement; the CLI dispatch-source event
+   handler records the delivered signal and cancels that token, and teardown
+   re-raises the original signal. Barcode conversion is a
    presentation policy of the barcode element, not a provider or exporter
    concern. BLOB interpretation is opt-in on an image element's explicit
    `presentation = FieldPNG` and `referencesField` binding; drivers, query
@@ -1222,8 +1223,9 @@ record.
    the operation-scoped `MADImageResourceStore`, before decode, using the same
    resource owner all image presentations share.
 3. **What changes?** Shared export writer/exporters gain cooperative
-   cancellation; the CLI handles SIGINT/SIGTERM with async-signal-safe dispatch
-   sources; `MADImageResourceStore` gains pre-decode field admission and a
+   cancellation; the CLI handles SIGINT/SIGTERM with dispatch sources whose
+   handlers do no file I/O and never poll `dispatch_source_get_data`;
+   `MADImageResourceStore` gains pre-decode field admission and a
    byte-accounted small-object allowance; `RptqDocumentElementBarcode` gains
    `payloadMode`; `RptqDocumentElementImage` gains `presentation` and
    `referencesField`; the archive records independent capabilities
@@ -1320,7 +1322,7 @@ flowchart TD
 
 | State / resource | Owner | Lifetime | Cleanup / failure behaviour |
 |---|---|---|---|
-| Cancellation token (`MADReportExportCancellation`) | Export/publish operation, scoped on the calling thread via `NSThread.threadDictionary` stack | Push at export start, pop on all return paths | CLI SIGINT/SIGTERM dispatch source calls `-cancel` (async-signal-safe handler only sets cancellation); writer/exporters poll; errors return `MADReportExportErrorCancelled` before rename. |
+| Cancellation token (`MADReportExportCancellation`) | Export/publish operation, scoped on the calling thread via `NSThread.threadDictionary` stack | Push at export start, pop on all return paths | CLI SIGINT/SIGTERM dispatch-source event handler on a serial queue records the first signal and calls `-cancel` (no raw-signal-context work); writer/exporters poll; errors return `MADReportExportErrorCancelled` before rename. |
 | Outer export staging path | `MADCLIReportCommands` / exporter writing to operation staging | Created for the operation, renamed into destination at commit | Cancellation/failure unlinks only the operation's owned path; no wildcard deletion; unrelated similarly named files untouched. |
 | PDF exporter inner staging `.mad-pdf-<uuid>.part` | Backend exporter (`MADReportExporterPDFCairo` / Apple PDF) | Staging write until atomic replace | Unwound through normal failure path on cancellation; destination untouched before rename boundary; `SIGKILL`/power loss outside guarantee. |
 | Field image bytes (`NSData`) | Datasource row read / resolved row dictionary | Autoreleased per row/column read; snapshotted by resource store on admission | No per-placement blob history; unselected BLOBs are not selected into cache/exports; no network on paging/export. |
@@ -1366,22 +1368,34 @@ replace; HTML, HTML-flow, JSON, JSON-report, CSV and text exporters poll in thei
 row/page/finish loops. The CLI installs `SIGINT`/`SIGTERM` GCD dispatch sources
 on a serial queue through operation-owned `MADCLIExportSignalMonitor` and
 `MADCLIExportSignalState` (not a stack pointer). Signal delivery runs on the
-dispatch queue, never in async-signal context; the handler records the first
-signal and cancels the scoped token (production handler does no file I/O;
-inert env-gated test hooks can optionally mark/delay). Each source enters a
+dispatch queue, never in async-signal context; only the event handler records
+a delivery into the operation-owned state and cancels the scoped token. The
+production handler does no file I/O and never calls `dispatch_source_get_data`
+(its result is defined only inside the event handler). Each source enters a
 `dispatch_group` before `dispatch_resume`; failed source creation restores its
-previous disposition so `SIGINT`/`SIGTERM` are never left ignored. On every
-teardown path `finish` first restores the previous dispositions (so a signal
-arriving during teardown gets its normal disposition rather than the source's
-ignore), drains any already-queued event handler on the serial target queue
-(guarded against running from that queue), captures any pending source data,
-cancels both sources, waits for the completion group (cancel handlers leave
-only after the queue has drained in-flight/queued event handlers), and reads
-the recorded signal. The CLI
-removes only the operation-owned outer staging path and re-raises the observed
-signal (`MADCLIReraiseExportInterrupt`, preserving signal death status). If the
-publish rename already committed, the complete destination remains and the
-signal is still re-raised; before the rename, staging is removed and the
+previous disposition so `SIGINT`/`SIGTERM` are never left ignored. Teardown
+(`finish`) has a single, explicit ownership transition: it drains event
+handlers already submitted on the serial target queue, restores the previous
+`SIGINT`/`SIGTERM` dispositions (so signals arriving from then on take their
+normal disposition — default signal death for the CLI, or a caller handler —
+instead of the source's `SIG_IGN`), drains again for handlers merged around the
+transition, cancels both sources, and waits on the completion group off the
+signal queue (guarded so `finish` never synchronously waits on its own queue);
+handlers retain the operation state, so no handler work can touch expired
+storage. A signal delivered while the sources are active is recorded by the
+handler and re-raised after teardown; a signal delivered after the disposition
+restoration terminates directly under the restored disposition; either way the
+process observes signal death and never reports a fake success. Test-build-only
+hooks (`-DMAD_TEST_HOOKS`; never compiled into Debug/Release production builds)
+can delay handlers/teardown, inject source-creation failure, or write an
+exclusive-create marker inside the test-owned temporary directory; the standard
+verification lane runs hook-free production tests (including teardown stress
+and hook-inertness/strings checks) and the opt-in instrumented build runs the
+injection suite. The CLI removes only the operation-owned outer staging path
+and re-raises the observed signal (`MADCLIReraiseExportInterrupt`, preserving
+signal death status). If the publish rename already committed, the complete
+destination remains and the signal is still re-raised; a post-commit signal is
+never treated as a rollback; before the rename, staging is removed and the
 destination stays untouched.
 
 Atomic replacement boundary: destination is untouched until the final rename
@@ -1406,22 +1420,37 @@ crashes. The published result cache and generation publication are separate
 and unchanged.
 
 Formatters with an `overrideIdentifier` (preview/page-builder/printer paths)
-now use a private, operation-scoped `MADReportFormatterScratchCache` delegate
+require a private, operation-scoped `MADReportFormatterScratchCache` delegate
 storing layout/index scratch under a `0700` `NSTemporaryDirectory()/mad-report-<UUID>`
-directory. `MADReportPageBuilder prepareDocumentForRender` discards the previous
-render's scratch, starts a fresh scratch for the new layout, and restores the
-caller's `overrideIdentifier` after `[document format]`; CLI export and `mad
-serve` export discard scratch at operation end, and formatter `dealloc` plus a
-thread-safe `atexit` registry retry cleanup (a deferred removal stays
-registered until the directory is gone). Persistent result cache reads,
-generation pins and atomic publication still use the shared store; readers
-still consume only exact reviewed generations. Verified by
-`run-concurrent-export-tests.py` (90/90 concurrent same-document HTML exports
-match the serial oracle; active scratch directories are `0700`; synchronized
-cancellation leaves the survivor intact; concurrent PDFs and pinned readers
-return exact generation bytes or explicit `E_GENERATION` refusal; no staging
-or scratch leftovers), by the separate-document control (90/90 on the pre-fix
-binary and final binary; overlap peak 6 every round) and by the pre-fix
+directory. If that scratch cannot be created (including a previous operation's
+deferred removal still unresolved), or if either the page-index or page-layout
+`MADArrayCaching` database fails to initialize (`initializeDatabaseWithError:`),
+the formatter records a structured `renderError`
+(`MADReportRenderErrorScratchUnavailable` / `MADReportRenderErrorCacheInitializationFailed`),
+leaves the page arrays empty, cleans its own scratch/deferred registry ownership,
+and never initializes a cache through the shared delegate. `MADReportPageBuilder`
+offers error-reporting preparation/builder forms; PDF/HTML/html-flow/json-report
+exporters, `mad serve`, the UIKit preview provider and `MADCLIServe` paper
+reformat propagate the failure instead of succeeding with zero pages. Normal
+non-override formatting keeps the shared delegate. `MADReportPageBuilder
+prepareDocumentForRender` discards the previous render's scratch, starts a fresh
+scratch for the new layout, and restores the caller's `overrideIdentifier` after
+`[document format]` (also on exception); CLI export and `mad serve` export
+discard scratch at operation end, and formatter `dealloc` plus a thread-safe
+`atexit` registry retry cleanup (a deferred removal stays registered until the
+directory is gone). Persistent result cache reads, generation pins and atomic
+publication still use the shared store; readers still consume only exact
+reviewed generations. Verified by `run-concurrent-export-tests.py` (90/90
+concurrent same-document HTML exports match the serial oracle; active scratch
+directories are `0700`; synchronized cancellation leaves the survivor intact;
+concurrent PDFs and pinned readers return exact generation bytes or explicit
+`E_GENERATION` refusal; no staging or scratch leftovers), by
+`run-scratch-failure-tests.py` (missing/unusable `TMPDIR`, opt-in injected
+scratch-directory/index/layout/both/exception failures, concurrent healthy
+sibling, pinned generation, interruption, serve failure/retry, deferred removal;
+shared `.madac`/document/destination/unrelated files unchanged, no staging or
+scratch leak, clean retry), by the separate-document control (90/90 on the
+pre-fix binary and final binary; overlap peak 6 every round) and by the pre-fix
 reproduction (82/90 succeeded, 6 SIGSEGV, 2 SQLite lock/assert failures on the
 original binary).
 

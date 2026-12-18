@@ -57,7 +57,11 @@ static inline  NSString * _Nonnull NSStringFromMADArrayCachingState(MADArrayCach
 	- (instancetype _Nonnull)init NS_UNAVAILABLE;
 	+ (instancetype _Nonnull)new NS_UNAVAILABLE;
 
-	- (void)initializeDatabase;
+	/// Opens/creates the backing `.madac` SQLite database and prepares its
+	/// statements.  Returns NO and fills @c error (when supplied) if the
+	/// database could not be opened, its schema could not be created, or a
+	/// statement could not be prepared; the object is left uninitialized.
+	- (BOOL)initializeDatabaseWithError:(NSError * _Nullable __autoreleasing *)error;
 	- (void)finalizeDatabase;
 
 	- (nullable ObjectType)objectAtIndex:(NSUInteger)index;

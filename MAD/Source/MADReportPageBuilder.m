@@ -121,6 +121,15 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 }
 
 + (void)prepareDocumentForRender:(id <MADDocumentRenderProtocol>)document {
+	NSError *error = nil;
+	if (![self prepareDocumentForRender: document error: &error] && error != nil) {
+		os_log_error(GetMadLog(), "%s: render preparation failed: %@", __PRETTY_FUNCTION__,
+					 error.localizedDescription);
+	}
+}
+
++ (BOOL)prepareDocumentForRender:(id <MADDocumentRenderProtocol>)document
+						   error:(NSError * _Nullable __autoreleasing *)error {
 	// The reload the viewer runs after a refresh, which the CLI has no view controller
 	// to run for it: sort the rows, then lay the report out.  MADPrintPageRenderer
 	// draws from the document's own formatter -- not from a second one built alongside
@@ -214,10 +223,26 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 	if (preparedRootPin) {
 		[document makeRenderResultPinImplicit];
 	}
+	if (reportFormatter.renderError != nil) {
+		if (error != NULL) *error = reportFormatter.renderError;
+		return NO;
+	}
+	return YES;
 }
 
-+ (instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document {
-	[self prepareDocumentForRender: document];
++ (nullable instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document {
+	NSError *error = nil;
+	MADReportPageBuilder *builder = [self builderForDocument: document error: &error];
+	if (builder == nil && error != nil) {
+		os_log_error(GetMadLog(), "%s: render builder failed: %@", __PRETTY_FUNCTION__,
+					 error.localizedDescription);
+	}
+	return builder;
+}
+
++ (nullable instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document
+									  error:(NSError * _Nullable __autoreleasing *)error {
+	if (![self prepareDocumentForRender: document error: error]) return nil;
 	return [[self alloc] initWithDataSource: document];
 }
 

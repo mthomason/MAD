@@ -53,6 +53,7 @@
 
 #import <dispatch/dispatch.h>
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -133,6 +134,7 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 @property (nonatomic, readwrite, weak)      id <MADDocumentRenderProtocol> layout;
 @property (nonatomic, strong, nullable) MADReportFormatterScratchCache *scratchCache;
 @property (nonatomic, strong, nullable) NSURL *scratchCacheDirectory;
+@property (nonatomic, readwrite, strong, nullable) NSError *renderError;
 @property (nonatomic, readwrite, strong)    MADSectionsLayout *sections;
 @property (nonatomic, readwrite, strong)    MADPageOptions *page;
 @property (nonatomic, readwrite, strong)    MADReportFormatterState *machineState;
@@ -190,6 +192,19 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 	NSFileManager *manager = [NSFileManager defaultManager];
 	NSError *removeError = nil;
 	BOOL exists = [manager fileExistsAtPath: path];
+#if defined(MAD_TEST_HOOKS)
+	static int testRemoveFailures = -1;
+	if (testRemoveFailures < 0) {
+		const char *injected = getenv("MAD_TEST_FAIL_SCRATCH_REMOVE");
+		testRemoveFailures = injected != NULL ? (int)strtol(injected, NULL, 10) : 0;
+		if (testRemoveFailures < 0) testRemoveFailures = 0;
+	}
+	if (exists && testRemoveFailures > 0) {
+		testRemoveFailures--;
+		removeError = [NSError errorWithDomain:NSPOSIXErrorDomain code:EBUSY
+									  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be rendered.", @"Error when a deferred scratch removal is deferred.") }];
+	} else
+#endif
 	if (!exists || [manager removeItemAtPath: path error: &removeError]) {
 		self.scratchCache = nil;
 		MADReportFormatterUnregisterScratchPath(path);
@@ -688,41 +703,124 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	[self.reportLayout removeAllObjects];
 }
 
-- (void)loadLayoutAndIndexesFromCache {
-	
+- (BOOL)ensureScratchCacheWithError:(NSError * _Nullable __autoreleasing *)error {
+	if (self.scratchCacheDirectory != nil) {
+		// A previous operation's scratch removal was deferred (for example a
+		// lingering open file).  Retry that owned removal; never reuse a stale
+		// private directory as this operation's layout cache, and never fall back
+		// to the shared document cache.
+		[self discardScratchCaches];
+		if (self.scratchCacheDirectory != nil) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:MADReportRenderErrorDomain
+											 code:MADReportRenderErrorScratchUnavailable
+										 userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The report could not be rendered.", @"Error when a deferred scratch directory still exists.") }];
+			}
+			return NO;
+		}
+	}
+	if (self.scratchCache != nil) return YES;
+	NSString *temporary = NSTemporaryDirectory();
+	if (temporary.length == 0) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADReportRenderErrorDomain
+										 code:MADReportRenderErrorScratchUnavailable
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The report could not be rendered.", @"Error when the temporary directory is unset.") }];
+		}
+		return NO;
+	}
+#if defined(MAD_TEST_HOOKS)
+	if (getenv("MAD_TEST_FAIL_SCRATCH_DIRECTORY") != NULL) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADReportRenderErrorDomain
+										 code:MADReportRenderErrorScratchUnavailable
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The report could not be rendered.", @"Error when scratch directory creation is injected to fail.") }];
+		}
+		return NO;
+	}
+#endif
+	NSString *name = [[NSString alloc] initWithFormat: @"mad-report-%@", NSUUID.UUID.UUIDString];
+	NSURL *directory = [[NSURL fileURLWithPath: temporary isDirectory: YES]
+		URLByAppendingPathComponent: name isDirectory: YES];
+	NSError *directoryError = nil;
+#if defined(_WIN32)
+	NSDictionary *attributes = nil;
+#else
+	NSDictionary *attributes = @{ NSFilePosixPermissions: @0700 };
+#endif
+	if (![[NSFileManager defaultManager] createDirectoryAtURL: directory
+								 withIntermediateDirectories: YES
+												  attributes: attributes
+													   error: &directoryError]) {
+		os_log_error(OS_LOG_DEFAULT, "Report formatter scratch cache unavailable: %@",
+					 directoryError.localizedDescription);
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADReportRenderErrorDomain
+										 code:MADReportRenderErrorScratchUnavailable
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The report could not be rendered.", @"Error when operation scratch directory creation fails."),
+				NSUnderlyingErrorKey: directoryError ?: [NSError errorWithDomain:MADReportRenderErrorDomain
+																			 code:MADReportRenderErrorScratchUnavailable
+																		 userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be rendered.", @"Error when the scratch directory could not be created.") }] }];
+		}
+		return NO;
+	}
+	MADReportFormatterScratchCache *scratch = [[MADReportFormatterScratchCache alloc] init];
+	scratch.directory = directory;
+	self.scratchCache = scratch;
+	self.scratchCacheDirectory = directory;
+	MADReportFormatterRegisterScratchPath(directory.path);
+	return YES;
+}
+
+- (NSError *)cacheInitializationErrorWithUnderlying:(NSError * _Nullable)underlying {
+	NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+	userInfo[NSLocalizedDescriptionKey] = NSLocalizedString(@"The report could not be rendered.", @"Error when the page-index or page-layout cache database fails.");
+	if (underlying != nil) userInfo[NSUnderlyingErrorKey] = underlying;
+	return [NSError errorWithDomain:MADReportRenderErrorDomain
+							   code:MADReportRenderErrorCacheInitializationFailed
+						   userInfo:userInfo];
+}
+
+- (BOOL)loadLayoutAndIndexesFromCache {
+
 	[self.reportIndexes finalizeDatabase];
 	[self.reportLayout finalizeDatabase];
-	
-	id <MADCacheProtocol> cachedDelegate = self.cachedDelegate;
-	if (self.overrideIdentifier.length > 0) {
-		if (self.scratchCache == nil && self.scratchCacheDirectory == nil) {
-			NSString *temporary = NSTemporaryDirectory();
-			if (temporary.length > 0) {
-				NSString *name = [[NSString alloc] initWithFormat: @"mad-report-%@", NSUUID.UUID.UUIDString];
-				NSURL *directory = [[NSURL fileURLWithPath: temporary isDirectory: YES]
-					URLByAppendingPathComponent: name isDirectory: YES];
-				NSError *directoryError = nil;
-#if defined(_WIN32)
-				NSDictionary *attributes = nil;
-#else
-				NSDictionary *attributes = @{ NSFilePosixPermissions: @0700 };
-#endif
-				if ([[NSFileManager defaultManager] createDirectoryAtURL: directory
-											 withIntermediateDirectories: YES
-															  attributes: attributes
-																   error: &directoryError]) {
-					MADReportFormatterScratchCache *scratch = [[MADReportFormatterScratchCache alloc] init];
-					scratch.directory = directory;
-					self.scratchCache = scratch;
-					self.scratchCacheDirectory = directory;
-					MADReportFormatterRegisterScratchPath(directory.path);
-				} else {
-					os_log_error(OS_LOG_DEFAULT, "Report formatter scratch cache unavailable: %@",
-								 directoryError.localizedDescription);
-				}
-			}
+	self.reportIndexes = nil;
+	self.reportLayout = nil;
+	self.renderError = nil;
+
+	BOOL hasOverride = self.overrideIdentifier.length > 0;
+	id <MADCacheProtocol> cachedDelegate = nil;
+	if (hasOverride) {
+		// An explicit operation namespace (madpreview / madpreview-qN / madprinter)
+		// must never initialize layout/index databases in the shared document
+		// cache: the identifier is repeatable, so a shared write would recreate
+		// the BUG-009 lock/crash race under resource failure.  Require the private
+		// operation scratch or fail structurally before any cache initialization.
+		NSError *scratchError = nil;
+		if (![self ensureScratchCacheWithError: &scratchError]) {
+			self.renderError = [NSError errorWithDomain:MADReportRenderErrorDomain
+													code:MADReportRenderErrorScratchUnavailable
+												userInfo:@{ NSLocalizedDescriptionKey:
+						NSLocalizedString(@"The report could not be rendered.", @"Error when the private scratch directory cannot be created."),
+						NSUnderlyingErrorKey: scratchError ?: [NSError errorWithDomain:MADReportRenderErrorDomain
+																				 code:MADReportRenderErrorScratchUnavailable
+																			 userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be rendered.", @"Error when the scratch directory is unavailable.") }] }];
+			os_log_error(OS_LOG_DEFAULT, "Report formatter scratch cache unavailable: %@",
+						 self.renderError.localizedDescription);
+			return NO;
 		}
-		if (self.scratchCache != nil) cachedDelegate = self.scratchCache;
+		cachedDelegate = self.scratchCache;
+	} else {
+		cachedDelegate = self.cachedDelegate;
+	}
+	if (cachedDelegate == nil) {
+		self.renderError = [self cacheInitializationErrorWithUnderlying:nil];
+		return NO;
 	}
 	
 	NSString *nixarray = [self newStringNameCurrentReportIndexes: _page.layoutSize
@@ -732,7 +830,14 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	MADArrayCaching <NSArray <NSNumber *> *> *ixarray = [[MADArrayCaching alloc] initWithIdentifier: nixarray
 																					 cachedDelegate: cachedDelegate
 																							  types: ixClasses];
-	[ixarray initializeDatabase];
+	NSError *initError = nil;
+	if (![ixarray initializeDatabaseWithError: &initError]) {
+		self.renderError = [self cacheInitializationErrorWithUnderlying: initError];
+		os_log_error(OS_LOG_DEFAULT, "Report formatter page-index cache unavailable: %@",
+					 self.renderError.localizedDescription);
+		if (hasOverride) [self discardScratchCaches];
+		return NO;
+	}
 	self.reportIndexes = ixarray;
 	
 	NSSet <Class> *nlClasses = [[NSSet alloc] initWithObjects:[NSArray class], [MADSectionRepresentation class], nil];
@@ -741,12 +846,23 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	MADArrayCaching *lyarray = [[MADArrayCaching alloc] initWithIdentifier: nlyarray
 															cachedDelegate: cachedDelegate
 																	 types:nlClasses];
-	[lyarray initializeDatabase];
+	initError = nil;
+	if (![lyarray initializeDatabaseWithError: &initError]) {
+		[ixarray finalizeDatabase];
+		self.reportIndexes = nil;
+		self.reportLayout = nil;
+		self.renderError = [self cacheInitializationErrorWithUnderlying: initError];
+		os_log_error(OS_LOG_DEFAULT, "Report formatter page-layout cache unavailable: %@",
+					 self.renderError.localizedDescription);
+		if (hasOverride) [self discardScratchCaches];
+		return NO;
+	}
 	self.reportLayout = lyarray;
 	
 	[self cleanupTemporaryIndexes];
 	self.sections = nil;
 	self.groupDataTypes = nil;
+	return YES;
 }
 
 - (void)loadFromCache:(CGSize)printableSize {
@@ -790,7 +906,11 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 				[layout pinRenderResultToCurrentResult];
 			}
 			[self setLayoutSize:printableSize];
-			[self loadLayoutAndIndexesFromCache];
+			if (![self loadLayoutAndIndexesFromCache]) {
+				os_log_error(OS_LOG_DEFAULT, "%s: layout/index cache failed: %@", __PRETTY_FUNCTION__,
+							 self.renderError.localizedDescription);
+				return;
+			}
 			BOOL needsFormatNow = self.needsFormat;
 			os_log_debug(OS_LOG_DEFAULT, "%s: contextChanged=%d needsFormatNow=%d -> %@",
 						 __PRETTY_FUNCTION__, contextChanged, needsFormatNow,

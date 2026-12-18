@@ -34,6 +34,12 @@ typedef NS_ENUM(NSInteger, MADReportRenderErrorCode) {
 	/// A report page could not be built or drawn (missing drawing context, page
 	/// layout failure, or a row that could not be added).
 	MADReportRenderErrorPageBuildFailed = 4,
+	/// A render override could not create its private operation scratch
+	/// directory; the shared cache directory is never used as a fallback.
+	MADReportRenderErrorScratchUnavailable = 5,
+	/// The page-index or page-layout cache database could not be opened or
+	/// initialized.  No pages are reported; the shared cache is untouched.
+	MADReportRenderErrorCacheInitializationFailed = 6,
 };
 
 /// The affected element's store identifier (NSNumber), when one is available.
