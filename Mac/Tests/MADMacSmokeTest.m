@@ -5988,6 +5988,9 @@ static int MADSmokeViewerUXSuite(NSString *appPath, NSString *repoRoot) {
 @property (nonatomic, strong) NSCondition *commitGate;
 @property (nonatomic) BOOL commitPaused;
 @property (nonatomic) BOOL allowCommit;
+@property (nonatomic) BOOL pauseAfterCommit;
+@property (nonatomic) BOOL postCommitPaused;
+@property (nonatomic) BOOL allowPostCommit;
 @end
 
 @implementation MADSmokePauseCommitHeadlessDocument
@@ -6002,15 +6005,61 @@ static int MADSmokeViewerUXSuite(NSString *appPath, NSString *repoRoot) {
 - (BOOL)writePublishedColumnMapData:(NSData *)data
 							  toURL:(NSURL *)url
 							  error:(NSError * _Nullable __autoreleasing *)error {
-	[self.commitGate lock];
-	self.commitPaused = YES;
-	[self.commitGate broadcast];
-	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
-	while (!self.allowCommit && deadline.timeIntervalSinceNow > 0) {
-		[self.commitGate waitUntilDate:deadline];
+	if (!self.pauseAfterCommit) {
+		[self.commitGate lock];
+		self.commitPaused = YES;
+		[self.commitGate broadcast];
+		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
+		while (!self.allowCommit && deadline.timeIntervalSinceNow > 0) {
+			[self.commitGate waitUntilDate:deadline];
+		}
+		[self.commitGate unlock];
 	}
-	[self.commitGate unlock];
 	return [super writePublishedColumnMapData:data toURL:url error:error];
+}
+
+- (BOOL)publishPendingResult:(MADDataResult *)pendingResult
+		installingNodeResults:(nullable NSDictionary<NSNumber *, MADDataResult *> *)nodeResults
+			 refreshTelemetry:(nullable MADRefreshTelemetry *)telemetry
+						error:(NSError * _Nullable __autoreleasing *)error {
+	BOOL published = [super publishPendingResult:pendingResult
+							 installingNodeResults:nodeResults
+								 refreshTelemetry:telemetry
+											error:error];
+	if (published && self.pauseAfterCommit) {
+		[self.commitGate lock];
+		self.postCommitPaused = YES;
+		[self.commitGate broadcast];
+		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
+		while (!self.allowPostCommit && deadline.timeIntervalSinceNow > 0) {
+			[self.commitGate waitUntilDate:deadline];
+		}
+		[self.commitGate unlock];
+	}
+	return published;
+}
+
+- (BOOL)waitUntilPostCommitPaused:(NSTimeInterval)timeout {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+	for (;;) {
+		[self.commitGate lock];
+		BOOL paused = self.postCommitPaused;
+		[self.commitGate unlock];
+		if (paused) return YES;
+		if (deadline.timeIntervalSinceNow <= 0) return NO;
+		// The completion is dispatched only after publishPendingResult: returns,
+		// and that call is paused below; pumping the run loop therefore cannot
+		// let the main-thread refresh completion run ahead of the save.
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+}
+
+- (void)allowPostCommitNow {
+	[self.commitGate lock];
+	self.allowPostCommit = YES;
+	[self.commitGate broadcast];
+	[self.commitGate unlock];
 }
 
 - (BOOL)waitUntilCommitPaused:(NSTimeInterval)timeout {
@@ -6154,38 +6203,60 @@ static NSString *MADSmokeCorrBuildSalesMADQL(NSString *mad, NSString *messages, 
 @property (nonatomic) NSInteger nestedStatus;
 @property (nonatomic) NSSaveOperationType nestedOperation;
 @property (nonatomic) BOOL editBeforeNestedSave;
+@property (nonatomic) BOOL failOuterAfterNested;
+@property (nonatomic) BOOL triggerNestedBeforeWrite;
+@property (nonatomic, copy) NSString *outerWritePath;
+@property (nonatomic, copy) NSString *nestedWritePath;
 @property (nonatomic) NSUInteger writeCount;
 @end
 
 @implementation MADSmokeNestedSaveDocument
+- (void)triggerNestedSaveWithType:(NSString *)typeName {
+	if (self.editBeforeNestedSave) {
+		[self renameQuery:self.reportQuery to:@"Nested Edit Preserved"];
+	}
+	__block BOOL done = NO;
+	@try {
+		[self saveToURL:self.nestedURL ofType:typeName forSaveOperation:self.nestedOperation
+	  completionHandler:^(NSError * _Nullable error) {
+			self.nestedError = error;
+			self.nestedStatus = error ? 1 : 0;
+			self.nestedReturned = YES;
+			done = YES;
+		}];
+	} @catch (NSException *exception) {
+		self.nestedStatus = 2;
+		self.nestedError = [NSError errorWithDomain:@"MADSmokeNested" code:2
+											userInfo:@{ NSLocalizedDescriptionKey: exception.name ?: @"exception" }];
+		done = YES;
+	}
+	if (!done) self.nestedStatus = 3;
+}
+
 - (BOOL)writeToURL:(NSURL *)url ofType:(NSString *)typeName
   forSaveOperation:(NSSaveOperationType)saveOperation
 originalContentsURL:(nullable NSURL *)absoluteOriginalContentsURL
 			 error:(NSError * _Nullable __autoreleasing *)outError {
 	self.writeCount += 1;
+	BOOL outerCall = !self.nestedTriggered;
+	if (outerCall) self.outerWritePath = url.path;
+	else self.nestedWritePath = url.path;
+	if (self.triggerNestedBeforeWrite && outerCall && self.nestedURL != nil && !self.nestedTriggered) {
+		self.nestedTriggered = YES;
+		[self triggerNestedSaveWithType:typeName];
+	}
+	if (self.failOuterAfterNested && outerCall) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:@"MADSmokeNested" code:1
+										userInfo:@{ NSLocalizedDescriptionKey: @"Simulated outer save failure after nested save" }];
+		}
+		return NO;
+	}
 	BOOL wrote = [super writeToURL:url ofType:typeName forSaveOperation:saveOperation
 			 originalContentsURL:absoluteOriginalContentsURL error:outError];
 	if (wrote && self.nestedURL != nil && !self.nestedTriggered) {
 		self.nestedTriggered = YES;
-		if (self.editBeforeNestedSave) {
-			[self renameQuery:self.reportQuery to:@"Nested Edit Preserved"];
-		}
-		__block BOOL done = NO;
-		@try {
-			[self saveToURL:self.nestedURL ofType:typeName forSaveOperation:self.nestedOperation
-		  completionHandler:^(NSError * _Nullable error) {
-				self.nestedError = error;
-				self.nestedStatus = error ? 1 : 0;
-				self.nestedReturned = YES;
-				done = YES;
-			}];
-		} @catch (NSException *exception) {
-			self.nestedStatus = 2;
-			self.nestedError = [NSError errorWithDomain:@"MADSmokeNested" code:2
-												userInfo:@{ NSLocalizedDescriptionKey: exception.name ?: @"exception" }];
-			done = YES;
-		}
-		if (!done) self.nestedStatus = 3;
+		[self triggerNestedSaveWithType:typeName];
 	}
 	return wrote;
 }
@@ -7133,6 +7204,142 @@ static int MADSmokeCorrectionSuite(NSString *appPath, NSString *repoRoot) {
 		[reopenedB updateChangeCount:NSChangeCleared];
 		[reopenedB close];
 		fprintf(stderr, "PASS: correction save as isolation: new destination has no reviewed result; original result stays verified and exportable\n");
+	}
+
+	// 15. A refresh that commits before the main-thread completion runs, while
+	// a same-path save replaces the archive bytes in between, must not record
+	// the save's digest as the committed receipt digest.  The result must fail
+	// closed as stale rather than report current while verification fails.
+	if (CORR_CASE("refresh-commit-before-save")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"refresh-commit-before-save"];
+		NSString *path = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (path.length == 0) CORR_FAIL(160, "FAIL: refresh commit before save: fixture failed\n");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		MADSmokePauseCommitMacDocument *doc = [[MADSmokePauseCommitMacDocument alloc] initWithContentsOfURL:url
+																										  ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(161, "FAIL: refresh commit before save: open failed\n");
+		MADSmokePauseCommitHeadlessDocument *headless = (MADSmokePauseCommitHeadlessDocument *)doc.headlessDocument;
+		NSString *digestA = MADSmokeDigestAtPath(path);
+		// Backdate every regular guts member so the archive written by the save
+		// has different bytes for the identical working definition revision.
+		NSURL *guts = doc.headlessDocument.documentStore.gutsURL;
+		NSDate *oldDate = [NSDate dateWithTimeIntervalSince1970:946684800];
+		NSDirectoryEnumerator<NSURL *> *enumerator = [fm enumeratorAtURL:guts
+											  includingPropertiesForKeys:@[NSURLIsRegularFileKey]
+																 options:0 errorHandler:nil];
+		for (NSURL *item in enumerator) {
+			NSNumber *regular = nil;
+			[item getResourceValue:&regular forKey:NSURLIsRegularFileKey error:NULL];
+			if (regular.boolValue) {
+				[fm setAttributes:@{ NSFileModificationDate: oldDate } ofItemAtPath:item.path error:NULL];
+			}
+		}
+		headless.pauseAfterCommit = YES;
+		__block BOOL refreshDone = NO, refreshSuccess = NO;
+		__block NSError *refreshError = nil;
+		[doc refreshDataWithPassword:nil completion:^(BOOL success, NSError * _Nullable failure) {
+			refreshSuccess = success; refreshError = failure; refreshDone = YES;
+		}];
+		if (![headless waitUntilPostCommitPaused:30.0]) {
+			headless.allowCommit = YES;
+			[headless allowPostCommitNow];
+			CORR_FAIL(162, "FAIL: refresh commit before save: refresh did not pause after commit\n");
+		}
+		NSURL *shared = doc.headlessDocument.documentStore.cacheDirectory;
+		NSDictionary *manifestBefore = MADSmokeCorrManifest(shared);
+		NSDictionary *ownerBefore = MADSmokeCorrOwnerRecord(shared);
+		error = nil;
+		BOOL saved = MADSmokeSaveToURLSynchronously(doc, url, NSSaveOperation, &error);
+		NSString *digestD = MADSmokeDigestAtPath(path);
+		[headless allowPostCommitNow];
+		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
+		while (!refreshDone && deadline.timeIntervalSinceNow > 0) {
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		}
+		MADSmokeDrainRefreshQueue(doc, 10.0);
+		NSDictionary *manifestAfter = MADSmokeCorrManifest(shared);
+		BOOL current = [doc isResultCurrentForQuery:doc.selectedQuery error:NULL];
+		if (!saved || digestD.length == 0 || [digestD isEqualToString:digestA] ||
+			!refreshDone || manifestBefore == nil || manifestAfter == nil ||
+			![manifestBefore[@"definitionSha256"] isEqualToString:digestA] ||
+			![manifestAfter isEqual:manifestBefore] ||
+			![ownerBefore[@"generation"] isEqual:manifestBefore[@"generation"]] ||
+			current || [[doc valueForKey:@"refreshResultDurable"] boolValue] ||
+			[doc valueForKey:@"priorResultVerificationError"] == nil) {
+			CORR_FAIL(163, "FAIL: refresh commit before save: stale result reported current (saved=%d digestChanged=%d done=%d success=%d current=%d manifestBefore=%s manifestAfter=%s)\n",
+					  saved, ![digestD isEqualToString:digestA], refreshDone, refreshSuccess, current,
+					  manifestBefore.description.UTF8String ?: "nil",
+					  manifestAfter.description.UTF8String ?: "nil");
+		}
+		NSString *sentinel = [root stringByAppendingPathComponent:@"refresh-commit-before-save.csv"];
+		[@"stale sentinel" writeToFile:sentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+		error = nil;
+		if ([doc exportToURL:[NSURL fileURLWithPath:sentinel] format:@"csv" error:&error] || error == nil ||
+			![[NSString stringWithContentsOfFile:sentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"stale sentinel"]) {
+			CORR_FAIL(164, "FAIL: refresh commit before save: stale result exported or sentinel changed\n");
+		}
+		// A fresh refresh against the saved bytes restores a verified current result.
+		error = nil;
+		BOOL retryOK = NO;
+		if (!MADSmokePerformDocumentRefresh(doc, &retryOK, &error) || !retryOK ||
+			![doc isResultCurrentForQuery:doc.selectedQuery error:NULL] ||
+			![MADSmokeCorrManifest(shared)[@"definitionSha256"] isEqualToString:digestD]) {
+			CORR_FAIL(165, "FAIL: refresh commit before save: subsequent refresh did not restore a verified result: %s\n",
+					  error.localizedDescription.UTF8String ?: "unknown");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction refresh commit before save: post-commit save leaves the earlier publication stale instead of claiming current\n");
+	}
+
+	// 16. A nested Save As that commits while the outer save is still writing,
+	// followed by the outer save failing, must leave the document bound to the
+	// successfully saved destination with valid recovery and unchanged original.
+	if (CORR_CASE("overlap-save-destination")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"overlap-save-destination"];
+		NSString *pathA = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (pathA.length == 0) CORR_FAIL(170, "FAIL: overlap save destination: fixture failed\n");
+		NSURL *urlA = [NSURL fileURLWithPath:pathA];
+		NSString *pathB = [dir stringByAppendingPathComponent:@"inner-save-as.mad"];
+		NSURL *urlB = [NSURL fileURLWithPath:pathB];
+		NSString *pathC = [dir stringByAppendingPathComponent:@"outer-failure.mad"];
+		NSURL *urlC = [NSURL fileURLWithPath:pathC];
+		MADSmokeNestedSaveDocument *doc = [[MADSmokeNestedSaveDocument alloc] initWithContentsOfURL:urlA
+																						ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(171, "FAIL: overlap save destination: open failed\n");
+		[doc renameQuery:doc.reportQuery to:@"Inner Destination Edit"];
+		doc.nestedURL = urlB;
+		doc.nestedOperation = NSSaveOperation;
+		doc.failOuterAfterNested = YES;
+		doc.triggerNestedBeforeWrite = YES;
+		error = nil;
+		BOOL outerOK = MADSmokeSaveToURLSynchronously(doc, urlC, NSSaveAsOperation, &error);
+		if (outerOK || doc.nestedStatus != 0 || doc.nestedError != nil ||
+			![fm fileExistsAtPath:pathB] || [fm fileExistsAtPath:pathC] ||
+			![doc.fileURL.path isEqualToString:urlB.path] ||
+			![doc.headlessDocument.fileURL.path isEqualToString:urlB.path] ||
+			doc.recoverySession == nil || ![doc.recoverySession.sourceURL.path isEqualToString:urlB.path]) {
+			CORR_FAIL(172, "FAIL: overlap save destination: completed inner save did not own identity/recovery (outerOK=%d nested=%ld nestedErr=%s bExists=%d cExists=%d docURL=%s headlessURL=%s recovery=%s)\n",
+					  outerOK, (long)doc.nestedStatus,
+					  doc.nestedError.localizedDescription.UTF8String ?: "nil",
+					  [fm fileExistsAtPath:pathB],
+					  [fm fileExistsAtPath:pathC],
+					  doc.fileURL.path.UTF8String ?: "nil",
+					  doc.headlessDocument.fileURL.path.UTF8String ?: "nil",
+					  doc.recoverySession.sourceURL.path.UTF8String ?: "nil");
+		}
+		MADMacDocument *savedB = [[MADMacDocument alloc] initWithContentsOfURL:urlB ofType:@"com.everydayapps.mad" error:&error];
+		NSString *savedName = savedB.reportQuery.name;
+		[savedB updateChangeCount:NSChangeCleared];
+		[savedB close];
+		if (savedB == nil || ![savedName isEqualToString:@"Inner Destination Edit"]) {
+			CORR_FAIL(173, "FAIL: overlap save destination: inner destination did not receive the edit (%s)\n",
+					  savedName.UTF8String ?: "nil");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction overlap save destination: inner successful save owns identity and recovery when the outer save fails\n");
 	}
 
 	fprintf(stderr, "PASS: correction first suite completed\n");
