@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
+using Mad.Client;
 using Mad.Designer.Windows.Engine;
 using Mad.Designer.Windows.Infrastructure;
 using Mad.Designer.Windows.Models;
