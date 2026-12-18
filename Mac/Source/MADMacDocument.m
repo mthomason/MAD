@@ -71,6 +71,9 @@ NSString * const MADMacDocumentRefreshErrorKey = @"MADMacDocumentRefreshError";
 static NSString *MADMacDocumentDigest(NSURL *url);
 static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 
+@class MADMacPublicationCommitExpectation;
+@class MADMacSaveContext;
+
 @interface MADMacDocument () {
 	RptqQuery *_selectedQuery;
 	NSUInteger _selectionVersion;
@@ -115,13 +118,9 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 @property (nonatomic) NSUInteger refreshGeneration;
 @property (nonatomic) NSUInteger activeRefreshGeneration;
 
-@property (nonatomic, copy, nullable) NSURL *pendingSaveDestinationURL;
-@property (nonatomic) NSSaveOperationType pendingSaveOperation;
-@property (nonatomic) BOOL pendingSaveHasWritten;
-@property (nonatomic) BOOL pendingSavePreservesReviewedResult;
-@property (nonatomic) NSUInteger pendingSaveWrittenRevision;
-@property (nonatomic, copy, nullable) NSString *pendingSaveWrittenDigest;
-@property (nonatomic) BOOL saveInProgress;
+@property (nonatomic, strong, nullable) MADMacPublicationCommitExpectation *activePublicationExpectation;
+@property (nonatomic, strong) NSMutableArray<MADMacSaveContext *> *saveContexts;
+@property (nonatomic, readonly) BOOL saveInProgress;
 @property (nonatomic) BOOL automaticSaveRequested;
 @property (nonatomic) NSUInteger automaticSaveRevisionBefore;
 @property (nonatomic) NSUInteger automaticSaveSuppressionCount;
@@ -170,8 +169,10 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 - (nullable NSDictionary<NSString *, id> *)currentEffectiveParameterValues;
 - (void)removeOwnedSessionCacheDirectory;
 - (void)finishAutomaticSaveRequestWithError:(nullable NSError *)error;
-- (void)recordAppKitOwnershipForDocument:(MADHeadlessDocument *)document;
 - (BOOL)isUsingOwnedSessionCacheForDocument:(MADHeadlessDocument *)document;
+- (void)attachPublicationHooksForDocument:(MADHeadlessDocument *)document;
+- (void)installPublicationCommitValidatorForDocument:(MADHeadlessDocument *)document
+										   expectation:(MADMacPublicationCommitExpectation *)expectation;
 - (void)scheduleAutomaticSaveReconsideration;
 
 - (void)prepareSelectedQueryLayout;
@@ -190,6 +191,61 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 
 @end
 
+@interface MADMacPublicationCommitExpectation : NSObject
+@property (nonatomic, copy, readonly) NSURL *sourceURL;
+@property (nonatomic, readonly) BOOL requiresSourceDigest;
+@property (nonatomic, readonly) NSUInteger definitionRevision;
+- (instancetype)initWithSourceURL:(nullable NSURL *)sourceURL
+				  expectedDigest:(nullable NSString *)digest
+			requiresSourceDigest:(BOOL)requiresSourceDigest
+			  definitionRevision:(NSUInteger)definitionRevision;
+- (nullable NSString *)expectedSourceDigest;
+- (void)updateExpectedSourceDigest:(nullable NSString *)digest;
+@end
+
+@implementation MADMacPublicationCommitExpectation {
+	NSLock *_lock;
+	NSString *_expectedSourceDigest;
+}
+- (instancetype)initWithSourceURL:(NSURL *)sourceURL
+				  expectedDigest:(NSString *)digest
+			requiresSourceDigest:(BOOL)requiresSourceDigest
+			  definitionRevision:(NSUInteger)definitionRevision {
+	if (self = [super init]) {
+		_sourceURL = [sourceURL copy];
+		_expectedSourceDigest = [digest copy];
+		_requiresSourceDigest = requiresSourceDigest;
+		_definitionRevision = definitionRevision;
+		_lock = [[NSLock alloc] init];
+	}
+	return self;
+}
+- (NSString *)expectedSourceDigest {
+	[_lock lock];
+	NSString *value = _expectedSourceDigest;
+	[_lock unlock];
+	return value;
+}
+- (void)updateExpectedSourceDigest:(NSString *)digest {
+	[_lock lock];
+	_expectedSourceDigest = [digest copy];
+	[_lock unlock];
+}
+@end
+
+@interface MADMacSaveContext : NSObject
+@property (nonatomic, strong, nullable) NSURL *destinationURL;
+@property (nonatomic) NSSaveOperationType operation;
+@property (nonatomic) BOOL reconcilesIdentity;
+@property (nonatomic) BOOL hasWritten;
+@property (nonatomic) BOOL preservesReviewedResult;
+@property (nonatomic) NSUInteger writtenRevision;
+@property (nonatomic, copy, nullable) NSString *writtenDigest;
+@end
+
+@implementation MADMacSaveContext
+@end
+
 @implementation MADMacDocument
 
 - (instancetype)init {
@@ -198,6 +254,7 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 		_designerLayout.delegate = self;
 		_refreshQueue = [[MADOperationQueue alloc] init];
 		_refreshQueue.maxConcurrentOperationCount = 1;
+		_saveContexts = [NSMutableArray array];
 		_sourceSessionCredentials = [NSMutableDictionary dictionary];
 		[[NSUserDefaults standardUserDefaults] registerDefaults:@{ MADMacDocumentAutomaticSavePreferenceKey: @NO }];
 		// Recovery is on by default.  A checkpoint on sleep or deactivation
@@ -226,6 +283,13 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 
 + (BOOL)autosavesInPlace {
 	return NO;
+}
+
+// Test seam: a smoke subclass may supply a headless document whose publication
+// commit point can be paused without changing the production open path.
++ (nullable MADHeadlessDocument *)headlessDocumentWithContentsOfURL:(NSURL *)url
+															 error:(NSError * _Nullable __autoreleasing *)error {
+	return [MADHeadlessDocument documentWithContentsOfURL:url error:error];
 }
 
 #pragma mark - MADocumentDesignerProtocol
@@ -708,6 +772,19 @@ static NSString *MADMacManifestGenerationAtDirectory(NSURL *directory) {
 	return [generation isKindOfClass:[NSString class]] ? generation : nil;
 }
 
+static NSDictionary<NSString *, id> *MADMacReadManifestDictionary(NSURL *manifestURL) {
+	if (manifestURL == nil) return nil;
+	NSData *data = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
+	if (data == nil) return nil;
+	id object = nil;
+	@try {
+		object = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+	} @catch (__unused NSException *exception) {
+		object = nil;
+	}
+	return [object isKindOfClass:[NSDictionary class]] ? object : nil;
+}
+
 static BOOL MADMacDirectoryHasPublicationMarkers(NSURL *directory) {
 	if (directory == nil) return NO;
 	NSFileManager *fileManager = [NSFileManager defaultManager];
@@ -727,6 +804,112 @@ static BOOL MADMacAppKitOwnsDirectory(MADHeadlessDocument *document, NSString *d
 	return manifestGeneration.length > 0 &&
 		[record[@"directory"] isEqualToString:directoryToken] &&
 		[record[@"generation"] isEqualToString:manifestGeneration];
+}
+
+static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
+											NSURL *sharedDirectory,
+											NSURL *cacheDirectory,
+											NSString *definitionFingerprint,
+											MADMacPublicationCommitExpectation *expectation,
+											NSError **error) {
+	if (document == nil || cacheDirectory == nil) {
+		if (error) *error = [NSError errorWithDomain:@"MADMacDocument" code:32 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The report cache could not be verified before publishing; refresh the report again.",
+				@"Refresh refusal when the publication's cache namespace cannot be verified.") }];
+		return NO;
+	}
+	NSString *token = nil;
+	if (sharedDirectory != nil &&
+		[cacheDirectory.path.stringByStandardizingPath isEqualToString:sharedDirectory.path.stringByStandardizingPath]) {
+		token = @"shared";
+	} else if ([cacheDirectory.lastPathComponent isEqualToString:@"mac-designer"] &&
+			   sharedDirectory != nil &&
+			   [cacheDirectory.URLByDeletingLastPathComponent.path.stringByStandardizingPath
+				isEqualToString:sharedDirectory.path.stringByStandardizingPath]) {
+		token = @"mac-designer";
+	}
+	if (token == nil && !MADPublicationDirectoryIsUnpublished(cacheDirectory)) {
+		if (error) *error = [NSError errorWithDomain:@"MADMacDocument" code:32 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The report cache could not be verified before publishing; refresh the report again.",
+				@"Refresh refusal when the publication's cache namespace cannot be verified.") }];
+		return NO;
+	}
+	if ([token isEqualToString:@"shared"]) {
+		NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json" isDirectory:NO];
+		NSDictionary *manifest = MADMacReadManifestDictionary(manifestURL);
+		BOOL hasMarker = [[NSFileManager defaultManager] fileExistsAtPath:
+			[cacheDirectory.path stringByAppendingPathComponent:@"publication-format.json"]];
+		if (manifest != nil) {
+			id generation = manifest[@"generation"];
+			NSDictionary *owner = MADMacReadAppKitOwnerRecord(document);
+			if (![generation isKindOfClass:[NSString class]] || ((NSString *)generation).length == 0 ||
+				![owner[@"directory"] isEqualToString:@"shared"] ||
+				![owner[@"generation"] isEqualToString:generation]) {
+				if (error) *error = [NSError errorWithDomain:@"MADMacDocument" code:32 userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"Another process published this report's cache before the refresh could be committed. Refresh again to load the current result.",
+						@"Refresh refusal when a foreign publication appeared before AppKit could commit its own result.") }];
+				return NO;
+			}
+		} else if (hasMarker) {
+			if (error) *error = [NSError errorWithDomain:@"MADMacDocument" code:32 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Another process published this report's cache before the refresh could be committed. Refresh again to load the current result.",
+					@"Refresh refusal when a foreign publication appeared before AppKit could commit its own result.") }];
+			return NO;
+		}
+	}
+	if (expectation != nil && expectation.requiresSourceDigest) {
+		NSString *expected = [expectation expectedSourceDigest];
+		NSString *current = MADMacDocumentDigest(expectation.sourceURL);
+		NSString *message = NSLocalizedString(@"The report changed on disk since it was opened. Reopen it before refreshing.",
+			@"Refresh refusal when the saved report was replaced externally before the in-memory definition could be refreshed.");
+		if (expected.length == 0 || definitionFingerprint.length == 0 ||
+			![definitionFingerprint isEqualToString:expected] ||
+			current == nil || ![current isEqualToString:expected]) {
+			if (error) *error = [NSError errorWithDomain:@"MADMacDocument" code:30 userInfo:@{
+				NSLocalizedDescriptionKey: message }];
+			return NO;
+		}
+	}
+	return YES;
+}
+
+- (void)attachPublicationHooksForDocument:(MADHeadlessDocument *)document {
+	if (document == nil) return;
+	__weak MADHeadlessDocument *weakDocument = document;
+	document.publicationCommitObserver = ^(NSURL *cacheDirectory, NSString *rootGeneration) {
+		MADHeadlessDocument *strongDocument = weakDocument;
+		if (strongDocument == nil || cacheDirectory == nil || rootGeneration.length == 0) return;
+		NSURL *sharedDirectory = strongDocument.documentStore.cacheDirectory;
+		if (sharedDirectory == nil) return;
+		NSString *token = nil;
+		if ([cacheDirectory.path.stringByStandardizingPath isEqualToString:sharedDirectory.path.stringByStandardizingPath]) {
+			token = @"shared";
+		} else if ([cacheDirectory.lastPathComponent isEqualToString:@"mac-designer"] &&
+				   [cacheDirectory.URLByDeletingLastPathComponent.path.stringByStandardizingPath
+					isEqualToString:sharedDirectory.path.stringByStandardizingPath]) {
+			token = @"mac-designer";
+		}
+		if (token == nil) return;
+		// Record only the exact generation this transaction just committed:
+		// verify the manifest while the publication lock is still held.
+		NSDictionary *manifest = MADMacReadManifestDictionary(
+			[cacheDirectory URLByAppendingPathComponent:@"generation.json" isDirectory:NO]);
+		if (![manifest[@"generation"] isEqualToString:rootGeneration]) return;
+		MADMacWriteAppKitOwnerRecord(strongDocument, token, rootGeneration);
+	};
+}
+
+- (void)installPublicationCommitValidatorForDocument:(MADHeadlessDocument *)document
+										   expectation:(MADMacPublicationCommitExpectation *)expectation {
+	if (document == nil) return;
+	__weak MADHeadlessDocument *weakDocument = document;
+	NSURL *sharedDirectory = document.documentStore.cacheDirectory;
+	document.publicationCommitValidator = ^BOOL(NSURL *cacheDirectory, NSString *definitionFingerprint, NSError **error) {
+		MADHeadlessDocument *strongDocument = weakDocument;
+		if (strongDocument == nil) return NO;
+		return MADMacValidatePublicationCommit(strongDocument, sharedDirectory, cacheDirectory,
+											   definitionFingerprint, expectation, error);
+	};
 }
 
 - (BOOL)configureIsolatedCacheForDocument:(MADHeadlessDocument *)document error:(NSError **)error {
@@ -806,23 +989,6 @@ static BOOL MADMacAppKitOwnsDirectory(MADHeadlessDocument *document, NSString *d
 - (BOOL)isUsingOwnedSessionCacheForDocument:(MADHeadlessDocument *)document {
 	return document != nil && self.ownedSessionCacheDirectory != nil && document.sessionCacheDirectory != nil &&
 		[document.sessionCacheDirectory.path isEqualToString:self.ownedSessionCacheDirectory.path];
-}
-
-- (void)recordAppKitOwnershipForDocument:(MADHeadlessDocument *)document {
-	if (document == nil) return;
-	NSURL *effectiveDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
-	NSURL *sharedDirectory = document.documentStore.cacheDirectory;
-	if (effectiveDirectory == nil || sharedDirectory == nil) return;
-	NSString *token = nil;
-	if ([effectiveDirectory.path isEqualToString: sharedDirectory.path]) token = @"shared";
-	else if ([effectiveDirectory.lastPathComponent isEqualToString:@"mac-designer"]) token = @"mac-designer";
-	if (token == nil) return;
-	NSError *lockError = nil;
-	MADPublicationWithLock(effectiveDirectory, -1, &lockError, ^BOOL(NSError ** __unused blockError) {
-		NSString *generation = MADMacManifestGenerationAtDirectory(effectiveDirectory);
-		if (generation.length > 0) MADMacWriteAppKitOwnerRecord(document, token, generation);
-		return YES;
-	});
 }
 
 - (BOOL)prepareCacheForRefreshForDocument:(MADHeadlessDocument *)document
@@ -1138,6 +1304,7 @@ static BOOL MADMacAppKitOwnsDirectory(MADHeadlessDocument *document, NSString *d
 - (void)adoptHeadlessDocument:(MADHeadlessDocument *)headlessDocument {
 	[self invalidateRefreshForDocumentChange];
 	_headlessDocument = headlessDocument;
+	[self attachPublicationHooksForDocument:headlessDocument];
 	[self clearReviewedSnapshot];
 	NSError *cacheError = nil;
 	if (![self configureIsolatedCacheForDocument: headlessDocument error:&cacheError]) {
@@ -1212,7 +1379,7 @@ static BOOL MADMacAppKitOwnsDirectory(MADHeadlessDocument *document, NSString *d
 
 - (BOOL)readFromURL:(NSURL *)url ofType:(NSString *) __unused typeName error:(NSError * __autoreleasing *)outError {
 	[self invalidateRefreshForDocumentChange];
-	MADHeadlessDocument *doc = [MADHeadlessDocument documentWithContentsOfURL:url error:outError];
+	MADHeadlessDocument *doc = [[self class] headlessDocumentWithContentsOfURL:url error:outError];
 	if (doc == nil) {
 		return NO;
 	}
@@ -1221,6 +1388,7 @@ static BOOL MADMacAppKitOwnsDirectory(MADHeadlessDocument *document, NSString *d
 		_headlessDocument = nil;
 		return NO;
 	}
+	[self attachPublicationHooksForDocument:doc];
 	_selectedQuery = nil;
 	[self clearReviewedSnapshot];
 	self.sourceDigestAtOpen = MADMacDocumentDigest(url);
@@ -1366,18 +1534,28 @@ static BOOL MADMacAppKitOwnsDirectory(MADHeadlessDocument *document, NSString *d
 	}
 }
 
+- (nullable MADMacSaveContext *)currentSaveContext {
+	@synchronized(self) {
+		return self.saveContexts.lastObject;
+	}
+}
+
+- (BOOL)saveInProgress {
+	@synchronized(self) {
+		return self.saveContexts.count > 0;
+	}
+}
+
 - (void)saveToURL:(NSURL *)url
 		   ofType:(NSString *)typeName
  forSaveOperation:(NSSaveOperationType)saveOperation
 completionHandler:(void (^)(NSError * _Nullable))completionHandler {
-	BOOL outerSave = !self.saveInProgress;
-	if (outerSave) {
-		self.saveInProgress = YES;
-		self.pendingSaveDestinationURL = url;
-		self.pendingSaveOperation = saveOperation;
-		self.pendingSaveHasWritten = NO;
-		self.pendingSavePreservesReviewedResult = NO;
-		self.pendingSaveWrittenDigest = nil;
+	MADMacSaveContext *saveContext = [[MADMacSaveContext alloc] init];
+	saveContext.destinationURL = url;
+	saveContext.operation = saveOperation;
+	@synchronized(self) {
+		saveContext.reconcilesIdentity = (self.saveContexts.count == 0);
+		[self.saveContexts addObject:saveContext];
 	}
 	__weak typeof(self) weakSelf = self;
 	[super saveToURL:url ofType:typeName forSaveOperation:saveOperation completionHandler:^(NSError * _Nullable error) {
@@ -1386,41 +1564,39 @@ completionHandler:(void (^)(NSError * _Nullable))completionHandler {
 			if (completionHandler) completionHandler(error);
 			return;
 		}
-		if (outerSave) {
-			NSURL *destination = strongSelf.pendingSaveDestinationURL ?: url;
-			NSSaveOperationType operation = strongSelf.pendingSaveOperation;
-			BOOL didWrite = strongSelf.pendingSaveHasWritten;
-			BOOL preservesReviewed = strongSelf.pendingSavePreservesReviewedResult;
-			NSString *writtenDigest = strongSelf.pendingSaveWrittenDigest;
-			NSUInteger writtenRevision = strongSelf.pendingSaveWrittenRevision;
-			strongSelf.saveInProgress = NO;
-			strongSelf.pendingSaveDestinationURL = nil;
-			strongSelf.pendingSaveWrittenDigest = nil;
-			strongSelf.pendingSaveHasWritten = NO;
-			strongSelf.pendingSavePreservesReviewedResult = NO;
-			__block void (^finish)(void) = ^{
-				if (error == nil && didWrite) {
-					[strongSelf reconcileSuccessfulSaveToURL:destination operation:operation writtenDigest:writtenDigest preservesReviewedResult:preservesReviewed];
-					RptqStoreContext *context = strongSelf.managedObjectContext;
-					if (context != nil && context.changeRevision != writtenRevision) {
-						// An edit arrived after the archive snapshot was written.  The
-						// save must not mark that newer revision clean.
-						if (!strongSelf.isDocumentEdited) [strongSelf updateChangeCount:NSChangeDone];
-						[strongSelf scheduleRecoveryCheckpoint];
-						MADLogInfo("save kept newer uncommitted edit");
-					}
-				}
-				[strongSelf finishAutomaticSaveRequestWithError:error];
-				if (completionHandler) completionHandler(error);
-			};
-			if ([NSThread isMainThread]) {
-				finish();
-			} else {
-				dispatch_async(dispatch_get_main_queue(), finish);
-			}
+		@synchronized(strongSelf) {
+			[strongSelf.saveContexts removeObjectIdenticalTo:saveContext];
+		}
+		if (!saveContext.reconcilesIdentity) {
+			if (completionHandler) completionHandler(error);
 			return;
 		}
-		if (completionHandler) completionHandler(error);
+		NSURL *destination = saveContext.destinationURL ?: url;
+		NSSaveOperationType operation = saveContext.operation;
+		BOOL didWrite = saveContext.hasWritten;
+		BOOL preservesReviewed = saveContext.preservesReviewedResult;
+		NSString *writtenDigest = saveContext.writtenDigest;
+		NSUInteger writtenRevision = saveContext.writtenRevision;
+		__block void (^finish)(void) = ^{
+			if (error == nil && didWrite) {
+				[strongSelf reconcileSuccessfulSaveToURL:destination operation:operation writtenDigest:writtenDigest preservesReviewedResult:preservesReviewed];
+				RptqStoreContext *context = strongSelf.managedObjectContext;
+				if (context != nil && context.changeRevision != writtenRevision) {
+					// An edit arrived after the archive snapshot was written.  The
+					// save must not mark that newer revision clean.
+					if (!strongSelf.isDocumentEdited) [strongSelf updateChangeCount:NSChangeDone];
+					[strongSelf scheduleRecoveryCheckpoint];
+					MADLogInfo("save kept newer uncommitted edit");
+				}
+			}
+			[strongSelf finishAutomaticSaveRequestWithError:error];
+			if (completionHandler) completionHandler(error);
+		};
+		if ([NSThread isMainThread]) {
+			finish();
+		} else {
+			dispatch_async(dispatch_get_main_queue(), finish);
+		}
 	}];
 }
 
@@ -1437,6 +1613,13 @@ completionHandler:(void (^)(NSError * _Nullable))completionHandler {
 	self.sourceDigestAtOpen = digest;
 	self.recoveredWorkingCopy = NO;
 	self.automaticSavePaused = NO;
+	if (sameFile && self.activePublicationExpectation != nil && self.isRefreshInFlight) {
+		RptqStoreContext *revisionContext = _headlessDocument.storeContext;
+		NSUInteger savedRevision = revisionContext != nil ? revisionContext.changeRevision : 0;
+		if (savedRevision == self.activePublicationExpectation.definitionRevision) {
+			[self.activePublicationExpectation updateExpectedSourceDigest:digest];
+		}
+	}
 	if (!sameFile) {
 		// Genuine Save As / untitled or recovered first-save rebinding.
 		[self invalidateRefreshForDocumentChange];
@@ -1506,7 +1689,6 @@ completionHandler:(void (^)(NSError * _Nullable))completionHandler {
 			MADLogError("save could not refresh the publication identity code=%ld", (long)restampError.code);
 		}
 	}
-	[self recordAppKitOwnershipForDocument:_headlessDocument];
 	[self noteRecentDocumentURL: finalURL];
 	[self updateWindowRepresentations];
 	[self beginRecoverySessionForURL: finalURL];
@@ -1527,8 +1709,9 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		}
 		return NO;
 	}
-	BOOL insideDocumentSave = self.saveInProgress;
-	NSURL *finalDestination = insideDocumentSave ? self.pendingSaveDestinationURL : url;
+	MADMacSaveContext *saveContext = self.currentSaveContext;
+	BOOL insideDocumentSave = saveContext != nil;
+	NSURL *finalDestination = insideDocumentSave ? saveContext.destinationURL : url;
 	// NSDocument safe-saving passes an intermediate temporary write URL.  The
 	// external-change check compares the document's own saved source, not that
 	// intermediate path; the source digest is refreshed only after the AppKit
@@ -1571,12 +1754,14 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	NSString *writtenDigest = MADMacDocumentDigest(url);
 	if (insideDocumentSave) {
 		// Writing bytes is separate from committing identity: AppKit still has to
-		// move this intermediate file to the final destination.
-		self.pendingSaveHasWritten = YES;
-		self.pendingSaveWrittenDigest = writtenDigest;
-		self.pendingSavePreservesReviewedResult = preservesReviewed;
+		// move this intermediate file to the final destination.  Each save call
+		// owns its context, so a nested/overlapping operation cannot overwrite
+		// another operation's write state.
+		saveContext.hasWritten = YES;
+		saveContext.writtenDigest = writtenDigest;
+		saveContext.preservesReviewedResult = preservesReviewed;
 		RptqStoreContext *context = _headlessDocument.storeContext;
-		self.pendingSaveWrittenRevision = context != nil ? context.changeRevision : 0;
+		saveContext.writtenRevision = context != nil ? context.changeRevision : 0;
 		return YES;
 	}
 	// A direct writeToURL caller writes the destination itself.
@@ -2193,7 +2378,9 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	NSUInteger refreshQueryRevision = doc.storeContext != nil ? doc.storeContext.queryChangeRevision : 0;
 	NSUInteger refreshDefinitionRevision = doc.storeContext != nil ? doc.storeContext.changeRevision : 0;
 	BOOL refreshSessionOnly = [self isUsingOwnedSessionCacheForDocument:doc];
-	NSString *refreshDigest = (self.fileURL != nil && !refreshSessionOnly) ? MADMacDocumentDigest(self.fileURL) : nil;
+	MADMacPublicationCommitExpectation *refreshExpectation = self.activePublicationExpectation;
+	NSString *refreshDigest = refreshSessionOnly ? nil
+		: ([refreshExpectation expectedSourceDigest] ?: MADMacDocumentDigest(self.fileURL));
 	NSDictionary<NSString *, id> *parameterValues = self.parameterValues;
 	if (parameterValues == nil &&
 		[doc conformsToProtocol: @protocol(MADDocumentPublicationParameterConfiguration)]) {
@@ -2228,13 +2415,14 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 				NSLocalizedDescriptionKey: NSLocalizedString(@"Could not refresh report data. Check the query and database connection settings.", @"Error: the report refresh failed with no more specific reason.") }];
 			if (ok) {
 				doc.refreshed = YES;
+				NSString *finalDigest = refreshSessionOnly ? nil
+					: ([refreshExpectation expectedSourceDigest] ?: refreshDigest);
 				[strongSelf captureReviewedSnapshotForDocument:doc
 													  revision:refreshDefinitionRevision
 												 queryRevision:refreshQueryRevision
 													   durable:!refreshSessionOnly
-													diskDigest:refreshDigest
+													diskDigest:finalDigest
 													parameters:parameterValues];
-				if (!refreshSessionOnly) [strongSelf recordAppKitOwnershipForDocument:doc];
 				MADLogInfo("refresh succeeded durable=%d", !refreshSessionOnly);
 			} else {
 				doc.refreshed = hadPriorResult ? priorRefreshed : NO;
@@ -2269,6 +2457,21 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	self.activeRefreshGeneration = generation;
 	BOOL priorRefreshed = doc.refreshed;
 	BOOL hadPriorResult = (doc.currentResult != nil || doc.nodeResults.count > 0);
+	BOOL cleanSaved = (self.fileURL != nil && !self.isDocumentEdited && !self.recoveredWorkingCopy);
+	if (cleanSaved && self.sourceDigestAtOpen.length > 0) {
+		NSString *current = MADMacDocumentDigest(self.fileURL);
+		if (current == nil || ![current isEqualToString:self.sourceDigestAtOpen]) {
+			NSError *changedError = [NSError errorWithDomain:@"MADMacDocument" code:30 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The report changed on disk since it was opened. Reopen it before refreshing.",
+					@"Refresh refusal when the saved report was replaced externally before the in-memory definition could be refreshed.") }];
+			self.activeRefreshGeneration = 0;
+			self.activePublicationExpectation = nil;
+			[self postRefreshNotificationForGeneration:generation error:changedError];
+			if (completion) completion(NO, changedError);
+			[self scheduleAutomaticSaveReconsideration];
+			return;
+		}
+	}
 
 	NSError *isolationError = nil;
 	if (![self prepareCacheForRefreshForDocument:doc error:&isolationError]) {
@@ -2284,7 +2487,19 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	NSUInteger refreshDefinitionRevision = doc.storeContext != nil ? doc.storeContext.changeRevision : 0;
 	BOOL refreshSessionOnly = self.ownedSessionCacheDirectory != nil && doc.sessionCacheDirectory != nil &&
 		[doc.sessionCacheDirectory.path isEqualToString:self.ownedSessionCacheDirectory.path];
-	NSString *refreshDigest = (self.fileURL != nil && !refreshSessionOnly) ? MADMacDocumentDigest(self.fileURL) : nil;
+	NSString *expectedDigest = (!refreshSessionOnly && cleanSaved)
+		? (self.sourceDigestAtOpen ?: MADMacDocumentDigest(self.fileURL)) : nil;
+	MADMacPublicationCommitExpectation *expectation =
+		[[MADMacPublicationCommitExpectation alloc] initWithSourceURL:self.fileURL
+													   expectedDigest:expectedDigest
+												 requiresSourceDigest:(expectedDigest.length > 0)
+												   definitionRevision:refreshDefinitionRevision];
+	self.activePublicationExpectation = expectation;
+	MADMacPublicationCommitExpectation *refreshExpectation = expectation;
+	[self installPublicationCommitValidatorForDocument:doc expectation:expectation];
+	NSString *refreshDigest = (!refreshSessionOnly && cleanSaved)
+		? [expectation expectedSourceDigest]
+		: ((self.fileURL != nil && !refreshSessionOnly) ? MADMacDocumentDigest(self.fileURL) : nil);
 	NSDictionary<NSString *, id> *refreshParameters = [self currentEffectiveParameterValues];
 
 	if (doc.storeContext != nil && doc.storeContext.store.isMADQLStore) {
@@ -2411,13 +2626,14 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 			}
 			if (ok) {
 				doc.refreshed = YES;
+				NSString *finalDigest = refreshSessionOnly ? nil
+					: ([refreshExpectation expectedSourceDigest] ?: refreshDigest);
 				[strongSelf captureReviewedSnapshotForDocument:doc
 													  revision:refreshDefinitionRevision
 												 queryRevision:refreshQueryRevision
 													   durable:!refreshSessionOnly
-													diskDigest:refreshDigest
+													diskDigest:finalDigest
 													parameters:refreshParameters];
-				if (!refreshSessionOnly) [strongSelf recordAppKitOwnershipForDocument:doc];
 				MADLogInfo("refresh succeeded durable=%d", !refreshSessionOnly);
 			} else {
 				doc.refreshed = hadPriorResult ? priorRefreshed : NO;
@@ -2465,7 +2681,9 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	NSUInteger refreshQueryRevision = doc.storeContext != nil ? doc.storeContext.queryChangeRevision : 0;
 	NSUInteger refreshDefinitionRevision = doc.storeContext != nil ? doc.storeContext.changeRevision : 0;
 	BOOL refreshSessionOnly = [self isUsingOwnedSessionCacheForDocument:doc];
-	NSString *refreshDigest = (self.fileURL != nil && !refreshSessionOnly) ? MADMacDocumentDigest(self.fileURL) : nil;
+	MADMacPublicationCommitExpectation *refreshExpectation = self.activePublicationExpectation;
+	NSString *refreshDigest = refreshSessionOnly ? nil
+		: ([refreshExpectation expectedSourceDigest] ?: MADMacDocumentDigest(self.fileURL));
 	NSDictionary<NSString *, id> *refreshParameters = [self currentEffectiveParameterValues];
 
 	__weak typeof(self) weakSelf = self;
@@ -2495,13 +2713,14 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 			}
 			if (ok) {
 				doc.refreshed = YES;
+				NSString *finalDigest = refreshSessionOnly ? nil
+					: ([refreshExpectation expectedSourceDigest] ?: refreshDigest);
 				[strongSelf captureReviewedSnapshotForDocument:doc
 													  revision:refreshDefinitionRevision
 												 queryRevision:refreshQueryRevision
 													   durable:!refreshSessionOnly
-													diskDigest:refreshDigest
+													diskDigest:finalDigest
 													parameters:refreshParameters];
-				if (!refreshSessionOnly) [strongSelf recordAppKitOwnershipForDocument:doc];
 				MADLogInfo("refresh succeeded durable=%d", !refreshSessionOnly);
 			} else {
 				doc.refreshed = hadPriorResult ? priorRefreshed : NO;
