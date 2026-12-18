@@ -69,6 +69,20 @@ typedef NS_ENUM(NSInteger, MADMacPaletteElementKind) {
 - (instancetype)initWithDocument:(MADMacDocument *)document;
 - (void)reloadFromDocument;
 
+/// Central aggregate-scope tag conversion between the inspector popup and the
+/// zero-based section group level the renderer consumes.  Popup tags reserve 0
+/// for Entire Report and -1 for Each Page; group levels are presented one-based
+/// as 1...groupCount.  Returns NSNotFound when `groupLevel` is not a valid
+/// selected group level.
++ (NSInteger)aggregateScopeTagForGroupLevel:(int32_t)groupLevel
+								 groupCount:(NSUInteger)groupCount;
+/// Maps a one-based group scope tag back to the zero-based level.  Returns NO
+/// for the report/page tags (0, -1) and for unresolved or out-of-range tags,
+/// leaving `outLevel` untouched; never silently reinterprets an invalid scope.
++ (BOOL)aggregateGroupLevel:(int32_t *)outLevel
+			   forScopeTag:(NSInteger)scopeTag
+				 groupCount:(NSUInteger)groupCount;
+
 #pragma mark - Programmatic & Interactive Element Creation
 
 - (nullable RptqDocumentElementLabel *)addStaticLabelInSection:(nullable RptqDocumentSection *)section
