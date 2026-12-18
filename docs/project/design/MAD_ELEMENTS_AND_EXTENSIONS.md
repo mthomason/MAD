@@ -1373,10 +1373,11 @@ inert env-gated test hooks can optionally mark/delay). Each source enters a
 previous disposition so `SIGINT`/`SIGTERM` are never left ignored. On every
 teardown path `finish` first restores the previous dispositions (so a signal
 arriving during teardown gets its normal disposition rather than the source's
-ignore), captures any already-delivered pending source data, cancels both
-sources, waits for the completion group (cancel handlers leave only after the
-serial target queue has drained in-flight/queued event handlers), and reads the
-recorded signal without dispatching onto the target queue itself. The CLI
+ignore), drains any already-queued event handler on the serial target queue
+(guarded against running from that queue), captures any pending source data,
+cancels both sources, waits for the completion group (cancel handlers leave
+only after the queue has drained in-flight/queued event handlers), and reads
+the recorded signal. The CLI
 removes only the operation-owned outer staging path and re-raises the observed
 signal (`MADCLIReraiseExportInterrupt`, preserving signal death status). If the
 publish rename already committed, the complete destination remains and the

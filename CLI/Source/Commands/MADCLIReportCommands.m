@@ -89,6 +89,8 @@
 #include <signal.h>
 #include <unistd.h>
 
+static const void *MADCLIExportSignalQueueKey = &MADCLIExportSignalQueueKey;
+
 /// Restores the default disposition and re-raises the signal so the process
 /// terminates exactly as it did before cooperative cleanup was installed
 /// (shell status 128+signal; SIGINT and SIGTERM remain signal deaths).
@@ -228,6 +230,9 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 - (void)start {
 	if (_queue != NULL) return;
 	_queue = dispatch_queue_create("com.everydayapps.mad.cli.export-signal", DISPATCH_QUEUE_SERIAL);
+	if (_queue != NULL) {
+		dispatch_queue_set_specific(_queue, MADCLIExportSignalQueueKey, (__bridge void *)self, NULL);
+	}
 	_completionGroup = dispatch_group_create();
 	if (_queue != NULL && _completionGroup != NULL) {
 		[self installSignal: SIGINT];
@@ -262,6 +267,12 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 	if (_hasPreviousTerminate) {
 		signal(SIGTERM, _previousTerminate);
 		_hasPreviousTerminate = NO;
+	}
+	// Drain any event handler already queued on the serial target queue (for
+	// a signal delivered just before restoration) before canceling sources;
+	// otherwise a queued-but-unstarted event could be discarded on cancel.
+	if (_queue != NULL && dispatch_get_specific(MADCLIExportSignalQueueKey) == NULL) {
+		dispatch_sync(_queue, ^{ });
 	}
 	// Capture any signal already delivered to a source whose queued event
 	// handler has not run yet; canceling the source must not lose it.

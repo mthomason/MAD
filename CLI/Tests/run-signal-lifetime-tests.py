@@ -286,18 +286,23 @@ def main() -> int:
                                     cwd=str(root), env=teardown_env, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             committed = wait_for_file(teardown_dest, 10.0)
-            if committed and proc.poll() is None:
+            poll_at_send = proc.poll() if committed else None
+            sent = False
+            t_sent = time.monotonic()
+            if committed and poll_at_send is None:
                 proc.send_signal(sig)
+                sent = True
             try:
                 so, se = proc.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 proc.kill(); so, se = proc.communicate()
             check(f"teardown {name}: signal death with complete committed output",
-                  committed and proc.returncode == -sig and teardown_dest.exists() and
+                  committed and sent and proc.returncode == -sig and teardown_dest.exists() and
                   teardown_dest.read_bytes() == oracle_small and not staging_files(out),
-                  f"committed={committed} rc={proc.returncode} "
+                  f"committed={committed} poll_at_send={poll_at_send} sent={sent} "
+                  f"rc={proc.returncode} after_s={round(time.monotonic()-t_sent, 3)} "
                   f"bytes={teardown_dest.stat().st_size if teardown_dest.exists() else 0} "
-                  f"staging={[p.name for p in staging_files(out)]}")
+                  f"staging={[p.name for p in staging_files(out)]} err={se[-300:]}")
             if teardown_dest.exists():
                 teardown_dest.unlink()
 
