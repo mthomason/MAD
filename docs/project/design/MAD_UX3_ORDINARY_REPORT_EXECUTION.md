@@ -275,8 +275,8 @@ physical-device results.
 ## 7. Verification summary (UX.3 branch)
 
 * UIKit hosted tests: `MADOrdinaryReportTests` (14 tests) and
-  `MADStatusLabelRefreshTests` (24 tests); full `MAD Designer` unit suite 146
-  tests, 0 failures (4 live-fixture tests skipped when private staging absent).
+  `MADStatusLabelRefreshTests` (25 tests); full `MAD Designer` unit suite 147
+  tests, 0 failures (5 live-fixture tests skipped when private staging absent).
 * Red base evidence: first ordinary refresh red on base reproduced
   `E_GENERATION` code 17 before the shared execution change; after the change
   the same test passes.
@@ -303,7 +303,7 @@ physical-device results.
 * Linux: `./Linux/build.sh` passed 135/135 suites (including
   `MADPublicationIntegrityTests` 5 checks) and `./Linux/build.sh --verify`
   passed 58 verify items and MADSERVE 493/493.
-* iOS apps: `MAD Designer` hosted unit suite 146 tests passed (4 live-fixture
+* iOS apps: `MAD Designer` hosted unit suite 147 tests passed (5 live-fixture
   tests skipped without private staging) and `MAD Viewer` built successfully.
 * Windows: source inventory updated for `MADDocumentExecution.m` and
   `MADProgressTracker.m`; cross-platform verification status is recorded in the
