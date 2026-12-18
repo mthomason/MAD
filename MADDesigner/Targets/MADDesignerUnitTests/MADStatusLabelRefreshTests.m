@@ -37,7 +37,23 @@
 #import <XCTest/XCTest.h>
 
 #import <MADFoundation/MADOperation.h>
+#import <MADFoundation/MADProgressTracker.h>
+#import <MADAPI/MADNotificationDidReadRows.h>
+#import <MAD/MADPublicationReceipt.h>
+#import <MAD/MADocumentResult.h>
+#import <MAD/MADReportFormatter.h>
+#import <MAD/MADSectionRepresentation.h>
+#import <MADFoundation/MADKeyChain.h>
+#import <MADSqlite3/MADDataTableFast.h>
+#import <MADAPI/MADDatabase.h>
+#import <MADAPI/MADDatabaseConnection.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <mach/mach.h>
 #import <MADFoundation/MADOperationQueue.h>
+#import <MADFoundation/MADGroupOperation.h>
 #import <MAD/MADocument.h>
 #import <MAD/MADNotificationDidFormatPage.h>
 #import <MAD/MADOperationRefresh.h>
@@ -77,10 +93,13 @@
 
 @interface MADViewerController : UIPageViewController
 @property (nonatomic, weak) MADLabelStatus *labelStatus;
+@property (nonatomic, strong) id pageSlider;
 - (instancetype)initWithCoder:(NSCoder *)aDecoder;
 + (instancetype)newViewerController:(MADocument *)document;
 - (void)setDocument:(MADocument *)document;
 - (void)operationDidFinish:(MADOperation *)operation errors:(NSArray<NSError *> *)errors;
+- (void)operation:(MADOperation *)operation updateRecordsRead:(NSUInteger)records;
+- (void)operation:(MADOperation *)operation updatePages:(NSUInteger)numberOfPages;
 - (void)documentPageController:(id)pageController
 			didFailToRenderPage:(NSUInteger)pageNumber
 						  error:(NSError *)error;
@@ -94,6 +113,13 @@
 									 previousRefreshDate:(nullable NSDate *)previousRefreshDate
 												 locale:(nullable NSLocale *)locale;
 + (NSString *)renderFailureStatusMessage;
++ (NSString *)refreshRequiredMessageForLoadState:(NSInteger)state;
++ (NSString *)staleQueryPreviewMessage;
++ (NSString *)staleQueryRequiresRefreshMessage;
+- (void)activity:(id)sender;
+- (void)viewDidAppear:(BOOL)animated;
+- (void)refresh:(id)sender;
+- (MADPrintPageRenderer *)printPageRenderer;
 - (void)reportPrintFailureWithError:(nullable NSError *)error renderer:(nullable MADPrintPageRenderer *)renderer;
 @end
 
@@ -327,6 +353,7 @@
 @interface MADRecordingStatusViewController : NSObject <MADRefreshReloadObserverProtocol>
 @property (nonatomic, strong) MADRecordingLabelStatus *label;
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *formattedPages;
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *recordedRecords;
 @property (nonatomic, assign) BOOL finishedReload;
 @property (nonatomic, assign) BOOL sawFormattingBegin;
 @end
@@ -338,6 +365,13 @@
 		_formattedPages = [[NSMutableArray alloc] init];
 	}
 	return _formattedPages;
+}
+
+- (NSMutableArray<NSNumber *> *)recordedRecords {
+	if (_recordedRecords == nil) {
+		_recordedRecords = [[NSMutableArray alloc] init];
+	}
+	return _recordedRecords;
 }
 
 - (void)operation:(MADOperation * __unused)operation didFormatPage:(NSNotification *)sender {
@@ -356,6 +390,7 @@
 }
 
 - (void)operation:(MADOperation * __unused)operation updateRecordsRead:(NSUInteger)records {
+	[self.recordedRecords addObject:@(records)];
 	[self.label updateRecordsReadStatusWithNumberOfRecordsRead:@(records)];
 }
 
@@ -407,6 +442,103 @@
 @end
 
 #pragma mark - Tests
+
+#pragma mark - Row progress operation interfaces (reached through the host)
+
+@interface MADOperationRefreshReload : MADGroupOperation
+- (instancetype)initWithDocument:(MADocument *)document
+				  viewController:(id)viewController
+			  databaseConnection:(id)databaseConnection;
+@property (readonly) NSUInteger rowsReceivedCount;
+@property (readonly) NSUInteger rowDeliveriesScheduled;
+@property (readonly) NSUInteger rowDeliveriesCompleted;
+@property (readonly) NSUInteger lastDeliveredRowCount;
+- (void)reportDocumentDidReadRows:(NSNotification *)sender;
+- (void)finishRowProgressWithValue:(NSUInteger)value success:(BOOL)success;
+@end
+
+@interface MADProgressProgressDocument : MADocument
+@property (nonatomic, strong) id progressDatabase;
+@end
+
+@implementation MADProgressProgressDocument
+
+- (MADDatabase *)database {
+	return (MADDatabase *)self.progressDatabase;
+}
+
+@end
+
+// Deterministic scheduler/clock for MADProgressTracker: time only moves when a
+// test moves it, and scheduled UI work only runs when a test runs it.  This is
+// the stalled main thread without sleeping or wall-clock flakiness.
+@interface MADProgressTestScheduler : NSObject
+@property (nonatomic, assign) NSTimeInterval now;
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *dueTimes;
+@property (nonatomic, strong) NSMutableArray<dispatch_block_t> *blocks;
+- (MADProgressScheduler)scheduler;
+- (MADProgressClock)clock;
+- (void)runDueBlocks;
+@property (nonatomic, readonly) NSUInteger pendingCount;
+@end
+
+@implementation MADProgressTestScheduler
+
+- (instancetype)init {
+	if (self = [super init]) {
+		_now = 100.0;
+		_dueTimes = [NSMutableArray array];
+		_blocks = [NSMutableArray array];
+	}
+	return self;
+}
+
+- (MADProgressScheduler)scheduler {
+	__weak MADProgressTestScheduler *weakSelf = self;
+	return ^(NSTimeInterval delay, dispatch_block_t work) {
+		MADProgressTestScheduler *strongSelf = weakSelf;
+		if (strongSelf == nil || work == nil) return;
+		@synchronized (strongSelf) {
+			[strongSelf.dueTimes addObject:@(strongSelf.now + MAX(0.0, delay))];
+			[strongSelf.blocks addObject:[work copy]];
+		}
+	};
+}
+
+- (MADProgressClock)clock {
+	__weak MADProgressTestScheduler *weakSelf = self;
+	return ^NSTimeInterval {
+		MADProgressTestScheduler *strongSelf = weakSelf;
+		return strongSelf != nil ? strongSelf.now : 0;
+	};
+}
+
+- (NSUInteger)pendingCount {
+	@synchronized (self) {
+		return self.blocks.count;
+	}
+}
+
+- (void)runDueBlocks {
+	for (;;) {
+		dispatch_block_t work = nil;
+		@synchronized (self) {
+			NSUInteger found = NSNotFound;
+			for (NSUInteger i = 0; i < self.blocks.count; i++) {
+				if (self.dueTimes[i].doubleValue <= self.now) { found = i; break; }
+			}
+			if (found != NSNotFound) {
+				work = self.blocks[found];
+				[self.blocks removeObjectAtIndex:found];
+				[self.dueTimes removeObjectAtIndex:found];
+			}
+		}
+		if (work == nil) break;
+		work();
+	}
+}
+
+@end
 
 @interface MADStatusLabelRefreshTests : XCTestCase
 @end
@@ -1070,6 +1202,979 @@
 	XCTAssertEqual(controller.fieldObjectID, field.identifier);
 	XCTAssertEqual(controller.formulaObjectID, 0);
 	XCTAssertEqual(fieldSpy.calls, (NSUInteger)0);
+}
+
+#pragma mark - MADProgressTracker (deterministic scheduler/clock)
+
+- (void)testProgressTrackerCoalescesBurstWithStalledUI {
+	MADProgressTestScheduler *scheduler = [[MADProgressTestScheduler alloc] init];
+	MADProgressTracker *tracker = [[MADProgressTracker alloc] initWithMinimumInterval:(1.0 / 30.0)
+																			scheduler:[scheduler scheduler]
+																				clock:[scheduler clock]];
+	NSMutableArray<NSNumber *> *delivered = [NSMutableArray array];
+	tracker.deliveryHandler = ^(NSUInteger value) { [delivered addObject:@(value)]; };
+
+	for (NSUInteger value = 1; value <= 10000; value++) {
+		[tracker updateValue:value];
+	}
+	// The UI is stalled: ten thousand source updates became one pending delivery,
+	// and the newest value waits for the single scheduled block.
+	XCTAssertEqual(tracker.updatesReceivedCount, (NSUInteger)10000);
+	XCTAssertEqual(tracker.scheduledDeliveryCount, (NSUInteger)1);
+	XCTAssertEqual(scheduler.pendingCount, (NSUInteger)1);
+	XCTAssertEqual(delivered.count, (NSUInteger)0);
+	XCTAssertEqual(tracker.deliveredCount, (NSUInteger)0);
+
+	[scheduler runDueBlocks];
+	XCTAssertEqualObjects(delivered, @[@10000]);
+	XCTAssertEqual(tracker.deliveredCount, (NSUInteger)1);
+	XCTAssertEqual(tracker.lastDeliveredValue, (NSUInteger)10000);
+	XCTAssertEqual(scheduler.pendingCount, (NSUInteger)0);
+
+	// A later burst within the rate interval coalesces into one future delivery.
+	[tracker updateValue:10001];
+	[tracker updateValue:10002];
+	[tracker updateValue:10003];
+	XCTAssertEqual(tracker.scheduledDeliveryCount, (NSUInteger)2);
+	XCTAssertEqual(scheduler.pendingCount, (NSUInteger)1);
+	XCTAssertEqual(delivered.count, (NSUInteger)1);
+	XCTAssertEqual([scheduler.dueTimes.firstObject doubleValue], scheduler.now + (1.0 / 30.0));
+
+	scheduler.now += (1.0 / 30.0) + 1e-6;
+	[scheduler runDueBlocks];
+	XCTAssertEqualObjects(delivered, (@[@10000, @10003]));
+	XCTAssertEqual(tracker.deliveredCount, (NSUInteger)2);
+}
+
+- (void)testProgressTrackerTerminalValueIsImmediateAndOnce {
+	MADProgressTestScheduler *scheduler = [[MADProgressTestScheduler alloc] init];
+	MADProgressTracker *tracker = [[MADProgressTracker alloc] initWithMinimumInterval:(1.0 / 30.0)
+																			scheduler:[scheduler scheduler]
+																				clock:[scheduler clock]];
+	NSMutableArray<NSNumber *> *delivered = [NSMutableArray array];
+	tracker.deliveryHandler = ^(NSUInteger value) { [delivered addObject:@(value)]; };
+
+	[tracker updateValue:120];
+	XCTAssertEqual(scheduler.pendingCount, (NSUInteger)1);
+	[tracker finishWithValue:500];
+	XCTAssertTrue(tracker.isFinished);
+	XCTAssertEqual(tracker.terminalDeliveryCount, (NSUInteger)1);
+	// A pending intermediate block may still exist, but the terminal state is
+	// scheduled as a separate immediate delivery.
+	XCTAssertEqual(scheduler.pendingCount, (NSUInteger)2);
+
+	// Any stale pending block is ignored, and the terminal value is delivered once.
+	[scheduler runDueBlocks];
+	XCTAssertEqualObjects(delivered, @[@500]);
+	XCTAssertEqual(tracker.terminalDeliveryCount, (NSUInteger)1);
+	XCTAssertEqual(tracker.deliveredCount, (NSUInteger)0,
+				   @"deliveredCount counts intermediate coalesced deliveries");
+	XCTAssertEqual(tracker.lastDeliveredValue, (NSUInteger)500);
+	XCTAssertEqual(scheduler.pendingCount, (NSUInteger)0);
+
+	[tracker updateValue:999];
+	[tracker finishWithValue:1234];
+	XCTAssertEqualObjects(delivered, @[@500]);
+	XCTAssertEqual(tracker.updatesReceivedCount, (NSUInteger)1);
+	XCTAssertEqual(tracker.terminalDeliveryCount, (NSUInteger)1);
+}
+
+- (void)testProgressTrackerCancelDropsPendingAndIgnoresLaterUpdates {
+	MADProgressTestScheduler *scheduler = [[MADProgressTestScheduler alloc] init];
+	MADProgressTracker *tracker = [[MADProgressTracker alloc] initWithMinimumInterval:(1.0 / 30.0)
+																			scheduler:[scheduler scheduler]
+																				clock:[scheduler clock]];
+	NSMutableArray<NSNumber *> *delivered = [NSMutableArray array];
+	tracker.deliveryHandler = ^(NSUInteger value) { [delivered addObject:@(value)]; };
+
+	[tracker updateValue:7];
+	XCTAssertEqual(scheduler.pendingCount, (NSUInteger)1);
+	[tracker cancel];
+	XCTAssertTrue(tracker.isFinished);
+	XCTAssertEqual(tracker.deliveredCount, (NSUInteger)0);
+	XCTAssertEqual(tracker.terminalDeliveryCount, (NSUInteger)0);
+	[scheduler runDueBlocks];
+	XCTAssertEqual(delivered.count, (NSUInteger)0);
+	[tracker updateValue:99];
+	[tracker finishWithValue:100];
+	XCTAssertEqual(delivered.count, (NSUInteger)0);
+	XCTAssertEqual(tracker.updatesReceivedCount, (NSUInteger)1);
+}
+
+- (void)testProgressTrackerRateLimitsSustainedBurstAndKeepsSpacing {
+	MADProgressTestScheduler *scheduler = [[MADProgressTestScheduler alloc] init];
+	MADProgressTracker *tracker = [[MADProgressTracker alloc] initWithMinimumInterval:(1.0 / 30.0)
+																			scheduler:[scheduler scheduler]
+																				clock:[scheduler clock]];
+	NSMutableArray<NSNumber *> *deliveryTimes = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *delivered = [NSMutableArray array];
+	__block NSTimeInterval now = 100.0;
+	tracker.deliveryHandler = ^(NSUInteger value) {
+		[delivered addObject:@(value)];
+		[deliveryTimes addObject:@(now)];
+	};
+
+	NSUInteger lastValue = 0;
+	for (NSUInteger step = 0; step < 1000; step++) {
+		scheduler.now = 100.0 + step * 0.001;
+		now = scheduler.now;
+		lastValue = step + 1;
+		[tracker updateValue:lastValue];
+		XCTAssertLessThanOrEqual(scheduler.pendingCount, (NSUInteger)1,
+								 @"more than one UI delivery was pending");
+		[scheduler runDueBlocks];
+	}
+	XCTAssertGreaterThanOrEqual(delivered.count, (NSUInteger)2);
+	XCTAssertLessThanOrEqual(delivered.count, (NSUInteger)32,
+							 @"1000 updates over one second delivered more than ~30 Hz");
+	// The newest update is still pending at the end of the burst: it waits for the
+	// rate floor instead of being delivered early.
+	XCTAssertEqual(scheduler.pendingCount, (NSUInteger)1);
+	XCTAssertLessThan(delivered.lastObject.unsignedIntegerValue, lastValue);
+	scheduler.now += (1.0 / 30.0) + 1e-6;
+	now = scheduler.now;
+	[scheduler runDueBlocks];
+	XCTAssertEqualObjects(delivered.lastObject, @(lastValue));
+	XCTAssertLessThanOrEqual(delivered.count, (NSUInteger)33);
+	for (NSUInteger i = 1; i < deliveryTimes.count; i++) {
+		NSTimeInterval gap = deliveryTimes[i].doubleValue - deliveryTimes[i - 1].doubleValue;
+		XCTAssertGreaterThanOrEqual(gap + 1e-9, (1.0 / 30.0) - 1e-6,
+									@"deliveries arrived faster than the minimum interval");
+	}
+}
+
+#pragma mark - Row acquisition progress
+
+- (void)testOperationRefreshReloadFiltersOtherDatabaseRowsAndDeliversLatestOnce {
+	MADProgressProgressDocument *document = [[MADProgressProgressDocument alloc]
+		initWithFileURL:[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"row-progress.mad"]]];
+	NSObject *ownDatabase = [[NSObject alloc] init];
+	NSObject *foreignDatabase = [[NSObject alloc] init];
+	document.progressDatabase = ownDatabase;
+	MADRecordingStatusViewController *viewer = [[MADRecordingStatusViewController alloc] init];
+	viewer.label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
+
+	MADOperationRefreshReload *operation = [[MADOperationRefreshReload alloc] initWithDocument:document
+																			 viewController:viewer
+																		 databaseConnection:nil];
+	NSDictionary *ownInfo = @{ MADDatabaseNumberOfRowsReadKey: @(10) };
+	NSDictionary *foreignInfo = @{ MADDatabaseNumberOfRowsReadKey: @(999) };
+	[operation reportDocumentDidReadRows:[NSNotification notificationWithName:MADNotificationDidReadRowsName
+																		 object:ownDatabase
+																	   userInfo:ownInfo]];
+	XCTAssertEqual(operation.rowsReceivedCount, (NSUInteger)1);
+	XCTAssertEqualObjects(viewer.recordedRecords, @[@10]);
+	XCTAssertTrue([self history:viewer.label.displayHistory containsSubstring:@"10 report rows"]);
+
+	// Another document's database notification must not contaminate this run.
+	[operation reportDocumentDidReadRows:[NSNotification notificationWithName:MADNotificationDidReadRowsName
+																		 object:foreignDatabase
+																	   userInfo:foreignInfo]];
+	XCTAssertEqual(operation.rowsReceivedCount, (NSUInteger)1);
+	XCTAssertFalse([self history:viewer.label.displayHistory containsSubstring:@"999"]);
+
+	// A burst coalesces; the final partial batch is delivered immediately by the
+	// terminal finish and replaces the pending intermediate delivery.
+	for (NSUInteger i = 1; i <= 500; i++) {
+		[operation reportDocumentDidReadRows:[NSNotification notificationWithName:MADNotificationDidReadRowsName
+																			 object:ownDatabase
+																		   userInfo:@{ MADDatabaseNumberOfRowsReadKey: @(i) }]];
+	}
+	XCTAssertEqual(operation.rowsReceivedCount, (NSUInteger)501);
+	XCTAssertLessThanOrEqual(operation.rowDeliveriesScheduled, (NSUInteger)3,
+							 @"burst scheduled a delivery per row");
+	NSUInteger deliveredBeforeFinish = operation.rowDeliveriesCompleted;
+	XCTAssertLessThanOrEqual(deliveredBeforeFinish, (NSUInteger)2);
+	NSUInteger recordsBeforeFinish = viewer.recordedRecords.count;
+	[operation finishRowProgressWithValue:700 success:YES];
+	XCTAssertEqual(operation.lastDeliveredRowCount, (NSUInteger)700);
+	XCTAssertEqual(viewer.recordedRecords.count, recordsBeforeFinish + 1,
+				   @"terminal count was not delivered immediately");
+	XCTAssertEqualObjects(viewer.recordedRecords.lastObject, @700);
+	XCTAssertTrue([self history:viewer.label.displayHistory containsSubstring:@"700 report rows"]);
+	[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.08]];
+	XCTAssertEqualObjects(viewer.recordedRecords.lastObject, @700,
+						  @"a stale scheduled delivery landed after the terminal count");
+	XCTAssertEqualObjects(viewer.recordedRecords.lastObject, @700);
+}
+
+- (void)testViewerIgnoresCallbacksFromAnUnrelatedOperation {
+	MADocument *document = [[MADocument alloc] initWithFileURL:
+		[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"stale-guard.mad"]]];
+	[document.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	[viewer loadViewIfNeeded];
+	MADRecordingLabelStatus *label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
+	viewer.labelStatus = label;
+
+	MADOperation *stale = [[MADOperation alloc] init];
+	[viewer operation:stale updateRecordsRead:321];
+	XCTAssertFalse([self history:label.displayHistory containsSubstring:@"321"],
+				   @"a stale operation's row count reached the label");
+	[viewer operation:stale updatePages:9];
+	XCTAssertEqual([[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue], (NSUInteger)0,
+				   @"a stale operation changed the viewer page count");
+}
+
+- (void)testViewerFirstUseMessagesAreLocalizedActionableAndFreeOfEngineJargon {
+	NSString *missing = [MADViewerController refreshRequiredMessageForLoadState:0];
+	NSString *legacy = [MADViewerController refreshRequiredMessageForLoadState:1];
+	NSString *invalid = [MADViewerController refreshRequiredMessageForLoadState:3];
+	for (NSString *message in @[missing ?: @"", legacy ?: @"", invalid ?: @""]) {
+		XCTAssertGreaterThan(message.length, (NSUInteger)0);
+		XCTAssertTrue([message.localizedLowercaseString containsString:@"refresh"]);
+		XCTAssertFalse([message.localizedLowercaseString containsString:@"headless"]);
+		XCTAssertFalse([message.localizedLowercaseString containsString:@"receipt"]);
+		XCTAssertFalse([message.localizedLowercaseString containsString:@"e_generation"]);
+	}
+	XCTAssertNotEqualObjects(missing, legacy);
+	XCTAssertNotEqualObjects(missing, invalid);
+	NSString *preview = [MADViewerController staleQueryPreviewMessage];
+	NSString *requiresRefresh = [MADViewerController staleQueryRequiresRefreshMessage];
+	for (NSString *message in @[preview ?: @"", requiresRefresh ?: @""]) {
+		XCTAssertGreaterThan(message.length, (NSUInteger)0);
+		XCTAssertTrue([message.localizedLowercaseString containsString:@"refresh"]);
+		XCTAssertFalse([message.localizedLowercaseString containsString:@"headless"]);
+		XCTAssertFalse([message.localizedLowercaseString containsString:@"receipt"]);
+	}
+	XCTAssertTrue([preview.localizedLowercaseString containsString:@"design preview"]);
+	XCTAssertNotEqualObjects(preview, requiresRefresh);
+}
+
+- (void)testViewerExportRefusesMissingResultBeforeTouchingPreviewFile {
+	NSURL *previewURL = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+		URLByAppendingPathComponent:@"preview.pdf"];
+	NSData *sentinel = [@"verified previous preview bytes" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sentinel writeToURL:previewURL options:NSDataWritingAtomic error:NULL]);
+	MADocument *document = [[MADocument alloc] initWithFileURL:
+		[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"export-guard.mad"]]];
+	[document.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	[viewer loadViewIfNeeded];
+	[viewer activity:nil];
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:previewURL], sentinel,
+						  @"export without a result replaced or removed preview.pdf before refusal");
+	[[NSFileManager defaultManager] removeItemAtURL:previewURL error:NULL];
+}
+
+#pragma mark - Live Employees workflow (private staged fixture)
+
+static NSString *MADLiveProxyCommand(uint16_t port, NSString *command) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) return nil;
+	struct sockaddr_in address;
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_port = htons(port);
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
+		close(fd);
+		return nil;
+	}
+	NSData *payload = [[command stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+	(void)write(fd, payload.bytes, payload.length);
+	char buffer[64] = {0};
+	ssize_t n = read(fd, buffer, sizeof(buffer) - 1);
+	close(fd);
+	return n > 0 ? [[NSString alloc] initWithBytes:buffer length:(NSUInteger)n encoding:NSUTF8StringEncoding] : nil;
+}
+
+static NSString *MADLiveColumnKeyEnding(NSArray<NSString *> *keys, NSString *field) {
+	for (NSString *key in keys) {
+		NSString *unquoted = [[key stringByReplacingOccurrencesOfString:@"\"" withString:@""]
+			stringByReplacingOccurrencesOfString:@"`" withString:@""];
+		if ([unquoted isEqualToString:field] ||
+			[unquoted hasSuffix:[@"." stringByAppendingString:field]]) {
+			return key;
+		}
+	}
+	return nil;
+}
+
+- (NSURL *)liveWorkflowDirectory {
+	NSURL *documents = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+	return [documents URLByAppendingPathComponent:@"MADUX3LiveEmployees" isDirectory:YES];
+}
+
+- (nullable NSDictionary *)liveWorkflowConfig {
+	return [NSDictionary dictionaryWithContentsOfURL:
+		[[self liveWorkflowDirectory] URLByAppendingPathComponent:@"config.plist"]];
+}
+
+- (NSString *)liveRowRowValue:(id)value {
+	if (value == nil || [value isKindOfClass:[NSNull class]]) return @"\\N";
+	return [value description];
+}
+
+- (BOOL)liveSaveCredentialsForDocument:(MADocument *)document config:(NSDictionary *)config {
+	MADDatabaseConnection *connection = document.database.databaseConnection;
+	if (connection == nil) return NO;
+	return [MADKeyChain saveUsername:config[@"username"] ?: @""
+						 andPassword:config[@"password"] ?: @""
+							  forKey:connection.connectionString] == errSecSuccess;
+}
+
+- (void)liveRemoveCredentialsForDocument:(MADocument *)document {
+	MADDatabaseConnection *connection = document.database.databaseConnection;
+	if (connection == nil) return;
+	NSError *error = nil;
+	(void)[MADKeyChain deleteSavedPasswordForKey:connection.connectionString error:&error];
+}
+
+- (BOOL)liveOpenDocument:(MADocument *)document {
+	__block BOOL done = NO;
+	__block BOOL success = NO;
+	[document openWithCompletionHandler:^(BOOL didOpen) { success = didOpen; done = YES; }];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:20.0];
+	while (!done && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+	}
+	return success;
+}
+
+- (void)liveCloseDocument:(MADocument *)document {
+	__block BOOL done = NO;
+	[document closeWithCompletionHandler:^(BOOL __unused success) { done = YES; }];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:20.0];
+	while (!done && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+	}
+}
+
+/// Runs one real UIKit viewer refresh: the same MADOperationRefreshReload the
+/// Refresh button creates, with the real MADViewerController observing it.
+- (nullable MADOperationRefreshReload *)liveRefreshDocument:(MADocument *)document
+													 viewer:(MADViewerController *)viewer
+													timeout:(NSTimeInterval)timeout
+												 errorsOut:(NSArray<NSError *> **)outErrors {
+	MADOperationRefreshReload *refresh = [[MADOperationRefreshReload alloc]
+		initWithDocument:document
+		  viewController:(id)viewer
+	  databaseConnection:document.database.databaseConnection];
+	[refresh addObserver:viewer];
+	[viewer setValue:refresh forKey:@"activeRefreshOperation"];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation:refresh];
+	[self waitForOperation:refresh timeout:timeout];
+	[self runMainLoopFor:0.5];
+	if (outErrors) *outErrors = refresh.errors ?: @[];
+	(void)queue;
+	return refresh;
+}
+
+- (nullable NSString *)liveDigestForResult:(MADDataResult *)result
+						 expectedKeysOut:(NSArray<NSString *> * _Nullable * _Nullable)keysOut
+						  groupDigestOut:(NSString * _Nullable * _Nullable)groupDigestOut
+						  distinctGroups:(NSUInteger * _Nullable)distinctGroupsOut {
+	if (result == nil) return nil;
+	NSArray<NSString *> *columns = result.columnKeys ?: @[];
+	NSString *deptKey = MADLiveColumnKeyEnding(columns, @"dept_name");
+	NSString *lastKey = MADLiveColumnKeyEnding(columns, @"last_name");
+	NSString *firstKey = MADLiveColumnKeyEnding(columns, @"first_name");
+	if (deptKey == nil || lastKey == nil || firstKey == nil) return nil;
+	if (keysOut) *keysOut = @[deptKey, lastKey, firstKey];
+	NSMutableArray<NSString *> *rows = [NSMutableArray arrayWithCapacity:result.numberOfRows];
+	NSMutableDictionary<NSString *, NSNumber *> *groupCounts = [NSMutableDictionary dictionary];
+	MADDataTableFast *table = result.dataTable;
+	for (NSUInteger index = 0; index < result.numberOfRows; index++) {
+		NSUInteger rowID = index + 1;
+		NSError *rowError = nil;
+		NSDictionary *deptRow = [table dataForRow:rowID column:deptKey error:&rowError];
+		if (deptRow == nil || rowError != nil) return nil;
+		NSDictionary *lastRow = [table dataForRow:rowID column:lastKey error:&rowError];
+		if (lastRow == nil || rowError != nil) return nil;
+		NSDictionary *firstRow = [table dataForRow:rowID column:firstKey error:&rowError];
+		if (firstRow == nil || rowError != nil) return nil;
+		NSString *dept = [self liveRowRowValue:deptRow[deptKey]];
+		NSString *last = [self liveRowRowValue:lastRow[lastKey]];
+		NSString *first = [self liveRowRowValue:firstRow[firstKey]];
+		[rows addObject:[NSString stringWithFormat:@"%@\x1f%@\x1f%@", dept, last, first]];
+		NSNumber *old = groupCounts[dept] ?: @0;
+		groupCounts[dept] = @(old.unsignedIntegerValue + 1);
+	}
+	[rows sortUsingSelector:@selector(compare:)];
+	NSMutableString *canonical = [NSMutableString string];
+	for (NSString *row in rows) {
+		[canonical appendString:row];
+		[canonical appendString:@"\x1e"];
+	}
+	NSData *rowData = [canonical dataUsingEncoding:NSUTF8StringEncoding];
+	NSString *rowDigest = MADPublicationSHA256HexForData(rowData);
+	if (groupDigestOut || distinctGroupsOut) {
+		NSArray<NSString *> *groups = [groupCounts.allKeys sortedArrayUsingSelector:@selector(compare:)];
+		NSMutableString *groupCanonical = [NSMutableString string];
+		for (NSString *group in groups) {
+			[groupCanonical appendFormat:@"%@\x1f%lu\x1e", group, (unsigned long)groupCounts[group].unsignedIntegerValue];
+		}
+		if (groupDigestOut) {
+			*groupDigestOut = MADPublicationSHA256HexForData([groupCanonical dataUsingEncoding:NSUTF8StringEncoding]);
+		}
+		if (distinctGroupsOut) *distinctGroupsOut = groups.count;
+	}
+	return rowDigest;
+}
+
+- (BOOL)liveImageHasInk:(nullable UIImage *)image {
+	if (image == nil || image.CGImage == nil) return NO;
+	CGImageRef cg = image.CGImage;
+	size_t width = CGImageGetWidth(cg);
+	size_t height = CGImageGetHeight(cg);
+	if (width == 0 || height == 0) return NO;
+	NSMutableData *pixels = [NSMutableData dataWithLength:width * height * 4];
+	CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+	CGContextRef context = CGBitmapContextCreate(pixels.mutableBytes, width, height, 8, width * 4,
+		space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+	CGColorSpaceRelease(space);
+	if (context == NULL) return NO;
+	CGContextDrawImage(context, CGRectMake(0, 0, width, height), cg);
+	CGContextRelease(context);
+	const uint8_t *bytes = pixels.bytes;
+	NSUInteger nonWhite = 0;
+	for (size_t i = 0; i < width * height; i++) {
+		uint8_t r = bytes[i * 4], g = bytes[i * 4 + 1], b = bytes[i * 4 + 2], a = bytes[i * 4 + 3];
+		if (a > 16 && (r < 245 || g < 245 || b < 245)) nonWhite++;
+	}
+	return nonWhite > 25;
+}
+
+- (nullable UIImage *)liveRenderPage:(NSUInteger)pageIndex
+							 document:(MADocument *)document
+							   viewer:(MADViewerController *)viewer
+							 errorOut:(NSError **)outError {
+	NSUInteger total = document.numberOfPages;
+	MADPageViewAttributes *attributes = [[MADPageViewAttributes alloc]
+		initWithCurrentPage:pageIndex + 1 total:MAX(total, pageIndex + 1) size:document.paperSize];
+	MADDocumentPageController *pageController = [MADDocumentPageController
+		newDocumentPageController:document pageAttributes:attributes];
+	pageController.delegate = (id)viewer;
+	[pageController loadViewIfNeeded];
+	UIView *documentView = pageController.documentView;
+	if (documentView == nil) return nil;
+	UIGraphicsBeginImageContextWithOptions(documentView.bounds.size, YES, 1.0);
+	CGContextRef context = UIGraphicsGetCurrentContext();
+	[[UIColor whiteColor] setFill];
+	CGContextFillRect(context, documentView.bounds);
+	[(MADReportPageView *)documentView drawRect:documentView.bounds];
+	UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+	UIGraphicsEndImageContext();
+	MADReportPageView *pageView = (MADReportPageView *)documentView;
+	if (pageView.renderError != nil) {
+		if (outError) *outError = pageView.renderError;
+		return nil;
+	}
+	return image;
+}
+
+- (void)testLiveEmployeesPhaseARefreshBrowseEditSave {
+	NSDictionary *config = [self liveWorkflowConfig];
+	if (config == nil) {
+		XCTSkip(@"Stage the private live fixture/config in the app Documents MADUX3LiveEmployees directory.");
+	}
+	NSURL *directory = [self liveWorkflowDirectory];
+	NSURL *madURL = [directory URLByAppendingPathComponent:config[@"filename"] ?: @"Employees.mad"];
+	NSError *error = nil;
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self liveOpenDocument:document], @"open failed: %@", error);
+	XCTAssertFalse(document.resultVerified);
+	XCTAssertTrue([self liveSaveCredentialsForDocument:document config:config], @"could not seed isolated simulator credentials");
+
+	// First-use state: opening the viewer must not start a network refresh.
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	[viewer loadViewIfNeeded];
+	[viewer viewDidAppear:NO];
+	[self runMainLoopFor:0.2];
+	XCTAssertNotNil(viewer.labelStatus);
+
+	// Compare the compiled query's materialized rows against the independent
+	// native SQL multiset, and group counts against the native grouping.
+	NSArray<NSError *> *errors = nil;
+	MADOperationRefreshReload *first = [self liveRefreshDocument:document viewer:viewer timeout:240.0 errorsOut:&errors];
+	XCTAssertTrue(first.isFinished, @"first refresh did not finish");
+	XCTAssertEqual(errors.count, (NSUInteger)0, @"first refresh failed: %@", errors.firstObject);
+	NSLog(@"LIVE first refresh: verified=%d stale=%d loadState=%ld hasChanges=%d queryRev=%lu",
+		  document.resultVerified ? 1 : 0, document.isCurrentResultStaleForQueryChange ? 1 : 0,
+		  (long)document.publicationLoadState, document.storeContext.hasChanges ? 1 : 0,
+		  (unsigned long)document.storeContext.queryChangeRevision);
+	XCTAssertTrue(document.resultVerified, @"first refresh result not verified");
+	MADDataResult *firstResult = document.currentResult;
+	XCTAssertNotNil(firstResult);
+	NSString *groupDigest = nil;
+	NSUInteger distinctGroups = 0;
+	NSString *rowDigest = [self liveDigestForResult:firstResult expectedKeysOut:nil groupDigestOut:&groupDigest distinctGroups:&distinctGroups];
+	XCTAssertEqual(firstResult.numberOfRows, [config[@"expectedRowCount"] unsignedIntegerValue]);
+	XCTAssertEqualObjects(rowDigest, config[@"expectedMultisetSha256"], @"materialized rows differ from native SQL multiset (keys=%@)", firstResult.columnKeys);
+	XCTAssertEqual(distinctGroups, [config[@"expectedDistinctGroups"] unsignedIntegerValue]);
+	XCTAssertEqualObjects(groupDigest, config[@"expectedGroupCountsSha256"], @"group counts differ from native SQL");
+	NSString *firstGeneration = firstResult.identifier;
+	NSDate *firstDate = [document publishedAtForResult:firstResult];
+	XCTAssertNotNil(firstDate);
+	NSUInteger pageCount = document.numberOfPages;
+	XCTAssertGreaterThan(pageCount, (NSUInteger)0, @"report formatted no pages");
+	XCTAssertEqual([[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue], pageCount);
+
+	// Browse first, middle, near group boundaries and last pages; each page draws
+	// without a render error and the sampled pages are saved privately.
+	NSArray<NSNumber *> *samplePages = @[@0, @(pageCount / 2), @(pageCount - 1)];
+	NSMutableArray<NSNumber *> *orderedSamples = [samplePages mutableCopy];
+	NSArray<NSNumber *> *fractions = @[@0.12, @0.28, @0.46, @0.63, @0.8];
+	for (NSNumber *fraction in fractions) {
+		NSUInteger sample = (NSUInteger)(fraction.doubleValue * (double)pageCount);
+		if (sample < pageCount) [orderedSamples addObject:@(sample)];
+	}
+	NSMutableArray<NSString *> *savedScreens = [NSMutableArray array];
+	NSUInteger screenIndex = 0;
+	for (NSNumber *sample in orderedSamples) {
+		NSUInteger pageIndex = MIN(sample.unsignedIntegerValue, pageCount > 0 ? pageCount - 1 : 0);
+		NSError *pageError = nil;
+		UIImage *image = [self liveRenderPage:pageIndex document:document viewer:viewer errorOut:&pageError];
+		XCTAssertNotNil(image, @"page %lu failed to render: %@", (unsigned long)pageIndex, pageError);
+		XCTAssertTrue([self liveImageHasInk:image], @"page %lu rendered blank", (unsigned long)pageIndex);
+		NSString *name = [NSString stringWithFormat:@"phaseA-first-refresh-page-%lu.png", (unsigned long)pageIndex];
+		if (image != nil) {
+			XCTAssertTrue([UIImagePNGRepresentation(image) writeToURL:[directory URLByAppendingPathComponent:name] atomically:YES]);
+			[savedScreens addObject:name];
+		}
+		screenIndex++;
+	}
+
+	// Refresh a second time: a new generation replaces the result only on success.
+	errors = nil;
+	MADOperationRefreshReload *second = [self liveRefreshDocument:document viewer:viewer timeout:240.0 errorsOut:&errors];
+	XCTAssertTrue(second.isFinished);
+	XCTAssertEqual(errors.count, (NSUInteger)0, @"second refresh failed: %@", errors.firstObject);
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, firstGeneration);
+	XCTAssertEqual(document.currentResult.numberOfRows, [config[@"expectedRowCount"] unsignedIntegerValue]);
+	NSDate *secondDate = [document publishedAtForResult:document.currentResult];
+	XCTAssertNotNil(secondDate);
+	XCTAssertGreaterThanOrEqual(secondDate.timeIntervalSince1970, firstDate.timeIntervalSince1970);
+	NSUInteger secondPageCount = document.numberOfPages;
+	XCTAssertGreaterThan(secondPageCount, (NSUInteger)0);
+
+	// Edit a label style (layout edit, query unchanged): the verified rows are
+	// reused and the save restamps the definition digest while keeping the time.
+	NSArray *elements = [document.storeContext objectsForEntity:@"RptqDocumentElement"];
+	RptqObject *editedElement = [[elements sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+		long long left = [[a valueForKey:@"identifier"] longLongValue];
+		long long right = [[b valueForKey:@"identifier"] longLongValue];
+		return left < right ? NSOrderedAscending : (left > right ? NSOrderedDescending : NSOrderedSame);
+	}] firstObject];
+	XCTAssertNotNil(editedElement);
+	double oldSize = [[editedElement valueForKey:@"fontsize"] doubleValue];
+	double newSize = oldSize > 0 ? oldSize + 1.0 : 12.0;
+	[editedElement setValue:@(newSize) forKey:@"fontsize"];
+	XCTAssertTrue(document.storeContext.hasChanges);
+	XCTAssertFalse(document.isCurrentResultStaleForQueryChange);
+	NSError *exportError = nil;
+	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"layout edit refused export: %@", exportError);
+	NSString *generationBeforeSave = document.currentResult.identifier;
+	NSDate *dateBeforeSave = [document publishedAtForResult:document.currentResult];
+	__block BOOL saved = NO;
+	[document saveToURL:madURL forSaveOperation:UIDocumentSaveForOverwriting completionHandler:^(BOOL success) { saved = success; }];
+	XCTAssertTrue(saved, @"same-path save after refresh failed");
+	XCTAssertTrue(document.resultVerified, @"save invalidated the verified result");
+	XCTAssertEqualObjects(document.currentResult.identifier, generationBeforeSave);
+	XCTAssertEqualObjects([document publishedAtForResult:document.currentResult], dateBeforeSave);
+	NSDictionary *manifest = nil;
+	XCTAssertEqual(MADPublicationReadReceiptWithParameters(document, nil, &manifest, &error), MADPublicationReceiptStateValid, @"%@", error);
+	XCTAssertEqualObjects(manifest[@"generation"], generationBeforeSave);
+
+	NSDictionary *state = @{
+		@"generation": generationBeforeSave,
+		@"publishedAt": @(dateBeforeSave.timeIntervalSince1970),
+		@"rowCount": @(document.currentResult.numberOfRows),
+		@"pageCount": @(secondPageCount),
+		@"editedElementIdentifier": [editedElement valueForKey:@"identifier"] ?: @0,
+		@"editedFontSize": @(newSize),
+		@"screens": savedScreens,
+	};
+	XCTAssertTrue([state writeToURL:[directory URLByAppendingPathComponent:@"phaseA-state.plist"] atomically:YES]);
+	[self liveRemoveCredentialsForDocument:document];
+	[self liveCloseDocument:document];
+}
+
+- (void)testLiveEmployeesPhaseBReopenOfflineFreshProcess {
+	NSDictionary *config = [self liveWorkflowConfig];
+	NSURL *directory = [self liveWorkflowDirectory];
+	NSDictionary *state = [NSDictionary dictionaryWithContentsOfURL:[directory URLByAppendingPathComponent:@"phaseA-state.plist"]];
+	if (config == nil || state == nil) {
+		XCTSkip(@"Run phase A first to create the saved fixture state.");
+	}
+	NSURL *madURL = [directory URLByAppendingPathComponent:config[@"filename"] ?: @"Employees.mad"];
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	NSError *error = nil;
+	XCTAssertTrue([self liveOpenDocument:document], @"offline open failed: %@", error);
+	// A fresh process must load the verified generation alone; the phase A test
+	// removed the saved credentials so any source read would prompt or fail.
+	XCTAssertEqual(document.publicationLoadState, MADDocumentPublicationLoadStateVerified);
+	XCTAssertNil(document.publicationLoadError);
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertNotNil(document.currentResult);
+	XCTAssertEqualObjects(document.currentResult.identifier, state[@"generation"]);
+	XCTAssertEqual(document.currentResult.numberOfRows, [state[@"rowCount"] unsignedIntegerValue]);
+	NSDate *published = [document publishedAtForResult:document.currentResult];
+	XCTAssertNotNil(published);
+	XCTAssertEqualWithAccuracy(published.timeIntervalSince1970, [state[@"publishedAt"] doubleValue], 1.0);
+	NSError *exportError = nil;
+	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"offline result refused export: %@", exportError);
+	RptqObject *element = [document.storeContext objectForEntity:@"RptqDocumentElement"
+													 identifier:[state[@"editedElementIdentifier"] longLongValue]];
+	XCTAssertNotNil(element);
+	XCTAssertEqualWithAccuracy([[element valueForKey:@"fontsize"] doubleValue],
+							   [state[@"editedFontSize"] doubleValue], 0.001,
+							   @"layout edit was not persisted to the saved document");
+
+	// Display the retained result in the real UIKit viewer with no source access.
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	[viewer loadViewIfNeeded];
+	[viewer viewDidAppear:NO];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:180.0];
+	while ([[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue] == 0 &&
+		   deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+	}
+	[self runMainLoopFor:0.5];
+	NSUInteger pageCount = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+	XCTAssertEqual(pageCount, [state[@"pageCount"] unsignedIntegerValue], @"offline reopen page count changed");
+	XCTAssertNotNil(viewer.labelStatus);
+	XCTAssertFalse(viewer.labelStatus.isDisplayingErrorStatus,
+				   @"offline reopen showed an error status: %@", viewer.labelStatus.attributedText.string);
+
+	NSUInteger samplePages[3] = {0, pageCount / 2, pageCount > 0 ? pageCount - 1 : 0};
+	for (NSUInteger i = 0; i < 3; i++) {
+		NSUInteger pageIndex = samplePages[i];
+		NSError *pageError = nil;
+		UIImage *image = [self liveRenderPage:pageIndex document:document viewer:viewer errorOut:&pageError];
+		XCTAssertNotNil(image, @"offline page %lu failed: %@", (unsigned long)pageIndex, pageError);
+		XCTAssertTrue([self liveImageHasInk:image], @"offline page %lu rendered blank", (unsigned long)pageIndex);
+		if (image != nil) {
+			NSString *name = [NSString stringWithFormat:@"phaseB-offline-page-%lu.png", (unsigned long)pageIndex];
+			XCTAssertTrue([UIImagePNGRepresentation(image) writeToURL:[directory URLByAppendingPathComponent:name] atomically:YES]);
+		}
+	}
+	[self liveCloseDocument:document];
+}
+
+- (void)testLiveEmployeesPhaseCFailureRetainedAndRetry {
+	NSDictionary *config = [self liveWorkflowConfig];
+	NSURL *directory = [self liveWorkflowDirectory];
+	NSDictionary *state = [NSDictionary dictionaryWithContentsOfURL:[directory URLByAppendingPathComponent:@"phaseA-state.plist"]];
+	if (config == nil || state == nil) {
+		XCTSkip(@"Run phase A first to create the saved fixture state.");
+	}
+	NSURL *madURL = [directory URLByAppendingPathComponent:config[@"filename"] ?: @"Employees.mad"];
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	NSError *error = nil;
+	XCTAssertTrue([self liveOpenDocument:document], @"open failed: %@", error);
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertTrue([self liveSaveCredentialsForDocument:document config:config], @"could not seed simulator credentials");
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	[viewer loadViewIfNeeded];
+	[viewer viewDidAppear:NO];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:120.0];
+	while ([[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue] == 0 &&
+		   deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+	}
+	[self runMainLoopFor:0.3];
+	NSString *baselineGeneration = document.currentResult.identifier;
+	NSDate *baselineDate = [document publishedAtForResult:document.currentResult];
+	NSUInteger baselineRows = document.currentResult.numberOfRows;
+	NSUInteger baselinePages = document.numberOfPages;
+	XCTAssertGreaterThan(baselinePages, (NSUInteger)0);
+
+	// Isolated endpoint loss: the disposable proxy refuses connections.
+	NSString *downReply = MADLiveProxyCommand([config[@"controlPort"] unsignedShortValue], @"down");
+	XCTAssertTrue([downReply containsString:@"ok"], @"proxy down command failed: %@", downReply);
+	NSArray<NSError *> *errors = nil;
+	MADOperationRefreshReload *failed = [self liveRefreshDocument:document viewer:viewer timeout:120.0 errorsOut:&errors];
+	XCTAssertTrue(failed.isFinished);
+	XCTAssertGreaterThan(errors.count, (NSUInteger)0, @"refresh succeeded with the source endpoint down");
+	XCTAssertEqual(document.currentResult.identifier, baselineGeneration, @"failed refresh replaced the retained result");
+	XCTAssertEqual(document.currentResult.numberOfRows, baselineRows);
+	XCTAssertEqualObjects([document publishedAtForResult:document.currentResult], baselineDate);
+	XCTAssertTrue(document.resultVerified, @"failed refresh invalidated the previous verified result");
+	NSError *exportError = nil;
+	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"failed refresh made prior result unexportable: %@", exportError);
+	XCTAssertNotNil(viewer.labelStatus);
+	XCTAssertTrue(viewer.labelStatus.isDisplayingErrorStatus);
+
+	// Browse the retained result while the source is down.
+	NSError *pageError = nil;
+	NSUInteger retainedPage = baselinePages / 2;
+	UIImage *retainedImage = [self liveRenderPage:retainedPage document:document viewer:viewer errorOut:&pageError];
+	XCTAssertNotNil(retainedImage, @"retained page failed: %@", pageError);
+	XCTAssertTrue([self liveImageHasInk:retainedImage], @"retained page rendered blank");
+	if (retainedImage != nil) {
+		XCTAssertTrue([UIImagePNGRepresentation(retainedImage) writeToURL:
+			[directory URLByAppendingPathComponent:@"phaseC-retained-page.png"] atomically:YES]);
+	}
+
+	// Reconnect the isolated endpoint and retry; success replaces the result.
+	NSString *upReply = MADLiveProxyCommand([config[@"controlPort"] unsignedShortValue], @"up");
+	XCTAssertTrue([upReply containsString:@"ok"], @"proxy up command failed: %@", upReply);
+	errors = nil;
+	MADOperationRefreshReload *retry = [self liveRefreshDocument:document viewer:viewer timeout:240.0 errorsOut:&errors];
+	XCTAssertTrue(retry.isFinished);
+	XCTAssertEqual(errors.count, (NSUInteger)0, @"retry refresh failed: %@", errors.firstObject);
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, baselineGeneration,
+							 @"retry did not publish a new generation");
+	XCTAssertEqual(document.currentResult.numberOfRows, [config[@"expectedRowCount"] unsignedIntegerValue]);
+	NSDate *retryDate = [document publishedAtForResult:document.currentResult];
+	XCTAssertNotNil(retryDate);
+	XCTAssertGreaterThanOrEqual(retryDate.timeIntervalSince1970, baselineDate.timeIntervalSince1970);
+	NSUInteger retryPages = document.numberOfPages;
+	XCTAssertGreaterThan(retryPages, (NSUInteger)0);
+	pageError = nil;
+	UIImage *retryImage = [self liveRenderPage:MIN(retainedPage, retryPages - 1) document:document viewer:viewer errorOut:&pageError];
+	XCTAssertNotNil(retryImage, @"retried page failed: %@", pageError);
+	XCTAssertTrue([self liveImageHasInk:retryImage], @"retried page rendered blank");
+	if (retryImage != nil) {
+		XCTAssertTrue([UIImagePNGRepresentation(retryImage) writeToURL:
+			[directory URLByAppendingPathComponent:@"phaseC-retried-page.png"] atomically:YES]);
+	}
+	NSDictionary *finalState = @{
+		@"retryGeneration": document.currentResult.identifier ?: @"",
+		@"retryPublishedAt": @(retryDate.timeIntervalSince1970),
+		@"retryRows": @(document.currentResult.numberOfRows),
+		@"retryPages": @(retryPages),
+	};
+	XCTAssertTrue([finalState writeToURL:[directory URLByAppendingPathComponent:@"phaseC-state.plist"] atomically:YES]);
+	[self liveRemoveCredentialsForDocument:document];
+	[self liveCloseDocument:document];
+}
+
+#pragma mark - Paging and resource characterization
+
+static double MADLiveUptimeMs(void) {
+	return [NSProcessInfo processInfo].systemUptime * 1000.0;
+}
+
+static double MADLivePhysFootprintMB(void) {
+	struct task_vm_info info;
+	mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+	if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) {
+		return 0.0;
+	}
+	return (double)info.phys_footprint / (1024.0 * 1024.0);
+}
+
+static NSDictionary *MADLiveLatencyStats(NSArray<NSNumber *> *samplesMs) {
+	NSArray<NSNumber *> *sorted = [samplesMs sortedArrayUsingSelector:@selector(compare:)];
+	NSUInteger count = sorted.count;
+	if (count == 0) return @{ @"count": @0 };
+	double p50 = sorted[(NSUInteger)((count - 1) * 50 / 100)].doubleValue;
+	double p95 = sorted[(NSUInteger)((count - 1) * 95 / 100)].doubleValue;
+	double worst = sorted.lastObject.doubleValue;
+	double sum = 0;
+	for (NSNumber *value in sorted) sum += value.doubleValue;
+	return @{
+		@"count": @(count),
+		@"p50Ms": @(p50),
+		@"p95Ms": @(p95),
+		@"worstMs": @(worst),
+		@"meanMs": @(sum / (double)count),
+	};
+}
+
+static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
+	NSDirectoryEnumerator<NSURL *> *enumerator = [[NSFileManager defaultManager] enumeratorAtURL:directory
+		includingPropertiesForKeys:@[NSURLFileSizeKey, NSURLIsRegularFileKey] options:0 errorHandler:nil];
+	unsigned long long total = 0;
+	for (NSURL *url in enumerator) {
+		NSNumber *regular = nil, *size = nil;
+		[url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:NULL];
+		[url getResourceValue:&size forKey:NSURLFileSizeKey error:NULL];
+		if (regular.boolValue) total += size.unsignedLongLongValue;
+	}
+	return total;
+}
+
+- (void)liveWaitForPages:(MADViewerController *)viewer timeout:(NSTimeInterval)timeout {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+	while ([[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue] == 0 &&
+		   deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+	[self runMainLoopFor:0.2];
+}
+
+- (void)testLiveEmployeesPagingBenchmarkRealLayout {
+	NSDictionary *config = [self liveWorkflowConfig];
+	NSURL *directory = [self liveWorkflowDirectory];
+	if (config == nil) {
+		XCTSkip(@"Stage the private live fixture/config in MADUX3LiveEmployees first.");
+	}
+	NSURL *madURL = [directory URLByAppendingPathComponent:config[@"filename"] ?: @"Employees.mad"];
+	NSError *error = nil;
+
+	// Warm first display: existing layout/index caches from phase C.
+	double memoryBefore = MADLivePhysFootprintMB();
+	double openStart = MADLiveUptimeMs();
+	MADocument *warmDocument = [[MADocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self liveOpenDocument:warmDocument], @"warm open failed: %@", error);
+	double warmOpenMs = MADLiveUptimeMs() - openStart;
+	MADViewerController *warmViewer = [MADViewerController newViewerController:warmDocument];
+	[warmViewer loadViewIfNeeded];
+	double warmDisplayStart = MADLiveUptimeMs();
+	[warmViewer viewDidAppear:NO];
+	[self liveWaitForPages:warmViewer timeout:180.0];
+	double warmFirstDisplayMs = MADLiveUptimeMs() - warmDisplayStart;
+	NSUInteger warmPages = [[warmViewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+	double warmDrawStart = MADLiveUptimeMs();
+	NSError *pageError = nil;
+	UIImage *warmFirstImage = [self liveRenderPage:0 document:warmDocument viewer:warmViewer errorOut:&pageError];
+	double warmFirstDrawMs = MADLiveUptimeMs() - warmDrawStart;
+	XCTAssertTrue([self liveImageHasInk:warmFirstImage]);
+	NSURL *cacheDirectory = warmDocument.urlDataTableCache.URLByDeletingLastPathComponent;
+	[self liveCloseDocument:warmDocument];
+
+	// Cold first display: remove this document's layout/index caches and format again.
+	NSArray<NSURL *> *cacheFiles = [[NSFileManager defaultManager] contentsOfDirectoryAtURL:cacheDirectory
+		includingPropertiesForKeys:nil options:0 error:NULL];
+	for (NSURL *url in cacheFiles) {
+		if ([url.pathExtension isEqualToString:@"madac"]) {
+			[[NSFileManager defaultManager] removeItemAtURL:url error:NULL];
+		}
+	}
+	openStart = MADLiveUptimeMs();
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self liveOpenDocument:document], @"cold open failed: %@", error);
+	double coldOpenMs = MADLiveUptimeMs() - openStart;
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	[viewer loadViewIfNeeded];
+	double coldDisplayStart = MADLiveUptimeMs();
+	[viewer viewDidAppear:NO];
+	[self liveWaitForPages:viewer timeout:180.0];
+	double coldFirstDisplayMs = MADLiveUptimeMs() - coldDisplayStart;
+	NSUInteger pages = document.numberOfPages;
+	NSUInteger rows = document.currentResult.numberOfRows;
+	XCTAssertEqual(pages, warmPages);
+	XCTAssertGreaterThan(pages, (NSUInteger)0);
+	pageError = nil;
+	double coldDrawStart = MADLiveUptimeMs();
+	UIImage *coldFirstImage = [self liveRenderPage:0 document:document viewer:viewer errorOut:&pageError];
+	double coldFirstDrawMs = MADLiveUptimeMs() - coldDrawStart;
+	XCTAssertTrue([self liveImageHasInk:coldFirstImage]);
+	double memoryAfterCold = MADLivePhysFootprintMB();
+
+	// Random seeks: deterministic sample across all pages plus the final 10%.
+	NSUInteger sampleCount = 80;
+	NSMutableArray<NSNumber *> *pagesSampled = [NSMutableArray arrayWithCapacity:sampleCount];
+	uint64_t state = 0x555833ULL;
+	for (NSUInteger i = 0; i < sampleCount; i++) {
+		state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+		uint64_t r = state >> 33;
+		NSUInteger pageIndex;
+		if (i % 2 == 0) pageIndex = (NSUInteger)(r % (uint64_t)pages);
+		else {
+			NSUInteger tailStart = pages > 10 ? pages - pages / 10 : 0;
+			pageIndex = tailStart + (NSUInteger)(r % (uint64_t)MAX(pages - tailStart, (NSUInteger)1));
+			if (pageIndex >= pages) pageIndex = pages - 1;
+		}
+		[pagesSampled addObject:@(pageIndex)];
+	}
+	if (pages > 0) [pagesSampled replaceObjectAtIndex:0 withObject:@(pages - 1)];
+	MADReportFormatter *formatter = document.reportFormatter;
+	NSDictionary *results = nil;
+	NSMutableArray<NSDictionary *> *passResults = [NSMutableArray array];
+	for (NSUInteger pass = 0; pass < 2; pass++) {
+		NSMutableArray<NSNumber *> *layoutLookupSamples = [NSMutableArray arrayWithCapacity:sampleCount];
+		NSMutableArray<NSNumber *> *controllerLookupSamples = [NSMutableArray arrayWithCapacity:sampleCount];
+		NSMutableArray<NSNumber *> *drawSamples = [NSMutableArray arrayWithCapacity:sampleCount];
+		for (NSNumber *number in pagesSampled) {
+			NSUInteger pageIndex = number.unsignedIntegerValue;
+			double t0 = MADLiveUptimeMs();
+			NSEnumerator<__kindof MADSectionRepresentation *> *pageLayout = [formatter layoutEnumerator:pageIndex];
+			NSUInteger sectionCount = 0;
+			for (__kindof MADSectionRepresentation *section in pageLayout) { (void)section; sectionCount++; }
+			double layoutMs = MADLiveUptimeMs() - t0;
+			XCTAssertGreaterThan(sectionCount, (NSUInteger)0);
+			t0 = MADLiveUptimeMs();
+			MADPageViewAttributes *attributes = [[MADPageViewAttributes alloc]
+				initWithCurrentPage:pageIndex + 1 total:pages size:document.paperSize];
+			MADDocumentPageController *controller = [MADDocumentPageController
+				newDocumentPageController:document pageAttributes:attributes];
+			controller.delegate = (id)viewer;
+			[controller loadViewIfNeeded];
+			UIView *pageView = controller.documentView;
+			double lookupMs = MADLiveUptimeMs() - t0;
+			XCTAssertNotNil(pageView);
+			t0 = MADLiveUptimeMs();
+			UIGraphicsBeginImageContextWithOptions(pageView.bounds.size, YES, 1.0);
+			[[UIColor whiteColor] setFill];
+			CGContextFillRect(UIGraphicsGetCurrentContext(), pageView.bounds);
+			[(MADReportPageView *)pageView drawRect:pageView.bounds];
+			UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+			UIGraphicsEndImageContext();
+			double drawMs = MADLiveUptimeMs() - t0;
+			XCTAssertNil(((MADReportPageView *)pageView).renderError);
+			XCTAssertNotNil(image);
+			[layoutLookupSamples addObject:@(layoutMs)];
+			[controllerLookupSamples addObject:@(lookupMs)];
+			[drawSamples addObject:@(drawMs)];
+		}
+		[passResults addObject:@{
+			@"pass": @(pass),
+			@"layoutLookup": MADLiveLatencyStats(layoutLookupSamples),
+			@"controllerLookup": MADLiveLatencyStats(controllerLookupSamples),
+			@"visibleDraw": MADLiveLatencyStats(drawSamples),
+		}];
+	}
+
+	// Sequential page draw (stall proxy) over 30 adjacent pages near the middle.
+	NSMutableArray<NSNumber *> *scrollSamples = [NSMutableArray arrayWithCapacity:30];
+	NSUInteger scrollStart = pages > 60 ? pages / 2 : 0;
+	for (NSUInteger offset = 0; offset < 30 && scrollStart + offset < pages; offset++) {
+		NSUInteger pageIndex = scrollStart + offset;
+		MADPageViewAttributes *attributes = [[MADPageViewAttributes alloc]
+			initWithCurrentPage:pageIndex + 1 total:pages size:document.paperSize];
+		MADDocumentPageController *controller = [MADDocumentPageController
+			newDocumentPageController:document pageAttributes:attributes];
+		controller.delegate = (id)viewer;
+		[controller loadViewIfNeeded];
+		UIView *pageView = controller.documentView;
+		double t0 = MADLiveUptimeMs();
+		UIGraphicsBeginImageContextWithOptions(pageView.bounds.size, YES, 1.0);
+		[[UIColor whiteColor] setFill];
+		CGContextFillRect(UIGraphicsGetCurrentContext(), pageView.bounds);
+		[(MADReportPageView *)pageView drawRect:pageView.bounds];
+		UIGraphicsEndImageContext();
+		[scrollSamples addObject:@(MADLiveUptimeMs() - t0)];
+	}
+
+	double memoryAfterSeeks = MADLivePhysFootprintMB();
+	unsigned long long storageBytes = MADLiveDirectoryBytes(cacheDirectory);
+	results = @{
+		@"platform": @"iOS Simulator (not physical device)",
+		@"simulatorDevice": NSProcessInfo.processInfo.environment[@"SIMULATOR_MODEL_IDENTIFIER"] ?: @"unknown",
+		@"rows": @(rows),
+		@"pages": @(pages),
+		@"coldOpenMs": @(coldOpenMs),
+		@"warmOpenMs": @(warmOpenMs),
+		@"coldFirstDisplayMs": @(coldFirstDisplayMs),
+		@"warmFirstDisplayMs": @(warmFirstDisplayMs),
+		@"coldFirstPageDrawMs": @(coldFirstDrawMs),
+		@"warmFirstPageDrawMs": @(warmFirstDrawMs),
+		@"randomSeekSampleCount": @(sampleCount),
+		@"randomSeekPages": pagesSampled,
+		@"randomSeekPasses": passResults,
+		@"sequentialDraw": MADLiveLatencyStats(scrollSamples),
+		@"sequentialDrawSamplesMs": scrollSamples,
+		@"memoryBeforeMB": @(memoryBefore),
+		@"memoryAfterColdDisplayMB": @(memoryAfterCold),
+		@"memoryAfterSeeksMB": @(memoryAfterSeeks),
+		@"cacheDirectoryBytes": @(storageBytes),
+		@"sourceActivity": @"offline benchmark; isolated proxy endpoint down (checked by host log)",
+	};
+	XCTAssertTrue([results writeToURL:[directory URLByAppendingPathComponent:@"bench-real-layout.plist"] atomically:YES]);
+	NSLog(@"UX3 BENCH real layout: pages=%lu rows=%lu warmDisplay=%.1fms coldDisplay=%.1fms seeks=%@ scrollWorst=%.1fms mem=%.1fMB storage=%.1fMB",
+		  (unsigned long)pages, (unsigned long)rows, warmFirstDisplayMs, coldFirstDisplayMs,
+		  passResults[0][@"visibleDraw"], [[scrollSamples valueForKeyPath:@"@max.doubleValue"] doubleValue],
+		  memoryAfterSeeks, (double)storageBytes / (1024.0 * 1024.0));
+	[self liveCloseDocument:document];
 }
 
 @end

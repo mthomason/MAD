@@ -150,7 +150,7 @@ static void MADRefreshOperationReloadRunOnMain(dispatch_block_t block) {
 			[sself flushFormattingProgress];
 			NSObject <MADOperationRefreshReloadProtocol> *reloadViewController = sself.viewController;
 			[reloadViewController operation:sself updatePages:document.numberOfPages];
-			[reloadViewController operation:nil finishReload:document];
+			[reloadViewController operation:sself finishReload:document];
 		});
 	}
 

@@ -14,6 +14,8 @@
 #import "MADRefreshOperationReload.h"
 #import "MADOperationRefreshReloadProtocol.h"
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADProgressTracker.h>
+#import <MADFoundation/MADOperationQueue.h>
 
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADKeyChain.h>
@@ -41,9 +43,8 @@
 	@property (nonatomic, readwrite, assign) BOOL completedSuccessfully;
 	@property (nonatomic, readwrite, strong) id /* UIViewController * */ <MADOperationRefreshReloadProtocol> viewController;
 	@property (nonatomic, readwrite, strong) MADDatabaseConnection *databaseConnection;
-	@property (atomic) NSUInteger latestRecordCount;
-	@property (atomic, assign) BOOL updatePending;
-	@property (nonatomic, strong) dispatch_queue_t updateQueue;
+	@property (nonatomic, strong) MADProgressTracker *rowProgressTracker;
+	@property (nonatomic, assign) BOOL rowProgressFinalized;
 
 @end
 
@@ -52,7 +53,8 @@
 }
 
 - (void)dealloc {
-	_updateQueue = NULL;
+	[_rowProgressTracker cancel];
+	[[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 - (MADCredential *)getCredentialsForKey:(NSString *)key {
@@ -74,10 +76,59 @@
 		_viewController = viewController;
 		_document = document;
 		_completedSuccessfully = NO;
-		_updateQueue = dispatch_queue_create("com.mad.designer.updateQueue", DISPATCH_QUEUE_SERIAL);
+		MADProgressScheduler scheduler = ^(NSTimeInterval delay, dispatch_block_t work) {
+			if (delay <= 0.0 && [NSThread isMainThread]) {
+				work();
+			} else if (delay <= 0.0) {
+				dispatch_async(dispatch_get_main_queue(), work);
+			} else {
+				dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+							   dispatch_get_main_queue(), work);
+			}
+		};
+		MADProgressClock clock = ^NSTimeInterval{
+			return [NSProcessInfo processInfo].systemUptime;
+		};
+		_rowProgressTracker = [[MADProgressTracker alloc] initWithMinimumInterval:(1.0 / 30.0)
+																		scheduler:scheduler
+																			clock:clock];
+		// The tracker clears this handler on finish and cancel, so retaining the
+		// operation until the terminal delivery runs does not leave a cycle.
+		_rowProgressTracker.deliveryHandler = ^(NSUInteger value) {
+			MADOperationRefreshReload *sself = self;
+			if (sself.isCancelled) return;
+			id <MADOperationRefreshReloadProtocol> viewController = sself.viewController;
+			if (viewController == nil) return;
+			[viewController operation:sself updateRecordsRead:value];
+		};
 	}
 	return self;
 }
+
+- (void)cancel {
+	[_rowProgressTracker cancel];
+	self.rowProgressFinalized = YES;
+	NSArray<NSOperation *> *operations = [self.internalQueue.operations copy];
+	for (NSOperation *operation in operations) {
+		if (operation != self.finishingOperation) [operation cancel];
+	}
+	[super cancel];
+}
+
+- (void)finishRowProgressWithValue:(NSUInteger)value success:(BOOL)success {
+	if (self.rowProgressFinalized) return;
+	self.rowProgressFinalized = YES;
+	if (success) {
+		[self.rowProgressTracker finishWithValue:value];
+	} else {
+		[self.rowProgressTracker cancel];
+	}
+}
+
+- (NSUInteger)rowsReceivedCount { return self.rowProgressTracker.updatesReceivedCount; }
+- (NSUInteger)rowDeliveriesScheduled { return self.rowProgressTracker.scheduledDeliveryCount; }
+- (NSUInteger)rowDeliveriesCompleted { return self.rowProgressTracker.deliveredCount; }
+- (NSUInteger)lastDeliveredRowCount { return self.rowProgressTracker.lastDeliveredValue; }
 
 - (void)execute {
 	if (self.cancelled) {
@@ -103,9 +154,19 @@
 	[refresh addDependency: initializeMainDataTable];
 	[refresh addDependency: getCredentials];
 	[refresh addDependency: initialize];
+	MADOperationRefreshReload * __weak weakRowProgressSelf = self;
+	refresh.completionBlock = ^{
+		MADOperationRefreshReload *strongSelf = weakRowProgressSelf;
+		if (strongSelf == nil) return;
+		BOOL success = refresh.errors.count == 0 && !refresh.isCancelled;
+		MADocument *strongDocument = strongSelf.document;
+		[strongSelf finishRowProgressWithValue:(strongDocument != nil ? strongDocument.numberOfResults : 0)
+										success:success];
+	};
 	
 	MADRefreshOperationReload *reload = [[MADRefreshOperationReload alloc] initWithDocument: document
 																			 viewController: (NSObject <MADOperationRefreshReloadProtocol> *)_viewController];
+	reload.groupOperation = self;
 	[reload addDependency:refresh];
 	
 	NSArray <__kindof NSOperation *> *operations = [[NSArray alloc] initWithObjects: getCredentials, initializeMainDataTable, initialize, reload, refresh, nil];
@@ -113,10 +174,12 @@
 	MADOperationRefreshReload * __weak wself = self;
 	NSBlockOperation *finishingOperation = [NSBlockOperation blockOperationWithBlock:^{
 		MADOperationRefreshReload *sself = wself;
+		if (sself == nil) return;
 		MADocument *sdocument = sself.document;
 		[sself ignoreDatabase:sdocument.database];
-		[sself updateNumberOfRecords:sdocument.numberOfResults];
-		sself.viewController = nil;
+		BOOL refreshSucceeded = [refresh.errors count] == 0 && !refresh.isCancelled;
+		[sself finishRowProgressWithValue:(sdocument != nil ? sdocument.numberOfResults : 0)
+									success:refreshSucceeded];
 		sself.databaseConnection = nil;
 		sself.completedSuccessfully = YES;
 		
@@ -255,9 +318,7 @@
 				}
 			}
 			doc.refreshed = YES;
-			dispatch_async(dispatch_get_main_queue(), ^{
-				[sself updateNumberOfRecords: count];
-			});
+			[sself finishRowProgressWithValue:count success:YES];
 		} else {
 			refreshError = error ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain
 														 code: MADOperationRefreshErrorExecute
@@ -267,6 +328,7 @@
 
 	MADRefreshOperationReload *reload = [[MADRefreshOperationReload alloc] initWithDocument: document
 																			viewController: (NSObject <MADOperationRefreshReloadProtocol> *)_viewController];
+	reload.groupOperation = self;
 	[reload addDependency: refresh];
 
 	NSBlockOperation *finishingOperation = [NSBlockOperation blockOperationWithBlock:^{
@@ -274,12 +336,13 @@
 		if (sself == nil) return;
 		MADocument *sdocument = sself.document;
 		[sself ignoreDatabase: sdocument.database];
-		sself.viewController = nil;
 		sself.databaseConnection = nil;
 		if (refreshError != nil) {
+			[sself finishRowProgressWithValue:0 success:NO];
 			[sself finishWithError: refreshError];
 			return;
 		}
+		[sself finishRowProgressWithValue:(sdocument != nil ? sdocument.numberOfResults : 0) success:YES];
 		sself.completedSuccessfully = YES;
 		[sself finish];
 	}];
@@ -291,46 +354,21 @@
 }
 
 - (void)reportDocumentDidReadRows:(NSNotification *)sender {
+	if (self.isCancelled) return;
+	id source = sender.object;
+	MADocument *document = self.document;
+	if (source != nil && document != nil && document.database != nil &&
+		!(source == document.database)) {
+		// Another document's refresh shares the process-wide notification name.
+		return;
+	}
 	NSNumber *rowNumber = sender.userInfo[MADDatabaseNumberOfRowsReadKey];
+	if (![rowNumber isKindOfClass:[NSNumber class]]) return;
 	[self updateNumberOfRecords:rowNumber.unsignedIntegerValue];
 }
 
 - (void)updateNumberOfRecords:(NSUInteger)numberOfRecords {
-	// Store latest value atomically
-	self.latestRecordCount = numberOfRecords;
-	
-	// Use serial queue for update management
-	dispatch_async(self.updateQueue, ^{
-		if (!self.updatePending) {
-			self.updatePending = YES;
-			
-			// Immediate first update
-			[self performUpdate];
-			
-			// Schedule deferred final update
-			dispatch_async(dispatch_get_main_queue(), ^{
-				if (self.updatePending) {
-					[self performFinalUpdate];
-				}
-			});
-		}
-	});
-}
-
-- (void)performUpdate {
-	self.updatePending = NO;
-	NSUInteger currentCount = self.latestRecordCount;
-	dispatch_async(dispatch_get_main_queue(), ^{
-		[self.viewController operation:self updateRecordsRead:currentCount];
-	});
-}
-
-- (void)performFinalUpdate {
-	self.updatePending = NO;
-	NSUInteger currentCount = self.latestRecordCount;
-	dispatch_async(dispatch_get_main_queue(), ^{
-		[self.viewController operation:self updateRecordsRead:currentCount];
-	});
+	[self.rowProgressTracker updateValue:numberOfRecords];
 }
 
 - (void)watchDatabase:(MADDatabase *)database {

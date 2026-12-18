@@ -104,6 +104,29 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	return NSLocalizedString(@"Could not render the report.", @"Viewer status line and page message when the report could not be rendered.");
 }
 
++ (NSString *)staleQueryPreviewMessage {
+	return NSLocalizedString(@"Design preview — Refresh the report to verify results.",
+		@"Viewer status when a prior result is shown as a labelled design preview after a query change that preserves row semantics; it is not a verified result.");
+}
+
++ (NSString *)staleQueryRequiresRefreshMessage {
+	return NSLocalizedString(@"The query changed. Refresh the report to run it and view verified results.",
+		@"Viewer status when a query change altered row semantics, so the prior result cannot be previewed and a refresh is required.");
+}
+
++ (NSString *)refreshRequiredMessageForLoadState:(MADDocumentPublicationLoadState)state {
+	if (state == MADDocumentPublicationLoadStateLegacy) {
+		return NSLocalizedString(@"The cached result uses an older format that this version cannot open. Refresh the report to rebuild it.",
+			@"Viewer first-use status when an obsolete cache format is present.");
+	}
+	if (state == MADDocumentPublicationLoadStateInvalid) {
+		return NSLocalizedString(@"The saved result could not be verified. Refresh the report to rebuild it.",
+			@"Viewer first-use status when a saved result fails verification.");
+	}
+	return NSLocalizedString(@"Refresh the report to run its query and render the result you will review and export.",
+		@"Viewer first-use status when the report has no saved result.");
+}
+
 + (void)setNavigationBarAppearanceTinted {
 	NSArray <Class <UIAppearanceContainer>> *classes;
 	Class thisClass = self;
@@ -131,6 +154,7 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 #pragma mark Dealloc
 
 - (void)dealloc {
+	[self cancelActiveRefresh];
 	if (_timerLabelTimeSinceRefreh != nil) {
 		if ([_timerLabelTimeSinceRefreh respondsToSelector:@selector(isValid)]) {
 			if (_timerLabelTimeSinceRefreh.valid) {
@@ -297,8 +321,46 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	// it through -setDisplayActive; registering the observer gives the finish a second
 	// path through -operationDidFinish:, whose !_refreshing branch was written for this
 	// operation but never reached because nothing ever registered it.
+	if (document.currentResult == nil) {
+		// First use, an obsolete cache, or a damaged publication: show a
+		// localized, accessible Refresh-required state and do not start a
+		// network refresh automatically just because the Viewer appeared.
+		NSString *message = [self.class refreshRequiredMessageForLoadState:document.publicationLoadState];
+		[labelStatus clearErrorStatus];
+		[labelStatus displayErrorStatus:message detail:nil];
+		buttonRefresh.enabled = YES;
+		_refreshing = NO;
+		_startedRefresh = NO;
+		self.pageSlider.numberOfPages = 0;
+		_currentLocation.totalPages = 0;
+		return;
+	}
+	[self cancelActiveRefresh];
+	self.activeReloadOperation = reload;
 	buttonRefresh.enabled = NO;
-	[labelStatus updateRefreshStarted];
+	[labelStatus clearErrorStatus];
+	if (document.isCurrentResultStaleForQueryChange) {
+		if ([document canDesignPreviewCurrentResult]) {
+			// The prior rows still describe the same rows; show the new layout as a
+			// clearly labelled design preview.  The label's error status keeps this
+			// notice ahead of progress updates until the user starts a refresh, and
+			// export stays refused for the stale result.
+			[labelStatus displayErrorStatus:[self.class staleQueryPreviewMessage] detail:nil];
+		} else {
+			// A changed source, parameter, join, grouping, DISTINCT or ambiguous
+			// mapping cannot reuse the prior rows: refuse the preview and require a
+			// user-triggered refresh instead of showing stale pages.
+			[labelStatus displayErrorStatus:[self.class staleQueryRequiresRefreshMessage] detail:nil];
+			buttonRefresh.enabled = YES;
+			_refreshing = NO;
+			_startedRefresh = NO;
+			self.pageSlider.numberOfPages = 0;
+			_currentLocation.totalPages = 0;
+			return;
+		}
+	} else {
+		[labelStatus updateRefreshStarted];
+	}
 	[reload addObserver:self];
 	[self.refreshQueue addOperation:reload];
 }
@@ -310,6 +372,12 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	self.delegate = nil;
 	[self.navigationItem setRightBarButtonItem:nil];
 	[self timerDealloc];
+	BOOL leaving = self.isMovingFromParentViewController || self.isBeingDismissed ||
+		self.navigationController.isMovingFromParentViewController ||
+		self.navigationController.isBeingDismissed ||
+		(self.tabBarController != nil &&
+		 (self.tabBarController.isMovingFromParentViewController || self.tabBarController.isBeingDismissed));
+	if (leaving) [self cancelActiveRefresh];
 }
 
 - (void)viewWillLayoutSubviews {
@@ -608,12 +676,14 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 																				  viewController: self
 																			  databaseConnection: document.database.databaseConnection];
 		[refresh addObserver:self];
+		self.activeRefreshOperation = refresh;
 
 		__weak MADViewerController *weakSelf = self;
 		refresh.completionBlock = ^{
 			__strong MADViewerController *strongSelf = weakSelf;
-			if (strongSelf) {
+			if (strongSelf && strongSelf.activeRefreshOperation == refresh) {
 				strongSelf->_refreshing = NO;
+				strongSelf.activeRefreshOperation = nil;
 			}
 			[MADBarcodeCache.sharedCache flush];
 		};
@@ -756,17 +826,18 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	MTDateResolution resolution;
 	
 	if (_lastCacheDate == nil) {
-		NSError *error = nil;
-		NSString *path = self.document.urlDataTableCache.path;
-		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:&error];
-		if (error != nil) {
-			os_log_error(GetDesignerLog(), "Error: %@", error);
-		} else {
-			_lastCacheDate = [attributes.fileModificationDate copy];
-		}
-
+		// The time shown is the generation's publication time, persisted in the
+		// receipt/telemetry, so an offline reopen keeps the original refresh time
+		// instead of the cache file's copy or extraction timestamp.
+		MADocument *document = self.document;
+		_lastCacheDate = [[document publishedAtForResult:document.currentResult] copy];
 		if (_lastCacheDate == nil) {
-			[labelStatus displayNoCache];
+			if (document.currentResult == nil) {
+				NSString *required = [self.class refreshRequiredMessageForLoadState:document.publicationLoadState];
+				[labelStatus displayErrorStatus:required detail:nil];
+			} else {
+				[labelStatus displayNoCache];
+			}
 			return;
 		}
 	}
@@ -795,12 +866,25 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 #pragma mark Report Notifications
 
 - (void)reportFormatterDidFormatPage:(NSNotification *)sender {
+	id formatter = sender.object;
+	MADocument *document = self.document;
+	if (formatter != nil && document != nil && document.reportFormatter != nil &&
+		formatter != document.reportFormatter) {
+		return;
+	}
 	NSNumber *pageNumber = sender.userInfo[MTDatabaseNumberOfPagesFormattedKey];
+	if (![pageNumber isKindOfClass:[NSNumber class]]) return;
 	[self.labelStatus updateRecordsReadStatusWithNumberOfPagesFormatted:pageNumber];
 }
 
 - (void)reportDocumentDidReadRows:(NSNotification *)sender {
+	MADocument *document = self.document;
+	id source = sender.object;
+	if (source != nil && document != nil && document.database != nil && source != document.database) {
+		return;
+	}
 	NSNumber *rowNumber = sender.userInfo[MADDatabaseNumberOfRowsReadKey];
+	if (![rowNumber isKindOfClass:[NSNumber class]]) return;
 	[self.labelStatus updateRecordsReadStatusWithNumberOfRecordsRead:rowNumber];
 }
 
@@ -954,7 +1038,54 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	}
 }
 
+- (BOOL)isCurrentOperation:(nullable MADOperation *)operation {
+	// A direct or unattributed callback (tests, legacy notification-only paths)
+	// has no competing operation identity; attributed callbacks must match the
+	// operation this viewer currently owns.
+	if (operation == nil) return YES;
+	if ([operation isKindOfClass:[MADOperationRefreshReload class]]) {
+		return operation == self.activeRefreshOperation;
+	}
+	if ([operation isKindOfClass:[MADRefreshOperationReload class]]) {
+		NSOperation *owner = ((MADRefreshOperationReload *)operation).groupOperation;
+		if (owner != nil) return owner == self.activeRefreshOperation;
+		return operation == self.activeReloadOperation;
+	}
+	return NO;
+}
+
+- (void)cancelActiveRefresh {
+	MADOperationRefreshReload *refresh = self.activeRefreshOperation;
+	MADRefreshOperationReload *reload = self.activeReloadOperation;
+	self.activeRefreshOperation = nil;
+	self.activeReloadOperation = nil;
+	[refresh cancel];
+	[reload cancel];
+	@synchronized (self) {
+		_refreshing = NO;
+		_startedRefresh = NO;
+	}
+}
+
+- (void)presentVerificationFailureWithTitle:(NSString *)title
+									 error:(nullable NSError *)error
+								  fallback:(nullable NSString *)fallback {
+	NSString *defaultMessage = fallback ?: NSLocalizedString(@"The displayed result cannot be exported. Refresh the report before exporting.",
+		@"Fallback message when a result fails verification before printing or exporting.");
+	NSString *message = error.localizedDescription ?: defaultMessage;
+	if (error != nil) {
+		NSString *reason = error.localizedFailureReason;
+		if (reason.length > 0 && ![message containsString:reason] && ![reason isEqualToString:message]) {
+			message = [NSString stringWithFormat:@"%@ — %@", message, reason];
+		}
+	}
+	[self presentAlertWithTitle:title message:message];
+}
+
 - (void)operationDidFinish:(MADOperation *)operation errors:(NSArray<NSError *> *)errors {
+	if (![self isCurrentOperation:operation]) {
+		return;
+	}
 	BOOL hadErrors = errors != nil && errors.count > 0;
 	if (hadErrors) {
 		for (NSError *error in errors) {
@@ -986,6 +1117,11 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 		void (^updateUIBlock)(void) = ^{
 			__strong MADViewerController *strongSelf = weakSelf;
 			if (strongSelf) {
+				if ([operation isKindOfClass:[MADOperationRefreshReload class]]) {
+					if (strongSelf.activeRefreshOperation == operation) strongSelf.activeRefreshOperation = nil;
+				} else if ([operation isKindOfClass:[MADRefreshOperationReload class]]) {
+					if (strongSelf.activeReloadOperation == operation) strongSelf.activeReloadOperation = nil;
+				}
 				strongSelf.pageSlider.numberOfPages = strongSelf->_currentLocation.totalPages;
 				if (!hadErrors) {
 					[strongSelf updateTimeSinceLastRefresh:nil];
@@ -1005,27 +1141,32 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 #pragma mark -
 #pragma mark MADOperationRefreshReloadProtocol
 
-- (void)operation:(MADOperation * __unused)operation didReadRows:(NSNotification *)sender {
+- (void)operation:(MADOperation *)operation didReadRows:(NSNotification *)sender {
+	if (![self isCurrentOperation:operation]) return;
 	NSNumber *rowNumber = sender.userInfo[MADDatabaseNumberOfRowsReadKey];
 	[self.labelStatus updateRecordsReadStatusWithNumberOfRecordsRead:rowNumber];
 }
 
-- (void)operation:(MADOperation * __unused)operation didFormatPage:(NSNotification *)sender {
+- (void)operation:(MADOperation *)operation didFormatPage:(NSNotification *)sender {
+	if (![self isCurrentOperation:operation]) return;
 	NSNumber *pageNumber = sender.userInfo[MTDatabaseNumberOfPagesFormattedKey];
 	[self.labelStatus updateRecordsReadStatusWithNumberOfPagesFormatted:pageNumber];
 }
 
-- (void)operationDidBeginFormatting:(MADOperation *)__unused operation {
+- (void)operationDidBeginFormatting:(MADOperation *)operation {
+	if (![self isCurrentOperation:operation]) return;
 	[self.labelStatus updateFormattingStarted];
 }
 
-- (void)operation:(MADOperation * __unused)operation updateRecordsRead:(NSUInteger)records {
+- (void)operation:(MADOperation *)operation updateRecordsRead:(NSUInteger)records {
+	if (![self isCurrentOperation:operation]) return;
 	NSNumber *numberOfResults;
 	numberOfResults = [[NSNumber alloc] initWithUnsignedInteger: records];
 	[self.labelStatus updateRecordsReadStatusWithNumberOfRecordsRead:numberOfResults];
 }
 
 - (void)operation:(MADOperation *)operation updatePages:(NSUInteger)numberOfPages {
+	if (![self isCurrentOperation:operation]) return;
 	MADLabelStatus * labelStatus = self.labelStatus;
 	os_log_debug(OS_LOG_DEFAULT, "%s: pages=%lu thread=%@ labelStatus=%p operation=%p",
 				 __PRETTY_FUNCTION__, (unsigned long)numberOfPages,
@@ -1077,6 +1218,7 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 
 - (void)setDocument:(MADocument *)document {
 	if (_document != document) {
+		[self cancelActiveRefresh];
 		_document = document;
 		self.lastRenderError = nil;
 		self.lastRenderErrorSignature = nil;
@@ -1087,7 +1229,8 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 #pragma mark -
 #pragma mark Operations
 
-- (void)operation:(MADOperation * __unused)operation setDisplayActive:(BOOL)active {
+- (void)operation:(MADOperation *)operation setDisplayActive:(BOOL)active {
+	if (operation != nil && ![self isCurrentOperation:operation]) return;
 	if ([NSThread isMainThread]) {
 		if (active) {
 			[self setDisplayActive];
@@ -1109,7 +1252,12 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	}
 }
 
-- (void)operation:(MADOperation * __unused)operation finishReload:(MADocument *)document {
+- (void)operation:(MADOperation *)operation finishReload:(MADocument *)document {
+	if (![self isCurrentOperation:operation]) return;
+	if ([operation isKindOfClass:[MADRefreshOperationReload class]] &&
+		self.activeReloadOperation == operation) {
+		self.activeReloadOperation = nil;
+	}
 	[self finishReload:document];
 }
 

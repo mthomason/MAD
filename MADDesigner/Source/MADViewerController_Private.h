@@ -44,6 +44,7 @@
 #import <MAD/MADPrintPageRenderer.h>
 #import <MAD/MADReportFormatter.h>
 #import <MAD/MADocument.h>
+#import <MAD/MADocumentResult.h>
 #import <MAD/MTPaper.h>
 #import <MAD/MADActivityItemProviderPdf.h>
 #import <MAD/MADNotificationDidFormatPage.h>
@@ -107,12 +108,19 @@
 @property (nonatomic, copy) NSString *lastRenderErrorSignature;
 
 @property (nonatomic, strong) MADOperationQueue *refreshQueue;
+@property (nonatomic, weak, nullable) MADOperationRefreshReload *activeRefreshOperation;
+@property (nonatomic, weak, nullable) MADRefreshOperationReload *activeReloadOperation;
 
 + (void)setNavigationBarAppearanceTinted;
 + (void)setNavigationBarAppearanceHighlighted;
 - (void)setDisplayActive;
 - (void)setDisplayInactive;
 - (void)presentAlertWithTitle:(NSString *)title message:(nullable NSString *)message;
+- (void)presentVerificationFailureWithTitle:(NSString *)title
+									 error:(nullable NSError *)error
+								  fallback:(nullable NSString *)fallback;
+- (void)cancelActiveRefresh;
+- (BOOL)isCurrentOperation:(nullable MADOperation *)operation;
 
 @end
 

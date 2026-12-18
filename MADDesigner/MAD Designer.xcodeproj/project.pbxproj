@@ -254,6 +254,7 @@
 		4C5478E91E5D7EC80043682E /* MADViewerNavigationBar.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C5478E81E5D7EC80043682E /* MADViewerNavigationBar.m */; };
 		4C5B55E51C98CCBF005C19D9 /* MADDesignerUITests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C5B55E41C98CCBF005C19D9 /* MADDesignerUITests.m */; };
 		4C5B55F31C98CCD6005C19D9 /* MADDesignerUnitTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C5B55F21C98CCD6005C19D9 /* MADDesignerUnitTests.m */; };
+		A1B2C3D40000000000000002 /* MADOrdinaryReportTests.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000001 /* MADOrdinaryReportTests.m */; };
 		4C5B55FE1C98DD4D005C19D9 /* MADOperationPromptPassword.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C5B55FD1C98DD4D005C19D9 /* MADOperationPromptPassword.m */; };
 		4C5B56011C98DD76005C19D9 /* MADOperationPromptCredentials.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C5B56001C98DD76005C19D9 /* MADOperationPromptCredentials.m */; };
 		4C5B560A1C998B1D005C19D9 /* MADOperationDatabaseTestConnection.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C5B56091C998B1D005C19D9 /* MADOperationDatabaseTestConnection.m */; };
@@ -1315,6 +1316,7 @@
 		4C5B55E61C98CCBF005C19D9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		4C5B55F01C98CCD6005C19D9 /* MADDesignerUnitTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MADDesignerUnitTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		4C5B55F21C98CCD6005C19D9 /* MADDesignerUnitTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADDesignerUnitTests.m; sourceTree = "<group>"; };
+		A1B2C3D40000000000000001 /* MADOrdinaryReportTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADOrdinaryReportTests.m; sourceTree = "<group>"; };
 		4C5B55F41C98CCD6005C19D9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		4C5B55FC1C98DD4D005C19D9 /* MADOperationPromptPassword.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADOperationPromptPassword.h; sourceTree = "<group>"; };
 		4C5B55FD1C98DD4D005C19D9 /* MADOperationPromptPassword.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADOperationPromptPassword.m; sourceTree = "<group>"; };
@@ -2592,6 +2594,7 @@
 				4C7E5A0700000000000000B2 /* MADAppOperationConditionTests.m */,
 				4C7E5A0700000000000000B3 /* MADStatusLabelRefreshTests.m */,
 				4C1C0C032EA1000000000001 /* MADLocalizationTests.m */,
+				A1B2C3D40000000000000001 /* MADOrdinaryReportTests.m */,
 				4C5B55F41C98CCD6005C19D9 /* Info.plist */,
 			);
 			path = MADDesignerUnitTests;
@@ -3737,6 +3740,7 @@
 				4C7E5A0700000000000000A2 /* MADAppOperationConditionTests.m in Sources */,
 				4C7E5A0700000000000000A3 /* MADStatusLabelRefreshTests.m in Sources */,
 				4C1C0C032EA1000000000002 /* MADLocalizationTests.m in Sources */,
+				A1B2C3D40000000000000002 /* MADOrdinaryReportTests.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

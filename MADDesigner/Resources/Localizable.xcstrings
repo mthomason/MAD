@@ -53896,6 +53896,846 @@
           }
         }
       }
+    },
+    "Design preview — Refresh the report to verify results.": {
+      "comment": "Viewer status when a prior result is shown as a labelled design preview after a query change that preserves row semantics; it is not a verified result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Designvorschau – Aktualisieren Sie den Bericht, um die Ergebnisse zu überprüfen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Design preview — Refresh the report to verify results."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vista previa de diseño: actualice el informe para verificar los resultados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デザイン プレビュー — 結果を検証するにはレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pré-visualização de design — Atualize o relatório para verificar os resultados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设计预览 — 请刷新报表以验证结果。"
+          }
+        }
+      }
+    },
+    "The cached result uses an older format that this version cannot open. Refresh the report to rebuild it.": {
+      "comment": "First-use status when an older cached result cannot be used; the user refreshes to rebuild.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das zwischengespeicherte Ergebnis verwendet ein älteres Format, das diese Version nicht öffnen kann. Aktualisieren Sie den Bericht, um es neu zu erstellen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The cached result uses an older format that this version cannot open. Refresh the report to rebuild it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado en caché usa un formato anterior que esta versión no puede abrir. Actualice el informe para volver a generarlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュされた結果はこのバージョンで開けない古い形式です。再作成するにはレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado em cache usa um formato mais antigo que esta versão não consegue abrir. Atualize o relatório para recriá-lo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存的结果使用此版本无法打开的旧格式。请刷新报表以重新生成它。"
+          }
+        }
+      }
+    },
+    "The displayed result cannot be printed or exported. Refresh the report before trying again.": {
+      "comment": "Fallback message when a result fails verification before printing or exporting.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das angezeigte Ergebnis kann nicht gedruckt oder exportiert werden. Aktualisieren Sie den Bericht, bevor Sie es erneut versuchen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The displayed result cannot be printed or exported. Refresh the report before trying again."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado mostrado no se puede imprimir ni exportar. Actualice el informe antes de intentarlo de nuevo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示中の結果は印刷またはエクスポートできません。再試行する前にレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado exibido não pode ser impresso ou exportado. Atualize o relatório antes de tentar novamente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打印或导出当前显示的结果。请先刷新报表，然后再试。"
+          }
+        }
+      }
+    },
+    "The query changed after this result was refreshed. Refresh the report before printing or exporting.": {
+      "comment": "Export refusal after a query edit made the result stale.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfrage wurde geändert, nachdem dieses Ergebnis aktualisiert wurde. Aktualisieren Sie den Bericht, bevor Sie drucken oder exportieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query changed after this result was refreshed. Refresh the report before printing or exporting."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La consulta cambió después de actualizar este resultado. Actualice el informe antes de imprimir o exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この結果の更新後にクエリが変更されました。印刷またはエクスポートする前にレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A consulta mudou depois que este resultado foi atualizado. Atualize o relatório antes de imprimir ou exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新此结果后查询发生了更改。请在打印或导出前刷新报表。"
+          }
+        }
+      }
+    },
+    "The query changed. Refresh the report to run it and view verified results.": {
+      "comment": "Viewer status when a query change altered row semantics, so the prior result cannot be previewed and a refresh is required.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Abfrage wurde geändert. Aktualisieren Sie den Bericht, um sie auszuführen und überprüfte Ergebnisse anzuzeigen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The query changed. Refresh the report to run it and view verified results."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La consulta cambió. Actualice el informe para ejecutarla y ver resultados verificados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリが変更されました。レポートを更新してクエリを実行し、検証済みの結果を表示してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A consulta mudou. Atualize o relatório para executá-la e ver resultados verificados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查询已更改。请刷新报表以运行查询并查看已验证的结果。"
+          }
+        }
+      }
+    },
+    "The refresh could not be prepared.": {
+      "comment": "Refresh preparation failure without a detail.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aktualisierung konnte nicht vorbereitet werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The refresh could not be prepared."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo preparar la actualización."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新を準備できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível preparar a atualização."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法准备刷新。"
+          }
+        }
+      }
+    },
+    "The refreshed result could not be protected from cleanup.": {
+      "comment": "Publication failure when the generation pin cannot be written.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das aktualisierte Ergebnis konnte nicht vor der Bereinigung geschützt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The refreshed result could not be protected from cleanup."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo proteger el resultado actualizado de la limpieza."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新された結果をクリーンアップから保護できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível proteger o resultado atualizado contra limpeza."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保护刷新后的结果免受清理。"
+          }
+        }
+      }
+    },
+    "The report changed on disk while it was refreshing. Refresh the report again to publish a verified result.": {
+      "comment": "Refresh refusal when the saved report changed between preparation and publication.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bericht wurde auf dem Datenträger geändert, während er aktualisiert wurde. Aktualisieren Sie den Bericht erneut, um ein überprüftes Ergebnis zu veröffentlichen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The report changed on disk while it was refreshing. Refresh the report again to publish a verified result."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El informe cambió en el disco mientras se actualizaba. Actualice el informe de nuevo para publicar un resultado verificado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新中にレポートがディスク上で変更されました。検証済みの結果を公開するには、レポートを再度更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O relatório mudou no disco enquanto era atualizado. Atualize o relatório novamente para publicar um resultado verificado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新期间报表在磁盘上发生了更改。请再次刷新报表以发布已验证的结果。"
+          }
+        }
+      }
+    },
+    "The report is no longer available.": {
+      "comment": "Publication read failure when the owning document has been released.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bericht ist nicht mehr verfügbar."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The report is no longer available."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El informe ya no está disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートは利用できなくなりました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O relatório não está mais disponível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报表已不再可用。"
+          }
+        }
+      }
+    },
+    "The result changed after it was refreshed. Refresh the report before exporting.": {
+      "comment": "Verification failure when the installed result is not the receipt's generation.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnis wurde nach der Aktualisierung geändert. Aktualisieren Sie den Bericht, bevor Sie exportieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The result changed after it was refreshed. Refresh the report before exporting."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado cambió después de actualizarse. Actualice el informe antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果は更新後に変更されました。エクスポートする前にレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado mudou depois de ser atualizado. Atualize o relatório antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果在刷新后发生了更改。请在导出前刷新报表。"
+          }
+        }
+      }
+    },
+    "The saved report no longer matches this result. Refresh the report before exporting.": {
+      "comment": "Restamp refusal when the receipt does not describe the pre-save bytes of this result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der gespeicherte Bericht entspricht nicht mehr diesem Ergebnis. Aktualisieren Sie den Bericht, bevor Sie exportieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The saved report no longer matches this result. Refresh the report before exporting."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El informe guardado ya no coincide con este resultado. Actualice el informe antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存されたレポートはこの結果と一致しなくなりました。エクスポートする前にレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O relatório salvo não corresponde mais a este resultado. Atualize o relatório antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的报表不再与此结果匹配。请在导出前刷新报表。"
+          }
+        }
+      }
+    },
+    "The saved result could not be verified for the saved report.": {
+      "comment": "Restamp failure when the owning document has been released.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das gespeicherte Ergebnis konnte für den gespeicherten Bericht nicht überprüft werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The saved result could not be verified for the saved report."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar el resultado guardado para el informe guardado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存されたレポートについて、保存された結果を検証できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível verificar o resultado salvo para o relatório salvo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法为已保存的报表验证已保存的结果。"
+          }
+        }
+      }
+    },
+    "The saved result could not be verified. Refresh the report before printing or exporting.": {
+      "comment": "Export refusal when a cached or prior result fails verification.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das gespeicherte Ergebnis konnte nicht überprüft werden. Aktualisieren Sie den Bericht, bevor Sie drucken oder exportieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The saved result could not be verified. Refresh the report before printing or exporting."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar el resultado guardado. Actualice el informe antes de imprimir o exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された結果を検証できませんでした。印刷またはエクスポートする前にレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível verificar o resultado salvo. Atualize o relatório antes de imprimir ou exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证已保存的结果。请在打印或导出前刷新报表。"
+          }
+        }
+      }
+    },
+    "The saved result could not be verified. Refresh the report to rebuild it.": {
+      "comment": "First-use status when a cached result fails verification; the user refreshes to rebuild.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das gespeicherte Ergebnis konnte nicht überprüft werden. Aktualisieren Sie den Bericht, um es neu zu erstellen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The saved result could not be verified. Refresh the report to rebuild it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar el resultado guardado. Actualice el informe para volver a generarlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された結果を検証できませんでした。再作成するにはレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível verificar o resultado salvo. Atualize o relatório para recriá-lo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证已保存的结果。请刷新报表以重新生成它。"
+          }
+        }
+      }
+    },
+    "There is no refreshed result to bind to the saved report.": {
+      "comment": "Restamp failure without a current result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es gibt kein aktualisiertes Ergebnis, das an den gespeicherten Bericht gebunden werden kann."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is no refreshed result to bind to the saved report."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ningún resultado actualizado que vincular al informe guardado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存されたレポートに紐付ける更新済みの結果がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não há resultado atualizado para vincular ao relatório salvo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可绑定到已保存报表的已刷新结果。"
+          }
+        }
+      }
+    },
+    "There is no report result to print or export. Refresh the report first.": {
+      "comment": "Export refusal when no result is installed.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es gibt kein Berichtergebnis zum Drucken oder Exportieren. Aktualisieren Sie den Bericht zuerst."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is no report result to print or export. Refresh the report first."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ningún resultado de informe para imprimir o exportar. Actualice el informe primero."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "印刷またはエクスポートできるレポート結果がありません。まずレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não há resultado de relatório para imprimir ou exportar. Atualize o relatório primeiro."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可打印或导出的报表结果。请先刷新报表。"
+          }
+        }
+      }
+    },
+    "There is no report result to verify.": {
+      "comment": "Verification failure when no result is present.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es gibt kein Berichtergebnis zum Überprüfen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is no report result to verify."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ningún resultado de informe que verificar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検証するレポート結果がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não há resultado de relatório para verificar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可验证的报表结果。"
+          }
+        }
+      }
+    },
+    "This result has not been saved for offline reuse yet.": {
+      "comment": "Restamp failure for a session result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieses Ergebnis wurde noch nicht für die Offline-Nutzung gespeichert."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This result has not been saved for offline reuse yet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este resultado aún no se ha guardado para reutilizarlo sin conexión."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この結果はまだオフライン再利用用に保存されていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este resultado ainda não foi salvo para reutilização offline."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此结果尚未保存以供离线复用。"
+          }
+        }
+      }
+    },
+    "[Missing field: %@]": {
+      "comment": "Design preview placeholder for a field absent from the prior result rows; %@ is the result column key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[Fehlendes Feld: %@]"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[Missing field: %@]"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[Campo faltante: %@]"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[不足しているフィールド: %@]"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[Campo ausente: %@]"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[缺少字段：%@]"
+          }
+        }
+      }
+    },
+    "[Missing field]": {
+      "comment": "Design preview placeholder for an unbound data field.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[Fehlendes Feld]"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[Missing field]"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[Campo faltante]"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[不足しているフィールド]"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[Campo ausente]"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "[缺少字段]"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

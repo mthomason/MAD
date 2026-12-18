@@ -20,6 +20,10 @@
 - (instancetype)initWithDocument: (MADocument *)document
 				  viewController: (NSObject <MADOperationRefreshReloadProtocol> *)viewController;
 
+/// The refresh group that owns this reload, when it was created inside one.
+/// Nil for a standalone reload (opening the Viewer).
+@property (nonatomic, weak, nullable) NSOperation *groupOperation;
+
 @end
 
 #endif
