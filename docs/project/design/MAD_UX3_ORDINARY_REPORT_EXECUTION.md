@@ -249,10 +249,28 @@ credentials removed.
 | Source activity | 0 endpoint accepts during offline open/display/seeks; proxy log unchanged |
 
 The measurement separates indexed page-layout lookup, page-controller/view
-lookup and visible bitmap draw.  The 200,000-page disposable layout variant was
-not run in this pass; the real-layout figures are recorded as partial scale
-coverage and the variant remains a follow-up measurement, not a claimed result.
-Simulator timings are not physical-device results.
+lookup and visible bitmap draw.
+
+### Disposable large-page variant (same simulator, not a physical device)
+
+An in-memory, never-saved disposable variant of the lab layout marked the detail
+band as **Page Break After** (`wrappingStyle = 2`, a supported report pagination
+rule).  With the same 331,603 verified rows this produced **331,604 actual
+pages** (exceeding the 200,000-page target; rows were not counted as pages):
+
+| Measurement | Value |
+| --- | --- |
+| Achieved pages / target | 331,604 / 200,000 |
+| Layout build (cold, forced reformat from rows) | 8.70 s |
+| Memory (phys_footprint) before / after layout | 52.6 MB → 58.8 MB |
+| Layout/index cache storage after build | ~270.6 MiB (283,776,136 bytes) |
+| Near-end + uniform random seeks (60 pages, including last page) | layout lookup p50 0.03 ms / p95 0.21 ms / worst 0.30 ms; controller lookup p50 0.16 ms / p95 0.22 ms / worst 0.42 ms; visible draw p50 0.77 ms / p95 0.85 ms / worst 1.51 ms |
+| Source activity | none during layout build/seeks (variant result comes from the verified generation; isolated endpoint disconnected) |
+
+The page-layout lookup stays sub-millisecond near page 331,604 because the
+`.madac` primary-key lookup is O(log pages) and the drawn page reads only its
+own row IDs; visible draw is the dominant cost.  Simulator timings are not
+physical-device results.
 
 ## 7. Verification summary (UX.3 branch)
 
@@ -272,13 +290,21 @@ Simulator timings are not physical-device results.
   endpoint down, retained the prior result and rendered a retained page, then
   reconnected and retried successfully to a new verified generation.  Sanitized
   screenshots and state are in the private evidence run directory.
-* `MAD` focused tests: missing-field placeholder characterization and
-  own-pending-map regression passed; full framework suite rerun pending final
-  branch verification.
+* `MAD` framework suite: 970 tests, 0 failures (including the new
+  missing-field characterization and own-pending-map tests).
 * Localization: new UI strings catalogued and translated for de/es/ja/pt-BR/
   zh-Hans; `scripts/localization/sync_catalog.py --check` and
-  `check_translations.py --require-complete` clean.
-* Cross-platform: Linux/Windows source lists updated for
-  `MADDocumentExecution.m` and `MADProgressTracker.m`; source-list check
-  passed (12 frameworks, 397 files).  Cross-platform build verification is
-  recorded with the final verification run.
+  `check_translations.py --require-complete` clean; repository static gates
+  (source lists 397 files, links, site facts, translations, versions, register
+  check) passed.
+* macOS: clean `./Mac/build.sh --smoke-test` passed all suites and rebuilt the
+  12 frameworks/app; native CLI build succeeded and `CLI/Tests/run-cli-tests.sh`
+  passed 284/284.
+* Linux: `./Linux/build.sh` passed 135/135 suites (including
+  `MADPublicationIntegrityTests` 5 checks) and `./Linux/build.sh --verify`
+  passed 58 verify items and MADSERVE 493/493.
+* iOS apps: `MAD Designer` hosted unit suite 146 tests passed (4 live-fixture
+  tests skipped without private staging) and `MAD Viewer` built successfully.
+* Windows: source inventory updated for `MADDocumentExecution.m` and
+  `MADProgressTracker.m`; cross-platform verification status is recorded in the
+  branch handoff (isolated checkout, not `C:\dev\MAD`).

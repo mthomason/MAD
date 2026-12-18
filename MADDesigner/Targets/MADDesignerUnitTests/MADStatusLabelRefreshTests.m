@@ -43,6 +43,7 @@
 #import <MAD/MADocumentResult.h>
 #import <MAD/MADReportFormatter.h>
 #import <MAD/MADSectionRepresentation.h>
+#import <MAD/RptqDocumentSection.h>
 #import <MADFoundation/MADKeyChain.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADAPI/MADDatabase.h>
@@ -2175,6 +2176,112 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 		  passResults[0][@"visibleDraw"], [[scrollSamples valueForKeyPath:@"@max.doubleValue"] doubleValue],
 		  memoryAfterSeeks, (double)storageBytes / (1024.0 * 1024.0));
 	[self liveCloseDocument:document];
+}
+
+- (void)testLiveEmployeesVariantLargePageCount {
+	NSDictionary *config = [self liveWorkflowConfig];
+	NSURL *directory = [self liveWorkflowDirectory];
+	if (config == nil) {
+		XCTSkip(@"Stage the private live fixture/config in MADUX3LiveEmployees first.");
+	}
+	NSURL *madURL = [directory URLByAppendingPathComponent:config[@"filename"] ?: @"Employees.mad"];
+	NSError *error = nil;
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self liveOpenDocument:document], @"open failed: %@", error);
+	XCTAssertTrue([self liveSaveCredentialsForDocument:document config:config], @"could not seed isolated simulator credentials");
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	[viewer loadViewIfNeeded];
+	[viewer viewDidAppear:NO];
+	[self runMainLoopFor:0.2];
+	NSArray<NSError *> *errors = nil;
+	MADOperationRefreshReload *first = [self liveRefreshDocument:document viewer:viewer timeout:240.0 errorsOut:&errors];
+	XCTAssertTrue(first.isFinished);
+	XCTAssertEqual(errors.count, (NSUInteger)0, @"refresh failed: %@", errors.firstObject);
+	XCTAssertEqual(document.numberOfPages, (NSUInteger)9212, @"real layout pages changed before variant edit");
+	XCTAssertEqual(document.currentResult.numberOfRows, [config[@"expectedRowCount"] unsignedIntegerValue]);
+
+	// Disposable in-memory layout variant: mark the detail band Page Break After.
+	// This is one of the supported report layout pagination rules and is never saved.
+	RptqDocumentSection *detailSection = nil;
+	for (RptqObject *object in [document.storeContext objectsForEntity:@"RptqDocumentSection"]) {
+		if ([[object valueForKey:@"type"] integerValue] == 5) {
+			detailSection = (RptqDocumentSection *)object;
+			break;
+		}
+	}
+	XCTAssertNotNil(detailSection, @"detail band not found");
+	detailSection.wrappingStyle = 2; // RptqDocumentSectionWrappingStyleNewPageAfter
+	XCTAssertFalse(document.isCurrentResultStaleForQueryChange);
+	double memoryBefore = MADLivePhysFootprintMB();
+	double start = MADLiveUptimeMs();
+	document.reportFormatter.didRefresh = YES;
+	[document formatContentChange];
+	double elapsedMs = MADLiveUptimeMs() - start;
+	NSUInteger pages = document.numberOfPages;
+	double memoryAfter = MADLivePhysFootprintMB();
+	NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
+	unsigned long long storageBytes = MADLiveDirectoryBytes(cacheDirectory);
+	// Random near-end seeks on the completed variant layout.
+	NSMutableArray<NSNumber *> *seekLayout = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *seekLookup = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *seekDraw = [NSMutableArray array];
+	MADReportFormatter *formatter = document.reportFormatter;
+	NSUInteger variantSamples = 60;
+	uint64_t state = 0xA5A5ULL;
+	for (NSUInteger i = 0; i < variantSamples; i++) {
+		state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+		uint64_t r = state >> 33;
+		NSUInteger pageIndex = (i % 2 == 0) ? (NSUInteger)(r % (uint64_t)pages)
+			: (pages - MIN(pages / 10, pages) + (NSUInteger)(r % (uint64_t)MAX(MIN(pages / 10, pages), (NSUInteger)1)));
+		if (pageIndex >= pages) pageIndex = pages - 1;
+		if (i == 0) pageIndex = pages - 1;
+		double t0 = MADLiveUptimeMs();
+		NSEnumerator<__kindof MADSectionRepresentation *> *layout = [formatter layoutEnumerator:pageIndex];
+		NSUInteger count = 0; for (__kindof MADSectionRepresentation *s in layout) { (void)s; count++; }
+		double layoutMs = MADLiveUptimeMs() - t0;
+		XCTAssertGreaterThan(count, (NSUInteger)0);
+		t0 = MADLiveUptimeMs();
+		MADPageViewAttributes *attrs = [[MADPageViewAttributes alloc] initWithCurrentPage:pageIndex + 1 total:pages size:document.paperSize];
+		MADDocumentPageController *controller = [MADDocumentPageController newDocumentPageController:document pageAttributes:attrs];
+		controller.delegate = (id)viewer;
+		[controller loadViewIfNeeded];
+		UIView *pageView = controller.documentView;
+		double lookupMs = MADLiveUptimeMs() - t0;
+		t0 = MADLiveUptimeMs();
+		UIGraphicsBeginImageContextWithOptions(pageView.bounds.size, YES, 1.0);
+		[[UIColor whiteColor] setFill];
+		CGContextFillRect(UIGraphicsGetCurrentContext(), pageView.bounds);
+		[(MADReportPageView *)pageView drawRect:pageView.bounds];
+		UIGraphicsEndImageContext();
+		double drawMs = MADLiveUptimeMs() - t0;
+		XCTAssertNil(((MADReportPageView *)pageView).renderError);
+		[seekLayout addObject:@(layoutMs)];
+		[seekLookup addObject:@(lookupMs)];
+		[seekDraw addObject:@(drawMs)];
+	}
+	NSDictionary *results = @{
+		@"platform": @"iOS Simulator (not physical device)",
+		@"rows": @(document.currentResult.numberOfRows),
+		@"pagesAchieved": @(pages),
+		@"targetPages": @200000,
+		@"formatElapsedMs": @(elapsedMs),
+		@"memoryBeforeMB": @(memoryBefore),
+		@"memoryAfterMB": @(memoryAfter),
+		@"cacheDirectoryBytes": @(storageBytes),
+		@"seekSampleCount": @(variantSamples),
+		@"seekLayoutLookup": MADLiveLatencyStats(seekLayout),
+		@"seekControllerLookup": MADLiveLatencyStats(seekLookup),
+		@"seekVisibleDraw": MADLiveLatencyStats(seekDraw),
+		@"sourceActivity": @"refresh before variant used isolated proxy; variant formatting and seeks are offline",
+	};
+	XCTAssertTrue([results writeToURL:[directory URLByAppendingPathComponent:@"bench-large-variant.plist"] atomically:YES]);
+	NSLog(@"UX3 BENCH large variant: rows=%lu pages=%lu target=200000 elapsed=%.1fms memBefore=%.1fMB memAfter=%.1fMB storage=%.1fMB",
+		  (unsigned long)document.currentResult.numberOfRows, (unsigned long)pages, elapsedMs,
+		  memoryBefore, memoryAfter, (double)storageBytes / (1024.0 * 1024.0));
+	XCTAssertGreaterThanOrEqual(pages, (NSUInteger)200000,
+							   @"disposable variant did not reach 200,000 actual pages");
+	[self liveRemoveCredentialsForDocument:document];
+	// Deliberately do not close/save: the variant layout is disposable and in-memory only.
 }
 
 @end
