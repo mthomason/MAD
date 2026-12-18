@@ -26,6 +26,17 @@ PASS even when the unsupported transformation itself remains open.
 > 25/25 and `Mad.Designer.Windows.Tests` 224/224. That is packaged-client
 > verification, not a rerun of the native source acceptance below.
 
+> **CI maintenance update (2026-12-18):** The Windows CI engine pin moved to the
+> CI-only prerelease `ci-windows-engine-f645c14d`, built from clean PR #123
+> product revision `f645c14d98cd3ec90c9e1bba4ec3facd26c65e9b` (engine 9.1 r5695,
+> serve protocol 2; SHA-256
+> `8b3db723f38276786260230e850aca7dc5c7be0ce8c6cf05e1cefd691166aa7f`), because
+> the 2026-12-14 asset predated the Stage 3E.2C serve layout contract and failed
+> the three new element-definition integrity tests. Isolated verification
+> against the downloaded asset passed `Mad.Client.Tests` 25/25 and
+> `Mad.Designer.Windows.Tests` 228/228 including those three tests. The
+> 2026-12-14 note above remains historical evidence.
+
 ## Baseline
 
 | Item | Value |

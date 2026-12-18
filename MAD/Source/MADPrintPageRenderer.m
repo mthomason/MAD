@@ -104,6 +104,9 @@ static NSString * const MTCachedSizeVertical = @"MTCachedSizeVertical";
 	@property (nonatomic, weak) NSObject <MADPrintPageRendererDataSourceProtocol> *datasource;
 	@property (readwrite, nonatomic, strong) NSMutableDictionary <NSNumber *, MADElementStylizedText *> *fontDescriptors;
 	@property (nonatomic, strong) MADReportPageBuilder *pageBuilder;
+	@property (nonatomic, copy, readwrite, nullable) NSError *renderError;
+
+- (void)recordRenderError:(nullable NSError *)error;
 
 @end
 
@@ -277,7 +280,14 @@ static NSString * const MTCachedSizeVertical = @"MTCachedSizeVertical";
 	NSError *error = nil;
 	[self drawPageAtIndex:index inRect:pageRect withTransparentBackground:transparentBackground error:&error];
 	if (error != nil) {
+		[self recordRenderError:error];
 		os_log_error(log_print, "%s Error: %@", __PRETTY_FUNCTION__, error);
+	}
+}
+
+- (void)recordRenderError:(nullable NSError *)error {
+	if (error != nil && self.renderError == nil) {
+		self.renderError = error;
 	}
 }
 
@@ -287,12 +297,12 @@ withTransparentBackground:(BOOL)transparentBackground
 				  error:(NSError * __autoreleasing *)error {
 	CGContextRef ctx = MADRendererGetCurrentContext();
 	if (ctx == NULL) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADReportRenderErrorDomain
-										 code:MADReportRenderErrorPageBuildFailed
-									 userInfo:@{ NSLocalizedDescriptionKey:
+		NSError *contextError = [NSError errorWithDomain:MADReportRenderErrorDomain
+													 code:MADReportRenderErrorPageBuildFailed
+												 userInfo:@{ NSLocalizedDescriptionKey:
 				NSLocalizedString(@"The report page could not be drawn because no drawing context is available.", @"Error when page drawing has no Core Graphics context.") }];
-		}
+		[self recordRenderError:contextError];
+		if (error != NULL) *error = contextError;
 		return NO;
 	}
 	// The header's contract: a transparent page is the page's own drawing over
@@ -301,6 +311,7 @@ withTransparentBackground:(BOOL)transparentBackground
 	NSError *buildError = nil;
 	MADReportPageRepresentation *page = [self buildPageAtIndex:index context:ctx inPageRect:pageRect error:&buildError];
 	if (page == nil && buildError != nil) {
+		[self recordRenderError:buildError];
 		if (error != NULL) *error = buildError;
 		return NO;
 	}
@@ -316,6 +327,7 @@ withTransparentBackground:(BOOL)transparentBackground
 	NSError *error = nil;
 	[self buildPageAtIndex: pageIndex context: ctx inPageRect: pageRect error: &error];
 	if (error != nil) {
+		[self recordRenderError:error];
 		os_log_error(log_print, "%s Error: %@", __PRETTY_FUNCTION__, error);
 	}
 }
@@ -323,10 +335,12 @@ withTransparentBackground:(BOOL)transparentBackground
 - (BOOL)drawPageAtIndex:(NSInteger)index
 				 inRect:(CGRect)pageRect
 				  error:(NSError * __autoreleasing *)error {
-	return [self drawPageAtIndex:(NSUInteger)MAX(index, 0)
-						  inRect:pageRect
-		withTransparentBackground:NO
-						   error:error];
+	BOOL ok = [self drawPageAtIndex:(NSUInteger)MAX(index, 0)
+							 inRect:pageRect
+		   withTransparentBackground:NO
+							  error:error];
+	if (!ok && error != NULL && *error != nil) [self recordRenderError:*error];
+	return ok;
 }
 
 // The walk is MADReportPageBuilder's -- the same one the formats that draw nothing
@@ -357,6 +371,8 @@ withTransparentBackground:(BOOL)transparentBackground
 	MADReportPageBuilder *builder = self.pageBuilder;
 	builder.styler = self;
 
+	NSError * __autoreleasing localError = nil;
+	NSError * __autoreleasing *errorOut = error != NULL ? error : &localError;
 	MADReportPageRepresentation *pageRepresentation = nil;
 	if (ctx != NULL) {
 		pageRepresentation = [builder buildPageAtIndex: pageIndex
@@ -364,11 +380,14 @@ withTransparentBackground:(BOOL)transparentBackground
 												  draw: ^(MADPrintPageElement *element, CGRect frame) {
 			[element drawInRect: frame];
 		}
-												 error: error];
+												 error: errorOut];
 	} else {
-		pageRepresentation = [builder buildPageAtIndex: pageIndex inPageRect: pageRect draw: NULL error: error];
+		pageRepresentation = [builder buildPageAtIndex: pageIndex inPageRect: pageRect draw: NULL error: errorOut];
 	}
 
+	if (pageRepresentation == nil && errorOut != NULL && *errorOut != nil) {
+		[self recordRenderError:*errorOut];
+	}
 	if (pageRepresentation != nil) {
 		[self.textRepresentation removeAllPages];
 		[self.textRepresentation setPage: pageRepresentation forPageIndex: pageIndex];
@@ -401,7 +420,15 @@ withTransparentBackground:(BOOL)transparentBackground
 }
 
 - (void)drawPageAtIndex:(NSInteger)index inRect:(CGRect)pageRect {
-	[self drawPageAtIndex: (unsigned long)labs(index) inRect: pageRect withTransparentBackground: NO];
+	NSError *error = nil;
+	[self drawPageAtIndex: (unsigned long)labs(index)
+				   inRect: pageRect
+	withTransparentBackground: NO
+					error: &error];
+	if (error != nil) {
+		[self recordRenderError:error];
+		os_log_error(log_print, "%s Error: %@", __PRETTY_FUNCTION__, error);
+	}
 }
 
 #if defined(__APPLE__) && TARGET_OS_IPHONE

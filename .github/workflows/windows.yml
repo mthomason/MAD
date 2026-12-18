@@ -67,8 +67,8 @@ jobs:
       # The CI-only Windows engine asset pin.  Both values move together when
       # the engine contract or package changes; see
       # docs/project/build/DEVELOPER.md, "The Windows engine asset".
-      MAD_ENGINE_TAG: ci-windows-engine-c24a3114
-      MAD_ENGINE_SHA256: e4fcbc4f8a1d9cad33ab403bb41cca51c8c4e3be47fc017c8cd3e31b3ff0a3d7
+      MAD_ENGINE_TAG: ci-windows-engine-f645c14d
+      MAD_ENGINE_SHA256: 8b3db723f38276786260230e850aca7dc5c7be0ce8c6cf05e1cefd691166aa7f
 
     steps:
       - uses: actions/checkout@v7

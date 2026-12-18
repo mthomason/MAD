@@ -1672,6 +1672,16 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 
 		if (isAgg) {
 			RptqDocumentElementAggregate *agg = (RptqDocumentElementAggregate *)el;
+			if (agg.aggregateField == nil && agg.aggregateFunction != nil) {
+				NSString *display = agg.aggregateFunction.name.length > 0
+					? agg.aggregateFunction.name : agg.aggregateFunction.source;
+				NSString *title = display.length > 0
+					? [NSString stringWithFormat:NSLocalizedString(@"Formula: %@", @"Aggregate field popup item showing a linked formula definition. %@ is its name or source."), display]
+					: NSLocalizedString(@"Formula", @"Aggregate field popup item when the linked formula has no name or source.");
+				[_queryFieldPopup insertItemWithTitle:title atIndex:0];
+				_queryFieldPopup.itemArray.firstObject.tag = -2;
+				[_queryFieldPopup selectItemAtIndex:0];
+			}
 			NSInteger fnIdx = 0;
 			switch (agg.functionType) {
 				case MTAggregateFunctionTypeSum:   fnIdx = 0; break;
@@ -2093,10 +2103,19 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 		dup = [self addDataField:((RptqDocumentElementLabelDataField *)src).referencesQueryField inSection:sec atPoint:dupOrigin];
 	} else if ([src isKindOfClass:[RptqDocumentElementAggregate class]]) {
 		RptqDocumentElementAggregate *srcAgg = (RptqDocumentElementAggregate *)src;
-		RptqDocumentElementAggregate *agg = [self addAggregateWithFunction:(int16_t)srcAgg.functionType queryField:srcAgg.aggregateField inSection:sec atPoint:dupOrigin];
-		agg.groupType = srcAgg.groupType;
-		agg.groupNumber = srcAgg.groupNumber;
-		dup = agg;
+		if (srcAgg.aggregateFunction != nil) {
+			NSError *copyError = nil;
+			RptqDocumentElement *copy = [srcAgg newDefinitionCopyWithError:&copyError];
+			if (copy == nil) return nil;
+			RptqDocumentElementAggregate *agg = (RptqDocumentElementAggregate *)copy;
+			[self attachElement:agg toSection:sec atPoint:dupOrigin withSize:NSMakeSize(144.0, 22.0)];
+			dup = agg;
+		} else {
+			RptqDocumentElementAggregate *agg = [self addAggregateWithFunction:(int16_t)srcAgg.functionType queryField:srcAgg.aggregateField inSection:sec atPoint:dupOrigin];
+			agg.groupType = srcAgg.groupType;
+			agg.groupNumber = srcAgg.groupNumber;
+			dup = agg;
+		}
 	} else if ([src isKindOfClass:[RptqDocumentElementBarcode class]]) {
 		RptqDocumentElementBarcode *srcBc = (RptqDocumentElementBarcode *)src;
 		RptqDocumentElementBarcode *bc = [self addBarcodeInSection:sec atPoint:dupOrigin];
@@ -2135,6 +2154,33 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 - (void)duplicateSelectedElementsAction:(__unused id)sender {
 	NSArray<RptqDocumentElement *> *selected = [_canvasView.selectedElements.array copy];
 	if (selected.count == 0) return;
+
+	// Validate the complete selection before mutating anything: one unsupported
+	// or inconsistent element refuses the whole duplicate with no partial copies.
+	for (RptqDocumentElement *src in selected) {
+		BOOL supported = [src isKindOfClass:[RptqDocumentElementLabel class]] ||
+			[src isKindOfClass:[RptqDocumentElementLabelDataField class]] ||
+			[src isKindOfClass:[RptqDocumentElementAggregate class]] ||
+			[src isKindOfClass:[RptqDocumentElementBarcode class]] ||
+			[src isKindOfClass:[RptqDocumentElementImage class]];
+		NSError *copyError = nil;
+		if (!supported) {
+			copyError = [NSError errorWithDomain: MADDocumentElementDefinitionErrorDomain
+											code: MADDocumentElementDefinitionErrorUnsupportedCopy
+										userInfo: @{ NSLocalizedDescriptionKey:
+				[NSString stringWithFormat: @"%@ elements cannot be duplicated losslessly.", NSStringFromClass([src class])] }];
+		} else if (![src canCreateDefinitionCopyWithError: &copyError]) {
+			// copyError carries the reason.
+		}
+		if (copyError != nil) {
+			NSAlert *alert = [[NSAlert alloc] init];
+			alert.messageText = NSLocalizedString(@"Duplicate", @"Edit menu item that duplicates the selection.");
+			alert.informativeText = copyError.localizedDescription ?: NSLocalizedString(@"The selected elements could not be duplicated.", @"Generic duplicate failure explanation.");
+			[alert addButtonWithTitle:NSLocalizedString(@"OK", @"Default acknowledgement button title.")];
+			[alert runModal];
+			return;
+		}
+	}
 
 	NSMutableOrderedSet<RptqDocumentElement *> *newSelection = [NSMutableOrderedSet orderedSet];
 	for (RptqDocumentElement *src in selected) {
@@ -2415,6 +2461,8 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 	RptqDocumentElement *el = _canvasView.primarySelectedElement;
 	if (!el) return;
 	NSInteger tag = _queryFieldPopup.selectedItem.tag;
+	// The synthetic "Formula: …" item is display-only; selecting it is not an edit.
+	if (tag == -2) return;
 	RptqQueryField *chosen = nil;
 	for (RptqQueryField *qf in [self allQueryFields]) {
 		if ((NSInteger)qf.identifier == tag) {

@@ -44,6 +44,13 @@
 #import <MAD/MADPrintPageRenderer.h>
 #import <MAD/MADPrintPageRendererDataSource.h>
 #import <MAD/RptqStoreContext.h>
+#import <MAD/RptqDocumentElementAggregate.h>
+#import <MAD/RptqDocumentElementAggregate+Extras.h>
+#import <MAD/RptqDocumentElementFormula.h>
+#import <MAD/RptqQueryField.h>
+#import <MAD/MADAggregateFunctionType.h>
+#import <MAD/MADAggregateFunctionInputType.h>
+#import <MAD/MADAggregateFunctionGroupByType.h>
 #import <MADCocoaExtensions/CGGeometry+Extras.h>
 
 #import <UIKit/UIAlertController.h>
@@ -87,6 +94,7 @@
 									 previousRefreshDate:(nullable NSDate *)previousRefreshDate
 												 locale:(nullable NSLocale *)locale;
 + (NSString *)renderFailureStatusMessage;
+- (void)reportPrintFailureWithError:(nullable NSError *)error renderer:(nullable MADPrintPageRenderer *)renderer;
 @end
 
 @interface MADReportPageView : UIView
@@ -113,6 +121,44 @@
 @property (nonatomic, assign) NSUInteger drawCalls;
 @end
 
+@interface MTDocumentObjectNewAggregateViewController : UITableViewController
+@property (nonatomic, weak) id aggregateDelegate;
+@property (nonatomic, weak) MADocument *document;
+@property (nonatomic, assign) MTAggregateFunctionType aggregateFunctionType;
+@property (nonatomic, assign) MTAggregateGroupByType aggregateGroupByType;
+@property (nonatomic, assign) MTAggregateFunctionInputType aggregateInputType;
+@property (nonatomic, assign) int32_t groupTypeSectionNumber;
+@property (nonatomic, assign) int64_t fieldObjectID;
+@property (nonatomic, assign) int64_t formulaObjectID;
+@property (nonatomic, assign) BOOL editmode;
+- (void)setAggregateObjectToEdit:(RptqDocumentElementAggregate *)aggregateDocumentObject;
+- (void)viewWillAppear:(BOOL)animated;
+- (void)didSelectFunction:(MTAggregateFunctionType)aggregateFunctionType;
+- (void)tableViewControllerChooseFieldDidFinish:(id)controller withFieldID:(int64_t)fieldID;
+@end
+
+@interface MADTestAggregateDelegateSpy : NSObject
+@property (nonatomic, assign) NSUInteger calls;
+@property (nonatomic, assign) MTAggregateFunctionInputType lastInputType;
+@property (nonatomic, assign) int64_t lastInputObject;
+@property (nonatomic, assign) MTAggregateFunctionType lastFunctionType;
+@end
+
+@implementation MADTestAggregateDelegateSpy
+- (void)didUpdateggregateFunctionWithType:(MTAggregateFunctionType)functionType
+								inputType:(MTAggregateFunctionInputType)inputType
+							  inputObject:(int64_t)objectID
+								groupType:(MTAggregateGroupByType)groupType
+							  groupNumber:(int32_t)groupNumber {
+	(void)groupType;
+	(void)groupNumber;
+	self.calls += 1;
+	self.lastFunctionType = functionType;
+	self.lastInputType = inputType;
+	self.lastInputObject = objectID;
+}
+@end
+
 @implementation MADTestFailingRenderer
 - (BOOL)drawPageAtIndex:(NSInteger) __unused index
 				 inRect:(CGRect) __unused pageRect
@@ -120,6 +166,20 @@
 	self.drawCalls += 1;
 	if (error != NULL) *error = self.failure;
 	return NO;
+}
+@end
+
+@interface MADTestFailingBuildRenderer : MADPrintPageRenderer
+@property (nonatomic, strong) NSError *failure;
+@end
+
+@implementation MADTestFailingBuildRenderer
+- (MADReportPageRepresentation *)buildPageAtIndex:(NSUInteger) __unused pageIndex
+										  context:(CGContextRef) __unused ctx
+									   inPageRect:(CGRect) __unused pageRect
+											 error:(NSError * _Nullable __autoreleasing *)error {
+	if (error != NULL) *error = self.failure;
+	return nil;
 }
 @end
 
@@ -869,6 +929,147 @@
 	XCTAssertEqual(printingDelegate.failedPageNumber, (NSUInteger)1);
 	XCTAssertEqualObjects(printingDelegate.failedError.domain, MADReportRenderErrorDomain);
 	XCTAssertEqual(printingDelegate.failedError.code, MADReportRenderErrorPageBuildFailed);
+}
+
+- (void)testPrintRendererRecordsVoidDrawFailureAndViewerSurfacesIt {
+	NSError *failure = [NSError errorWithDomain:MADReportRenderErrorDomain
+										   code:MADReportRenderErrorPageBuildFailed
+									   userInfo:@{ NSLocalizedDescriptionKey: @"The aggregate could not be calculated." }];
+	MADTestFailingBuildRenderer *renderer = [[MADTestFailingBuildRenderer alloc] init];
+	renderer.failure = failure;
+
+	// The UIKit variable callback is void; the renderer records the error itself.
+	UIGraphicsBeginImageContextWithOptions(CGSizeMake(10, 10), YES, 1.0);
+	[renderer drawPageAtIndex:(NSInteger)0 inRect:CGRectMake(0, 0, 10, 10)];
+	UIGraphicsEndImageContext();
+	XCTAssertNotNil(renderer.renderError);
+	XCTAssertEqualObjects(renderer.renderError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(renderer.renderError.code, MADReportRenderErrorPageBuildFailed);
+	XCTAssertEqualObjects(renderer.renderError.localizedDescription, @"The aggregate could not be calculated.");
+
+	NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"mad"] ?: @"print-alert-test.mad";
+	NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+				  URLByAppendingPathComponent:filename];
+	MADocument *document = [[MADocument alloc] initWithFileURL:url];
+	[document.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+
+	UIWindowScene *scene = nil;
+	for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+		if ([candidate isKindOfClass:[UIWindowScene class]]) {
+			scene = (UIWindowScene *)candidate;
+			break;
+		}
+	}
+	UIWindow *window = scene != nil
+		? [[UIWindow alloc] initWithWindowScene:scene]
+		: [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 390, 844)];
+	window.frame = CGRectMake(0, 0, 390, 844);
+	MADTestHostController *host = [[MADTestHostController alloc] init];
+	window.rootViewController = host;
+	window.hidden = NO;
+	[window makeKeyAndVisible];
+	[host loadViewIfNeeded];
+	[host addChildViewController:viewer];
+	[viewer loadViewIfNeeded];
+	viewer.view.frame = host.view.bounds;
+	[host.view addSubview:viewer.view];
+	[viewer didMoveToParentViewController:host];
+	[self runMainLoopFor:0.2];
+
+	// A plain cancellation (no job error, no renderer failure) presents nothing.
+	[viewer reportPrintFailureWithError:nil renderer:nil];
+	[self runMainLoopFor:0.2];
+	XCTAssertNil(viewer.presentedViewController, @"cancelling print must not present an error");
+
+	// A recorded page-build failure is surfaced to the user.
+	[viewer reportPrintFailureWithError:nil renderer:renderer];
+	[self runMainLoopFor:0.6];
+	XCTAssertTrue([viewer.presentedViewController isKindOfClass:[UIAlertController class]],
+				  @"print renderer failure must present a visible alert");
+	UIAlertController *alert = (UIAlertController *)viewer.presentedViewController;
+	XCTAssertEqualObjects(alert.title, NSLocalizedString(@"Could Not Print Report", nil));
+	XCTAssertEqualObjects(alert.message, @"The aggregate could not be calculated.");
+	XCTAssertEqual(alert.actions.count, 1u);
+	[viewer dismissViewControllerAnimated:NO completion:nil];
+	[self runMainLoopFor:0.2];
+
+	// A print-job completion error is also surfaced.
+	NSError *jobError = [NSError errorWithDomain:@"UIPrintErrorDomain" code:4
+										userInfo:@{ NSLocalizedDescriptionKey: @"No printer is available." }];
+	[viewer reportPrintFailureWithError:jobError renderer:nil];
+	[self runMainLoopFor:0.6];
+	XCTAssertTrue([viewer.presentedViewController isKindOfClass:[UIAlertController class]],
+				  @"print completion error must present a visible alert");
+	UIAlertController *jobAlert = (UIAlertController *)viewer.presentedViewController;
+	XCTAssertEqualObjects(jobAlert.title, NSLocalizedString(@"Could Not Print Report", nil));
+	XCTAssertEqualObjects(jobAlert.message, @"No printer is available.");
+	[viewer dismissViewControllerAnimated:NO completion:nil];
+	[self runMainLoopFor:0.2];
+	window.hidden = YES;
+}
+
+- (void)testAggregateEditorOpeningFormulaInputDoesNotMutateOrNotify {
+	NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"mad"] ?: @"aggregate-editor-test.mad";
+	NSURL *url = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+				  URLByAppendingPathComponent:filename];
+	MADocument *document = [[MADocument alloc] initWithFileURL:url];
+	RptqStoreContext *context = document.storeContext;
+	RptqDocumentElementFormula *formula = (RptqDocumentElementFormula *)[context insertObjectForEntity:@"RptqDocumentElementFormula" identifier:0];
+	formula.name = @"Margin";
+	formula.source = @"amount * 2";
+	RptqDocumentElementAggregate *aggregate = (RptqDocumentElementAggregate *)[context insertObjectForEntity:@"RptqDocumentElementAggregate" identifier:0];
+	aggregate.functionType = MTAggregateFunctionTypeSum;
+	aggregate.groupType = MTAggregateGroupByTypeReport;
+	aggregate.groupNumber = 0;
+	aggregate.aggregateFunction = formula;
+
+	MTDocumentObjectNewAggregateViewController *controller =
+		[[MTDocumentObjectNewAggregateViewController alloc] initWithStyle:UITableViewStyleGrouped];
+	controller.document = document;
+	MADTestAggregateDelegateSpy *spy = [[MADTestAggregateDelegateSpy alloc] init];
+	controller.aggregateDelegate = spy;
+	[controller setAggregateObjectToEdit:aggregate];
+	XCTAssertEqual(controller.aggregateInputType, MTAggregateFunctionInputTypeFormula);
+	XCTAssertEqual(controller.formulaObjectID, formula.identifier);
+	XCTAssertEqual(controller.fieldObjectID, 0);
+
+	NSUInteger revisionBefore = context.changeRevision;
+	[controller loadViewIfNeeded];
+	[controller viewWillAppear:NO];
+	XCTAssertEqual(spy.calls, (NSUInteger)0, @"opening must not notify the delegate");
+	XCTAssertEqual(context.changeRevision, revisionBefore, @"opening must not mutate the store");
+	XCTAssertEqual(aggregate.aggregateFunction, formula, @"opening keeps the formula input");
+	XCTAssertNil(aggregate.aggregateField);
+
+	// A user function change notifies with the preserved formula input.
+	[controller didSelectFunction:MTAggregateFunctionTypeSum];
+	XCTAssertEqual(spy.calls, (NSUInteger)1);
+	XCTAssertEqual(spy.lastInputType, MTAggregateFunctionInputTypeFormula);
+	XCTAssertEqual(spy.lastInputObject, formula.identifier);
+	XCTAssertEqual(spy.lastFunctionType, MTAggregateFunctionTypeSum);
+
+	// Choosing a field is an explicit input-type change.
+	RptqQueryField *field = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:0];
+	[controller tableViewControllerChooseFieldDidFinish:nil withFieldID:field.identifier];
+	XCTAssertEqual(controller.aggregateInputType, MTAggregateFunctionInputTypeField);
+	XCTAssertEqual(controller.fieldObjectID, field.identifier);
+	XCTAssertEqual(controller.formulaObjectID, 0);
+	XCTAssertEqual(spy.calls, (NSUInteger)2);
+	XCTAssertEqual(spy.lastInputType, MTAggregateFunctionInputTypeField);
+	XCTAssertEqual(spy.lastInputObject, field.identifier);
+
+	// A field-linked aggregate opens as field input and still does not notify.
+	aggregate.aggregateFunction = nil;
+	aggregate.aggregateField = field;
+	MADTestAggregateDelegateSpy *fieldSpy = [[MADTestAggregateDelegateSpy alloc] init];
+	controller.aggregateDelegate = fieldSpy;
+	[controller setAggregateObjectToEdit:aggregate];
+	[controller viewWillAppear:NO];
+	XCTAssertEqual(controller.aggregateInputType, MTAggregateFunctionInputTypeField);
+	XCTAssertEqual(controller.fieldObjectID, field.identifier);
+	XCTAssertEqual(controller.formulaObjectID, 0);
+	XCTAssertEqual(fieldSpy.calls, (NSUInteger)0);
 }
 
 @end

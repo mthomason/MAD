@@ -632,6 +632,23 @@
 	XCTAssertEqualObjects(identifiers, (@[ @21, @20 ]), @"the reorder did not survive the incremental save");
 }
 
+- (void)testClearingAToOneRelationshipIsWrittenIncrementally {
+	RptqStoreContext *context = [self savedContextAtPath:@"clear-relationship.sqlite"];
+	RptqObject *customers = [context objectForEntity:@"RptqDatabaseSchemaTable" identifier:11];
+	XCTAssertNotNil([customers valueForKey:@"inDatabase"], @"fixture table starts with its database link");
+
+	[customers setValue:nil forKey:@"inDatabase"];
+	XCTAssertNil([customers valueForKey:@"inDatabase"], @"the relationship is cleared in memory");
+	XCTAssertTrue([context save:NULL]);
+
+	RptqStoreContext *reread = [self openContextAtPath:@"clear-relationship.sqlite"];
+	XCTAssertTrue([reread loadAllWithError:NULL]);
+	RptqObject *readBack = [reread objectForEntity:@"RptqDatabaseSchemaTable" identifier:11];
+	XCTAssertNotNil(readBack);
+	XCTAssertNil([readBack valueForKey:@"inDatabase"],
+				 @"clearing a to-one relationship persists through an incremental save");
+}
+
 - (void)testDeleteIsPendingUntilSave {
 	RptqStoreContext *context = [self savedContextAtPath:@"delete.sqlite"];
 	RptqObject *invoices = [context objectForEntity:@"RptqDatabaseSchemaTable" identifier:12];

@@ -47,6 +47,13 @@ public enum AggregateFunction
     Max = 17,
 }
 
+/// <summary>An aggregate input kind, matching <c>MTAggregateFunctionInputType</c>.</summary>
+public enum AggregateInputType
+{
+    Field = 0,
+    Formula = 1,
+}
+
 /// <summary>An aggregate scope, matching <c>MTAggregateGroupByType</c>.</summary>
 public enum AggregateScope
 {
@@ -171,6 +178,10 @@ public sealed record LayoutElement(
     /// element.</summary>
     public ImageContent? Image { get; init; }
 
+    /// <summary>An aggregate element's input kind and optional stored formula definition.</summary>
+    public AggregateInputType InputType { get; init; }
+    public FormulaContent? Formula { get; init; }
+
     internal static LayoutElement Parse(JsonElement e) => new(
         LayoutJson.Long(e, "id"),
         (ElementType)LayoutJson.Int(e, "type"),
@@ -201,22 +212,51 @@ public sealed record LayoutElement(
         LayoutJson.Double(e, "padding"),
         LayoutJson.Double(e, "margin"))
     {
-        // A barcode or image element carries one nested member each; the other
-        // elements' shape is unchanged (the members are read only when present).
+        // A barcode, image or aggregate element carries its nested/input members;
+        // the other elements' shape is unchanged (read only when present).
         Barcode = e.TryGetProperty("barcode", out var barcode) && barcode.ValueKind == JsonValueKind.Object
             ? BarcodeContent.Parse(barcode)
             : null,
         Image = e.TryGetProperty("image", out var image) && image.ValueKind == JsonValueKind.Object
             ? ImageContent.Parse(image)
             : null,
+        InputType = e.TryGetProperty("inputType", out var inputType) && inputType.ValueKind == JsonValueKind.Number
+            ? (AggregateInputType)inputType.GetInt32()
+            : AggregateInputType.Field,
+        Formula = e.TryGetProperty("formula", out var formula) && formula.ValueKind == JsonValueKind.Object
+            ? FormulaContent.Parse(formula)
+            : null,
     };
 }
 
 /// <summary>An image element's picture: the PNG bytes the engine stores, base64 encoded
-/// (empty when the element has none).</summary>
-public sealed record ImageContent(string DataBase64)
+/// (empty when the element has none), plus its presentation and field binding.</summary>
+public sealed record ImageContent(string DataBase64, int Presentation = 0, long Field = 0)
 {
-    internal static ImageContent Parse(JsonElement e) => new(LayoutJson.Str(e, "data"));
+    internal static ImageContent Parse(JsonElement e) => new(
+        LayoutJson.Str(e, "data"),
+        LayoutJson.Int(e, "presentation"),
+        LayoutJson.Long(e, "field"));
+}
+
+/// <summary>A stored formula definition linked as an aggregate's input.</summary>
+public sealed record FormulaContent(
+    long Id,
+    string Name,
+    string Source,
+    int FunctionScope = 0,
+    int FunctionType = 0,
+    int InputType = 0,
+    int ResultType = 0)
+{
+    internal static FormulaContent Parse(JsonElement e) => new(
+        LayoutJson.Long(e, "id"),
+        LayoutJson.Str(e, "name"),
+        LayoutJson.Str(e, "source"),
+        LayoutJson.Int(e, "functionScope"),
+        LayoutJson.Int(e, "functionType"),
+        LayoutJson.Int(e, "inputType"),
+        LayoutJson.Int(e, "resultType"));
 }
 
 /// <summary>One barcode element's settings, plus the base64 PNG the engine rendered for the
@@ -229,7 +269,11 @@ public sealed record BarcodeContent(
     bool UseStaticInput,
     string StaticInput,
     long Field,
-    string PreviewBase64)
+    string PreviewBase64,
+    int PayloadMode = 0,
+    bool UseStaticInput2 = false,
+    string StaticInput2 = "",
+    long Field2 = 0)
 {
     internal static BarcodeContent Parse(JsonElement e) => new(
         LayoutJson.Int(e, "type"),
@@ -239,7 +283,11 @@ public sealed record BarcodeContent(
         LayoutJson.Bool(e, "useStaticInput"),
         LayoutJson.Str(e, "staticInput"),
         LayoutJson.Long(e, "field"),
-        LayoutJson.Str(e, "preview"));
+        LayoutJson.Str(e, "preview"),
+        LayoutJson.Int(e, "payloadMode"),
+        LayoutJson.Bool(e, "useStaticInput2"),
+        LayoutJson.Str(e, "staticInput2"),
+        LayoutJson.Long(e, "field2"));
 }
 
 /// <summary>One entry in the engine's symbology catalogue (<c>barcode-types</c>).</summary>

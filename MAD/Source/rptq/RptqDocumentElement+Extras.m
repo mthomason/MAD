@@ -32,6 +32,7 @@
 #import "RptqDocumentElementGroupKey.h"
 #import "RptqDocumentElementLabel.h"
 #import "RptqDocumentElementImage.h"
+#import "RptqDocumentElementImage+Extras.h"
 #import "RptqDocumentElementLabelDataField.h"
 #import "RptqDocumentElementBarcode.h"
 #import "RptqDocumentSection+Extras.h"
@@ -83,6 +84,14 @@ NSString * const MTDocumentObjectDefinationAggregateFunctionInputType = @"MTDocu
 
 NSString * const MTDocumentObjectDefinationField1 = @"MTDocumentObjectDefinationField1";
 NSString * const MTDocumentObjectDefinationField2 = @"MTDocumentObjectDefinationField2";
+
+NSString * const MADDocumentElementDefinitionErrorDomain = @"com.everydayapps.mad.documentelement";
+
+static NSError *MADDocumentElementDefinitionError(MADDocumentElementDefinitionErrorCode code, NSString *message) {
+	return [NSError errorWithDomain: MADDocumentElementDefinitionErrorDomain
+							   code: code
+						   userInfo: @{ NSLocalizedDescriptionKey: message }];
+}
 
 // The report's own locale comes first: the numeric format stores the locale the
 // report was designed in ("en_US" in the store's text column), and the rendered text
@@ -1114,6 +1123,138 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 	return [[NSFontDescriptor alloc] initWithFontAttributes:fontAttributes];
 }
 #endif
+
+- (BOOL)canCreateDefinitionCopyWithError:(NSError * __autoreleasing *)error {
+	if (self.storeContext == nil) {
+		if (error) *error = MADDocumentElementDefinitionError(MADDocumentElementDefinitionErrorUnsupportedCopy,
+			@"The element is not attached to a store context and cannot be copied.");
+		return NO;
+	}
+	if ([self isKindOfClass:[RptqDocumentElementAggregate class]]) {
+		RptqDocumentElementAggregate *aggregate = (RptqDocumentElementAggregate *)self;
+		if (aggregate.aggregateField != nil && aggregate.aggregateFunction != nil) {
+			if (error) *error = MADDocumentElementDefinitionError(MADDocumentElementDefinitionErrorAmbiguousAggregateInput,
+				@"The aggregate links both a query field and a formula; copying would have to drop one of them.");
+			return NO;
+		}
+		RptqDocumentElementFormula *formula = aggregate.aggregateFunction;
+		if (formula != nil) {
+			if (![formula isKindOfClass:[RptqDocumentElementFormula class]] || formula.storeContext == nil) {
+				if (error) *error = MADDocumentElementDefinitionError(MADDocumentElementDefinitionErrorFormulaOwnedByAnotherAggregate,
+					@"The aggregate's linked formula is not a stored formula definition and cannot be copied.");
+				return NO;
+			}
+			RptqDocumentElementAggregate *owner = formula.includedInAggregateObject;
+			if (owner != nil && owner != aggregate) {
+				if (error) *error = MADDocumentElementDefinitionError(MADDocumentElementDefinitionErrorFormulaOwnedByAnotherAggregate,
+					@"The aggregate's linked formula belongs to another aggregate; copying would steal it.");
+				return NO;
+			}
+		}
+		return YES;
+	}
+	if ([self isKindOfClass:[RptqDocumentElementLabelDataField class]] ||
+		[self isKindOfClass:[RptqDocumentElementLabel class]] ||
+		[self isKindOfClass:[RptqDocumentElementImage class]] ||
+		[self isKindOfClass:[RptqDocumentElementBarcode class]] ||
+		[self isKindOfClass:[RptqDocumentElementFormula class]]) {
+		return YES;
+	}
+	if (error) *error = MADDocumentElementDefinitionError(MADDocumentElementDefinitionErrorUnsupportedCopy,
+		[NSString stringWithFormat: @"Element %lld (%@) cannot be duplicated losslessly.", (long long)self.identifier, NSStringFromClass([self class])]);
+	return NO;
+}
+
+- (nullable RptqDocumentElement *)newDefinitionCopyWithError:(NSError * __autoreleasing *)error {
+	if (![self canCreateDefinitionCopyWithError:error]) return nil;
+	RptqStoreContext *context = self.storeContext;
+	RptqDocumentElement *copy = (RptqDocumentElement *)[context insertObjectForEntity: NSStringFromClass([self class]) identifier: 0];
+	if (copy == nil) {
+		if (error) *error = MADDocumentElementDefinitionError(MADDocumentElementDefinitionErrorUnsupportedCopy,
+			@"The element definition could not be inserted for copying.");
+		return nil;
+	}
+	copy.type = self.type;
+
+	if ([self isKindOfClass:[RptqDocumentElementLabelDataField class]]) {
+		RptqDocumentElementLabelDataField *source = (RptqDocumentElementLabelDataField *)self;
+		RptqDocumentElementLabelDataField *destination = (RptqDocumentElementLabelDataField *)copy;
+		destination.referencesQueryField = source.referencesQueryField;
+		destination.fieldID = [source.fieldID copy];
+		destination.tableID = [source.tableID copy];
+		destination.text = [source.text copy];
+	} else if ([self isKindOfClass:[RptqDocumentElementLabel class]]) {
+		RptqDocumentElementLabel *source = (RptqDocumentElementLabel *)self;
+		((RptqDocumentElementLabel *)copy).text = [source.text copy];
+	} else if ([self isKindOfClass:[RptqDocumentElementAggregate class]]) {
+		RptqDocumentElementAggregate *source = (RptqDocumentElementAggregate *)self;
+		RptqDocumentElementAggregate *destination = (RptqDocumentElementAggregate *)copy;
+		destination.functionType = source.functionType;
+		destination.groupType = source.groupType;
+		destination.groupNumber = source.groupNumber;
+		if (source.aggregateFunction != nil) {
+			NSError *formulaError = nil;
+			RptqDocumentElement *formulaCopy = [source.aggregateFunction newDefinitionCopyWithError:&formulaError];
+			if (formulaCopy == nil) {
+				// No partial definition: the aggregate copy inserted above must not
+				// survive a failed formula-copy step.
+				[context deleteObject:copy error:NULL];
+				if (error) *error = formulaError ?: MADDocumentElementDefinitionError(MADDocumentElementDefinitionErrorUnsupportedCopy,
+					@"The aggregate's formula definition could not be copied.");
+				return nil;
+			}
+			// Setting the aggregate side wires the formula's to-one inverse to this
+			// copy; the source formula never moves away from its original aggregate.
+			destination.aggregateField = nil;
+			destination.aggregateFunction = (RptqDocumentElementFormula *)formulaCopy;
+		} else {
+			destination.aggregateFunction = nil;
+			destination.aggregateField = source.aggregateField;
+		}
+	} else if ([self isKindOfClass:[RptqDocumentElementImage class]]) {
+		RptqDocumentElementImage *source = (RptqDocumentElementImage *)self;
+		RptqDocumentElementImage *destination = (RptqDocumentElementImage *)copy;
+		[destination setPngData: [[source pngData] copy]];
+		destination.presentation = source.presentation;
+		destination.referencesField = source.referencesField;
+	} else if ([self isKindOfClass:[RptqDocumentElementBarcode class]]) {
+		RptqDocumentElementBarcode *source = (RptqDocumentElementBarcode *)self;
+		RptqDocumentElementBarcode *destination = (RptqDocumentElementBarcode *)copy;
+		destination.barcodeType = source.barcodeType;
+		destination.humanReadable = source.humanReadable;
+		destination.showErrorMessage = source.showErrorMessage;
+		destination.barcodeBorderStyle = source.barcodeBorderStyle;
+		destination.barcodeBorderType = source.barcodeBorderType;
+		destination.barcodeBorderWidth = source.barcodeBorderWidth;
+		destination.barcodeHeight = source.barcodeHeight;
+		destination.whitespaceWidth = source.whitespaceWidth;
+		destination.scale = source.scale;
+		destination.add2dComponent = source.add2dComponent;
+		destination.inputMode = source.inputMode;
+		destination.payloadMode = source.payloadMode;
+		destination.option1 = source.option1;
+		destination.option2 = source.option2;
+		destination.option3 = source.option3;
+		destination.useStaticInput1 = source.useStaticInput1;
+		destination.useStaticInput2 = source.useStaticInput2;
+		destination.inputStatic1 = [source.inputStatic1 copy];
+		destination.inputStatic2 = [source.inputStatic2 copy];
+		destination.inputField1 = [source.inputField1 copy];
+		destination.inputField2 = [source.inputField2 copy];
+		destination.referencesField1 = source.referencesField1;
+		destination.referencesField2 = source.referencesField2;
+	} else if ([self isKindOfClass:[RptqDocumentElementFormula class]]) {
+		RptqDocumentElementFormula *source = (RptqDocumentElementFormula *)self;
+		RptqDocumentElementFormula *destination = (RptqDocumentElementFormula *)copy;
+		destination.functionScope = source.functionScope;
+		destination.functionType = source.functionType;
+		destination.inputType = source.inputType;
+		destination.name = [source.name copy];
+		destination.resultType = source.resultType;
+		destination.source = [source.source copy];
+	}
+	return copy;
+}
 
 - (id)debugQuickLookObject {
 	NSMutableString *description = [[NSMutableString alloc] init];

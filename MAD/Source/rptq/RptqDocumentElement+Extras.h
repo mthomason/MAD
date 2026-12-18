@@ -34,13 +34,24 @@ extern NSString * const MTDocumentObjectDefinationField2;
 
 @class MADSectionLayoutManager, UIFontDescriptor, RptqDocumentSection;
 
+NS_ASSUME_NONNULL_BEGIN
+
+FOUNDATION_EXPORT NSString * const MADDocumentElementDefinitionErrorDomain;
+
+typedef NS_ENUM(NSInteger, MADDocumentElementDefinitionErrorCode) {
+	MADDocumentElementDefinitionErrorUnsupportedCopy = 1,
+	MADDocumentElementDefinitionErrorAmbiguousAggregateInput = 2,
+	MADDocumentElementDefinitionErrorFormulaOwnedByAnotherAggregate = 3,
+	MADDocumentElementDefinitionErrorAggregateReferenceNotFound = 4,
+};
+
 @interface RptqDocumentElement (Extras)
 	<MTProtocolLog, RptqDocumentElementFactory>
 
 	@property (readonly) MADPrintPageElementType documentObjectType;
 	@property (readonly) CGRect frame;
 
-	+ (instancetype)newDocumentElementWithIdentifier:(int64_t)identifier
+	+ (nullable instancetype)newDocumentElementWithIdentifier:(int64_t)identifier
 								   fromObjectContext:(RptqStoreContext *)context;
 
 	+ (void)removeDocumentObject:(RptqDocumentElement *)documentObject
@@ -92,15 +103,30 @@ extern NSString * const MTDocumentObjectDefinationField2;
 	- (void)setSizeWidth:(float)width;
 	- (void)setSizeHeight:(float)height;
 
-	- (NSString *)formattedString:(MADDataType)dataType forValue:(id)value;
+	- (NSString *)formattedString:(MADDataType)dataType forValue:(nullable id)value;
 
 	/// As above, but `decimals` is the source field's scale (its schema `decimals`).
 	/// The element's numeric format wins when it names a positive fraction count; a
 	/// zero count is the unconfigured default, so it falls back to `decimals` rather
 	/// than rounding every decimal to an integer.  Pass a negative value when there is
 	/// no source scale (a barcode's text, say) to keep the numeric format's count.
-	- (NSString *)formattedString:(MADDataType)dataType forValue:(id)value decimals:(NSInteger)decimals;
+	- (NSString *)formattedString:(MADDataType)dataType forValue:(nullable id)value decimals:(NSInteger)decimals;
+
+	/// YES when `-newDefinitionCopyWithError:` can reproduce this element's
+	/// definition losslessly. Does not insert, mutate or save anything.
+	- (BOOL)canCreateDefinitionCopyWithError:(NSError * _Nullable __autoreleasing *)error;
+
+	/// Inserts a fresh element of the same concrete kind into this element's
+	/// store context and copies its content definition and relationships into
+	/// it without adopting defaults intended for a new element. Placement,
+	/// geometry and style are copied by the caller. A formula-linked aggregate
+	/// gets a fresh formula entity; a formula is never shared with another
+	/// aggregate. Returns nil and fills `error` without inserting anything when
+	/// the source definition cannot be represented losslessly.
+	- (nullable RptqDocumentElement *)newDefinitionCopyWithError:(NSError * _Nullable __autoreleasing *)error;
 
 @end
+
+NS_ASSUME_NONNULL_END
 
 #endif

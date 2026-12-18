@@ -22,6 +22,8 @@
 #import <MAD/RptqDocumentElementFormula+Extras.h>
 #import <MAD/RptqDocumentElement+Extras.h>
 #import <MAD/RptqDocumentElementAggregate.h>
+#import <MAD/RptqDocumentElementAggregate+Extras.h>
+#import <MAD/RptqQueryField.h>
 #import <MAD/RptqDocument.h>
 #import <MAD/RptqDocument+Extras.h>
 #import <MAD/RptqDocumentSection.h>
@@ -132,9 +134,145 @@ static void testLogMembersUseTheName(void) {
 	MAD_PASS(debug != nil, "the debug log line exists");
 }
 
+static void testCopyAggregateWithFormulaCreatesFreshFormulaAndPreservesOriginal(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocumentElementAggregate *aggregate = (RptqDocumentElementAggregate *)[context insertObjectForEntity:@"RptqDocumentElementAggregate" identifier:0];
+	aggregate.functionType = MTAggregateFunctionTypeSum;
+	aggregate.groupType = MTAggregateGroupByTypeReport;
+	aggregate.groupNumber = 0;
+	RptqDocumentElementFormula *formula = formulaInContext(context);
+	formula.name = @"Margin";
+	formula.source = @"amount + other_amount";
+	formula.functionScope = 3;
+	formula.functionType = 7;
+	formula.inputType = 2;
+	formula.resultType = 11;
+	aggregate.aggregateFunction = formula;
+
+	NSError *error = nil;
+	MAD_PASS([aggregate canCreateDefinitionCopyWithError:&error], "a formula-linked aggregate is copyable: %s",
+			 error ? error.localizedDescription.UTF8String : "no error");
+	RptqDocumentElementAggregate *copy = (RptqDocumentElementAggregate *)[aggregate newDefinitionCopyWithError:&error];
+	MAD_PASS([copy isKindOfClass:[RptqDocumentElementAggregate class]], "the copy is an aggregate");
+	MAD_PASS(copy != aggregate && copy.identifier != aggregate.identifier, "the copy has a fresh identity");
+	MAD_PASS(copy.functionType == aggregate.functionType && copy.groupType == aggregate.groupType &&
+			 copy.groupNumber == aggregate.groupNumber, "function and scope copy");
+	MAD_PASS(copy.aggregateField == nil, "the formula copy has no field binding");
+	MAD_PASS(copy.aggregateFunction != nil && copy.aggregateFunction != formula, "the copy has a fresh formula entity");
+	MAD_PASS(copy.aggregateFunction.identifier != formula.identifier, "the copied formula has a fresh identity");
+	MAD_PASS_EQUAL(copy.aggregateFunction.name, @"Margin", "formula name copies");
+	MAD_PASS_EQUAL(copy.aggregateFunction.source, @"amount + other_amount", "formula source copies");
+	MAD_PASS(copy.aggregateFunction.functionScope == 3 && copy.aggregateFunction.functionType == 7 &&
+			 copy.aggregateFunction.inputType == 2 && copy.aggregateFunction.resultType == 11,
+			 "formula metadata copies");
+	MAD_PASS(aggregate.aggregateFunction == formula, "the original aggregate keeps its formula");
+	MAD_PASS(formula.includedInAggregateObject == aggregate, "the original formula still belongs to the original aggregate");
+	MAD_PASS(copy.aggregateFunction.includedInAggregateObject == copy, "the copied formula belongs to the copy");
+	MAD_PASS([context save:NULL], "the copied definitions save");
+}
+
+static void testCopyRejectsAggregateWithBothFieldAndFormula(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqQueryField *field = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:5];
+	RptqDocumentElementAggregate *aggregate = (RptqDocumentElementAggregate *)[context insertObjectForEntity:@"RptqDocumentElementAggregate" identifier:10];
+	RptqDocumentElementFormula *formula = (RptqDocumentElementFormula *)[context insertObjectForEntity:@"RptqDocumentElementFormula" identifier:5];
+	aggregate.aggregateField = field;
+	aggregate.aggregateFunction = formula;
+
+	NSError *error = nil;
+	MAD_PASS(![aggregate canCreateDefinitionCopyWithError:&error], "an aggregate with both inputs is not copyable");
+	MAD_PASS_EQUAL(error.domain, MADDocumentElementDefinitionErrorDomain, "the refusal uses the element definition domain");
+	MAD_PASS(error.code == MADDocumentElementDefinitionErrorAmbiguousAggregateInput, "the refusal names the ambiguous input");
+	NSUInteger before = [context objectsForEntity:@"RptqDocumentElementAggregate"].count;
+	error = nil;
+	MAD_PASS([aggregate newDefinitionCopyWithError:&error] == nil, "the ambiguous aggregate copy returns nil");
+	MAD_PASS([context objectsForEntity:@"RptqDocumentElementAggregate"].count == before,
+			 "a refused copy inserts no aggregate");
+}
+
+static void testUpdateAggregateResolvesOverlappingFieldAndFormulaIDs(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqQueryField *field = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:5];
+	RptqDocumentElementFormula *formula = (RptqDocumentElementFormula *)[context insertObjectForEntity:@"RptqDocumentElementFormula" identifier:5];
+	formula.name = @"Overlap";
+	RptqDocumentElementAggregate *aggregate = (RptqDocumentElementAggregate *)[context insertObjectForEntity:@"RptqDocumentElementAggregate" identifier:10];
+
+	NSError *error = nil;
+	MAD_PASS([aggregate updateAggregateFunctionWithFunctionType:MTAggregateFunctionTypeSum
+													  inputType:MTAggregateFunctionInputTypeField
+													  groupType:MTAggregateGroupByTypeReport
+											  aggregateObjectID:5
+													groupNumber:0
+														  error:&error],
+			 "field input resolves its query-field entity");
+	MAD_PASS(aggregate.aggregateField == field, "the field binding came from RptqQueryField, not the element table");
+	MAD_PASS(aggregate.aggregateFunction == nil, "field input clears the formula");
+
+	error = nil;
+	MAD_PASS([aggregate updateAggregateFunctionWithFunctionType:MTAggregateFunctionTypeSum
+													  inputType:MTAggregateFunctionInputTypeFormula
+													  groupType:MTAggregateGroupByTypeReport
+											  aggregateObjectID:5
+													groupNumber:0
+														  error:&error],
+			 "formula input resolves its formula entity from the shared element table");
+	MAD_PASS(aggregate.aggregateFunction == formula, "the formula binding came from RptqDocumentElementFormula");
+	MAD_PASS(aggregate.aggregateField == nil, "formula input clears the field");
+
+	RptqDocumentElementAggregate *other = (RptqDocumentElementAggregate *)[context insertObjectForEntity:@"RptqDocumentElementAggregate" identifier:11];
+	other.functionType = MTAggregateFunctionTypeCount;
+	other.groupType = MTAggregateGroupByTypePage;
+	other.groupNumber = 4;
+	error = nil;
+	MAD_PASS(![other updateAggregateFunctionWithFunctionType:MTAggregateFunctionTypeSum
+													 inputType:MTAggregateFunctionInputTypeFormula
+													 groupType:MTAggregateGroupByTypeReport
+											 aggregateObjectID:5
+												   groupNumber:0
+														 error:&error],
+			 "another aggregate cannot claim an owned formula");
+	MAD_PASS_EQUAL(error.domain, MADDocumentElementDefinitionErrorDomain, "the ownership refusal uses the definition domain");
+	MAD_PASS(error.code == MADDocumentElementDefinitionErrorFormulaOwnedByAnotherAggregate, "the refusal names the owner conflict");
+	MAD_PASS(other.aggregateFunction == nil && other.aggregateField == nil, "the refused aggregate keeps no input");
+	MAD_PASS(other.functionType == MTAggregateFunctionTypeCount && other.groupNumber == 4 &&
+			 other.groupType == MTAggregateGroupByTypePage, "the refused aggregate keeps its previous attributes");
+	MAD_PASS(formula.includedInAggregateObject == aggregate, "the original formula stays with its original aggregate");
+}
+
+static void testUpdateAggregateRollsBackWhenSaveFails(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqQueryField *field = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:5];
+	RptqDocumentElementFormula *formula = (RptqDocumentElementFormula *)[context insertObjectForEntity:@"RptqDocumentElementFormula" identifier:5];
+	formula.name = @"Rollback";
+	RptqDocumentElementAggregate *aggregate = (RptqDocumentElementAggregate *)[context insertObjectForEntity:@"RptqDocumentElementAggregate" identifier:10];
+	aggregate.functionType = MTAggregateFunctionTypeCount;
+	aggregate.groupType = MTAggregateGroupByTypePage;
+	aggregate.groupNumber = 7;
+	aggregate.aggregateField = field;
+
+	[context.store close];
+	NSError *error = nil;
+	MAD_PASS(![aggregate updateAggregateFunctionWithFunctionType:MTAggregateFunctionTypeSum
+														inputType:MTAggregateFunctionInputTypeFormula
+														groupType:MTAggregateGroupByTypeReport
+												aggregateObjectID:5
+													groupNumber:0
+														  error:&error],
+			 "a failed save reports failure");
+	MAD_PASS(error != nil, "the failed save is reported");
+	MAD_PASS(aggregate.functionType == MTAggregateFunctionTypeCount && aggregate.groupType == MTAggregateGroupByTypePage &&
+			 aggregate.groupNumber == 7, "the failed save restores the previous attributes");
+	MAD_PASS(aggregate.aggregateField == field && aggregate.aggregateFunction == nil,
+			 "the failed save restores the previous relationship");
+}
+
 MAD_TEST_MAIN("RptqDocumentElementFormulaTests",
 	MAD_TEST(testAddDocumentObjectInsertsAtTheFrontOfTheDetailRow),
 	MAD_TEST(testAutogenAttributesRoundTrip),
 	MAD_TEST(testIncludedInAggregateObjectWiresBothWays),
 	MAD_TEST(testDesignerRepresentationTextIsTheSource),
-	MAD_TEST(testLogMembersUseTheName));
+	MAD_TEST(testLogMembersUseTheName),
+	MAD_TEST(testCopyAggregateWithFormulaCreatesFreshFormulaAndPreservesOriginal),
+	MAD_TEST(testCopyRejectsAggregateWithBothFieldAndFormula),
+	MAD_TEST(testUpdateAggregateResolvesOverlappingFieldAndFormulaIDs),
+	MAD_TEST(testUpdateAggregateRollsBackWhenSaveFails));

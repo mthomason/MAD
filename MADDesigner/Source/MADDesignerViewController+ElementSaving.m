@@ -84,18 +84,25 @@ didFinishPickingMediaWithInfo:(NSDictionary *)info {
 #pragma mark MTViewControllerAggregateDelegate
 
 - (void)didUpdateggregateFunctionWithType: (MTAggregateFunctionType)functionType
-								inputType: (MTAggregateFunctionInputType __unused)inputType
+								inputType: (MTAggregateFunctionInputType)inputType
 							  inputObject: (int64_t)objectID
 								groupType: (MTAggregateGroupByType)groupType
 							  groupNumber: (int32_t)groupNumber {
 	MADocument *document = self.document;
 	RptqDocumentElementAggregate *aggregateToEdit = (RptqDocumentElementAggregate *)[document.storeContext objectForEntity:NSStringFromClass([RptqDocumentElementAggregate class]) identifier: self.aggregateToEditObjectID];
-	[aggregateToEdit updateAggregateFunctionWithFunctionType: functionType
-												   inputType: MTAggregateFunctionInputTypeField
-												   groupType: groupType
-										   aggregateObjectID: objectID
-												 groupNumber: i32abs(groupNumber)];
-	[document updateChangeCount: UIDocumentChangeDone];
+	if (aggregateToEdit == nil) return;
+	NSError *updateError = nil;
+	BOOL updated = [aggregateToEdit updateAggregateFunctionWithFunctionType: functionType
+																   inputType: inputType
+																   groupType: groupType
+														   aggregateObjectID: objectID
+																 groupNumber: i32abs(groupNumber)
+																	   error: &updateError];
+	if (updated) {
+		[document updateChangeCount: UIDocumentChangeDone];
+	} else {
+		os_log_error(GetDesignerLog(), "%s: Aggregate update refused: %@", __PRETTY_FUNCTION__, updateError);
+	}
 }
 
 #pragma mark -
@@ -197,30 +204,40 @@ didFinishPickingMediaWithInfo:(NSDictionary *)info {
 }
 
 - (void)saveAggregateLabel:(MTDocumentObjectNewAggregateViewController *)viewController {
-	
+	MTAggregateFunctionInputType inputType = viewController.aggregateInputType;
+	int64_t inputObject = inputType == MTAggregateFunctionInputTypeFormula
+		? viewController.formulaObjectID : viewController.fieldObjectID;
 	if (_editAggregate && self.aggregateToEditObjectID != 0) {
-		
-		if (viewController.fieldObjectID != 0) {
+
+		if (inputObject != 0) {
 			MADocument *document = self.document;
 			RptqDocumentElementAggregate *aggregateToEdit = (RptqDocumentElementAggregate *)[document.storeContext objectForEntity:NSStringFromClass([RptqDocumentElementAggregate class]) identifier: self.aggregateToEditObjectID];
-			[aggregateToEdit updateAggregateFunctionWithFunctionType: viewController.aggregateFunctionType
-														   inputType: MTAggregateFunctionInputTypeField
-														   groupType: viewController.aggregateGroupByType
-												   aggregateObjectID: viewController.fieldObjectID
-														 groupNumber: viewController.groupTypeSectionNumber];
-			[document updateChangeCount: UIDocumentChangeDone];
+			if (aggregateToEdit != nil) {
+				NSError *updateError = nil;
+				BOOL updated = [aggregateToEdit updateAggregateFunctionWithFunctionType: viewController.aggregateFunctionType
+																			   inputType: inputType
+																			   groupType: viewController.aggregateGroupByType
+																	   aggregateObjectID: inputObject
+																			 groupNumber: viewController.groupTypeSectionNumber
+																				   error: &updateError];
+				if (updated) {
+					[document updateChangeCount: UIDocumentChangeDone];
+				} else {
+					os_log_error(GetDesignerLog(), "%s: Aggregate update refused: %@", __PRETTY_FUNCTION__, updateError);
+				}
+			}
 		}
-		
+
 	} else {
-		if (viewController.fieldObjectID != 0) {
-			
+		if (inputObject != 0) {
+
 			NSNumber *groupNumber = [[NSNumber alloc] initWithInteger:viewController.groupTypeSectionNumber];
 			[self insertDocumentObjectNewAggregateFunctionWithType: viewController.aggregateFunctionType
-														 inputType: MTAggregateFunctionInputTypeField
-													   inputObject: viewController.fieldObjectID
+														 inputType: inputType
+													   inputObject: inputObject
 														 groupType: viewController.aggregateGroupByType
 													   groupNumber: groupNumber];
-			
+
 		}
 	}
 	[self scrollToDetailSectionView];

@@ -22,6 +22,7 @@
 
 #import "RptqDocument.h"
 #import "RptqDocumentElement+Extras.h"
+#import "RptqDocumentElementFormula.h"
 #import "RptqQueryField.h"
 #import "RptqQueryField+Extras.h"
 
@@ -32,6 +33,13 @@ static os_log_t rptq_log;
 NSString * const MTAggregateTypeKeyGroupType = @"MTAggregateTypeKeyGroupType";
 NSString * const MTAggregateTypeKeyFunctionType = @"MTAggregateTypeKeyFunctionType";
 NSString * const MTAggregateTypeKeyGroupNumber = @"MTAggregateTypeKeyGroupNumber";
+
+static NSError *MADUpdateAggregateError(MADDocumentElementDefinitionErrorCode code, NSString *message, NSError *underlying) {
+	NSMutableDictionary *userInfo = [NSMutableDictionary dictionaryWithObject: message ?: @"The aggregate could not be updated."
+																		 forKey: NSLocalizedDescriptionKey];
+	if (underlying != nil) userInfo[NSUnderlyingErrorKey] = underlying;
+	return [NSError errorWithDomain: MADDocumentElementDefinitionErrorDomain code: code userInfo: userInfo];
+}
 
 @implementation RptqDocumentElementAggregate (Extras)
 
@@ -59,6 +67,11 @@ NSString * const MTAggregateTypeKeyGroupNumber = @"MTAggregateTypeKeyGroupNumber
 
 - (NSString *)designerRepresentationText {
 	NSString *toStringHumanReadable = [self.aggregateField toStringHumanReadable];
+	if (toStringHumanReadable.length == 0 && self.aggregateFunction != nil) {
+		RptqDocumentElementFormula *formula = self.aggregateFunction;
+		toStringHumanReadable = formula.name.length > 0 ? formula.name : formula.source;
+	}
+	if (toStringHumanReadable.length == 0) toStringHumanReadable = @"";
 	NSString *functionNameShort = [RptqDocumentElementAggregate shortDisplayStringForType: self.functionType];
 	return [[NSString alloc] initWithFormat:@"%@(%@)", functionNameShort, toStringHumanReadable];
 }
@@ -130,42 +143,103 @@ NSString * const MTAggregateTypeKeyGroupNumber = @"MTAggregateTypeKeyGroupNumber
 	}
 }
 
-- (void)updateAggregateFunctionWithFunctionType:(MTAggregateFunctionType)functionType
+- (BOOL)updateAggregateFunctionWithFunctionType:(MTAggregateFunctionType)functionType
 									  inputType:(MTAggregateFunctionInputType)inputType
 									  groupType:(MTAggregateGroupByType)groupType
 							  aggregateObjectID:(int64_t)aggregateObjectID  //RptqQueryField or MTAggregateFunctionInputTypeFormula
-									groupNumber:(int32_t)groupNumber {
-	RptqStoreContext * storeContext = self.storeContext;
-	
+									groupNumber:(int32_t)groupNumber
+										  error:(NSError * __autoreleasing *)error {
+	RptqStoreContext *storeContext = self.storeContext;
+	if (storeContext == nil) {
+		if (error) *error = MADUpdateAggregateError(MADDocumentElementDefinitionErrorUnsupportedCopy,
+			@"The aggregate is not attached to a store context.", nil);
+		return NO;
+	}
+	// Resolve the target entity for the requested input kind and validate it before
+	// changing any attribute or relationship.
+	RptqQueryField *field = nil;
+	RptqDocumentElementFormula *formula = nil;
+	switch (inputType) {
+		case MTAggregateFunctionInputTypeField: {
+			if (aggregateObjectID != 0) {
+				RptqObject *object = [storeContext objectForEntity: NSStringFromClass([RptqQueryField class])
+														identifier: aggregateObjectID];
+				if (![object isKindOfClass: [RptqQueryField class]]) {
+					os_log_error(rptq_log, "Query field %lld not found for aggregate %lld", aggregateObjectID, self.identifier);
+					if (error) *error = MADUpdateAggregateError(MADDocumentElementDefinitionErrorAggregateReferenceNotFound,
+						[NSString stringWithFormat: @"No query field has identifier %lld.", aggregateObjectID], nil);
+					return NO;
+				}
+				field = (RptqQueryField *)object;
+			}
+			break;
+		}
+		case MTAggregateFunctionInputTypeFormula: {
+			if (aggregateObjectID != 0) {
+				RptqObject *object = [storeContext objectForEntity: NSStringFromClass([RptqDocumentElementFormula class])
+														identifier: aggregateObjectID];
+				if (![object isKindOfClass: [RptqDocumentElementFormula class]]) {
+					os_log_error(rptq_log, "Formula %lld not found for aggregate %lld", aggregateObjectID, self.identifier);
+					if (error) *error = MADUpdateAggregateError(MADDocumentElementDefinitionErrorAggregateReferenceNotFound,
+						[NSString stringWithFormat: @"No formula has identifier %lld.", aggregateObjectID], nil);
+					return NO;
+				}
+				formula = (RptqDocumentElementFormula *)object;
+				RptqDocumentElementAggregate *owner = formula.includedInAggregateObject;
+				if (owner != nil && owner != self) {
+					if (error) *error = MADUpdateAggregateError(MADDocumentElementDefinitionErrorFormulaOwnedByAnotherAggregate,
+						[NSString stringWithFormat: @"Formula %lld belongs to another aggregate.", aggregateObjectID], nil);
+					return NO;
+				}
+			}
+			break;
+		}
+		default: {
+			if (error) *error = MADUpdateAggregateError(MADDocumentElementDefinitionErrorUnsupportedCopy,
+				[NSString stringWithFormat: @"Unsupported aggregate input type %d.", (int)inputType], nil);
+			return NO;
+		}
+	}
+
+	const MTAggregateFunctionType previousFunctionType = self.functionType;
+	const MTAggregateGroupByType previousGroupType = self.groupType;
+	const int32_t previousGroupNumber = self.groupNumber;
+	RptqQueryField *previousField = self.aggregateField;
+	RptqDocumentElementFormula *previousFormula = self.aggregateFunction;
+
 	self.functionType = functionType;
 	self.groupNumber = groupNumber;
 	self.groupType = groupType;
-	
-	RptqObject *aggregateObject = [storeContext objectForEntity:NSStringFromClass([RptqDocumentElement class])
-														 identifier:aggregateObjectID];
-	if (!aggregateObject) {
-		os_log_error(rptq_log, "Error loading aggregate object with ID: %lld", aggregateObjectID);
-	}
 	switch (inputType) {
 		case MTAggregateFunctionInputTypeField: {
-			self.aggregateField = (RptqQueryField *)aggregateObject;
+			self.aggregateField = field;
 			self.aggregateFunction = nil;
 			break;
 		}
 		case MTAggregateFunctionInputTypeFormula: {
 			self.aggregateField = nil;
-			self.aggregateFunction = (RptqDocumentElementFormula *)aggregateObject;
+			self.aggregateFunction = formula;
 			break;
 		}
 		default:
 			break;
 	}
-	
+
 	NSError * __autoreleasing saveError = nil;
 	if (![storeContext save:&saveError]) {
+		// A failed save must not leave the in-memory aggregate claiming values that
+		// were never persisted (or that the store rejected).
+		self.functionType = previousFunctionType;
+		self.groupType = previousGroupType;
+		self.groupNumber = previousGroupNumber;
+		self.aggregateField = previousField;
+		self.aggregateFunction = previousFormula;
 		os_log_error(rptq_log, "Error saving managed object: %s", saveError.localizedDescription.UTF8String);
+		if (error) *error = MADUpdateAggregateError(MADDocumentElementDefinitionErrorUnsupportedCopy,
+			saveError.localizedDescription ?: @"The aggregate could not be saved.", saveError);
+		return NO;
 	}
-	
+	return YES;
 }
 
 - (id)debugQuickLookObject {

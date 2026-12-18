@@ -76,15 +76,16 @@ elevated Windows workstation (Visual Studio, MSYS2, Clang, GNUstep from source â
 see `docs/developers/build/windows.md`), so the workflow downloads the
 `mad-windows-x64.zip` asset from a release and runs the .NET suites against it.
 The pinned asset is attached to a **CI-only prerelease** at
-`https://github.com/mthomason/MAD/releases/tag/ci-windows-engine-c24a3114`, not
+`https://github.com/mthomason/MAD/releases/tag/ci-windows-engine-f645c14d`, not
 to a product release. It is a Windows verification dependency, not a product
 download; the latest stable release remains `v0.8.0`. The asset was built from
-clean merged commit `c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1,
-revision r5487, serve protocol 2). Two values in the workflow pin that asset:
+clean commit `f645c14d98cd3ec90c9e1bba4ec3facd26c65e9b` (PR #123 product
+revision; engine 9.1, revision r5695, serve protocol 2). Two values in the
+workflow pin that asset:
 
 ```yaml
-MAD_ENGINE_TAG: ci-windows-engine-c24a3114
-MAD_ENGINE_SHA256: e4fcbc4f8a1d9cad33ab403bb41cca51c8c4e3be47fc017c8cd3e31b3ff0a3d7
+MAD_ENGINE_TAG: ci-windows-engine-f645c14d
+MAD_ENGINE_SHA256: 8b3db723f38276786260230e850aca7dc5c7be0ce8c6cf05e1cefd691166aa7f
 ```
 
 The checksum is verified before extraction, so a replaced, truncated, or

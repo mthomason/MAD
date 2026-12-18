@@ -108,6 +108,24 @@ typedef struct {
 
 @end
 
+// Injects a page-build failure through the builder seam, so the renderer's
+// error-recording path is exercised without a live formatter.
+@interface MADRendererFailingBuild : MADPrintPageRenderer
+@property (nonatomic, strong) NSError *failure;
+@end
+
+@implementation MADRendererFailingBuild
+
+- (MADReportPageRepresentation *)buildPageAtIndex:(NSUInteger)pageIndex
+										  context:(CGContextRef)ctx
+									   inPageRect:(CGRect)pageRect
+											 error:(NSError * __autoreleasing *)error {
+	if (error != NULL) *error = self.failure;
+	return nil;
+}
+
+@end
+
 #pragma mark - Tests
 
 @interface MADPrintPageRendererTests : XCTestCase
@@ -328,6 +346,40 @@ typedef struct {
 	}];
 
 	[self assertPixelIsWhite:pixel];
+}
+
+- (void)testFailedPageBuildRecordsRenderErrorForTheVoidDrawingPath {
+	MADRendererTestSource *source = [[MADRendererTestSource alloc] init];
+	MADRendererFailingBuild *renderer = [[MADRendererFailingBuild alloc] initWithDataSource:source];
+	NSError *failure = [NSError errorWithDomain:MADReportRenderErrorDomain
+											code:MADReportRenderErrorPageBuildFailed
+										userInfo:@{ NSLocalizedDescriptionKey: @"Injected page build failure" }];
+	renderer.failure = failure;
+
+	[self pixelAfterDrawing:^ {
+		[renderer drawPageAtIndex:(NSInteger)0 inRect:CGRectMake(0.0, 0.0, 1.0, 1.0)];
+	}];
+
+	XCTAssertNotNil(renderer.renderError);
+	XCTAssertEqualObjects(renderer.renderError.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(renderer.renderError.code, MADReportRenderErrorPageBuildFailed);
+	XCTAssertEqualObjects(renderer.renderError.localizedDescription, @"Injected page build failure");
+}
+
+- (void)testSuccessfulPageDrawLeavesRenderErrorNil {
+	MADRendererTestSource *source = [[MADRendererTestSource alloc] init];
+	MADRendererTestFormatter *formatter = [[MADRendererTestFormatter alloc] init];
+	formatter.testNumberOfPages = 3;
+	source.reportFormatter = formatter;
+	MADPrintPageRenderer *renderer = [[MADPrintPageRenderer alloc] initWithDataSource:source];
+
+	[self pixelAfterDrawing:^ {
+		[renderer drawPageAtIndex:5
+						   inRect:CGRectMake(0.0, 0.0, 1.0, 1.0)
+		 withTransparentBackground:NO];
+	}];
+
+	XCTAssertNil(renderer.renderError);
 }
 
 @end

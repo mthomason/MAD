@@ -21,6 +21,7 @@
 #import <MAD/MADocument.h>
 #import <MAD/RptqQueryField+Extras.h>
 #import <MAD/RptqDocumentElementAggregate+Extras.h>
+#import <MAD/RptqDocumentElementFormula.h>
 #import <MADCocoaExtensions/MADLabelTitle.h>
 
 #import <UIKit/UIStoryboardSegue.h>
@@ -40,7 +41,9 @@
 
 - (void)tableViewControllerChooseFieldDidFinish: (MADQueryChooseFieldController *)controller
 									withFieldID: (int64_t)fieldID {
+	self.aggregateInputType = MTAggregateFunctionInputTypeField;
 	self.fieldObjectID = fieldID;
+	self.formulaObjectID = 0;
 	RptqQueryField *field = (RptqQueryField *)[self.document.storeContext objectForEntity:NSStringFromClass([RptqQueryField class]) identifier:fieldID];
 	self.tableViewCellAggregateInput.detailTextLabel.text = [NSString stringWithFormat:NSLocalizedString(@"Field: %@", @"Field: %@"), [field display]];
 	[self updateDisplay];
@@ -165,16 +168,18 @@
 		
 		
 	} else if ([action.identifier isEqualToString:@"MTSegueAggregateFieldSave"]) {
-		
+
 		MADQueryChooseFieldController *dynamicFieldController = action.sourceViewController;
+		self.aggregateInputType = MTAggregateFunctionInputTypeField;
 		self.fieldObjectID = dynamicFieldController.queryFieldID;
-		
+		self.formulaObjectID = 0;
+
 		NSString *formatString = NSLocalizedString(@"Field: %@", @"Field: %@");
 		RptqQueryField *queryField = (RptqQueryField *)[self.document.storeContext objectForEntity:NSStringFromClass([RptqQueryField class]) identifier:self.fieldObjectID];
 		NSString *display = [queryField display];
 		NSString *detailtext = [[NSString alloc] initWithFormat:formatString, display];
 		_tableViewCellAggregateInput.detailTextLabel.text = detailtext;
-		
+
 	}
 	
 	if (aggregateFunctionType != MTAggregateFunctionTypeNotSet) {
@@ -203,27 +208,50 @@
 }
 */
 
-- (void)updateDisplay {
-	
+// Loading and refreshing the inspector only updates displayed values; it must
+// never notify the delegate or mutate the stored aggregate. Explicit user
+// selections call -updateDisplay, which refreshes and then notifies.
+- (void)refreshDisplay {
 	[self updateField];
 	[self updateFunctionType];
 	[self updateGroupType];
-	
-	id <MTViewControllerAggregateDelegate> aggregateDelegate;
-	aggregateDelegate = _aggregateDelegate;
-	if (aggregateDelegate) {
+	BOOL hasInput = self.aggregateInputType == MTAggregateFunctionInputTypeFormula
+		? self.formulaObjectID != 0
+		: self.fieldObjectID != 0;
+	self.navigationItem.rightBarButtonItem.enabled = hasInput;
+}
 
+- (void)notifyAggregateDidChange {
+	id <MTViewControllerAggregateDelegate> aggregateDelegate = _aggregateDelegate;
+	if (aggregateDelegate) {
+		int64_t inputObject = self.aggregateInputType == MTAggregateFunctionInputTypeFormula
+			? self.formulaObjectID : self.fieldObjectID;
 		[aggregateDelegate didUpdateggregateFunctionWithType: self.aggregateFunctionType
-												   inputType: MTAggregateFunctionInputTypeField
-												 inputObject: self.fieldObjectID
+												   inputType: self.aggregateInputType
+												 inputObject: inputObject
 												   groupType: self.aggregateGroupByType
 												 groupNumber: self.groupTypeSectionNumber];
 	}
-	self.navigationItem.rightBarButtonItem.enabled = self.fieldObjectID != 0;
+}
+
+- (void)updateDisplay {
+	[self refreshDisplay];
+	[self notifyAggregateDidChange];
 }
 
 - (void)updateField {
-	if (self.fieldObjectID != 0) {
+	if (self.aggregateInputType == MTAggregateFunctionInputTypeFormula) {
+		NSString *display = nil;
+		if (self.formulaObjectID != 0 && self.document != nil) {
+			RptqDocumentElementFormula *formula = (RptqDocumentElementFormula *)[self.document.storeContext
+				objectForEntity: NSStringFromClass([RptqDocumentElementFormula class])
+					 identifier: self.formulaObjectID];
+			display = formula.name.length > 0 ? formula.name : formula.source;
+		}
+		self.tableViewCellAggregateInput.detailTextLabel.text = display.length > 0
+			? [NSString stringWithFormat: NSLocalizedString(@"Formula: %@", @"Aggregate input cell showing a linked formula definition. %@ is its name or source."), display]
+			: NSLocalizedString(@"Formula", @"Aggregate input cell when the linked formula has no name or source.");
+	} else if (self.fieldObjectID != 0) {
 		RptqQueryField *fieldObject = (RptqQueryField *)[self.document.storeContext objectForEntity:NSStringFromClass([RptqQueryField class]) identifier:self.fieldObjectID];
 		self.tableViewCellAggregateInput.detailTextLabel.text = [NSString stringWithFormat:NSLocalizedString(@"Field: %@", @"Field: %@"), [fieldObject display]];
 	}
@@ -300,7 +328,15 @@
 	self.aggregateFunctionType = aggregateDocumentObject.functionType;
 	self.aggregateGroupByType = aggregateDocumentObject.groupType;
 	self.groupTypeSectionNumber = aggregateDocumentObject.groupNumber;
-	self.fieldObjectID = aggregateDocumentObject.aggregateField.identifier;
+	if (aggregateDocumentObject.aggregateField == nil && aggregateDocumentObject.aggregateFunction != nil) {
+		self.aggregateInputType = MTAggregateFunctionInputTypeFormula;
+		self.fieldObjectID = 0;
+		self.formulaObjectID = aggregateDocumentObject.aggregateFunction.identifier;
+	} else {
+		self.aggregateInputType = MTAggregateFunctionInputTypeField;
+		self.fieldObjectID = aggregateDocumentObject.aggregateField.identifier;
+		self.formulaObjectID = 0;
+	}
 	self.editmode = YES;
 }
 - (IBAction)save:(id)sender {
@@ -325,7 +361,7 @@
 	if (self.editmode) {
 		[self setEditmode:NO];
 	}
-	[self updateDisplay];
+	[self refreshDisplay];
 }
 
 - (void)viewDidAppear:(BOOL)animated {

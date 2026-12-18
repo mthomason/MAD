@@ -41,8 +41,10 @@
 
 	@property (nonatomic, assign) MTAggregateFunctionType aggregateFunctionType;
 	@property (nonatomic, assign) MTAggregateGroupByType aggregateGroupByType;
+	@property (nonatomic, assign) MTAggregateFunctionInputType aggregateInputType;
 	@property (nonatomic, assign) int32_t groupTypeSectionNumber;
 	@property (nonatomic, assign) int64_t fieldObjectID;
+	@property (nonatomic, assign) int64_t formulaObjectID;
 
 	@property (nonatomic, assign) BOOL editmode;
 

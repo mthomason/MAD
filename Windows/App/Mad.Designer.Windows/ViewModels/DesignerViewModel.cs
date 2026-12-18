@@ -432,7 +432,9 @@ public sealed class DesignerViewModel : ObservableObject
 
     private static ElementContent CaptureContent(LayoutElement el) => new(
         Text: el.Text,
-        Field: el.IsBarcode ? (el.Barcode?.Field ?? 0) : (el.Field != 0 ? el.Field : null),
+        Field: el.IsBarcode ? (el.Barcode?.Field ?? 0)
+            : el.IsAggregate ? (el.InputType == AggregateInputType.Formula ? null : el.Field)
+            : (el.Field != 0 ? el.Field : null),
         Function: el.IsAggregate ? (int)el.Function : null,
         Scope: el.IsAggregate ? (int)el.Scope : null,
         Group: el.IsAggregate ? el.Group : null)
@@ -443,6 +445,13 @@ public sealed class DesignerViewModel : ObservableObject
         // An empty string clears an image element's picture, so the undo/redo
         // round-trip can take a picture away as well as put one back.
         Data = el.IsImage ? el.Image?.DataBase64 ?? "" : null,
+        Presentation = el.IsImage ? el.Image?.Presentation : null,
+        PayloadMode = el.IsBarcode ? el.Barcode?.PayloadMode : null,
+        Field2 = el.IsBarcode ? el.Barcode?.Field2 : null,
+        UseStaticInput2 = el.IsBarcode ? el.Barcode?.UseStaticInput2 : null,
+        StaticInput2 = el.IsBarcode ? el.Barcode?.StaticInput2 : null,
+        InputType = el.IsAggregate ? (int)el.InputType : null,
+        Formula = el.IsAggregate ? el.Formula : null,
     };
 
     private static ElementTypography CaptureTypography(LayoutElement el) => new(
