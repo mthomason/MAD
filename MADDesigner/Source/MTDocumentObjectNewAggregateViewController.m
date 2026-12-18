@@ -74,7 +74,7 @@
 
 - (void)didSelectGroupBySectionNumber:(int32_t)groupNumber {
 	NSString *format = [RptqDocumentElementAggregate newStringDisplayForGroupByType: MTAggregateGroupByTypeSection];
-	NSString *detail = [[NSString alloc] initWithFormat:format, groupNumber];
+	NSString *detail = [[NSString alloc] initWithFormat:format, [RptqDocumentElementAggregate displayGroupNumberForStoredLevel:groupNumber]];
 	self.groupTypeSectionNumber = groupNumber;
 	self.aggregateGroupByType = MTAggregateGroupByTypeSection;
 	self.tableViewCellAggregateGroupBy.detailTextLabel.text = detail;
@@ -140,7 +140,7 @@
 		switch (self.aggregateGroupByType) {
 			case MTAggregateGroupByTypeSection: {
 				
-				int32_t group = self.groupTypeSectionNumber;
+				int32_t group = [RptqDocumentElementAggregate displayGroupNumberForStoredLevel:self.groupTypeSectionNumber];
 				NSString *format = [RptqDocumentElementAggregate newStringDisplayForGroupByType: MTAggregateGroupByTypeSection];
 				NSString *detail = [NSString stringWithFormat:format, group];
 				self.tableViewCellAggregateGroupBy.detailTextLabel.text = detail;
@@ -265,7 +265,7 @@
 	switch (self.aggregateGroupByType) {
 		case MTAggregateGroupByTypeSection: {
 			NSString *format = [RptqDocumentElementAggregate newStringDisplayForGroupByType: MTAggregateGroupByTypeSection];
-			self.tableViewCellAggregateGroupBy.detailTextLabel.text = [NSString stringWithFormat:format, self.groupTypeSectionNumber];
+			self.tableViewCellAggregateGroupBy.detailTextLabel.text = [NSString stringWithFormat:format, [RptqDocumentElementAggregate displayGroupNumberForStoredLevel:self.groupTypeSectionNumber]];
 			break;
 			
 		}

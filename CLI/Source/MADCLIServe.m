@@ -4865,8 +4865,6 @@ static void MADCLIServeAddElement(NSDictionary *params, NSMutableDictionary <NSN
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, [NSString stringWithFormat: @"section %lld is not part of query %lld's layout.", sectionID, query.identifier]);
 		return;
 	}
-	MADCLIServeEnsureFirstRow(section, context);
-
 	RptqDocumentElement *element = nil;
 	double w = 120.0, h = 22.0;
 	if ([kind isEqualToString: @"label"]) {
@@ -4890,21 +4888,28 @@ static void MADCLIServeAddElement(NSDictionary *params, NSMutableDictionary <NSN
 		w = 140.0; h = 22.0;
 		element = df;
 	} else if ([kind isEqualToString: @"aggregate"]) {
+		MTAggregateGroupByType aggregateGroupType = MTAggregateGroupByTypeReport;
+		int32_t aggregateGroupNumber = 0;
+		if (section.type == MADDocumentSectionTypeGroupHeader || section.type == MADDocumentSectionTypeGroupFooter) {
+			// The renderer addresses group levels from zero; a group section knows
+			// its group, and the sorted order is the level order.  Reject an
+			// unresolved owning group instead of silently choosing level zero.
+			NSArray<RptqQueryGroup *> *groups = [query sortedQueryGroups];
+			NSUInteger level = section.inGroup != nil ? [groups indexOfObject: section.inGroup] : NSNotFound;
+			if (level == NSNotFound) {
+				MADCLIServeWriteError(requestID, MADCLIExitUsage, @"The selected group band is not attached to a group of this query; restore the grouping before adding a group aggregate.");
+				return;
+			}
+			aggregateGroupType = MTAggregateGroupByTypeSection;
+			aggregateGroupNumber = (int32_t)level;
+		} else if (section.type == MADDocumentSectionTypePageHeader || section.type == MADDocumentSectionTypePageFooter) {
+			aggregateGroupType = MTAggregateGroupByTypePage;
+		}
 		RptqDocumentElementAggregate *agg = (RptqDocumentElementAggregate *)[context insertObjectForEntity: NSStringFromClass([RptqDocumentElementAggregate class]) identifier: 0];
 		agg.type = (int16_t)MADPrintPageElementTypeAggregate;
 		agg.functionType = MTAggregateFunctionTypeSum;
-		if (section.type == MADDocumentSectionTypeGroupHeader || section.type == MADDocumentSectionTypeGroupFooter) {
-			agg.groupType = MTAggregateGroupByTypeSection;
-			// The renderer addresses group levels from zero; a group section knows
-			// its group, and the sorted order is the level order.
-			NSArray<RptqQueryGroup *> *groups = [query sortedQueryGroups];
-			NSUInteger level = section.inGroup != nil ? [groups indexOfObject: section.inGroup] : NSNotFound;
-			agg.groupNumber = level == NSNotFound ? 0 : (int32_t)level;
-		} else if (section.type == MADDocumentSectionTypePageHeader || section.type == MADDocumentSectionTypePageFooter) {
-			agg.groupType = MTAggregateGroupByTypePage;
-		} else {
-			agg.groupType = MTAggregateGroupByTypeReport;
-		}
+		agg.groupType = aggregateGroupType;
+		agg.groupNumber = aggregateGroupNumber;
 		agg.aggregateField = MADCLIServeFirstQueryField(query);
 		w = 144.0; h = 22.0;
 		element = agg;
@@ -4948,6 +4953,7 @@ static void MADCLIServeAddElement(NSDictionary *params, NSMutableDictionary <NSN
 		return;
 	}
 
+	MADCLIServeEnsureFirstRow(section, context);
 	[element setSizeWidth: (float)w height: (float)h];
 	[section addDocumentObject: element withDropPoint: CGPointMake(x, y) managedObjectContext: context];
 	MADCLIServeSetElementOrigin(element, x, y);

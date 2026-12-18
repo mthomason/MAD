@@ -29,6 +29,11 @@ NS_ASSUME_NONNULL_BEGIN
 	+ (NSString *)newStringDisplayForType:(MTAggregateFunctionType)aggregateFunctionType;
 	+ (NSString *)newStringDisplayForGroupByType:(MTAggregateGroupByType)groupByType;
 
+	/// Human group numbering for a stored zero-based section group level.  The
+	/// stored level is what the renderer consumes; display only adds one for a
+	/// valid non-negative level and leaves invalid negative values unchanged.
+	+ (int32_t)displayGroupNumberForStoredLevel:(int32_t)groupNumber;
+
 	/// Resolves `aggregateObjectID` as the entity its `inputType` names
 	/// (`RptqQueryField` for Field, `RptqDocumentElementFormula` for Formula),
 	/// validates the formula is not owned by a different aggregate, and only then
