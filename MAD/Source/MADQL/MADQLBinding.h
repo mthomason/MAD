@@ -182,6 +182,33 @@ typedef NS_ENUM(NSInteger, MADQLBoundNodeKind) {
 /// to MADQLCanonicalTextForStatement when the statement is already explicit.
 FOUNDATION_EXPORT NSString *MADQLCanonicalTextForBoundStatement(MADQLBoundStatement *boundStatement);
 
+/// How one source-local ORDER BY key lowers to the driver's SQL dialect.  The
+/// decision is shared by binder planning, executor validation and SQL
+/// generation so every path accepts and emits the same shape.
+typedef NS_ENUM(NSInteger, MADQLSourceOrderStrategy) {
+	/// The driver accepts `NULLS FIRST` / `NULLS LAST` directly.
+	MADQLSourceOrderStrategyNativeClause = 0,
+	/// The driver has fixed NULL placement and its default already matches.
+	MADQLSourceOrderStrategyNativeDirection = 1,
+	/// Emit a deterministic null-rank term before the directed value term.
+	MADQLSourceOrderStrategyRankTerm = 2,
+	/// The driver cannot prove equivalent NULL placement; refuse.
+	MADQLSourceOrderStrategyUnsupported = 3,
+};
+
+/// The ordering decision for one key and driver token.
+FOUNDATION_EXPORT MADQLSourceOrderStrategy MADQLSourceOrderStrategyForDriverToken(NSString * _Nullable driverToken,
+																				 MADQLOrderDirection direction,
+																				 MADQLNullsPlacement placement);
+
+/// The complete ORDER BY term(s) for one resolved, dialect-quoted expression;
+/// nil when the driver cannot prove equivalence.  `expressionSQL` must already
+/// be a binder-verified expression quoted through the database dialect.
+FOUNDATION_EXPORT NSString * _Nullable MADQLSourceOrderTermsForKey(NSString *expressionSQL,
+																  NSString * _Nullable driverToken,
+																  MADQLOrderDirection direction,
+																  MADQLNullsPlacement placement);
+
 /// Build the CLI/plan representation without reading any source rows.  SQL is
 /// filled only when a driver instance is supplied through `sourceSQLProvider`
 /// (a block returning a MADDatabase * for a source name, or nil).

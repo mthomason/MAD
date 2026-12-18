@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
+using Mad.Client;
 using Mad.Designer.Windows.Engine;
 using Mad.Designer.Windows.Infrastructure;
 using Mad.Designer.Windows.Models;
@@ -88,6 +89,42 @@ public sealed class EngineServiceTests
         string csv = await service.ExportAsync(open.Handle, "csv");
         var lines = csv.Split("\r\n", StringSplitOptions.None);
         Assert.Equal(78, lines.Length);
+    }
+
+    [Fact]
+    public async Task CloseAsync_IsCapabilityNegotiated_AndReleasesCleanHandles()
+    {
+        await using var service = new EngineService();
+        var open = await service.OpenAsync(MadPathResolver.DefaultDocument());
+        EngineInfo? info = await service.EngineInfoAsync();
+        bool advertised = false;
+        if (info != null)
+        {
+            foreach (string capability in info.Capabilities)
+            {
+                if (capability == "close") { advertised = true; break; }
+            }
+        }
+        bool closed = await service.CloseAsync(open.Handle);
+        Assert.Equal(advertised, closed);
+        if (advertised)
+        {
+            // A source-built engine that advertises close releases the handle and
+            // refuses stale requests without touching later documents.
+            var stale = await Assert.ThrowsAsync<Mad.Client.MadEngineException>(
+                () => service.DescribeAsync(open.Handle));
+            Assert.Equal(1, stale.Code);
+            var again = await service.OpenAsync(MadPathResolver.DefaultDocument());
+            Assert.True(again.Handle > open.Handle);
+            Assert.NotEmpty((await service.DescribeAsync(again.Handle)).Columns);
+        }
+        else
+        {
+            // An older engine without the close capability is left untouched and
+            // the open handle keeps working; no unknown-method failure occurs.
+            Assert.True(closed == false);
+            Assert.NotEmpty((await service.DescribeAsync(open.Handle)).Columns);
+        }
     }
 
     [Fact]

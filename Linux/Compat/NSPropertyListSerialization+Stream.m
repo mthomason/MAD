@@ -22,14 +22,19 @@
 					 options:(NSUInteger)opt
 					  format:(NSPropertyListFormat *)format
 					   error:(NSError **)error {
-	[stream open];
+	// The stream is caller-owned and already open: MADDataTable's
+	// -loadFromCacheWithUrl: opens it before this call and closes it after, the
+	// way Apple's +propertyListWithStream: reads an open stream.  GNUstep's
+	// GSFileInputStream -open allocates a new descriptor on every call and
+	// overwrites the previous one, so opening it again leaks the original
+	// descriptor and closing it here closes only the second descriptor.  Read
+	// the existing stream without opening or closing it.
 	NSMutableData *data = [NSMutableData data];
 	uint8_t buffer[4096];
 	NSInteger read = 0;
 	while ((read = [stream read:buffer maxLength:sizeof(buffer)]) > 0) {
 		[data appendBytes:buffer length:(NSUInteger)read];
 	}
-	[stream close];
 	if (read < 0) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:@"MADCompatPropertyList"

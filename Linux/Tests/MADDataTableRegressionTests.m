@@ -57,6 +57,13 @@ static NSString * const MADDataTableSingleColumnEnumeratorClassName = @"MADDataT
 
 #import <MAD/MADDataTable+Constructor.h>
 
+#if defined(__linux__)
+#include <dirent.h>
+#include <limits.h>
+#include <string.h>
+#include <unistd.h>
+#endif
+
 // QOS_CLASS_USER_INITIATED is Darwin's spelling of this queue's priority; the
 // Linux libdispatch names the same band DISPATCH_QUEUE_PRIORITY_HIGH (its header
 // maps the two together), so the global queue is asked for that off Apple.
@@ -193,6 +200,30 @@ static MADDataTableVirtual *newVirtualTableWithTag(NSUInteger tag) {
 
 	return table;
 }
+
+#if defined(__linux__)
+/// Counts open descriptors whose target is exactly `path`.
+static int MADRegressionOpenFDCountForPath(NSString *path) {
+    const char *target = path.UTF8String;
+    if (target == NULL) return -1;
+    DIR *directory = opendir("/proc/self/fd");
+    if (directory == NULL) return -1;
+    int count = 0;
+    struct dirent *entry = NULL;
+    while ((entry = readdir(directory)) != NULL) {
+        if (entry->d_name[0] == '.') continue;
+        char linkPath[PATH_MAX];
+        char targetBuffer[PATH_MAX];
+        snprintf(linkPath, sizeof(linkPath), "/proc/self/fd/%s", entry->d_name);
+        ssize_t length = readlink(linkPath, targetBuffer, sizeof(targetBuffer) - 1);
+        if (length <= 0) continue;
+        targetBuffer[length] = '\0';
+        if (strcmp(targetBuffer, target) == 0) count++;
+    }
+    closedir(directory);
+    return count;
+}
+#endif
 
 /// Inserts rows through the bulk path, which is the only path that binds values.
 static void bulkInsertRows(NSArray <NSArray *> *rows, MADDataTableFast *table) {
@@ -678,6 +709,73 @@ static void testVirtualTableCacheAndReloadFromDisk(void) {
 
 	// MADDataTableVirtual reloads its sort index from the same plist it wrote.
 	MAD_PASS_EQUAL([restored objectAtRow:0][@"name"], @"alice", "the first row survives the cache");
+	regressionTearDown();
+}
+
+/// CONTRACT: loading a cached map is a bounded stream lifetime operation. The
+/// Linux GNUstep plist-stream shim must read the stream opened by the loader
+/// without opening it a second time; a second GNUstep open allocates another
+/// descriptor and loses the first, leaving one deleted .mdcache descriptor per
+/// load. Malformed cache input and a missing file must not retain descriptors
+/// either.
+static void testBaseTableLoadFromCacheReleasesStreamDescriptors(void) {
+	regressionSetUp();
+#if defined(__linux__)
+	MADDataTableVirtual *source = newVirtualTableWithTag(11);
+	NSError *error = nil;
+	[source addRow:@[@"alice", @30] error:&error];
+	[source addRow:@[@"bob", @20] error:&error];
+	source.name = @"people";
+	NSURL *url = [gRegressionCacheDirectory URLByAppendingPathComponent:[source newFilenameMDCache]];
+	MAD_PASS([source cacheWithUrl:url error:&error], "cacheWithUrl writes the map");
+	MAD_PASS(MADRegressionOpenFDCountForPath(url.path) == 0, "no descriptor is open before loading");
+	for (int attempt = 0; attempt < 3; attempt++) {
+		MADDataTableVirtual *restored = [[MADDataTableVirtual alloc] initWithId:11];
+		NSError *loadError = nil;
+		MAD_PASS([restored loadFromCacheWithUrl:url error:&loadError],
+				 "load %d succeeds: %s", attempt, [[loadError description] UTF8String]);
+		MAD_PASS_EQUAL(restored.name, @"people", "the loaded name survives");
+		MAD_PASS_EQUAL([restored allObjects], [source allObjects], "the loaded rows survive");
+	}
+	int normalOpen = MADRegressionOpenFDCountForPath(url.path);
+	MAD_PASS(normalOpen == 0, "repeated valid loads retain no map descriptor (open=%d)", normalOpen);
+
+	NSURL *malformed = [gRegressionCacheDirectory URLByAppendingPathComponent:@"malformed.mdcache"];
+	MAD_PASS([@"not a property list" writeToFile:malformed.path atomically:YES encoding:NSUTF8StringEncoding error:NULL],
+			 "the malformed fixture writes");
+	for (int attempt = 0; attempt < 2; attempt++) {
+		MADDataTable *bad = [[MADDataTable alloc] initWithId:1];
+		NSError *badError = nil;
+		MAD_PASS(![bad loadFromCacheWithUrl:malformed error:&badError], "malformed load %d fails", attempt);
+		MAD_PASS(badError != nil, "malformed load %d reports an error", attempt);
+	}
+	int malformedOpen = MADRegressionOpenFDCountForPath(malformed.path);
+	MAD_PASS(malformedOpen == 0, "malformed cache loads retain no descriptor (open=%d)", malformedOpen);
+
+	NSURL *missing = [gRegressionCacheDirectory URLByAppendingPathComponent:@"missing.mdcache"];
+	MADDataTable *missingTable = [[MADDataTable alloc] initWithId:1];
+	NSError *missingError = nil;
+	MAD_PASS(![missingTable loadFromCacheWithUrl:missing error:&missingError], "missing map fails");
+	MAD_PASS(missingError != nil && missingError.code == (NSInteger)-215, "missing map keeps error -215");
+	MAD_PASS(MADRegressionOpenFDCountForPath(missing.path) == 0, "missing map opens no descriptor");
+
+	NSInputStream *stream = [[NSInputStream alloc] initWithFileAtPath:url.path];
+	[stream open];
+	NSError *streamError = nil;
+	id parsed = [NSPropertyListSerialization propertyListWithStream:stream
+														 options:NSPropertyListImmutable
+														  format:NULL
+														   error:&streamError];
+	MAD_PASS([parsed isKindOfClass:[NSDictionary class]] && streamError == nil,
+			 "propertyListWithStream reads the caller-open stream");
+	int ownedOpen = MADRegressionOpenFDCountForPath(url.path);
+	MAD_PASS(ownedOpen == 1, "the shim leaves the caller-owned descriptor open (open=%d)", ownedOpen);
+	[stream close];
+	int closedOpen = MADRegressionOpenFDCountForPath(url.path);
+	MAD_PASS(closedOpen == 0, "the caller closes the stream descriptor (open=%d)", closedOpen);
+#else
+	MAD_PASS(1, "Linux GNUstep stream-descriptor regression is not applicable on this platform");
+#endif
 	regressionTearDown();
 }
 
@@ -1687,6 +1785,7 @@ MAD_TEST_MAIN("MADDataTableRegressionTests",
 	MAD_TEST(testVirtualTableSortDesynchronizesRowAndColumnViews),
 	MAD_TEST(testVirtualTablePlistRoundTrip),
 	MAD_TEST(testVirtualTableCacheAndReloadFromDisk),
+	MAD_TEST(testBaseTableLoadFromCacheReleasesStreamDescriptors),
 	MAD_TEST(testVirtualTableRemoveAllObjectsClearsColumnsAndRows),
 	MAD_TEST(testVirtualTableDoesNotImplementSortedEnumerators),
 	MAD_TEST(testConstructorVirtualType),

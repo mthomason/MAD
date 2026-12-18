@@ -1801,6 +1801,9 @@ static BOOL MADQLBuildStatementFromRows(MADQLPersistedRows *rows, MADQLRebuildCo
 				return relation;
 			};
 			MADQLRelation *rootRelation = buildRelation(roots.firstObject, 0);
+			// The recursive block captures its own __block storage; clear it after
+			// the synchronous walk so the context and rebuilt graph are released.
+			buildRelation = nil;
 			if (rootRelation == nil || treeError != nil) {
 				if (error) *error = treeError ?: MADQLPersistError(@"invalid_relation_tree", @"A query relation tree is invalid.");
 				return NO;
@@ -1921,6 +1924,8 @@ static BOOL MADQLBuildStatementFromRows(MADQLPersistedRows *rows, MADQLRebuildCo
 	};
 	MADQLSelectQuery *rootQuery = ctx.queriesByNodeID[rows.rootNodeID];
 	walk(rootQuery, nil);
+	// Break the recursive block's self-capture cycle once the walk is complete.
+	walk = nil;
 	if (!structuralOK) {
 		if (error) *error = structureError;
 		return NO;
@@ -3113,6 +3118,8 @@ static BOOL MADQLQueryUsesExtendedLanguage(MADQLSelectQuery *query) {
 		}
 	};
 	collectNodes(statement.rootQuery, nil, NO, nil);
+	// Break the recursive block's self-capture cycle after the synchronous walk.
+	collectNodes = nil;
 	if (nodeError != nil) {
 		if (error) *error = nodeError;
 		return NO;

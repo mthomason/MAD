@@ -797,7 +797,8 @@ INSERT INTO joins VALUES
                 f"SELECT d.id AS id, d.amount AS amount FROM (SELECT t.id AS id, t.amount AS amount FROM {driver}.FinStandard AS t) AS d ORDER BY d.amount ASC NULLS LAST;",
                 live=True)
             self.record("sorting", f"{driver}/local", sorted_ids, self._rows(result))
-        # Source-local ordering: PG supported; MySQL/MSSQL explicitly unsupported.
+        # Source-local ordering: native clause (PG) and null-rank emulation
+        # (MySQL/SQL Server) must agree with the local result.
         if "pg" in self.drivers:
             result = self.run_madql(
                 "SELECT t.id AS id, t.amount AS amount FROM pg.FinStandard AS t ORDER BY t.amount ASC NULLS LAST;",
@@ -805,10 +806,9 @@ INSERT INTO joins VALUES
             self.record("sorting", "pg/source", sorted_ids, self._rows(result))
         for driver in [d for d in ("mysql", "mssql") if d in self.drivers]:
             result = self.run_madql(
-                f"SELECT t.id AS id FROM {driver}.FinStandard AS t ORDER BY t.amount ASC;",
+                f"SELECT t.id AS id, t.amount AS amount FROM {driver}.FinStandard AS t ORDER BY t.amount ASC;",
                 live=True)
-            self.record_error("sorting", f"{driver}/source-unsupported", result,
-                              "E_UNSUPPORTED", "null_ordering_unavailable")
+            self.record("sorting", f"{driver}/source", sorted_ids, self._rows(result))
         # SQLite local and source ordering.
         result = self.run_local(
             "SELECT d.id AS id, d.amount AS amount FROM (SELECT t.id AS id, t.amount AS amount FROM src.standard AS t) AS d ORDER BY d.amount ASC NULLS LAST;")

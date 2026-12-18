@@ -72,6 +72,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #if defined(_WIN32)
@@ -158,6 +159,7 @@ static NSString * const MADCLIServeMethodExport		= @"export";
 static NSString * const MADCLIServeMethodNodeResult	= @"node-result";
 static NSString * const MADCLIServeMethodWrite		= @"write";
 static NSString * const MADCLIServeMethodShutdown	= @"shutdown";
+static NSString * const MADCLIServeMethodClose		= @"close";
 static NSString * const MADCLIServeMethodCreate			= @"create";
 static NSString * const MADCLIServeMethodTestConnection	= @"test-connection";
 static NSString * const MADCLIServeMethodConnection		= @"connection";
@@ -203,7 +205,65 @@ static NSString * const MADCLIServeMethodRecoveryClose		= @"recovery-close";
 static NSString * const MADCLIServeMethodRecoveryRecover	= @"recovery-recover";
 static NSString * const MADCLIServeMethodRecoveryAdopt		= @"recovery-adopt";
 
+static void MADCLIServeWrite(id requestID, NSDictionary *response);
+
 #pragma mark - Session state
+
+/// Process-session monotonic handle allocator.  Handles are positive 32-bit
+/// client-range identifiers that are never reused, so a stale request for a
+/// closed handle can never reach a later document and no tombstone list is
+/// needed: any valid identifier below the next allocation was issued and is
+/// either live or closed.
+static int64_t MADCLIServeNextHandle = 1;
+
+static BOOL MADCLIServeHandleAllocatorHasCapacity(void) {
+	return MADCLIServeNextHandle <= (int64_t)INT32_MAX;
+}
+
+static NSInteger MADCLIServeAllocateHandle(void) {
+	NSInteger handle = (NSInteger)MADCLIServeNextHandle;
+	MADCLIServeNextHandle += 1;
+	return handle;
+}
+
+static BOOL MADCLIServeParseHandle(id raw, NSInteger *outHandle) {
+	if (![raw isKindOfClass: [NSNumber class]]) return NO;
+	NSNumber *number = (NSNumber *)raw;
+	if (MADNumberIsBoolean(number)) return NO;
+	double value = number.doubleValue;
+	if (!isfinite(value) || value != floor(value) || value <= 0.0 || value > (double)INT32_MAX) return NO;
+	long long integer = number.longLongValue;
+	if ((double)integer != value || integer <= 0 || integer > INT32_MAX) return NO;
+	if (outHandle != NULL) *outHandle = (NSInteger)integer;
+	return YES;
+}
+
+static void MADCLIServeWriteStructuredError(id requestID, NSInteger code, NSString *reason, NSString *message) {
+	NSMutableDictionary *errorObject = [NSMutableDictionary dictionary];
+	errorObject[@"code"] = @(code);
+	if (reason.length > 0) errorObject[@"reason"] = reason;
+	errorObject[@"message"] = message ?: @"error";
+	NSMutableDictionary *response = [NSMutableDictionary dictionary];
+	response[@"id"] = requestID ?: [NSNull null];
+	response[@"ok"] = @NO;
+	response[@"error"] = errorObject;
+	MADCLIServeWrite(requestID, response);
+}
+
+static void MADCLIServeWriteHandleExhausted(id requestID) {
+	MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, @"handle_exhausted",
+		@"The serve session has no handle identifiers left; restart the engine process.");
+}
+
+static void MADCLIServeWriteMissingHandleError(id requestID, NSInteger handle) {
+	if (handle < MADCLIServeNextHandle) {
+		MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, @"closed_handle",
+			[NSString stringWithFormat: @"handle %ld is closed.", (long)handle]);
+	} else {
+		MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, @"unknown_handle",
+			[NSString stringWithFormat: @"unknown handle %ld.", (long)handle]);
+	}
+}
 
 @protocol MADCLIServeWritableDocument <NSObject>
 - (BOOL)writeToURL:(NSURL *)url reproducible:(BOOL)reproducible error:(NSError **)error;
@@ -923,6 +983,10 @@ static void MADCLIServeOpen(NSDictionary *params, NSMutableDictionary <NSNumber 
 		return;
 	}
 
+	if (!MADCLIServeHandleAllocatorHasCapacity()) {
+		MADCLIServeWriteHandleExhausted(requestID);
+		return;
+	}
 	NSURL *url = [NSURL fileURLWithPath: MADCLIResolveArgumentPath(path)];
 	MADCLIDocument *cliDocument = [MADCLIDocument documentWithURL: url error: &error];
 	if (cliDocument == nil) {
@@ -946,11 +1010,6 @@ static void MADCLIServeOpen(NSDictionary *params, NSMutableDictionary <NSNumber 
 	if (error != nil) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
 		return;
-	}
-
-	NSInteger handle = 0;
-	for (NSNumber *candidate in documents.allKeys) {
-		if (candidate.integerValue >= handle) handle = candidate.integerValue + 1;
 	}
 
 	MADCLIServeDocument *entry = [[MADCLIServeDocument alloc] init];
@@ -985,6 +1044,7 @@ static void MADCLIServeOpen(NSDictionary *params, NSMutableDictionary <NSNumber 
 		}
 		MADCLIServeAdoptParameterValues(entry, rawValues, normalizedValues, declarations);
 	}
+	NSInteger handle = MADCLIServeAllocateHandle();
 	documents[@(handle)] = entry;
 
 	MADCLIServeWriteResult(requestID, @{
@@ -1030,6 +1090,11 @@ static void MADCLIServeCreate(NSDictionary *params, NSMutableDictionary <NSNumbe
 		return;
 	}
 
+	if (!MADCLIServeHandleAllocatorHasCapacity()) {
+		MADCLIServeWriteHandleExhausted(requestID);
+		return;
+	}
+
 	MADCredential *credentials = nil;
 	MADDatabaseConnection *connection = MADCLIServeBuildConnection(params, &credentials, &error);
 	if (connection == nil) {
@@ -1062,10 +1127,7 @@ static void MADCLIServeCreate(NSDictionary *params, NSMutableDictionary <NSNumbe
 		return;
 	}
 
-	NSInteger handle = 0;
-	for (NSNumber *candidate in documents.allKeys) {
-		if (candidate.integerValue >= handle) handle = candidate.integerValue + 1;
-	}
+	NSInteger handle = MADCLIServeAllocateHandle();
 
 	MADCLIDocument *cliDocument = [[MADCLIDocument alloc] initWithDocument: document];
 	MADCLIServeDocument *entry = [[MADCLIServeDocument alloc] init];
@@ -1166,16 +1228,105 @@ static void MADCLIServeApplyConnection(NSDictionary *params, NSMutableDictionary
 }
 
 static MADCLIServeDocument *MADCLIServeLookup(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
-	if (![params[@"handle"] isKindOfClass: [NSNumber class]]) {
-		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"handle must be a number.");
+	NSInteger handle = 0;
+	if (!MADCLIServeParseHandle(params[@"handle"], &handle)) {
+		MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, @"invalid_handle",
+			@"handle must be a positive integer identifier.");
 		return nil;
 	}
-	MADCLIServeDocument *entry = documents[params[@"handle"]];
+	MADCLIServeDocument *entry = documents[@(handle)];
 	if (entry == nil) {
-		MADCLIServeWriteError(requestID, MADCLIExitUsage, [NSString stringWithFormat: @"unknown handle %@.", params[@"handle"]]);
+		MADCLIServeWriteMissingHandleError(requestID, handle);
 		return nil;
 	}
 	return entry;
+}
+
+
+static void MADCLIServeClose(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
+	NSInteger handle = 0;
+	if (!MADCLIServeParseHandle(params[@"handle"], &handle)) {
+		MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, @"invalid_handle",
+			@"handle must be a positive integer identifier.");
+		return;
+	}
+	MADCLIServeDocument *entry = documents[@(handle)];
+	if (entry == nil) {
+		MADCLIServeWriteMissingHandleError(requestID, handle);
+		return;
+	}
+	id <MADDocumentDataProtocol> document = entry.document.document;
+
+	// Default close accepts a clean, idle document only.  Refuse without
+	// mutating anything so the work stays usable; there is no force-close.
+	if (document == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"the document is not loaded.");
+		return;
+	}
+	if (document.pendingResult != nil) {
+		MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, @"document_busy",
+			@"The document has an operation in progress; close it after that operation completes.");
+		return;
+	}
+	if (document.storeContext == nil || document.storeContext.hasChanges) {
+		MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, @"dirty_document",
+			@"The document has unsaved changes. Save the working definition explicitly with write before closing this handle.");
+		return;
+	}
+	if (entry.recoverySession != nil || entry.recoveredFromSessionID.length > 0) {
+		MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, @"recovery_active",
+			@"The handle owns or has an unresolved recovery session. Save explicitly or discard that recovery session before closing this handle.");
+		return;
+	}
+	if (entry.sourceURL == nil || entry.sourceURL.path.length == 0) {
+		MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, @"untitled_document",
+			@"The document is untitled. Save it to a file before closing this handle.");
+		return;
+	}
+
+	// Release only resources this handle owns.  Result connections close first
+	// so the temporary session directory can be removed on Windows; generation
+	// pins are released under the publication lock so other handles' pins and
+	// persisted caches are unaffected.
+	MADCLIServeCloseResultConnections(document.currentResult, document.nodeResults);
+	[document.dataTable closeConnections];
+	if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
+		MADReportFormatter *formatter = ((id <MADDocumentRenderProtocol>)document).reportFormatter;
+		[formatter discardScratchCaches];
+	}
+	NSURL *cacheDirectory = [document urlDataTableCache].URLByDeletingLastPathComponent;
+	NSArray<MADPublicationPin *> *pins = entry.pinnedGenerations.allValues;
+	if (pins.count > 0) {
+		if (cacheDirectory != nil) {
+			MADPublicationWithLock(cacheDirectory, -1, NULL, ^BOOL(NSError **lockError) {
+				(void)lockError;
+				for (MADPublicationPin *pin in pins) [pin releasePin];
+				return YES;
+			});
+		} else {
+			for (MADPublicationPin *pin in pins) [pin releasePin];
+		}
+	}
+	[entry.pinnedGenerations removeAllObjects];
+	entry.manifestGenerationTokens = nil;
+	entry.loadedManifest = nil;
+	if (entry.sessionCacheURL != nil) {
+		MADCLIRemoveSessionCache(entry.sessionCacheURL);
+		entry.sessionCacheURL = nil;
+	}
+	entry.sessionConnection = nil;
+	entry.transportConfiguration = nil;
+	entry.parameterValues = nil;
+	entry.normalizedParameterValues = nil;
+	entry.parameterDeclarationDigest = nil;
+	entry.previewParameterIdentity = nil;
+	entry.previewNormalizedParameterValues = nil;
+	entry.previewSourceIdentity = nil;
+	entry.previewParameterOverride = NO;
+	[documents removeObjectForKey: @(handle)];
+	document = nil;
+	entry = nil;
+	MADCLIServeWriteResult(requestID, @{ @"handle": @(handle), @"closed": @YES });
 }
 
 static RptqQuery *MADCLIServeResolveLayoutQuery(id <MADDocumentDataProtocol> document, NSDictionary *params, NSError **outError);
@@ -3751,8 +3902,18 @@ static void MADCLIServeRecoveryDiscard(NSDictionary *params, NSMutableDictionary
 		entry = MADCLIServeLookup(params, documents, requestID);
 		if (entry == nil) return;
 		sessionID = entry.recoverySession.sessionID;
-	} else if ([params[@"handle"] isKindOfClass: [NSNumber class]]) {
-		entry = documents[params[@"handle"]];
+	} else if (params[@"handle"] != nil) {
+		NSInteger handle = 0;
+		if (!MADCLIServeParseHandle(params[@"handle"], &handle)) {
+			MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, @"invalid_handle",
+				@"handle must be a positive integer identifier.");
+			return;
+		}
+		entry = documents[@(handle)];
+		if (entry == nil) {
+			MADCLIServeWriteMissingHandleError(requestID, handle);
+			return;
+		}
 	} else {
 		// A session id alone is enough to close a session this process owns;
 		// another process's session is refused below.
@@ -3914,6 +4075,10 @@ static void MADCLIServeCreateEmpty(NSDictionary *params, NSMutableDictionary <NS
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
 		return;
 	}
+	if (!MADCLIServeHandleAllocatorHasCapacity()) {
+		MADCLIServeWriteHandleExhausted(requestID);
+		return;
+	}
 	NSURL *url = [NSURL fileURLWithPath: MADCLIResolveArgumentPath(path)];
 	NSError *directoryError = nil;
 	if (![[NSFileManager defaultManager] createDirectoryAtURL: [url URLByDeletingLastPathComponent]
@@ -3930,10 +4095,7 @@ static void MADCLIServeCreateEmpty(NSDictionary *params, NSMutableDictionary <NS
 		MADCLIServeWriteError(requestID, MADCLIExitBadDocument, MADCLIDescriptionForError(error));
 		return;
 	}
-	NSInteger handle = 0;
-	for (NSNumber *candidate in documents.allKeys) {
-		if (candidate.integerValue >= handle) handle = candidate.integerValue + 1;
-	}
+	NSInteger handle = MADCLIServeAllocateHandle();
 	MADCLIDocument *cliDocument = [[MADCLIDocument alloc] initWithDocument: document];
 	MADCLIServeDocument *entry = [[MADCLIServeDocument alloc] init];
 	entry.document = cliDocument;
@@ -5629,6 +5791,8 @@ static BOOL MADCLIServeDispatch(NSDictionary *request, NSMutableDictionary <NSNu
 			MADCLIServeNodeResult(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodWrite]) {
 			MADCLIServeWriteCopy(params, documents, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodClose]) {
+			MADCLIServeClose(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodShutdown]) {
 			MADCLIServeWriteResult(requestID, @{});
 			return YES;
@@ -5679,6 +5843,7 @@ static MADCLIExitCode MADCLIRunServe(void) {
 #endif
 
 	NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents = [NSMutableDictionary dictionary];
+	MADCLIServeNextHandle = 1;
 
 	char *line = NULL;
 	while ((line = MADCLIServeReadLine()) != NULL) {

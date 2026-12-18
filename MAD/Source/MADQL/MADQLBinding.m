@@ -4777,10 +4777,31 @@ static NSString *MADQLLocalSQLForSourceLocalNode(MADQLBoundNode *node,
 	}
 	if (node.orderKeys.count > 0) {
 		NSMutableArray<NSString *> *terms = [NSMutableArray array];
+		NSString *driverToken = node.driverToken ?: @"";
 		for (MADQLBoundOrderKey *key in node.orderKeys) {
-			NSString *term = nil;
+			NSString *expressionSQL = nil;
 			if (key.referenceBindingKind == MADQLReferenceBindingKindOutputKey && key.outputKey.length > 0) {
-				term = [database newSafeIdentifier: key.outputKey];
+				MADQLBoundOutput *output = nil;
+				for (MADQLBoundOutput *candidate in node.outputs) {
+					if (MADQLExactEqual(candidate.key, key.outputKey) || MADQLFoldEqual(candidate.key, key.outputKey)) {
+						output = candidate;
+						break;
+					}
+				}
+				if (output.isSimpleField && output.sourceAlias.length > 0 && output.sourceField.length > 0) {
+					NSString *sqlAlias = nil;
+					for (NSString *alias in sqlAliases) {
+						if (MADQLExactEqual(alias, output.sourceAlias) || MADQLFoldEqual(alias, output.sourceAlias)) {
+							sqlAlias = sqlAliases[alias];
+							break;
+						}
+					}
+					if (sqlAlias.length > 0) {
+						expressionSQL = [NSString stringWithFormat: @"%@.%@",
+										 [database newSafeIdentifier: sqlAlias],
+										 [database newSafeFieldIdentifier: output.sourceField]];
+					}
+				}
 			} else if (key.inputAlias.length > 0 && key.fieldName.length > 0) {
 				NSString *sqlAlias = nil;
 				for (NSString *alias in sqlAliases) {
@@ -4789,23 +4810,71 @@ static NSString *MADQLLocalSQLForSourceLocalNode(MADQLBoundNode *node,
 						break;
 					}
 				}
-				if (sqlAlias == nil) sqlAlias = @"t0";
-				term = [NSString stringWithFormat: @"%@.%@", sqlAlias, [database newSafeFieldIdentifier: key.fieldName]];
+				if (sqlAlias.length == 0) return nil;
+				expressionSQL = [NSString stringWithFormat: @"%@.%@",
+								 [database newSafeIdentifier: sqlAlias],
+								 [database newSafeFieldIdentifier: key.fieldName]];
 			}
-			if (term == nil) continue;
-			NSString *direction = key.direction == MADQLOrderDirectionDescending ? @"DESC" : @"ASC";
-			NSMutableString *termString = [NSMutableString stringWithFormat: @"%@ %@", term, direction];
-			if (key.nullsPlacement == MADQLNullsPlacementFirst) {
-				[termString appendString: @" NULLS FIRST"];
-			} else if (key.sourceKey != nil && key.sourceKey.nullsWasExplicit) {
-				[termString appendString: @" NULLS LAST"];
-			}
-			[terms addObject: termString];
+			if (expressionSQL == nil) return nil;
+			NSString *term = MADQLSourceOrderTermsForKey(expressionSQL, driverToken, key.direction, key.nullsPlacement);
+			if (term == nil) return nil;
+			[terms addObject: term];
 		}
 		if (terms.count > 0) [sql appendFormat: @"\nORDER BY\n%@", [terms componentsJoinedByString: @", "]];
 	}
 	[sql appendString: @";"];
 	return sql;
+}
+
+MADQLSourceOrderStrategy MADQLSourceOrderStrategyForDriverToken(NSString *driverToken,
+																MADQLOrderDirection direction,
+																MADQLNullsPlacement placement) {
+	NSString *token = [MADQLSourceDescriptor canonicalDriverTokenForToken: driverToken] ?: driverToken;
+	if ([token isEqualToString: @"sqlite3"] || [token isEqualToString: @"postgres"]) {
+		return MADQLSourceOrderStrategyNativeClause;
+	}
+	if ([token isEqualToString: @"mysql"] || [token isEqualToString: @"sqlserver"]) {
+		// Both drivers order NULL below every non-NULL value: ascending places
+		// NULLs first and descending places NULLs last.
+		BOOL nativeNullsFirst = direction != MADQLOrderDirectionDescending;
+		BOOL requestedNullsFirst = placement == MADQLNullsPlacementFirst;
+		return nativeNullsFirst == requestedNullsFirst
+			? MADQLSourceOrderStrategyNativeDirection
+			: MADQLSourceOrderStrategyRankTerm;
+	}
+	return MADQLSourceOrderStrategyUnsupported;
+}
+
+NSString * _Nullable MADQLSourceOrderTermsForKey(NSString *expressionSQL,
+												 NSString *driverToken,
+												 MADQLOrderDirection direction,
+												 MADQLNullsPlacement placement) {
+	if (expressionSQL.length == 0) return nil;
+	NSString *token = [MADQLSourceDescriptor canonicalDriverTokenForToken: driverToken] ?: driverToken;
+	MADQLSourceOrderStrategy strategy = MADQLSourceOrderStrategyForDriverToken(token, direction, placement);
+	NSString *directionSQL = direction == MADQLOrderDirectionDescending ? @"DESC" : @"ASC";
+	switch (strategy) {
+		case MADQLSourceOrderStrategyNativeClause: {
+			NSString *valueSQL = [token isEqualToString: @"sqlite3"]
+				? [NSString stringWithFormat: @"((%@) COLLATE BINARY)", expressionSQL]
+				: expressionSQL;
+			NSString *nullsSQL = placement == MADQLNullsPlacementFirst ? @"NULLS FIRST" : @"NULLS LAST";
+			return [NSString stringWithFormat: @"%@ %@ %@", valueSQL, directionSQL, nullsSQL];
+		}
+		case MADQLSourceOrderStrategyNativeDirection:
+			return [NSString stringWithFormat: @"%@ %@", expressionSQL, directionSQL];
+		case MADQLSourceOrderStrategyRankTerm: {
+			// NULLS LAST: non-NULL (0) sorts before NULL (1).
+			// NULLS FIRST: NULL (0) sorts before non-NULL (1).
+			NSString *rankSQL = placement == MADQLNullsPlacementFirst
+				? [NSString stringWithFormat: @"CASE WHEN (%@) IS NULL THEN 0 ELSE 1 END ASC", expressionSQL]
+				: [NSString stringWithFormat: @"CASE WHEN (%@) IS NULL THEN 1 ELSE 0 END ASC", expressionSQL];
+			return [NSString stringWithFormat: @"%@, %@ %@", rankSQL, expressionSQL, directionSQL];
+		}
+		case MADQLSourceOrderStrategyUnsupported:
+			return nil;
+	}
+	return nil;
 }
 
 static NSString *MADQLSQLForSyntheticScanNode(MADQLBoundNode *node, MADDatabase *database) {
