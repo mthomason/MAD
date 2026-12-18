@@ -53770,6 +53770,132 @@
           }
         }
       }
+    },
+    "The report changed on disk since it was opened. Reopen it before refreshing.": {
+      "comment": "Refresh refusal when the saved report was replaced externally before the in-memory definition could be refreshed.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Bericht wurde auf dem Datenträger geändert, seit er geöffnet wurde. Öffnen Sie ihn erneut, bevor Sie aktualisieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The report changed on disk since it was opened. Reopen it before refreshing."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El informe cambió en el disco desde que se abrió. Vuelva a abrirlo antes de actualizar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートは開いた後にディスク上で変更されました。更新する前にレポートを再度開いてください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O relatório mudou no disco desde que foi aberto. Reabra-o antes de atualizar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "报告自打开后已在磁盘上更改。请在刷新前重新打开该报告。"
+          }
+        }
+      }
+    },
+    "Another process published this report's cache before the refresh could be committed. Refresh again to load the current result.": {
+      "comment": "Refresh refusal when a foreign publication appeared before AppKit could commit its own result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein anderer Prozess hat den Cache dieses Berichts veröffentlicht, bevor die Aktualisierung übernommen werden konnte. Aktualisieren Sie erneut, um das aktuelle Ergebnis zu laden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another process published this report's cache before the refresh could be committed. Refresh again to load the current result."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otro proceso publicó la caché de este informe antes de que se pudiera confirmar la actualización. Actualice de nuevo para cargar el resultado actual."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のプロセスが、更新を確定する前にこのレポートのキャッシュを公開しました。現在の結果を読み込むには、もう一度更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Outro processo publicou o cache deste relatório antes que a atualização pudesse ser confirmada. Atualize novamente para carregar o resultado atual."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一个进程在刷新提交前发布了此报告的缓存。请再次刷新以加载当前结果。"
+          }
+        }
+      }
+    },
+    "The report cache could not be verified before publishing; refresh the report again.": {
+      "comment": "Refresh refusal when the publication's cache namespace cannot be verified.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Berichtscache konnte vor dem Veröffentlichen nicht überprüft werden; aktualisieren Sie den Bericht erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The report cache could not be verified before publishing; refresh the report again."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar la caché del informe antes de publicar; actualice el informe de nuevo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開する前にレポートのキャッシュを確認できませんでした。レポートをもう一度更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível verificar o cache do relatório antes de publicar; atualize o relatório novamente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发布前无法验证报告缓存；请再次刷新报告。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
