@@ -87,9 +87,24 @@
 #if !defined(_WIN32)
 #import <dispatch/dispatch.h>
 #include <signal.h>
+#include <time.h>
 #include <unistd.h>
 
 static const void *MADCLIExportSignalQueueKey = &MADCLIExportSignalQueueKey;
+
+/// Inert test-hook helper: keep a deterministic delay window open even when a
+/// delivered signal interrupts nanosleep; the handler or teardown proceeds
+/// only after the full requested duration.  Never reached in production runs.
+static void MADCLIExportSignalDelayMilliseconds(long milliseconds) {
+	if (milliseconds <= 0) return;
+	struct timespec request = { (time_t)(milliseconds / 1000),
+		(long)(milliseconds % 1000) * 1000000L };
+	struct timespec remaining = { 0, 0 };
+	while (nanosleep(&request, &remaining) == -1 && errno == EINTR) {
+		if (remaining.tv_sec == 0 && remaining.tv_nsec == 0) break;
+		request = remaining;
+	}
+}
 
 /// Restores the default disposition and re-raises the signal so the process
 /// terminates exactly as it did before cooperative cleanup was installed
@@ -143,7 +158,7 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 	if (delay != NULL && delay[0] != '\0') {
 		long milliseconds = strtol(delay, NULL, 10);
 		if (milliseconds > 0 && milliseconds <= 60000) {
-			usleep((useconds_t)milliseconds * 1000u);
+			MADCLIExportSignalDelayMilliseconds(milliseconds);
 		}
 	}
 	[self recordSignal: signalNumber];
@@ -254,7 +269,7 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 	if (teardownDelay != NULL && teardownDelay[0] != '\0') {
 		long milliseconds = strtol(teardownDelay, NULL, 10);
 		if (milliseconds > 0 && milliseconds <= 60000) {
-			usleep((useconds_t)milliseconds * 1000u);
+			MADCLIExportSignalDelayMilliseconds(milliseconds);
 		}
 	}
 	// Restore the previous dispositions before canceling: a signal arriving
