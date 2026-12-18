@@ -233,8 +233,8 @@ running the CLI process suite against that binary belongs to the same handoff.
 Native Windows verification of a source revision is that workstation build and
 process suite. The hosted `.github/workflows/windows.yml` runs the .NET client and
 app suites against the prebuilt `mad-windows-x64.zip` engine asset from the
-CI-only prerelease `ci-windows-engine-c24a3114`, built from clean merged commit
-`c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487, serve protocol 2).
+CI-only prerelease `ci-windows-engine-f645c14d`, built from clean commit
+`f645c14d98cd3ec90c9e1bba4ec3facd26c65e9b` (engine 9.1 r5695, serve protocol 2).
 Before the suites, its compatibility gate drives `mad.exe serve` and requires the
 protocol from `Versions.yml`, `query-composition`, and the recovery capabilities
 the client uses. It therefore verifies the pinned packaged engine rather than the

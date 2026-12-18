@@ -360,8 +360,8 @@ and runs the ported suites plus the smoke test, and the CLI process suites
 `MADQLDocumentPersistenceTests` engine suite run against that binary as part of
 the same handoff. The hosted `.github/workflows/windows.yml`
 does not build the engine: it downloads the prebuilt `mad-windows-x64.zip` from
-the CI-only prerelease `ci-windows-engine-c24a3114`, built from clean merged commit
-`c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487, serve protocol 2).
+the CI-only prerelease `ci-windows-engine-f645c14d`, built from clean commit
+`f645c14d98cd3ec90c9e1bba4ec3facd26c65e9b` (engine 9.1 r5695, serve protocol 2).
 Before the .NET suites, its compatibility gate drives `mad.exe serve`, compares
 `engine-info`'s `protocolVersion` with `Versions.yml`'s
 `serve_protocol_version`, and requires `query-composition` plus the recovery
@@ -987,8 +987,8 @@ the page is present in all six languages under the documentation contract
 (`docs/project/localization/LOCALIZATION.md`). The Windows verification workflow
 (`.github/workflows/windows.yml`) tests the .NET suites against the
 `mad-windows-x64.zip` asset from the CI-only prerelease
-`ci-windows-engine-c24a3114`, built from clean merged commit
-`c24a3114e08192dd17fe9800e45f9c5584ab4607` (engine 9.1 r5487, serve protocol 2).
+`ci-windows-engine-f645c14d`, built from clean commit
+`f645c14d98cd3ec90c9e1bba4ec3facd26c65e9b` (engine 9.1 r5695, serve protocol 2).
 Its compatibility gate drives `mad.exe serve` (`engine-info` and
 `recovery-list`), compares the reported protocol with
 `Versions.yml`'s `serve_protocol_version`, and requires `query-composition` plus
