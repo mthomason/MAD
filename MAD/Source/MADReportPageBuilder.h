@@ -53,8 +53,19 @@ typedef void (^MADReportPageElementDrawBlock)(__kindof MADPrintPageElement *elem
 /// MADCLIDocument's PDF preparation, in one place (docs/developers/build/linux.md §9 Phase E).
 + (void)prepareDocumentForRender:(id <MADDocumentRenderProtocol>)document;
 
+/// The same preparation, reporting a structured failure.  Returns NO with @c error
+/// set (and the formatter's @c renderError populated) when the operation-scoped
+/// layout scratch or its index/layout cache database could not be initialized; the
+/// formatter then has no pages and the failure must not be treated as an empty report.
++ (BOOL)prepareDocumentForRender:(id <MADDocumentRenderProtocol>)document
+						   error:(NSError * _Nullable __autoreleasing *)error;
+
 /// A builder over a document, prepared as above.
-+ (instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document;
++ (nullable instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document;
+
+/// A prepared builder, or nil with @c error set when preparation failed.
++ (nullable instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document
+									  error:(NSError * _Nullable __autoreleasing *)error;
 
 - (instancetype)initWithDataSource:(NSObject <MADPrintPageRendererDataSourceProtocol> *)dataSource;
 

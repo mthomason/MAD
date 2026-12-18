@@ -74,11 +74,19 @@ FOUNDATION_EXPORT NSInteger const MADStoreCompositionVersion;
 /// than read as a legacy query graph.
 FOUNDATION_EXPORT NSInteger const MADStoreMADQLVersion;
 
+/// The element-feature revision (6): adds payloadMode on barcode elements and
+/// presentation/referencesField on image elements.  Applied only when a document
+/// first saves an element that uses canonical barcode payloads or field-backed
+/// PNG presentation; the step also adds any composition columns a lower-revision
+/// store lacks.  A revision-6 store may or may not carry a MADQL definition.
+FOUNDATION_EXPORT NSInteger const MADStoreFeatureVersion;
+
 /// The highest store revision this build can read.  A store carrying a higher
 /// user_version is refused before any write.  It is distinct from
 /// MADStoreCurrentVersion: ordinary reports are written at the current version,
-/// composed documents at MADStoreCompositionVersion and MADQL documents at
-/// MADStoreMADQLVersion, by explicit transactional steps -- opening a document
+/// composed documents at MADStoreCompositionVersion, MADQL documents at
+/// MADStoreMADQLVersion and documents using element features at
+/// MADStoreFeatureVersion, by explicit transactional steps -- opening a document
 /// never stamps it up.
 FOUNDATION_EXPORT NSInteger const MADStoreMaximumReadableVersion;
 
@@ -234,6 +242,11 @@ FOUNDATION_EXPORT NSInteger const MADStoreMaximumReadableVersion;
 /// are applied only when a document first saves a composition graph, not by the
 /// open-time migration ladder.
 @property (nonatomic, copy, readonly) NSArray<MADStoreMigration *> *compositionMigrations;
+
+/// The element-feature step (5→6): barcode payloadMode and image presentation /
+/// referencesField columns on RptqDocumentElement.  Applied only when a document
+/// first saves an element using one of those features.
+@property (nonatomic, copy, readonly) NSArray<MADStoreMigration *> *featureMigrations;
 
 - (nullable MADStoreEntity *)entityNamed:(nullable NSString *)name;
 - (nullable MADStoreEntity *)entityForTable:(NSString *)table;

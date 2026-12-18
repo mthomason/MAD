@@ -12,6 +12,7 @@
 #endif
 
 #import "MADReportExportWriter.h"
+#import "MADReportExporting.h"
 #import "MADPublication.h"
 
 #import <Foundation/NSData.h>
@@ -47,6 +48,76 @@ static NSError *MADReportExportWriterError(NSInteger code, NSString *description
 							   code: code
 						   userInfo: @{ NSLocalizedDescriptionKey: description ?: @"The export could not be written." }];
 }
+
+#pragma mark - Cooperative export cancellation
+
+static NSString * const MADReportExportCancellationStackKey = @"MADReportExportCancellationStack";
+
+@implementation MADReportExportCancellation {
+	NSLock *_lock;
+	BOOL _cancelled;
+}
+
+- (instancetype)init {
+	if (self = [super init]) {
+		_lock = [[NSLock alloc] init];
+	}
+	return self;
+}
+
+- (void)cancel {
+	[_lock lock];
+	_cancelled = YES;
+	[_lock unlock];
+}
+
+- (BOOL)isCancelled {
+	[_lock lock];
+	BOOL cancelled = _cancelled;
+	[_lock unlock];
+	return cancelled;
+}
+
+- (NSError *)cancelledError {
+	return MADReportExportWriterError(MADReportExportErrorCancelled,
+		NSLocalizedString(@"The export was cancelled.", @"Error when a cooperative cancellation interrupts an export."));
+}
+
++ (NSMutableArray *)currentThreadStack:(BOOL)create {
+	NSMutableDictionary *dictionary = [[NSThread currentThread] threadDictionary];
+	NSMutableArray *stack = dictionary[MADReportExportCancellationStackKey];
+	if (stack == nil && create) {
+		stack = [NSMutableArray array];
+		dictionary[MADReportExportCancellationStackKey] = stack;
+	}
+	return stack;
+}
+
++ (void)pushCurrentCancellation:(nullable MADReportExportCancellation *)cancellation {
+	if (cancellation == nil) return;
+	[[self currentThreadStack:YES] addObject: cancellation];
+}
+
++ (void)popCurrentCancellation {
+	[[self currentThreadStack:NO] removeLastObject];
+}
+
++ (nullable MADReportExportCancellation *)currentCancellation {
+	return [[self currentThreadStack:NO] lastObject];
+}
+
++ (BOOL)isCurrentCancelled {
+	MADReportExportCancellation *cancellation = [self currentCancellation];
+	return cancellation != nil && cancellation.isCancelled;
+}
+
++ (nullable NSError *)currentCancellationError {
+	MADReportExportCancellation *cancellation = [self currentCancellation];
+	if (cancellation == nil || !cancellation.isCancelled) return nil;
+	return [cancellation cancelledError];
+}
+
+@end
 
 static NSString *MADReportExportWriterErrnoText(int code) {
 	const char *text = strerror(code);
@@ -248,6 +319,13 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 		if (error) *error = _error;
 		return NO;
 	}
+	if ([MADReportExportCancellation isCurrentCancelled]) {
+		NSError *cancelled = [MADReportExportCancellation currentCancellationError];
+		_failed = YES;
+		_error = cancelled;
+		if (error) *error = cancelled;
+		return NO;
+	}
 	if (_finished || _file == NULL) {
 		if (error) *error = MADReportExportWriterError(5, @"The export stream is closed.");
 		return NO;
@@ -301,6 +379,10 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 	if (_finished) {
 		if (error) *error = _error;
 		return _failed ? NO : YES;
+	}
+	if (!_failed && [MADReportExportCancellation isCurrentCancelled]) {
+		_failed = YES;
+		_error = [MADReportExportCancellation currentCancellationError];
 	}
 	_finished = YES;
 	if (_failed) {

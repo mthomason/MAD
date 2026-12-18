@@ -30,6 +30,7 @@
 #import <MAD/MADQueryFull.h>
 #import <MAD/MADReportExportSource.h>
 #import <MAD/MADReportExporting.h>
+#import <MAD/MADReportFormatter.h>
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADOperationRefresh.h>
 #import <MAD/MADHeadlessDocument.h>
@@ -82,6 +83,334 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <string.h>
+
+#if !defined(_WIN32)
+#import <dispatch/dispatch.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static const void *MADCLIExportSignalQueueKey = &MADCLIExportSignalQueueKey;
+
+#if defined(MAD_TEST_HOOKS)
+/// Test-build-only delay helper: keep the deterministic window open across
+/// EINTR so injected handler/teardown delays are measurable.  Not compiled
+/// into production builds.
+static void MADCLIExportSignalDelayMilliseconds(long milliseconds) {
+	if (milliseconds <= 0) return;
+	struct timespec request = { (time_t)(milliseconds / 1000),
+		(long)(milliseconds % 1000) * 1000000L };
+	struct timespec remaining = { 0, 0 };
+	while (nanosleep(&request, &remaining) == -1 && errno == EINTR) {
+		if (remaining.tv_sec == 0 && remaining.tv_nsec == 0) break;
+		request = remaining;
+	}
+}
+
+/// Test-build marker: create an empty file only inside the test-owned temp
+/// space and only if nothing already exists at that path.  Containment is
+/// checked on the resolved real path of the parent directory, and the final
+/// component is opened with O_EXCL | O_NOFOLLOW, so neither an intermediate
+/// symlink nor a final symlink/existing path can escape or be replaced.
+static BOOL MADCLIExportSignalTestMarkerPathAllowed(NSString *path) {
+	if (path.length == 0) return NO;
+	NSString *root = nil;
+	const char *temporary = getenv("TMPDIR");
+	if (temporary != NULL && temporary[0] != '\0') {
+		root = [NSString stringWithUTF8String: temporary];
+	} else {
+		root = NSTemporaryDirectory();
+	}
+	if (root.length == 0) return NO;
+	NSString *last = path.lastPathComponent;
+	if (last.length == 0 || [last isEqualToString: @"."] || [last isEqualToString: @".."]) return NO;
+	NSString *parent = path.stringByDeletingLastPathComponent;
+	if (parent.length == 0) return NO;
+	char *rootReal = realpath(root.fileSystemRepresentation, NULL);
+	char *parentReal = realpath(parent.fileSystemRepresentation, NULL);
+	BOOL allowed = NO;
+	if (rootReal != NULL && parentReal != NULL) {
+		size_t rootLength = strlen(rootReal);
+		while (rootLength > 1 && rootReal[rootLength - 1] == '/') rootLength--;
+		if (strncmp(parentReal, rootReal, rootLength) == 0 &&
+			(parentReal[rootLength] == '\0' || parentReal[rootLength] == '/')) {
+			allowed = YES;
+		}
+	}
+	free(rootReal);
+	free(parentReal);
+	return allowed;
+}
+
+static void MADCLIExportSignalWriteTestMarker(NSString *path) {
+	if (!MADCLIExportSignalTestMarkerPathAllowed(path)) return;
+	int descriptor = open(path.fileSystemRepresentation,
+						  O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	if (descriptor >= 0) close(descriptor);
+}
+#endif
+
+/// Restores the default disposition and re-raises the signal so the process
+/// terminates exactly as it did before cooperative cleanup was installed
+/// (shell status 128+signal; SIGINT and SIGTERM remain signal deaths).
+static void MADCLIReraiseExportInterrupt(int signalNumber) {
+	signal(signalNumber, SIG_DFL);
+	raise(signalNumber);
+	_exit(128 + signalNumber);
+}
+
+/// Operation-owned signal state shared by the two dispatch source handlers.
+/// The handlers retain this object (not a stack pointer), the monitor owns the
+/// state and both sources, and teardown restores the previous dispositions,
+/// drains already-submitted event handlers on the serial target queue, cancels
+/// both sources, and waits on a completion group whose cancel handlers leave
+/// after the serial target queue has drained any in-flight event handler.
+///
+/// Only the event handler records a delivery.  `dispatch_source_get_data` is
+/// undefined outside the event handler and is never called here.
+@interface MADCLIExportSignalState : NSObject
+@property (nonatomic, strong, readonly) MADReportExportCancellation *cancellation;
+- (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation;
+- (void)recordSignal:(int)signalNumber;
+- (void)handleSignal:(int)signalNumber;
+- (int)receivedSignal;
+@end
+
+@implementation MADCLIExportSignalState {
+	int _receivedSignal;
+}
+- (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation {
+	if (self = [super init]) {
+		_cancellation = cancellation;
+		_receivedSignal = 0;
+	}
+	return self;
+}
+- (void)recordSignal:(int)signalNumber {
+	@synchronized (self) {
+		if (_receivedSignal == 0) _receivedSignal = signalNumber;
+	}
+	[self.cancellation cancel];
+}
+- (void)handleSignal:(int)signalNumber {
+#if defined(MAD_TEST_HOOKS)
+	// Test-build-only fault injection hooks.
+	const char *marker = getenv("MAD_CLI_TEST_SIGNAL_HANDLER_MARKER");
+	if (marker != NULL && marker[0] != '\0') {
+		NSString *path = [NSString stringWithUTF8String: marker];
+		if (path.length > 0) MADCLIExportSignalWriteTestMarker(path);
+	}
+	const char *delay = getenv("MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS");
+	if (delay != NULL && delay[0] != '\0') {
+		long milliseconds = strtol(delay, NULL, 10);
+		if (milliseconds > 0 && milliseconds <= 60000) {
+			MADCLIExportSignalDelayMilliseconds(milliseconds);
+		}
+	}
+#endif
+	[self recordSignal: signalNumber];
+}
+- (int)receivedSignal {
+	@synchronized (self) {
+		return _receivedSignal;
+	}
+}
+@end
+
+@interface MADCLIExportSignalMonitor : NSObject
+- (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation;
+- (void)start;
+- (int)finish;
+@end
+
+@implementation MADCLIExportSignalMonitor {
+	MADReportExportCancellation *_cancellation;
+	MADCLIExportSignalState *_state;
+	dispatch_queue_t _queue;
+	dispatch_group_t _completionGroup;
+	dispatch_source_t _interruptSource;
+	dispatch_source_t _terminateSource;
+	sig_t _previousInterrupt;
+	sig_t _previousTerminate;
+	BOOL _hasPreviousInterrupt;
+	BOOL _hasPreviousTerminate;
+	BOOL _finished;
+	int _finalSignal;
+}
+- (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation {
+	if (self = [super init]) {
+		_cancellation = cancellation;
+		_state = [[MADCLIExportSignalState alloc] initWithCancellation: cancellation];
+		_previousInterrupt = SIG_DFL;
+		_previousTerminate = SIG_DFL;
+	}
+	return self;
+}
+#if defined(MAD_TEST_HOOKS)
+static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
+	const char *hook = getenv("MAD_CLI_TEST_FAIL_SIGNAL_SOURCE");
+	if (hook == NULL || hook[0] == '\0') return NO;
+	if (strstr(hook, "both") != NULL) return YES;
+	if (signalNumber == SIGINT && strstr(hook, "interrupt") != NULL) return YES;
+	if (signalNumber == SIGTERM && strstr(hook, "terminate") != NULL) return YES;
+	return NO;
+}
+#endif
+- (dispatch_source_t)makeSourceForSignal:(int)signalNumber {
+#if defined(MAD_TEST_HOOKS)
+	if (MADCLISignalSourceFailureHooked(signalNumber)) return NULL;
+#endif
+	dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, signalNumber, 0, _queue);
+	if (source == NULL) return NULL;
+	MADCLIExportSignalState *state = _state;
+	dispatch_group_t completion = _completionGroup;
+	dispatch_source_set_event_handler(source, ^{
+		// A signal delivery while the source is active invokes this handler on
+		// the serial queue.  The handler retains the operation-owned state, so
+		// no handler work can reach expired storage.
+		[state handleSignal: signalNumber];
+	});
+	dispatch_source_set_cancel_handler(source, ^{
+		dispatch_group_leave(completion);
+	});
+	dispatch_group_enter(completion);
+	dispatch_resume(source);
+	return source;
+}
+- (void)installSignal:(int)signalNumber {
+	sig_t previous = signal(signalNumber, SIG_IGN);
+	if (previous == SIG_ERR) return;
+	dispatch_source_t source = [self makeSourceForSignal: signalNumber];
+	if (source == NULL) {
+		// Never leave SIGINT/SIGTERM ignored when its source could not be created.
+		signal(signalNumber, previous);
+		return;
+	}
+	if (signalNumber == SIGINT) {
+		_previousInterrupt = previous;
+		_hasPreviousInterrupt = YES;
+		_interruptSource = source;
+	} else {
+		_previousTerminate = previous;
+		_hasPreviousTerminate = YES;
+		_terminateSource = source;
+	}
+}
+- (void)start {
+	if (_queue != NULL) return;
+	_queue = dispatch_queue_create("com.everydayapps.mad.cli.export-signal", DISPATCH_QUEUE_SERIAL);
+	if (_queue != NULL) {
+		dispatch_queue_set_specific(_queue, MADCLIExportSignalQueueKey, (__bridge void *)self, NULL);
+	}
+	_completionGroup = dispatch_group_create();
+	if (_queue != NULL && _completionGroup != NULL) {
+		[self installSignal: SIGINT];
+		[self installSignal: SIGTERM];
+	}
+}
+- (int)finish {
+	if (_finished) return _finalSignal;
+	_finished = YES;
+#if defined(MAD_TEST_HOOKS)
+	// Test-build-only teardown hook: keeps sources live briefly so a test can
+	// deliver a signal after the export committed and before the disposition
+	// transition.
+	const char *teardownDelay = getenv("MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS");
+	if (teardownDelay != NULL && teardownDelay[0] != '\0') {
+		long milliseconds = strtol(teardownDelay, NULL, 10);
+		if (milliseconds > 0 && milliseconds <= 60000) {
+			MADCLIExportSignalDelayMilliseconds(milliseconds);
+		}
+	}
+#endif
+	BOOL onSignalQueue = (_queue != NULL &&
+		dispatch_get_specific(MADCLIExportSignalQueueKey) != NULL);
+	// Drain event handlers already submitted for deliveries that happened while
+	// the sources owned the dispositions.  finish is normally called from the
+	// export thread; it must never synchronously wait on its own dispatch queue.
+	if (_queue != NULL && !onSignalQueue) {
+		dispatch_sync(_queue, ^{ });
+	}
+	// Ownership transition.  Block SIGINT/SIGTERM for the whole transition so a
+	// signal arriving while we restore dispositions and cancel the sources is
+	// pending rather than lost or acted on by the half-transitioned disposition.
+	sigset_t mask;
+	sigset_t previousMask;
+	sigemptyset(&mask);
+	if (_hasPreviousInterrupt) sigaddset(&mask, SIGINT);
+	if (_hasPreviousTerminate) sigaddset(&mask, SIGTERM);
+	BOOL masked = (pthread_sigmask(SIG_BLOCK, &mask, &previousMask) == 0);
+	// Restore the previous dispositions, so any signal delivered from this point
+	// on takes its normal disposition (the default death for the CLI, or a
+	// caller's handler) instead of the source's SIG_IGN.
+	if (_hasPreviousInterrupt) {
+		signal(SIGINT, _previousInterrupt);
+		_hasPreviousInterrupt = NO;
+	}
+	if (_hasPreviousTerminate) {
+		signal(SIGTERM, _previousTerminate);
+		_hasPreviousTerminate = NO;
+	}
+	if (_queue != NULL && !onSignalQueue) {
+		// Let handlers merged around the transition run and record before cancel.
+		dispatch_sync(_queue, ^{ });
+	}
+#if defined(MAD_TEST_HOOKS)
+	// Test-build-only transition window: signals delivered here are blocked and
+	// become pending; the pending capture/allocation below must still preserve
+	// signal death.  Not compiled into production builds.
+	const char *transitionDelay = getenv("MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS");
+	if (transitionDelay != NULL && transitionDelay[0] != '\0') {
+		long milliseconds = strtol(transitionDelay, NULL, 10);
+		if (milliseconds > 0 && milliseconds <= 60000) {
+			MADCLIExportSignalDelayMilliseconds(milliseconds);
+		}
+	}
+#endif
+	dispatch_source_t interruptSource = _interruptSource;
+	dispatch_source_t terminateSource = _terminateSource;
+	void (^cancelSources)(void) = ^{
+		if (interruptSource != NULL) dispatch_source_cancel(interruptSource);
+		if (terminateSource != NULL) dispatch_source_cancel(terminateSource);
+	};
+	if (onSignalQueue) {
+		// Cannot synchronously wait for our own queue's cancel handlers; queue
+		// the cancellation behind any pending event handlers and return the
+		// signal recorded so far.  The handler blocks retain the state and the
+		// completion group, so nothing is released out from under them.
+		dispatch_async(_queue, cancelSources);
+	} else {
+		cancelSources();
+		if (_completionGroup != NULL) {
+			dispatch_group_wait(_completionGroup, DISPATCH_TIME_FOREVER);
+		}
+	}
+	if (masked) {
+		// Consume any signal that arrived during the blocked transition: if one
+		// was pending, record it so it is re-raised after teardown; unblocking
+		// also delivers it under the restored disposition (default death for the
+		// CLI).  Either path preserves signal-death semantics.
+		sigset_t pending;
+		sigemptyset(&pending);
+		if (sigpending(&pending) == 0) {
+			if (sigismember(&pending, SIGINT) == 1) {
+				[_state recordSignal: SIGINT];
+			} else if (sigismember(&pending, SIGTERM) == 1) {
+				[_state recordSignal: SIGTERM];
+			}
+		}
+		pthread_sigmask(SIG_SETMASK, &previousMask, NULL);
+	}
+	_finalSignal = [_state receivedSignal];
+	_interruptSource = NULL;
+	_terminateSource = NULL;
+	return _finalSignal;
+}
+@end
+#endif
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -3410,29 +3739,63 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		: document.currentResult.identifier;
 	NSError *exportError = nil;
 	BOOL exported = NO;
-	if (getenv("MAD_CLI_TEST_FAIL_EXPORT") != NULL) {
-		exportError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-									 @"Injected export failure.", @"export", nil, nil);
-	} else if (exportQuery != nil &&
-		[exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
-		exported = [exporter exportDocument: document
-									  query: exportQuery
-									  toURL: deliveryURL
-									options: options
-									  error: &exportError];
-	} else {
-		exported = [exporter exportDocument: document toURL: deliveryURL options: options error: &exportError];
-	}
-	if (exported && stagedURL != nil) {
-		NSError *publishError = nil;
-		if (!MADCLIReplaceOutputFile(stagedURL, outURL, &publishError)) {
-			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-			exported = NO;
-			exportError = publishError;
+	// A SIGINT/SIGTERM during the export requests cooperative cancellation: the
+	// exporter unwinds through its normal failure path and removes its own
+	// staging file, the CLI removes its own outer staging file, and the process
+	// then re-raises the signal to preserve the base termination semantics.
+	MADReportExportCancellation *exportCancellation = [[MADReportExportCancellation alloc] init];
+#if !defined(_WIN32)
+	MADCLIExportSignalMonitor *signalMonitor =
+		[[MADCLIExportSignalMonitor alloc] initWithCancellation: exportCancellation];
+	[signalMonitor start];
+	int receivedSignalValue = 0;
+#endif
+	[MADReportExportCancellation pushCurrentCancellation: exportCancellation];
+	@try {
+		if (getenv("MAD_CLI_TEST_FAIL_EXPORT") != NULL) {
+			exportError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+										 @"Injected export failure.", @"export", nil, nil);
+		} else if (exportQuery != nil &&
+			[exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
+			exported = [exporter exportDocument: document
+										  query: exportQuery
+										  toURL: deliveryURL
+										options: options
+										  error: &exportError];
+		} else {
+			exported = [exporter exportDocument: document toURL: deliveryURL options: options error: &exportError];
 		}
-	} else if (!exported && stagedURL != nil) {
-		[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+		if (exported && stagedURL != nil) {
+			if ([exportCancellation isCancelled]) {
+				[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+				exported = NO;
+				exportError = [exportCancellation cancelledError];
+			} else {
+				NSError *publishError = nil;
+				if (!MADCLIReplaceOutputFile(stagedURL, outURL, &publishError)) {
+					[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+					exported = NO;
+					exportError = publishError;
+				}
+			}
+		} else if (!exported && stagedURL != nil) {
+			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+		}
+	} @finally {
+		[MADReportExportCancellation popCurrentCancellation];
+		if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
+			MADReportFormatter *formatter = ((id <MADDocumentRenderProtocol>)document).reportFormatter;
+			[formatter discardScratchCaches];
+		}
+#if !defined(_WIN32)
+		receivedSignalValue = [signalMonitor finish];
+#endif
 	}
+#if !defined(_WIN32)
+	if (receivedSignalValue != 0) {
+		MADCLIReraiseExportInterrupt(receivedSignalValue);
+	}
+#endif
 	if (!exported) {
 		// A live refresh may already have committed.  Keep the generation in the
 		// machine error so a caller can retry the render without requerying.

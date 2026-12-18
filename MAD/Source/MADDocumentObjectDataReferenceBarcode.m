@@ -74,4 +74,36 @@
 							 forValue: value];
 }
 
+- (MADBarcodePayloadMode)payloadMode {
+	return (MADBarcodePayloadMode)self.item.payloadMode;
+}
+
+- (BOOL)inputIsConfigured:(NSInteger)inputIndex {
+	if (inputIndex == 1) return self.item.useStaticInput1 || self.item.referencesField1 != nil;
+	if (inputIndex == 2) return self.item.useStaticInput2 || self.item.referencesField2 != nil;
+	return NO;
+}
+
+- (BOOL)inputUsesStaticValue:(NSInteger)inputIndex {
+	if (inputIndex == 1) return self.item.useStaticInput1 || self.item.referencesField1 == nil;
+	if (inputIndex == 2) return self.item.useStaticInput2 || self.item.referencesField2 == nil;
+	return YES;
+}
+
+- (MADDataType)inputDataType:(NSInteger)inputIndex {
+	RptqQueryField *field = inputIndex == 1 ? self.item.referencesField1
+		: (inputIndex == 2 ? self.item.referencesField2 : nil);
+	RptqDatabaseSchemaField *schema = field.databaseSchemaField;
+	if (schema == nil) return MADDataTypeUnknown;
+	return (MADDataType)schema.dataType;
+}
+
+- (NSInteger)inputDeclaredScale:(NSInteger)inputIndex {
+	RptqQueryField *field = inputIndex == 1 ? self.item.referencesField1
+		: (inputIndex == 2 ? self.item.referencesField2 : nil);
+	RptqDatabaseSchemaField *schema = field.databaseSchemaField;
+	if (schema == nil) return -1;
+	return (NSInteger)schema.decimals;
+}
+
 @end

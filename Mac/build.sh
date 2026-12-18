@@ -299,7 +299,14 @@ package_release_artifacts() {
 # The native command-line tool: the same CLI sources the simulator and Linux
 # builds compile, linked against the macOS framework slices and MADHeadlessDocument.
 assemble_cli() {
+	# MAD_TEST_HOOKS=1 builds the separate opt-in test binary for signal fault
+	# injection; ordinary builds never compile those hooks.
+	local test_hook_flags=""
 	local cli_dir="${BUILD_DIR}/mad-cli"
+	if [[ "${MAD_TEST_HOOKS:-0}" != "0" && -n "${MAD_TEST_HOOKS:-}" ]]; then
+		test_hook_flags="-DMAD_TEST_HOOKS=1"
+		cli_dir="${BUILD_DIR}/mad-cli-test-hooks"
+	fi
 	local cli_bin="${cli_dir}/mad"
 	local cli_frameworks="${cli_dir}/Frameworks"
 	echo "==> Assembling the native mad command-line tool..."
@@ -322,6 +329,7 @@ assemble_cli() {
 	xcrun --sdk macosx clang \
 		-fobjc-arc \
 		-g -O2 \
+		${test_hook_flags} \
 		-target "arm64-apple-macos${DEPLOYMENT_TARGET}" \
 		-I "${REPO_ROOT}/CLI/Source" \
 		-I "${REPO_ROOT}/CLI/Source/Core" \

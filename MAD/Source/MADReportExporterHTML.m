@@ -199,7 +199,14 @@ static const NSUInteger MADReportExporterHTMLSinkFlushThreshold = 262144;
 	}
 
 	id <MADDocumentRenderProtocol> renderDocument = (id <MADDocumentRenderProtocol>)document;
-	MADReportPageBuilder *builder = [MADReportPageBuilder builderForDocument: renderDocument];
+	NSError *prepareError = nil;
+	MADReportPageBuilder *builder = [MADReportPageBuilder builderForDocument: renderDocument error: &prepareError];
+	if (builder == nil) {
+		if (error) *error = prepareError ?: [NSError errorWithDomain: @"MADReportExport" code: 5
+															   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The report could not be rendered.", @"Error when the report layout cache could not be initialized.") }];
+		return NO;
+	}
 	[builder setImageResourceBackend: MADImageResourceBackendValidationOnly];
 	CGRect pageBounds = [MADReportPageBuilder pageBoundsForDocument: renderDocument];
 	CGRect trimBox = [MADReportPageBuilder pageTrimBoxForDocument: renderDocument];
@@ -230,6 +237,11 @@ static const NSUInteger MADReportExporterHTMLSinkFlushThreshold = 262144;
 	NSUInteger pageIndex = 0;
 	for (pageIndex = 0; pageIndex < reportFormatter.numberOfPages; pageIndex++) {
 		if (html.error != nil) break;
+		if ([MADReportExportCancellation isCurrentCancelled]) {
+			[html cancel];
+			if (error) *error = [MADReportExportCancellation currentCancellationError];
+			return NO;
+		}
 		MADReportPageRepresentation *page = nil;
 		NSError *pageError = nil;
 		@autoreleasepool {

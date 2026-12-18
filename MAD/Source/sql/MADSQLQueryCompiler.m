@@ -26,6 +26,7 @@
 #import "RptqDatabaseSchemaField.h"
 #import "RptqDocumentElementBarcode.h"
 #import "RptqDocumentElementLabelDataField.h"
+#import "RptqDocumentElementImage.h"
 #import "RptqDocumentElementAggregate.h"
 
 @interface MADSQLQueryCompiler ()
@@ -183,6 +184,12 @@
 		RptqQueryField *reference2 = element.referencesField2;
 		if ((reference1 != nil && [droppedFields containsObject:reference1]) ||
 			(reference2 != nil && [droppedFields containsObject:reference2])) {
+			[conflicts addObject:[self nameForElement:element]];
+		}
+	}
+	for (RptqDocumentElementImage *element in [self.context objectsForEntity:@"RptqDocumentElementImage"]) {
+		RptqQueryField *reference = element.referencesField;
+		if (reference != nil && [droppedFields containsObject:reference]) {
 			[conflicts addObject:[self nameForElement:element]];
 		}
 	}

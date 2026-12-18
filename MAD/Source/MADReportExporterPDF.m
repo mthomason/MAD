@@ -311,6 +311,10 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 		}
 		return NO;
 	}
+	if ([MADReportExportCancellation isCurrentCancelled]) {
+		if (error) *error = [MADReportExportCancellation currentCancellationError];
+		return NO;
+	}
 	NSURL *stagingURL = MADReportExporterPDFStagingURL(url);
 	if (stagingURL == nil) {
 		if (error) {
@@ -325,7 +329,13 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 
 	// The reload the viewer runs after a refresh, then the page's letter-and-1pt-trim
 	// geometry: the same preparation the other render-side formats run.
-	[MADReportPageBuilder prepareDocumentForRender: renderDocument];
+	NSError *prepareError = nil;
+	if (![MADReportPageBuilder prepareDocumentForRender: renderDocument error: &prepareError]) {
+		if (error) *error = prepareError ?: [NSError errorWithDomain: @"MADReportExport" code: 5
+															   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The report could not be rendered.", @"Error when the report layout cache could not be initialized.") }];
+		return NO;
+	}
 	MADReportFormatter *reportFormatter = renderDocument.reportFormatter;
 
 	CGRect letterRect = [MADReportPageBuilder pageBoundsForDocument: renderDocument];
@@ -352,6 +362,11 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 		if (mediaBoxData != NULL) CFRelease(mediaBoxData);
 		if (trimBoxData != NULL) CFRelease(trimBoxData);
 		for (NSUInteger page = 0; page < reportFormatter.numberOfPages; page++) {
+			if ([MADReportExportCancellation isCurrentCancelled]) {
+				pageFailed = YES;
+				pageError = [MADReportExportCancellation currentCancellationError];
+				break;
+			}
 			@autoreleasepool {
 				CGPDFContextBeginPage(pdfContext, (__bridge CFDictionaryRef)macPageInfo);
 				CGContextSaveGState(pdfContext);
@@ -381,6 +396,11 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 	NSDictionary *boxInfo = @{ (__bridge NSString *)kCGPDFContextTrimBox: [NSValue valueWithCGRect: trimBox] };
 	UIGraphicsBeginPDFContextToFile(stagingURL.path, letterRect, pdfOptions);
 	for (NSUInteger page = 0; page < reportFormatter.numberOfPages; page++) {
+		if ([MADReportExportCancellation isCurrentCancelled]) {
+			pageFailed = YES;
+			pageError = [MADReportExportCancellation currentCancellationError];
+			break;
+		}
 		@autoreleasepool {
 			UIGraphicsBeginPDFPageWithInfo(letterRect, boxInfo);
 			BOOL drew = [renderer drawPageAtIndex: (NSInteger)page inRect: trimBox error:&pageError];
@@ -413,6 +433,14 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 										 code: 5
 									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"No PDF was written.", @"Error when the PDF export produced no file.") }];
 		}
+		return NO;
+	}
+
+	// The atomic replacement boundary: cancellation observed before the rename
+	// discards this operation's staging file and leaves the destination untouched.
+	if ([MADReportExportCancellation isCurrentCancelled]) {
+		[fileManager removeItemAtURL: stagingURL error: NULL];
+		if (error) *error = [MADReportExportCancellation currentCancellationError];
 		return NO;
 	}
 

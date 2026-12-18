@@ -14,6 +14,21 @@
 
 @class MADDocumentObjectDataReference;
 
+/// Private error domain for canonical barcode encoder-input refusals.  The
+/// element wraps these into MADReportRenderErrorDomain with element, page,
+/// field key, operation "barcode" and the underlying reason.
+extern NSString * const MADBarcodePayloadErrorDomain;
+typedef NS_ENUM(NSInteger, MADBarcodePayloadErrorCode) {
+	MADBarcodePayloadErrorMissingField = 1,
+	MADBarcodePayloadErrorReadFailed = 2,
+	MADBarcodePayloadErrorMissingScale = 3,
+	MADBarcodePayloadErrorUnsupportedType = 4,
+	MADBarcodePayloadErrorInvalidNumber = 5,
+	MADBarcodePayloadErrorLossyConversion = 6,
+	MADBarcodePayloadErrorEmptyPayload = 7,
+	MADBarcodePayloadErrorEncodingFailed = 8,
+};
+
 @interface MADPrintPageElementBarcode : MADPrintPageElementText
 
 - (instancetype)initWithDefinition:(MADDocumentObjectDataReference *)definition;

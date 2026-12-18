@@ -185,7 +185,14 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 		return NO;
 	}
 
-	MADReportPageBuilder *builder = [MADReportPageBuilder builderForDocument: renderDocument];
+	NSError *prepareError = nil;
+	MADReportPageBuilder *builder = [MADReportPageBuilder builderForDocument: renderDocument error: &prepareError];
+	if (builder == nil) {
+		if (error != NULL) *error = prepareError ?: [NSError errorWithDomain: @"MADReportExport" code: 5
+																	   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The report could not be rendered.", @"Error when the report layout cache could not be initialized.") }];
+		return NO;
+	}
 	[builder setImageResourceBackend: MADImageResourceBackendValidationOnly];
 	CGRect trimBox = [MADReportPageBuilder pageTrimBoxForDocument: renderDocument];
 	MADReportFormatter *reportFormatter = renderDocument.reportFormatter;
@@ -193,6 +200,10 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 	[json appendString: @"    \"pages\": ["];
 	NSUInteger pageIndex = 0;
 	for (pageIndex = 0; pageIndex < reportFormatter.numberOfPages; pageIndex++) {
+		if ([MADReportExportCancellation isCurrentCancelled]) {
+			if (error != NULL) *error = [MADReportExportCancellation currentCancellationError];
+			return NO;
+		}
 		MADReportPageRepresentation *page = nil;
 		NSError *pageError = nil;
 		@autoreleasepool {

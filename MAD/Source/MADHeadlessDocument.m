@@ -48,6 +48,7 @@
 #import "RptqQueryPredicate.h"
 #import "RptqDocumentElement.h"
 #import "RptqDocumentElementLabelDataField.h"
+#import "RptqDocumentElementImage.h"
 #import "RptqDocumentElementAggregate.h"
 #import "RptqDocumentSection.h"
 #import "RptqDocumentSection+Extras.h"
@@ -397,6 +398,8 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	archiveManager.composed = composed;
 	archiveManager.madql = self.storeContext.store.isMADQLStore;
 	archiveManager.madqlExtended = self.storeContext.store.isMADQLExtendedStore;
+	archiveManager.fieldImage = [self.storeContext hasFieldImageElements];
+	archiveManager.canonicalBarcode = [self.storeContext hasCanonicalBarcodeElements];
 	NSError *archiveError = nil;
 	if (![archiveManager archive: YES error: &archiveError]) {
 		if (outError != NULL) {
@@ -1377,8 +1380,15 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 - (void)deleteDatafieldsRelatedToTable:(int64_t)deleatedTableObjectID
 							 inContent:(RptqStoreContext *)context {
 	for (RptqDocumentElement *documentObject in [context objectsForEntity:NSStringFromClass([RptqDocumentElement class])]) {
-		if (![documentObject isKindOfClass:[RptqDocumentElementLabelDataField class]]) continue;
-		if (((RptqDocumentElementLabelDataField *)documentObject).referencesQueryField.inQueryTable.identifier != deleatedTableObjectID) continue;
+		RptqQueryField *boundField = nil;
+		if ([documentObject isKindOfClass:[RptqDocumentElementLabelDataField class]]) {
+			boundField = ((RptqDocumentElementLabelDataField *)documentObject).referencesQueryField;
+		} else if ([documentObject isKindOfClass:[RptqDocumentElementImage class]]) {
+			boundField = ((RptqDocumentElementImage *)documentObject).referencesField;
+		} else {
+			continue;
+		}
+		if (boundField.inQueryTable.identifier != deleatedTableObjectID) continue;
 		RptqDocumentSectionRows *sectionRow = documentObject.inSectionRow;
 		NSMutableOrderedSet *hasObjects = sectionRow.hasObjects.mutableCopy;
 		[hasObjects removeObject:documentObject];

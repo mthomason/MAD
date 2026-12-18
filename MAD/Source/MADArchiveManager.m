@@ -46,7 +46,9 @@ static NSString * const MADRequirementsRecordName = @"requirements.plist";
 static BOOL MADEngineSupportsCapability(NSString *capability) {
 	return [capability isEqualToString: MADDocumentCapabilityQueryComposition] ||
 		[capability isEqualToString: MADDocumentCapabilityMADQL] ||
-		[capability isEqualToString: MADDocumentCapabilityMADQLExtended];
+		[capability isEqualToString: MADDocumentCapabilityMADQLExtended] ||
+		[capability isEqualToString: MADDocumentCapabilityFieldImagePNG] ||
+		[capability isEqualToString: MADDocumentCapabilityCanonicalBarcode];
 }
 
 static void MADArchiveAssignError(NSError * __autoreleasing *error, NSInteger code,
@@ -809,6 +811,8 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	if (self.composed) [requiredCapabilities addObject: MADDocumentCapabilityQueryComposition];
 	if (self.madql) [requiredCapabilities addObject: MADDocumentCapabilityMADQL];
 	if (self.madqlExtended) [requiredCapabilities addObject: MADDocumentCapabilityMADQLExtended];
+	if (self.fieldImage) [requiredCapabilities addObject: MADDocumentCapabilityFieldImagePNG];
+	if (self.canonicalBarcode) [requiredCapabilities addObject: MADDocumentCapabilityCanonicalBarcode];
 	NSDictionary *record = @{ @"format": @1,
 							  @"requiredCapabilities": [requiredCapabilities copy] };
 	NSURL *url = [NSURL fileURLWithPath:
@@ -880,7 +884,7 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	// ordinary one is 1.0 and must not carry a stale record left from an earlier
 	// composed save.
 	NSString *requirementsPath = [wrapperPath stringByAppendingPathComponent: MADRequirementsRecordName];
-	if (self.composed || self.madql || self.madqlExtended) {
+	if (self.composed || self.madql || self.madqlExtended || self.fieldImage || self.canonicalBarcode) {
 		NSError *requirementsError = nil;
 		if (![self writeRequirementsRecordWithError: &requirementsError]) {
 			if (error != NULL) *error = requirementsError;
@@ -914,7 +918,8 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 		return NO;
 	}
 
-	uint16_t minorVersion = (self.composed || self.madql || self.madqlExtended)
+	uint16_t minorVersion = (self.composed || self.madql || self.madqlExtended ||
+							 self.fieldImage || self.canonicalBarcode)
 		? MADFileFormatCompositionMinorVersion : MADFileFormatMinorVersion;
 	NSData *header = MADFileFormatHeader(self.checkpointed, minorVersion);
 	char *archiveC = MADCopySourcePath(archivePath);

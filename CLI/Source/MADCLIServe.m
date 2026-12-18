@@ -55,6 +55,7 @@
 #import <MAD/MADOperationRefresh.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/MADReportExporting.h>
+#import <MAD/MADReportFormatter.h>
 #import <MAD/MADRefreshTelemetry.h>
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADReportExportSource.h>
@@ -2452,7 +2453,14 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	} else {
 		ok = [exporter exportDocument: document toURL: outURL options: exportOptions error: &error];
 	}
+	NSError *formatterError = nil;
+	if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
+		MADReportFormatter *formatter = ((id <MADDocumentRenderProtocol>)document).reportFormatter;
+		formatterError = formatter.renderError;
+		[formatter discardScratchCaches];
+	}
 	if (!ok) {
+		if (error == nil && formatterError != nil) error = formatterError;
 		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
 		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
 		MADCLIServeWriteError(requestID, MADCLIExitExportFailed, MADCLIDescriptionForError(error));
@@ -5121,6 +5129,11 @@ static void MADCLIServeSetPaperSize(NSDictionary *params, NSMutableDictionary <N
 		[renderDocument setPaperType: (MTPaperType)doc.papersize];
 		if (document.didRefresh && [renderDocument respondsToSelector: @selector(format)]) {
 			[renderDocument format];
+			if (renderDocument.reportFormatter.renderError != nil) {
+				MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
+					MADCLIDescriptionForError(renderDocument.reportFormatter.renderError));
+				return;
+			}
 		}
 	}
 

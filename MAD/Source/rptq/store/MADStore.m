@@ -58,6 +58,10 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 /// which columns a schema carries, so a revision-2 store never reads a column
 /// that only the composition migration adds.
 @property (nonatomic, assign) NSInteger storeVersion;
+/// Schema version available to row writes inside the current transaction,
+/// including columns added by a migration before the commit advances
+/// -storeVersion. Initialized at the start of each write operation.
+@property (nonatomic, assign) NSInteger writeSchemaVersion;
 @property (nonatomic, assign, getter=isMADQLStore) BOOL madqlStore;
 @property (nonatomic, assign, getter=isMADQLExtendedStore) BOOL madqlExtendedStore;
 @end
@@ -125,7 +129,13 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 	}
 	// Validate the revision-5 marker, or refuse contradictory legacy rows that
 	// carry revision-5 extension tables, before any journal-mode or schema write.
-	if (storedVersion >= MADStoreMADQLVersion) {
+	// Revision 6 is the element-feature revision and may or may not also carry a
+	// MADQL definition; its marker tables decide which contract applies.
+	BOOL requiresMADQLMarker = storedVersion == MADStoreMADQLVersion;
+	if (storedVersion >= MADStoreFeatureVersion) {
+		requiresMADQLMarker = [self hasMADQLProgramTable];
+	}
+	if (requiresMADQLMarker) {
 		if (![MADQLDocumentStoreAccess validateMarkerInDatabase: self.database
 												  storeVersion: self.storeVersion
 														 error: error]) {
@@ -235,6 +245,18 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 /// on, and writes the current version -- all in one transaction, so a failed
 /// step leaves the store as it was.  A store at 0 has never been versioned and
 /// is version 1's schema.
+- (BOOL)hasMADQLProgramTable {
+	sqlite3_stmt *statement = NULL;
+	if (sqlite3_prepare_v2(self.database,
+			"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'RptqMADQLProgram' LIMIT 1;",
+			-1, &statement, NULL) != SQLITE_OK) {
+		return NO;
+	}
+	BOOL present = sqlite3_step(statement) == SQLITE_ROW;
+	sqlite3_finalize(statement);
+	return present;
+}
+
 - (BOOL)migrateIfNeededWithError:(NSError * __autoreleasing *)error {
 	NSInteger version = [self readUserVersionWithError:error];
 	if (version < 0) return NO;
@@ -265,6 +287,27 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 	return YES;
 }
 
+/// Applies the element-feature step's columns (payloadMode on barcodes,
+/// presentation and referencesField on images) plus any composition columns a
+/// lower-revision store lacks, and advances user_version to
+/// MADStoreFeatureVersion, inside a transaction the caller already opened.  The
+/// column-presence guard makes the step idempotent.  It does not update
+/// -storeVersion: the caller does that only after the commit succeeds.
+- (BOOL)applyFeatureMigrationWithError:(NSError * __autoreleasing *)error {
+	if (self.storeVersion >= MADStoreFeatureVersion) return YES;
+	for (MADStoreMigration *migration in self.schema.compositionMigrations) {
+		if (![self applyMigration:migration error:error]) return NO;
+	}
+	for (MADStoreMigration *migration in self.schema.featureMigrations) {
+		if (![self applyMigration:migration error:error]) return NO;
+	}
+	if (![self execute:[[NSString alloc] initWithFormat:@"PRAGMA user_version = %ld;", (long)MADStoreFeatureVersion] error:error]) {
+		return NO;
+	}
+	self.writeSchemaVersion = MAX(self.writeSchemaVersion, MADStoreFeatureVersion);
+	return YES;
+}
+
 /// Applies the composition step's columns and advances user_version to
 /// MADStoreCompositionVersion, inside a transaction the caller already opened.
 /// A composed save folds this into the same transaction as the graph write, so
@@ -282,6 +325,7 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 	if (![self execute:[[NSString alloc] initWithFormat:@"PRAGMA user_version = %ld;", (long)MADStoreCompositionVersion] error:error]) {
 		return NO;
 	}
+	self.writeSchemaVersion = MAX(self.writeSchemaVersion, MADStoreCompositionVersion);
 	return YES;
 }
 
@@ -335,7 +379,8 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 			return NO;
 		}
 	}
-	if (![self execute:[[NSString alloc] initWithFormat:@"PRAGMA user_version = %ld;", (long)MADStoreMADQLVersion] error:error]) {
+	NSInteger targetVersion = MAX(MADStoreMADQLVersion, self.storeVersion);
+	if (![self execute:[[NSString alloc] initWithFormat:@"PRAGMA user_version = %ld;", (long)targetVersion] error:error]) {
 		[self rollbackTransaction];
 		return NO;
 	}
@@ -343,7 +388,7 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 		self.storeVersion = startingVersion;
 		return NO;
 	}
-	self.storeVersion = MADStoreMADQLVersion;
+	self.storeVersion = targetVersion;
 	self.madqlStore = YES;
 	NSInteger languageVersion = [MADQLDocumentPersistence languageVersionInDatabase: (void *)self.database];
 	self.madqlExtendedStore = (languageVersion == MADQLDocumentLanguageVersionExtended);
@@ -775,6 +820,11 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 			}
 			return NO;
 		}
+		// Match -columnsForTable: an attribute introduced after this store's
+		// current revision has no column yet, so a default value left on a legacy
+		// object must not be written. Callers that carry a non-default feature
+		// value migrate the store before this write.
+		if (attribute.introducedInVersion > self.writeSchemaVersion) continue;
 		MADStoreColumn *column = [MADStoreColumn new];
 		column.name = attribute.name;
 		column.type = attribute.type;
@@ -789,6 +839,7 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 
 	for (MADStoreRelationship *relationship in entity.allRelationships) {
 		if (relationship.isToMany || !relationship.ownsForeignKey) continue;
+		if (relationship.introducedInVersion > self.writeSchemaVersion) continue;
 		NSNumber *target = [object referenceForName:relationship.name];
 		if (!target) continue;	// !: Converting a pointer value of type 'NSNumber *' to a primitive boolean value; instead, either compare the pointer to nil or call -boolValue
 		MADStoreColumn *column = [MADStoreColumn new];
@@ -969,6 +1020,25 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 	return [self writeGraph:graph replacingAll:replacingAll composed:NO error:error];
 }
 
+static BOOL MADStoreObjectRequiresElementFeatureSchema(MADStoreObject *object) {
+	if ([object.entity isEqualToString:@"RptqDocumentElementBarcode"]) {
+		NSNumber *mode = [object attributeValue:@"payloadMode"];
+		if (mode != nil && mode.integerValue != 0) return YES;
+	} else if ([object.entity isEqualToString:@"RptqDocumentElementImage"]) {
+		NSNumber *presentation = [object attributeValue:@"presentation"];
+		if (presentation != nil && presentation.integerValue != 0) return YES;
+		if ([object referenceForName:@"referencesField"] != nil) return YES;
+	}
+	return NO;
+}
+
+static BOOL MADStoreGraphRequiresElementFeatureSchema(MADStoreGraph *graph) {
+	for (MADStoreObject *object in [graph allObjects]) {
+		if (MADStoreObjectRequiresElementFeatureSchema(object)) return YES;
+	}
+	return NO;
+}
+
 - (BOOL)writeGraph:(MADStoreGraph *)graph
 	  replacingAll:(BOOL)replacingAll
 		  composed:(BOOL)composed
@@ -978,15 +1048,21 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 		return NO;
 	}
 
+	self.writeSchemaVersion = self.storeVersion;
 	// Work on the reader's canonical form, then resolve the identifiers the model
 	// does not supply.  Foreign keys are declared in the schema but not enforced:
 	// the writer's ordering is not a guarantee, and the tests are what hold the
 	// graph together.
 	MADStoreGraph *complete = [graph graphByCompletingInverses];
 	MADStoreGraph *resolved = [self graphByAssigningSurrogates:complete error:error];
+	BOOL requiresFeatureSchema = MADStoreGraphRequiresElementFeatureSchema(resolved);
 
 	if (![self beginTransactionWithError:error]) return NO;
 	if (composed && ![self applyCompositionMigrationWithError:error]) {
+		[self rollbackTransaction];
+		return NO;
+	}
+	if (requiresFeatureSchema && ![self applyFeatureMigrationWithError:error]) {
 		[self rollbackTransaction];
 		return NO;
 	}
@@ -1007,6 +1083,7 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 		return NO;
 	}
 	if (composed && self.storeVersion < MADStoreCompositionVersion) self.storeVersion = MADStoreCompositionVersion;
+	if (requiresFeatureSchema && self.storeVersion < MADStoreFeatureVersion) self.storeVersion = MADStoreFeatureVersion;
 	return YES;
 }
 
@@ -1131,6 +1208,7 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 		return NO;
 	}
 	if (objects.count == 0 && deletedObjects.count == 0 && !composed) return YES;
+	self.writeSchemaVersion = self.storeVersion;
 
 	// Resolve the identifiers the model does not supply before anything is written,
 	// so the rows land under the keys the reader will look them up by.
@@ -1138,9 +1216,14 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 	for (MADStoreObject *object in objects) [graph addObject:object];
 	MADStoreGraph *resolved = [self graphByAssigningSurrogates:graph error:error];
 	if (!resolved) return NO;
+	BOOL requiresFeatureSchema = MADStoreGraphRequiresElementFeatureSchema(resolved);
 
 	if (![self beginTransactionWithError:error]) return NO;
 	if (composed && ![self applyCompositionMigrationWithError:error]) {
+		[self rollbackTransaction];
+		return NO;
+	}
+	if (requiresFeatureSchema && ![self applyFeatureMigrationWithError:error]) {
 		[self rollbackTransaction];
 		return NO;
 	}
@@ -1164,6 +1247,7 @@ static BOOL MADStoreBindColumn(sqlite3_stmt *statement, int index, MADStoreColum
 		return NO;
 	}
 	if (composed && self.storeVersion < MADStoreCompositionVersion) self.storeVersion = MADStoreCompositionVersion;
+	if (requiresFeatureSchema && self.storeVersion < MADStoreFeatureVersion) self.storeVersion = MADStoreFeatureVersion;
 	return YES;
 }
 

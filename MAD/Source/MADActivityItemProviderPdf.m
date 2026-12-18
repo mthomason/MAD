@@ -158,6 +158,9 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 		
 		[reportFormatter setMarginUsingPrintableRect:PdfTrimBox(letterRect)];
 		[reportFormatter format:letterRect.size contentChanged:NO];
+		MADReportFormatter *documentFormatter = sdocument.reportFormatter;
+		BOOL layoutFailed = reportFormatter.renderError != nil ||
+			(documentFormatter != nil && documentFormatter.renderError != nil);
 		
 		
 		[[NSNotificationCenter defaultCenter] removeObserver: sdocument
@@ -179,8 +182,8 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 		id totalPages = [NSNumberFormatter localizedStringFromNumber: pagesWrapper
 														 numberStyle: NSNumberFormatterDecimalStyle];
 		
-		BOOL pageFailed = NO;
-		for (NSUInteger i=0; i<reportFormatter.numberOfPages; i++) {
+		BOOL pageFailed = layoutFailed;
+		for (NSUInteger i=0; !pageFailed && i<reportFormatter.numberOfPages; i++) {
 			UIGraphicsBeginPDFPageWithInfo(letterRect, boxInfo);
 			NSError *pageError = nil;
 			if (![printPageRenderer drawPageAtIndex:(NSInteger)i inRect:PdfTrimBox(letterRect) error:&pageError]) {

@@ -58,6 +58,7 @@
 #import "RptqDatabaseCredentals.h"
 #import "RptqDatabaseCredentals+Extras.h"
 #import "RptqDocumentElementLabelDataField.h"
+#import "RptqDocumentElementImage.h"
 #import "RptqQuery.h"
 #import "RptqQuery+Extras.h"
 #import "RptqTextStyle.h"
@@ -1038,6 +1039,8 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	archiveManager.composed = composed;
 	archiveManager.madql = self.storeContext.store.isMADQLStore;
 	archiveManager.madqlExtended = self.storeContext.store.isMADQLExtendedStore;
+	archiveManager.fieldImage = [self.storeContext hasFieldImageElements];
+	archiveManager.canonicalBarcode = [self.storeContext hasCanonicalBarcodeElements];
 	NSError *archiveError = nil;
 	if (![archiveManager archive:YES error:&archiveError]) {
 		if (outError != nil) {
@@ -1667,8 +1670,15 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 							 inContent: (RptqStoreContext *)managedObjectContext {
 	NSArray *objectsToDelete = [managedObjectContext objectsForEntity:NSStringFromClass([RptqDocumentElement class])];
 	for (RptqDocumentElement *documentObject in objectsToDelete) {
-		if (![documentObject isKindOfClass:[RptqDocumentElementLabelDataField class]]) continue;
-		if (((RptqDocumentElementLabelDataField *)documentObject).referencesQueryField.inQueryTable.identifier != deleatedTableObjectID) continue;
+		RptqQueryField *boundField = nil;
+		if ([documentObject isKindOfClass:[RptqDocumentElementLabelDataField class]]) {
+			boundField = ((RptqDocumentElementLabelDataField *)documentObject).referencesQueryField;
+		} else if ([documentObject isKindOfClass:[RptqDocumentElementImage class]]) {
+			boundField = ((RptqDocumentElementImage *)documentObject).referencesField;
+		} else {
+			continue;
+		}
+		if (boundField.inQueryTable.identifier != deleatedTableObjectID) continue;
 		RptqDocumentSection *parentSection = documentObject.inSectionRow.inSection;
 		MADSectionLayoutManager *layoutManager = self.sectionLayoutManagers[@(parentSection.identifier)];
 		[RptqDocumentElement removeDocumentObject: documentObject

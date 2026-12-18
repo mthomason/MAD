@@ -42,6 +42,7 @@ NSString * const MADReportRenderPageIndexErrorKey = @"MADReportRenderPageIndex";
 NSString * const MADReportRenderAggregateFunctionErrorKey = @"MADReportRenderAggregateFunction";
 NSString * const MADReportRenderAggregateFieldErrorKey = @"MADReportRenderAggregateField";
 NSString * const MADReportRenderOperationErrorKey = @"MADReportRenderOperation";
+NSString * const MADReportRenderFieldKeyErrorKey = @"MADReportRenderFieldKey";
 
 static NSString *MADRenderAggregateFunctionName(MTAggregateFunctionType functionType) {
 	switch (functionType) {

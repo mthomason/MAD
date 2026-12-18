@@ -38,6 +38,7 @@
 #import <MAD/RptqDocumentElementFormula.h>
 #import <MAD/RptqDocumentElementLabelLink.h>
 #import <MAD/RptqDocumentElementGroupKey.h>
+#import <MAD/RptqDocumentElementImage.h>
 #import <MAD/RptqDocumentElement+Extras.h>
 #import <MADAPI/MADDatabaseField.h>
 #import <MADFoundation/MADDataType.h>
@@ -1262,6 +1263,14 @@ static void MADCLIMigAddMappingForKey(NSMutableDictionary<NSNumber *, NSMutableA
 																	   @"value": mapping.targetName }];
 						}
 					}
+				} else if ([element isKindOfClass: [RptqDocumentElementImage class]]) {
+					RptqDocumentElementImage *image = (RptqDocumentElementImage *)element;
+					RptqQueryField *field = image.referencesField;
+					// A field-backed PNG stays bound to the same query field when a
+					// plan maps/renames it (its databaseSchemaField updates in
+					// place); a plan that drops or omits that field is refused as a
+					// dangling reference instead of leaving an unusable binding.
+					if (field != nil) validateLeafField(field, @"image", elementID, @"field");
 				} else if ([element isKindOfClass: [RptqDocumentElementFormula class]]) {
 					RptqDocumentElementFormula *formula = (RptqDocumentElementFormula *)element;
 					formulas[elementID] = formula;

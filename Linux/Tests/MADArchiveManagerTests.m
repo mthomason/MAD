@@ -321,6 +321,41 @@ static void testComposedArchiveIsContainer11WithARequirementsRecord(void) {
 	MAD_PASS([reader unarchiveWithError: &error], "the composed archive reads back: %s", [[error description] UTF8String]);
 }
 
+/// Field-image and canonical-barcode capabilities are independent: each lists only
+/// its own name, either alone is accepted by this build, both list both, and
+/// neither stays an ordinary 1.0 container.
+static void testElementCapabilitiesAreIndependent(void) {
+	NSURL *guts = MADArchiveGutsWithFile(@"meta.plist");
+	struct { BOOL fieldImage; BOOL canonical; uint16_t minor; NSArray *expected; } cases[] = {
+		{ YES, NO, 1, @[ @"field-image-png" ] },
+		{ NO, YES, 1, @[ @"barcode-canonical-payload" ] },
+		{ YES, YES, 1, @[ @"field-image-png", @"barcode-canonical-payload" ] },
+		{ NO, NO, 0, @[] },
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		NSURL *archive = MADArchiveTemporaryURL([NSString stringWithFormat: @"caps-%zu.mad", i]);
+		MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL: guts archiveURL: archive];
+		writer.fieldImage = cases[i].fieldImage;
+		writer.canonicalBarcode = cases[i].canonical;
+		MAD_PASS([writer archive: YES], "element capability archive %zu writes", i);
+		MAD_PASS(MADArchiveHeaderMinor(archive) == cases[i].minor, "archive %zu minor version", i);
+		NSString *requirements = [guts URLByAppendingPathComponent: @"requirements.plist"].path;
+		if (cases[i].expected.count == 0) {
+			MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath: requirements],
+					 "archive %zu writes no requirements record", i);
+		} else {
+			NSDictionary *record = [NSDictionary dictionaryWithContentsOfFile: requirements];
+			MAD_PASS_EQUAL(record[@"requiredCapabilities"], cases[i].expected,
+						   "archive %zu lists exactly its independent capabilities", i);
+			NSURL *destination = MADArchiveTemporaryURL([NSString stringWithFormat: @"caps-read-%zu", i]);
+			MADArchiveManager *reader = [[MADArchiveManager alloc] initWithFileWrapperURL: destination archiveURL: archive];
+			NSError *error = nil;
+			MAD_PASS([reader unarchiveWithError: &error],
+					 "archive %zu reads back in this build: %s", i, [[error description] UTF8String]);
+		}
+	}
+}
+
 /// A 1.1 archive whose requirements record is missing, malformed, or declares an
 /// unknown capability is refused with an actionable error.
 static void testComposedArchiveRequirementsAreChecked(void) {
@@ -1129,6 +1164,7 @@ static void testDirectorySourceIsRefused(void) {
 }
 
 MAD_TEST_MAIN("MADArchiveManagerTests",
+	MAD_TEST(testElementCapabilitiesAreIndependent),
 	MAD_TEST(testUnarchiveReadsAContainer),
 	MAD_TEST(testArchiveRoundTripIsByteIdentical),
 	MAD_TEST(testTheOrdinaryWriterKeepsTheRealMetadata),

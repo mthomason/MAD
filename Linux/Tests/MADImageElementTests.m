@@ -21,6 +21,8 @@
 #import <MAD/MADReportLineRepresentation.h>
 #import <MAD/MADStore.h>
 #import <MAD/RptqDocumentElementImage.h>
+#import <MAD/RptqQueryField.h>
+#import <MAD/MADPrintPageElement.h>
 #import <MAD/RptqStoreContext.h>
 
 #include <stdint.h>
@@ -346,7 +348,9 @@ static void testResourceStoreDeduplicatesContentWithBoundedLru(void) {
 	MAD_PASS(store.entryCount == 2 && store.evictionCount == 1,
 			 "the least recently used entry is evicted at the entry ceiling");
 	MAD_PASS(store.retainedDecodedBytes == second.retainedDecodedBytes + third.retainedDecodedBytes &&
-			 store.retainedBytes == store.retainedDecodedBytes + store.retainedEncodedBytes + store.retainedMetadataBytes,
+			 store.retainedIndexBytes == 2 * MADImageResourceIndexBytes &&
+			 store.retainedBytes == store.retainedDecodedBytes + store.retainedEncodedBytes +
+				store.retainedMetadataBytes + store.retainedIndexBytes,
 			 "eviction removes only the evicted entry's accounting");
 	MAD_PASS([first decodedCairoSurface] != NULL,
 			 "an evicted resource held by its caller remains valid");
@@ -403,7 +407,8 @@ static void testResourceStoreBypassesOversizeContentAndSupportsValidationOnly(vo
 			 "the decoded-byte ceiling evicts the least recently used entry before exceeding the limit");
 	MAD_PASS(byteTight.retainedDecodedBytes <= byteTight.decodedByteLimit &&
 			 byteTight.retainedBytes == byteTight.retainedDecodedBytes +
-				byteTight.retainedEncodedBytes + byteTight.retainedMetadataBytes,
+				byteTight.retainedEncodedBytes + byteTight.retainedMetadataBytes +
+				byteTight.retainedIndexBytes,
 			 "retained bytes stay within the decoded ceiling and remain accounted exactly");
 	MAD_PASS(byteTight.retainedDecodedHighWaterBytes <= byteTight.decodedByteLimit,
 			 "retained decoded high-water stays within the configured ceiling");
@@ -737,6 +742,433 @@ static void testResourceStoreDoesNotWriteEnvironmentDiagnostics(void) {
 	[[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
 }
 
+
+#pragma mark - Stage 3E.2B admission ceilings and small-object allowance
+
+static NSData *MADReviewSyntheticPNG(uint32_t width, uint32_t height) {
+	uint8_t ihdr[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 8, 2, 0, 0, 0 };
+	ihdr[0] = (uint8_t)(width >> 24); ihdr[1] = (uint8_t)(width >> 16);
+	ihdr[2] = (uint8_t)(width >> 8); ihdr[3] = (uint8_t)width;
+	ihdr[4] = (uint8_t)(height >> 24); ihdr[5] = (uint8_t)(height >> 16);
+	ihdr[6] = (uint8_t)(height >> 8); ihdr[7] = (uint8_t)height;
+	NSMutableData *png = [NSMutableData dataWithBytes:"\x89PNG\r\n\x1a\n" length:8];
+	MADReviewAppendPNGChunk(png, "IHDR", ihdr, 13);
+	static const uint8_t idat[2] = { 0x78, 0x9c };
+	MADReviewAppendPNGChunk(png, "IDAT", idat, sizeof(idat));
+	static const uint8_t empty[1] = { 0 };
+	MADReviewAppendPNGChunk(png, "IEND", empty, 0);
+	return [png copy];
+}
+
+static NSData *MADReviewSyntheticPNG16Bit(uint32_t width, uint32_t height) {
+	uint8_t ihdr[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 16, 6, 0, 0, 0 };
+	ihdr[0] = (uint8_t)(width >> 24); ihdr[1] = (uint8_t)(width >> 16);
+	ihdr[2] = (uint8_t)(width >> 8); ihdr[3] = (uint8_t)width;
+	ihdr[4] = (uint8_t)(height >> 24); ihdr[5] = (uint8_t)(height >> 16);
+	ihdr[6] = (uint8_t)(height >> 8); ihdr[7] = (uint8_t)height;
+	NSMutableData *png = [NSMutableData dataWithBytes:"\x89PNG\r\n\x1a\n" length:8];
+	MADReviewAppendPNGChunk(png, "IHDR", ihdr, 13);
+	static const uint8_t idat[2] = { 0x78, 0x9c };
+	MADReviewAppendPNGChunk(png, "IDAT", idat, sizeof(idat));
+	static const uint8_t empty[1] = { 0 };
+	MADReviewAppendPNGChunk(png, "IEND", empty, 0);
+	return [png copy];
+}
+
+static NSData *MADReviewSolidPNG(uint32_t width, uint32_t height, uint8_t red, uint8_t green, uint8_t blue) {
+	uint8_t ihdr[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 8, 2, 0, 0, 0 };
+	ihdr[0] = (uint8_t)(width >> 24); ihdr[1] = (uint8_t)(width >> 16);
+	ihdr[2] = (uint8_t)(width >> 8); ihdr[3] = (uint8_t)width;
+	ihdr[4] = (uint8_t)(height >> 24); ihdr[5] = (uint8_t)(height >> 16);
+	ihdr[6] = (uint8_t)(height >> 8); ihdr[7] = (uint8_t)height;
+	NSUInteger rowLength = 1 + (NSUInteger)width * 3;
+	uint8_t *raw = malloc(rowLength * height);
+	for (uint32_t y = 0; y < height; y++) {
+		uint8_t *row = raw + (NSUInteger)y * rowLength;
+		row[0] = 0;
+		for (uint32_t x = 0; x < width; x++) {
+			row[1 + x * 3] = red;
+			row[2 + x * 3] = green;
+			row[3 + x * 3] = blue;
+		}
+	}
+	uLongf compressedLength = compressBound((uLong)(rowLength * height));
+	uint8_t *compressed = malloc(compressedLength);
+	compress2(compressed, &compressedLength, raw, (uLong)(rowLength * height), 9);
+	free(raw);
+	NSMutableData *png = [NSMutableData dataWithBytes:"\x89PNG\r\n\x1a\n" length:8];
+	MADReviewAppendPNGChunk(png, "IHDR", ihdr, 13);
+	MADReviewAppendPNGChunk(png, "IDAT", compressed, (NSUInteger)compressedLength);
+	static const uint8_t empty[1] = { 0 };
+	MADReviewAppendPNGChunk(png, "IEND", empty, 0);
+	free(compressed);
+	return [png copy];
+}
+
+static void testFieldImageAdmissionCeilingsBeforeDecode(void) {
+	NSData *onePixel = MADImagePNGColor(255, 0, 0);
+	NSUInteger length = onePixel.length;
+	NSError *error = nil;
+
+	// Real payload boundaries against configurable encoded and planned-pixel limits.
+	MADImageResourceStore *encodedBelow = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo
+		decodedByteLimit:1024 * 1024 encodedByteLimit:1024 * 1024 entryLimit:32
+		smallObjectEntryLimit:32 smallObjectByteAllowance:0
+		fieldEncodedByteLimit:length - 1 fieldPixelBufferByteLimit:1024 * 1024];
+	MAD_PASS([encodedBelow resourceForFieldPNGData:onePixel error:&error] == nil && error != nil &&
+			 error.domain == MADImageResourceErrorDomain && error.code == MADImageResourceErrorResourceLimitExceeded &&
+			 encodedBelow.decodeCount == 0,
+			 "encoded bytes one above the field limit are refused before any decode");
+	MAD_PASS([error.localizedFailureReason rangeOfString:@"encoded"].location != NSNotFound &&
+			 [error.localizedFailureReason rangeOfString:@"limit"].location != NSNotFound,
+			 "the refusal names the encoded size and limit");
+	MADImageResourceStore *encodedAt = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo
+		decodedByteLimit:1024 * 1024 encodedByteLimit:1024 * 1024 entryLimit:32
+		smallObjectEntryLimit:32 smallObjectByteAllowance:0
+		fieldEncodedByteLimit:length fieldPixelBufferByteLimit:1024 * 1024];
+	error = nil;
+	MAD_PASS([encodedAt resourceForFieldPNGData:onePixel error:&error] != nil && error == nil && encodedAt.decodeCount == 1,
+			 "encoded bytes at the field limit are admitted");
+	MADImageResourceStore *encodedAbove = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo
+		decodedByteLimit:1024 * 1024 encodedByteLimit:1024 * 1024 entryLimit:32
+		smallObjectEntryLimit:32 smallObjectByteAllowance:0
+		fieldEncodedByteLimit:length + 1 fieldPixelBufferByteLimit:1024 * 1024];
+	error = nil;
+	MAD_PASS([encodedAbove resourceForFieldPNGData:onePixel error:&error] != nil && error == nil && encodedAbove.decodeCount == 1,
+			 "encoded bytes below the field limit are admitted");
+
+	// Real payload planned-pixel boundary: a 1x1 PNG plans one ARGB32 stride (4 bytes)
+	// on headless Cairo and one 64-byte-aligned row plus its simultaneous validation
+	// copy (128 bytes) on Apple.
+	NSUInteger plannedOne = 4;
+#if defined(__APPLE__)
+	plannedOne = 128;
+#endif
+	for (NSInteger delta = -1; delta <= 1; delta++) {
+		MADImageResourceStore *pixelStore = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo
+			decodedByteLimit:1024 * 1024 encodedByteLimit:1024 * 1024 entryLimit:32
+			smallObjectEntryLimit:32 smallObjectByteAllowance:0
+			fieldEncodedByteLimit:1024 * 1024 fieldPixelBufferByteLimit:(NSUInteger)((NSInteger)plannedOne + delta)];
+		NSError *pixelError = nil;
+		MADStaticImageResource *resource = [pixelStore resourceForFieldPNGData:onePixel error:&pixelError];
+		if (delta < 0) {
+			MAD_PASS(resource == nil && pixelError.code == MADImageResourceErrorResourceLimitExceeded &&
+					 pixelStore.decodeCount == 0 && pixelStore.plannedPixelBufferHighWaterBytes == 0,
+					 "planned pixel buffers above the limit are refused before decode");
+		} else {
+			MAD_PASS(resource != nil && pixelError == nil && pixelStore.decodeCount == 1 &&
+					 pixelStore.plannedPixelBufferHighWaterBytes == plannedOne,
+					 "planned pixel buffers within delta %ld of the limit are admitted (%ld vs %lu)", (long)delta,
+					 (long)delta, (unsigned long)plannedOne);
+		}
+		[pixelStore release];
+	}
+
+	// Synthetic headers at the default ceilings: 2048x2049 is above 16 MiB planned on
+	// headless Cairo (16,785,408 bytes) and rejected before the invalid IDAT is decoded.
+	NSData *syntheticAbove = MADReviewSyntheticPNG(2048, 2049);
+	MADImageResourceStore *defaults = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo];
+	error = nil;
+	MAD_PASS([defaults resourceForFieldPNGData:syntheticAbove error:&error] == nil &&
+			 error.code == MADImageResourceErrorResourceLimitExceeded && defaults.decodeCount == 0,
+			 "a synthetic oversized header is refused before decoding on the default ceilings");
+	// A 16-bit RGBA header plans at 8 bytes/pixel (16,793,600 combined bytes for
+	// 2048x1025), not the 4-byte ARGB32 stride, so it is refused before decode.
+	NSData *synthetic16 = MADReviewSyntheticPNG16Bit(2048, 1025);
+	error = nil;
+	MAD_PASS([defaults resourceForFieldPNGData:synthetic16 error:&error] == nil &&
+			 error.code == MADImageResourceErrorResourceLimitExceeded && defaults.decodeCount == 0,
+			 "a 16-bit PNG header is planned at conservative 8 bytes per pixel and refused before decode");
+	// The encoded ceiling is checked before the PNG structure at the default 8 MiB bound.
+	NSMutableData *tooLargeEncoded = [NSMutableData dataWithLength:MADImageResourceFieldEncodedByteLimit + 1];
+	error = nil;
+	MAD_PASS([defaults resourceForFieldPNGData:tooLargeEncoded error:&error] == nil &&
+			 error.code == MADImageResourceErrorResourceLimitExceeded && defaults.decodeCount == 0,
+			 "encoded bytes above the default 8 MiB ceiling are refused before inspection or decode");
+	MAD_PASS(defaults.fieldEncodedByteLimit == 8u * 1024u * 1024u &&
+			 defaults.fieldPixelBufferByteLimit == 16u * 1024u * 1024u,
+			 "the field admission defaults are 8 MiB encoded and 16 MiB planned pixel buffers");
+	[defaults release];
+
+	// Real payloads at the default planned-pixel boundary.
+	uint32_t boundaryWidth = 2048, boundaryHeight = 2048;
+#if defined(__APPLE__)
+	boundaryWidth = 2048; boundaryHeight = 1024;
+#endif
+	NSData *atBoundary = MADReviewSolidPNG(boundaryWidth, boundaryHeight, 10, 20, 30);
+	MADImageResourceStore *edgeStore = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo];
+	error = nil;
+	MADStaticImageResource *atResource = [edgeStore resourceForFieldPNGData:atBoundary error:&error];
+	MAD_PASS(atResource != nil && error == nil,
+			 "a real solid %ux%u PNG exactly at the default 16 MiB planned pixel budget is admitted",
+			 boundaryWidth, boundaryHeight);
+	MAD_PASS(edgeStore.plannedPixelBufferHighWaterBytes == 16u * 1024u * 1024u,
+			 "the planned high-water equals the 16 MiB combined pixel budget");
+	[edgeStore release];
+	NSData *aboveBoundary = MADReviewSolidPNG(boundaryWidth, boundaryHeight + 1, 10, 20, 30);
+	MADImageResourceStore *aboveStore = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo];
+	error = nil;
+	MAD_PASS([aboveStore resourceForFieldPNGData:aboveBoundary error:&error] == nil &&
+			 error.code == MADImageResourceErrorResourceLimitExceeded && aboveStore.decodeCount == 0,
+			 "a real PNG one row above the default planned pixel budget is refused before decode");
+	[aboveStore release];
+
+	// Field admission pixel ceilings also apply to cached content: bytes that
+	// entered through the static path under larger limits cannot bypass the
+	// field ceiling via identity or digest cache hits.
+	MADImageResourceStore *cachedField = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo
+		decodedByteLimit:1024 * 1024 encodedByteLimit:1024 * 1024 entryLimit:32
+		smallObjectEntryLimit:32 smallObjectByteAllowance:0
+		fieldEncodedByteLimit:1024 * 1024 fieldPixelBufferByteLimit:plannedOne - 1];
+	error = nil;
+	MAD_PASS([cachedField resourceForPNGData:onePixel error:&error] != nil && error == nil &&
+			 cachedField.decodeCount == 1 && cachedField.entryCount == 1,
+			 "a valid static PNG is cached before field admission is requested");
+	error = nil;
+	MAD_PASS([cachedField resourceForFieldPNGData:onePixel error:&error] == nil &&
+			 error != nil && error.code == MADImageResourceErrorResourceLimitExceeded &&
+			 cachedField.decodeCount == 1,
+			 "field pixel admission is enforced on a cached resource hit without re-decoding");
+	[cachedField release];
+
+	// Empty field data is its own refusal; NULL-style nil stays absent; static
+	// embedded assets are never subjected to the field admission ceilings.
+	MADImageResourceStore *narrow = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo
+		decodedByteLimit:1024 * 1024 encodedByteLimit:1024 * 1024 entryLimit:32
+		smallObjectEntryLimit:32 smallObjectByteAllowance:0
+		fieldEncodedByteLimit:8 fieldPixelBufferByteLimit:8];
+	error = nil;
+	MAD_PASS([narrow resourceForFieldPNGData:[NSData data] error:&error] == nil &&
+			 error.code == MADImageResourceErrorEmptyData,
+			 "zero-length field data is refused" "distinctly from SQL NULL");
+	error = nil;
+	MAD_PASS([narrow resourceForFieldPNGData:nil error:&error] == nil && error == nil,
+			 "nil field data is absent, not an error");
+	error = nil;
+	MAD_PASS([narrow resourceForPNGData:onePixel error:&error] != nil && error == nil,
+			 "the static image path is not subjected to the field admission ceilings");
+	[narrow release];
+	[encodedBelow release]; [encodedAt release]; [encodedAbove release];
+}
+
+static void testSmallObjectAllowanceBoundaries127To129AndBudget(void) {
+	NSMutableArray<NSData *> *images = [NSMutableArray array];
+	for (NSUInteger seed = 0; seed < 129; seed++) [images addObject: MADReviewDistinctPNG(seed)];
+	const NSUInteger counts[] = { 127, 128, 129 };
+	for (NSUInteger ci = 0; ci < 3; ci++) {
+		NSUInteger count = counts[ci];
+		MADImageResourceStore *store = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo];
+		MAD_PASS(store.entryLimit == 32 && store.smallObjectEntryLimit == 128 &&
+				 store.smallObjectByteAllowance == 1024 * 1024,
+				 "the default store carries the 32 base limit and 128-entry 1 MiB allowance");
+		NSError *error = nil;
+		for (NSUInteger i = 0; i < count; i++) {
+			MADStaticImageResource *resource = [store resourceForFieldPNGData:images[i] error:&error];
+			MAD_PASS(resource != nil && error == nil, "allowance pass 1 admits entry %lu", (unsigned long)i);
+		}
+		NSUInteger retained = MIN(count, (NSUInteger)128);
+		MAD_PASS(store.decodeCount == count && store.evictionCount == count - retained &&
+				 store.entryCount == retained,
+				 "allowance retains %lu of %lu small entries (%lu evictions)",
+				 (unsigned long)retained, (unsigned long)count, (unsigned long)(count - retained));
+		MAD_PASS(store.retainedIndexBytes == retained * MADImageResourceIndexBytes &&
+				 store.retainedBytes == store.retainedDecodedBytes + store.retainedEncodedBytes +
+					store.retainedMetadataBytes + store.retainedIndexBytes,
+				 "allowance accounting includes metadata and index bytes for %lu entries", (unsigned long)retained);
+		NSUInteger decodesBefore = store.decodeCount;
+		NSUInteger evictionsBefore = store.evictionCount;
+		NSUInteger hitsBefore = store.hitCount;
+		for (NSUInteger i = 0; i < count; i++) {
+			MADStaticImageResource *resource = [store resourceForFieldPNGData:images[i] error:&error];
+			MAD_PASS(resource != nil && error == nil, "allowance pass 2 resolves entry %lu", (unsigned long)i);
+		}
+		if (count <= 128) {
+			MAD_PASS(store.decodeCount == decodesBefore && store.evictionCount == evictionsBefore &&
+					 store.hitCount == hitsBefore + count,
+					 "allowance %lu entries cycle entirely from cache", (unsigned long)count);
+		} else {
+			MAD_PASS(store.decodeCount == decodesBefore + count &&
+					 store.evictionCount == evictionsBefore + count &&
+					 store.entryCount == 128 && store.hitCount == hitsBefore,
+					 "allowance 129 entries cycle one decode and one eviction per request at 128 retained");
+		}
+		[store release];
+	}
+
+	// Substantially over budget: tiny byte allowance falls back to the base 32-entry cap.
+	MADImageResourceStore *budget = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo
+		decodedByteLimit:1024 * 1024 encodedByteLimit:1024 * 1024 entryLimit:32
+		smallObjectEntryLimit:128 smallObjectByteAllowance:4096
+		fieldEncodedByteLimit:1024 * 1024 fieldPixelBufferByteLimit:1024 * 1024];
+	NSError *error = nil;
+	for (NSUInteger i = 0; i < 40; i++) {
+		MAD_PASS([budget resourceForFieldPNGData:images[i] error:&error] != nil && error == nil,
+				 "over-budget pass admits entry %lu under the base cap", (unsigned long)i);
+	}
+	MAD_PASS(budget.entryCount == 32 && budget.evictionCount == 8 &&
+			 budget.retainedBytes <= 1024 * 1024 + 1024 * 1024,
+			 "over-budget content stays at the 32-entry base cap with 8 evictions");
+	[budget release];
+}
+
+@interface MADReviewImageDatasourceDouble : NSObject <MADPrintPageRendererDataSourceProtocol>
+@property (nonatomic, strong) NSDictionary *rowData;
+@property (nonatomic, strong) NSError *readError;
+@property (nonatomic, assign) NSUInteger columnReads;
+@property (nonatomic, assign) NSString *lastColumn;
+@end
+@implementation MADReviewImageDatasourceDouble
+- (NSArray<MADResult *> *)groupLevelKeys:(__unused int64_t)rowID { return @[]; }
+- (NSArray<MADResult *> *)groupKeys:(__unused int64_t)rowID groupNumber:(__unused int64_t)groupNumber { return @[]; }
+- (NSArray<NSString *> *)groupLevelKeyNames { return @[]; }
+- (NSDictionary<NSString *, MADResult *> *)dataForRow:(__unused NSUInteger)rowID
+												error:(__unused NSError * __autoreleasing *)error { return nil; }
+- (NSDictionary *)dataForRowReportFirst { return nil; }
+- (NSDictionary *)dataForRowReportLast { return nil; }
+- (NSDictionary *)dataForRowPageFirst:(__unused NSUInteger)pageIndex { return nil; }
+- (NSDictionary *)dataForRowPageLast:(__unused NSUInteger)pageIndex { return nil; }
+- (NSDictionary *)dataForRow:(__unused NSUInteger)rowID
+					  column:(NSString *)columnKey
+					   error:(NSError * __autoreleasing *)error {
+	self.columnReads++;
+	self.lastColumn = columnKey;
+	if (self.readError != nil) {
+		if (error != NULL) *error = self.readError;
+		return nil;
+	}
+	if (error != NULL) *error = nil;
+	return self.rowData;
+}
+- (NSArray<__kindof NSDictionary *> *)dataForGroups:(__unused NSArray *)groupKeys groupID:(__unused int64_t)groupID { return @[]; }
+- (__kindof NSObject<NSCopying> *)dataForRows:(__unused NSArray *)rowIDs column:(__unused NSString *)columnKey
+									   groups:(__unused NSArray *)groupKeys function:(__unused MTAggregateFunctionType)function
+									  groupBy:(__unused MTAggregateGroupByType)groupBy { return nil; }
+- (NSUInteger)rowIDFirstOfReport { return 1; }
+- (NSUInteger)rowIDLastOfReport { return 1; }
+- (NSUInteger)rowIDFirstOfPage:(__unused NSUInteger)page { return 1; }
+- (NSUInteger)rowIDLastOfPage:(__unused NSUInteger)page { return 1; }
+- (NSArray<NSNumber *> *)rowIDsForPage:(__unused NSUInteger)pageIndex { return @[]; }
+- (void)updatePrintingReportFormatter { }
+@end
+
+static RptqDocumentElementImage *MADReviewFieldImageElement(RptqStoreContext *context, RptqQueryField *field, RptqDocumentElementImage **outImage) {
+	RptqDocumentElementImage *image = (RptqDocumentElementImage *)[context insertObjectForEntity:@"RptqDocumentElementImage" identifier:0];
+	image.type = MADPrintPageElementTypeImage;
+	image.presentation = MADImageElementPresentationFieldPNG;
+	image.referencesField = field;
+	[image setPngData: nil];
+	if (outImage) *outImage = image;
+	return image;
+}
+
+static MADPrintPageElementImage *MADReviewResolveFieldImage(RptqDocumentElementImage *image,
+															id<MADPrintPageRendererDataSourceProtocol> datasource,
+															MADImageResourceStore *store) {
+	MADDocumentObjectDataReference *reference = [MADDocumentObjectDataReference newDocumentObjectDataReference:datasource
+																										  delegate:nil
+																											  page:4
+																											  item:image
+																											itemID:9];
+	[reference setImageResourceStore:store];
+	return (MADPrintPageElementImage *)[MADPrintPageElement newDocumentObject:reference];
+}
+
+static void testFieldImagePresentationResolutionAndRefusals(void) {
+	NSURL *directory = makeTempDirectory();
+	RptqStoreContext *context = openContextAtPath(directory, @"field-image.sqlite");
+	MAD_PASS([context loadAllWithError:NULL], "the context loads");
+	RptqQueryField *field = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:0];
+	field.outputKey = @"photo";
+	NSData *png = MADImagePNGColor(255, 0, 0);
+	MADReviewImageDatasourceDouble *datasource = [[MADReviewImageDatasourceDouble alloc] init];
+	MADImageResourceStore *store = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo];
+
+	// Successful field read: one selected-column read, validated resource reused by content.
+	datasource.rowData = @{ @"photo": png };
+	RptqDocumentElementImage *fieldImage = nil;
+	MADReviewFieldImageElement(context, field, &fieldImage);
+	MADPrintPageElementImage *drawing = MADReviewResolveFieldImage(fieldImage, datasource, store);
+	MAD_PASS(drawing.renderError == nil, "a valid field PNG resolves without an error");
+	MAD_PASS(datasource.columnReads == 1 && [datasource.lastColumn isEqualToString:@"photo"],
+			 "the field image performs one selected-column read on its bound key");
+	MAD_PASS_EQUAL([drawing renderedImageData], png, "the validated field PNG bytes are exposed");
+	MAD_PASS(store.decodeCount == 1 && store.entryCount == 1, "the operation store owns the field resource");
+	MADPrintPageElementImage *again = MADReviewResolveFieldImage(fieldImage, datasource, store);
+	MAD_PASS(again.renderError == nil && again != drawing && store.decodeCount == 1 && store.hitCount == 1,
+			 "a second placement reuses the validated resource without another decode");
+	MAD_PASS_EQUAL([again renderedImageData], png, "reused resource bytes match");
+
+	// SQL NULL leaves blank geometry, no error and no resource.
+	datasource.rowData = @{ @"photo": [NSNull null] };
+	MADPrintPageElementImage *nullDrawing = MADReviewResolveFieldImage(fieldImage, datasource, store);
+	MAD_PASS(nullDrawing.renderError == nil, "SQL NULL is a blank placeholder, not an error");
+	MAD_PASS([nullDrawing renderedImageData] == nil && [nullDrawing staticImageResource] == nil,
+			 "SQL NULL exposes no image and no resource");
+
+	// Distinct refusals: missing binding, absent value, wrong type, zero-length, corrupt,
+	// unsupported, read failure.
+	RptqDocumentElementImage *unbound = MADReviewFieldImageElement(context, nil, NULL);
+	MADPrintPageElementImage *unboundDrawing = MADReviewResolveFieldImage(unbound, datasource, store);
+	NSError *u = unboundDrawing.renderError.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS(unboundDrawing.renderError != nil && [u.domain isEqualToString:MADFieldImageErrorDomain] &&
+			 u.code == MADFieldImageErrorMissingBinding &&
+			 [unboundDrawing.renderError.userInfo[MADReportRenderOperationErrorKey] isEqualToString:@"image"],
+			 "missing binding is a structured field-image refusal");
+
+	datasource.rowData = @{};
+	MADPrintPageElementImage *absentDrawing = MADReviewResolveFieldImage(fieldImage, datasource, store);
+	u = absentDrawing.renderError.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS(absentDrawing.renderError != nil && u.code == MADFieldImageErrorValueAbsent &&
+			 [absentDrawing.renderError.userInfo[MADReportRenderFieldKeyErrorKey] isEqualToString:@"photo"],
+			 "an absent row value is a distinct refusal naming the field key");
+
+	datasource.rowData = @{ @"photo": @"not binary" };
+	MADPrintPageElementImage *wrongType = MADReviewResolveFieldImage(fieldImage, datasource, store);
+	u = wrongType.renderError.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS(wrongType.renderError != nil && u.code == MADFieldImageErrorWrongType,
+			 "a non-binary field value is a wrong-type refusal");
+
+	datasource.rowData = @{ @"photo": [NSData data] };
+	MADPrintPageElementImage *empty = MADReviewResolveFieldImage(fieldImage, datasource, store);
+	u = empty.renderError.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS(empty.renderError != nil && u.domain == MADImageResourceErrorDomain &&
+			 u.code == MADImageResourceErrorEmptyData,
+			 "zero-length field data is refused distinctly from SQL NULL");
+
+	datasource.rowData = @{ @"photo": [@"not png" dataUsingEncoding:NSUTF8StringEncoding] };
+	MADPrintPageElementImage *corrupt = MADReviewResolveFieldImage(fieldImage, datasource, store);
+	u = corrupt.renderError.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS(corrupt.renderError != nil && u.domain == MADImageResourceErrorDomain &&
+			 u.code == MADImageResourceErrorUnsupportedFormat,
+			 "non-PNG field data is refused with the decoder error");
+
+	NSError *readFailure = [NSError errorWithDomain:@"MADReviewRead" code:7 userInfo:@{ NSLocalizedDescriptionKey: @"row read failed" }];
+	datasource.readError = readFailure;
+	datasource.rowData = nil;
+	MADPrintPageElementImage *failedRead = MADReviewResolveFieldImage(fieldImage, datasource, store);
+	u = failedRead.renderError.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS(failedRead.renderError != nil && u.code == MADFieldImageErrorReadFailed &&
+			 u.userInfo[NSUnderlyingErrorKey] == readFailure,
+			 "a read failure keeps its underlying error and names the field");
+	MAD_PASS([failedRead.renderError.userInfo[MADReportRenderFieldKeyErrorKey] isEqualToString:@"photo"],
+			 "the read failure names the field key");
+
+	// Static embedded images keep their placeholder semantics and presentation marker.
+	RptqDocumentElementImage *embedded = imageElement(context, [NSData data]);
+	MADPrintPageElementImage *embeddedDrawing = MADReviewResolveFieldImage(embedded, nil, store);
+	MAD_PASS(embeddedDrawing.renderError == nil && [embeddedDrawing renderedImageData] == nil,
+			 "a zero-length embedded static image remains a blank placeholder");
+	RptqDocumentElementImage *invalidPres = imageElement(context, nil);
+	invalidPres.presentation = 99;
+	MADPrintPageElementImage *invalidDrawing = MADReviewResolveFieldImage(invalidPres, nil, store);
+	u = invalidDrawing.renderError.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS(invalidDrawing.renderError != nil && u.code == MADFieldImageErrorUnsupportedPresentation,
+			 "an unknown persisted presentation is refused");
+
+	[store release];
+	[[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
+}
+
 MAD_TEST_MAIN("MADImageElementTests",
 	MAD_TEST(testTheReferenceHandsBackTheStoredPNG),
 	MAD_TEST(testTheDrawingObjectAnswersTheStoredPNG),
@@ -751,4 +1183,7 @@ MAD_TEST_MAIN("MADImageElementTests",
 	MAD_TEST(testResourceStoreDoesNotRetainEqualSourceAliases),
 	MAD_TEST(testSupportedImagePathReleasesDistinctSourceAliases),
 	MAD_TEST(testResourceStoreRotatingBoundary31To40),
-	MAD_TEST(testResourceStoreDoesNotWriteEnvironmentDiagnostics));
+	MAD_TEST(testResourceStoreDoesNotWriteEnvironmentDiagnostics),
+	MAD_TEST(testFieldImageAdmissionCeilingsBeforeDecode),
+	MAD_TEST(testSmallObjectAllowanceBoundaries127To129AndBudget),
+	MAD_TEST(testFieldImagePresentationResolutionAndRefusals));

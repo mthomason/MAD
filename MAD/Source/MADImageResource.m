@@ -40,7 +40,13 @@
 #import "RptqDocumentElementImage+Extras.h"
 
 NSString * const MADImageResourceErrorDomain = @"com.everydayapps.mad.imageresource";
+NSString * const MADFieldImageErrorDomain = @"com.everydayapps.mad.fieldimage";
 const NSUInteger MADImageResourceMetadataBytes = 256;
+const NSUInteger MADImageResourceIndexBytes = 64;
+const NSUInteger MADImageResourceFieldEncodedByteLimit = 8 * 1024 * 1024;
+const NSUInteger MADImageResourceFieldPixelBufferByteLimit = 16 * 1024 * 1024;
+const NSUInteger MADImageResourceDefaultSmallObjectEntryLimit = 128;
+const NSUInteger MADImageResourceDefaultSmallObjectByteAllowance = 1024 * 1024;
 
 static const NSUInteger MADImageResourceDefaultDecodedByteLimit = 8 * 1024 * 1024;
 static const NSUInteger MADImageResourceDefaultEncodedByteLimit = 8 * 1024 * 1024;
@@ -102,6 +108,7 @@ static BOOL MADPNGChannelCountAllowed(uint8_t colorType, uint8_t bitDepth) {
 static BOOL MADInspectPNGData(NSData *data,
 							  NSUInteger *outWidth,
 							  NSUInteger *outHeight,
+							  NSUInteger *outBytesPerPixel,
 							  NSError * _Nullable __autoreleasing *error) {
 	const uint8_t *bytes = data.bytes;
 	NSUInteger length = data.length;
@@ -121,6 +128,7 @@ static BOOL MADInspectPNGData(NSData *data,
 	BOOL sawIEND = NO;
 	NSUInteger width = 0;
 	NSUInteger height = 0;
+	NSUInteger sourceBytesPerPixel = 4;
 	while (offset < length) {
 		if (length - offset < 12) {
 			if (error != NULL) {
@@ -177,6 +185,10 @@ static BOOL MADInspectPNGData(NSData *data,
 				}
 				return NO;
 			}
+			// ImageIO may preserve 16-bit channels (6 bytes/pixel for RGB,
+			// 8 for RGBA); plan conservatively at 8 bytes/pixel for any
+			// 16-bit PNG and 4 bytes/pixel for 8-bit and lower depths.
+			sourceBytesPerPixel = bitDepth > 8 ? 8u : 4u;
 			if (!MADPNGChannelCountAllowed(colorType, bitDepth) || compression != 0 || filter != 0 || interlace > 1) {
 				if (error != NULL) {
 					*error = MADImageResourceError(MADImageResourceErrorMalformedData,
@@ -271,6 +283,44 @@ static BOOL MADInspectPNGData(NSData *data,
 	}
 	if (outWidth != NULL) *outWidth = width;
 	if (outHeight != NULL) *outHeight = height;
+	if (outBytesPerPixel != NULL) *outBytesPerPixel = sourceBytesPerPixel;
+	return YES;
+}
+
+#pragma mark - Planned pixel buffers
+
+// Checked stride and planned pixel-buffer arithmetic performed before any full
+// decode.  The headless Cairo backend allocates one ARGB32 surface (stride =
+// width*4, stride*height bytes); Apple's ImageIO path is known to hold the
+// decoded CGImage buffer and a transient complete-pixel copy at the same time
+// (2 * stride*height), so the combined planned bytes count both simultaneous
+// buffers.
+static BOOL MADPlanPixelBuffers(NSUInteger width, NSUInteger height,
+								NSUInteger bytesPerPixel,
+								NSUInteger *outStride,
+								NSUInteger *outSingleBytes,
+								NSUInteger *outCombinedBytes) {
+	if (width == 0 || height == 0 || bytesPerPixel < 4u ||
+		width > (NSUInteger)SIZE_MAX / bytesPerPixel) return NO;
+	NSUInteger stride = width * bytesPerPixel;
+#if defined(__APPLE__)
+	// ImageIO's decoded rows may be padded; plan conservatively at 64-byte
+	// alignment and count the decoded image buffer plus the complete-pixel
+	// validation copy as simultaneously held.
+	if (stride > (NSUInteger)SIZE_MAX - 63u) return NO;
+	stride = (stride + 63u) & ~(NSUInteger)63u;
+#endif
+	if (stride == 0 || stride > (NSUInteger)SIZE_MAX / height) return NO;
+	NSUInteger single = stride * height;
+#if defined(__APPLE__)
+	if (single > (NSUInteger)SIZE_MAX / 2u) return NO;
+	NSUInteger combined = single * 2u;
+#else
+	NSUInteger combined = single;
+#endif
+	if (outStride != NULL) *outStride = stride;
+	if (outSingleBytes != NULL) *outSingleBytes = single;
+	if (outCombinedBytes != NULL) *outCombinedBytes = combined;
 	return YES;
 }
 
@@ -512,7 +562,10 @@ static BOOL MADDecodeAppleResource(NSData *data,
 @property (nonatomic, copy) NSString *pixelFormatDescription;
 @property (nonatomic) NSUInteger encodedBytes;
 @property (nonatomic) NSUInteger metadataBytes;
+@property (nonatomic) NSUInteger indexBytes;
+@property (nonatomic) NSUInteger plannedPixelBufferBytes;
 @property (nonatomic) NSUInteger retainedDecodedBytes;
+@property (nonatomic) NSUInteger lruTick;
 @property (nonatomic, strong, nullable) MADReferenceImage *nativeImage;
 - (BOOL)isEqualToResourceBytes:(NSData *)bytes;
 @end
@@ -542,6 +595,7 @@ static BOOL MADDecodeAppleResource(NSData *data,
 		_pixelFormatDescription = [format copy];
 		_encodedBytes = _encodedData.length;
 		_metadataBytes = MADImageResourceMetadataBytes;
+		_indexBytes = MADImageResourceIndexBytes;
 		_retainedDecodedBytes = retainedDecodedBytes;
 		_nativeImage = nativeImage;
 #if !defined(__APPLE__)
@@ -578,6 +632,11 @@ static BOOL MADDecodeAppleResource(NSData *data,
 
 #pragma mark - Store
 
+static NSNumber *MADImageResourcePointerKey(id object) {
+	return [NSNumber numberWithUnsignedLongLong:
+		(unsigned long long)(uintptr_t)(__bridge void *)object];
+}
+
 #if defined(MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS)
 static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 	switch (backend) {
@@ -590,7 +649,10 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 #endif
 
 @implementation MADImageResourceStore {
-	NSMutableArray<MADStaticImageResource *> *_resources; // most recently used first
+	NSMutableArray<MADStaticImageResource *> *_resources;
+	NSMutableDictionary<NSData *, MADStaticImageResource *> *_resourcesByDigest;
+	NSMutableDictionary<NSNumber *, MADStaticImageResource *> *_resourcesByPointer;
+	NSUInteger _accessCounter;
 #if defined(MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS)
 	BOOL _diagnosticsPending;
 #endif
@@ -600,19 +662,47 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 	return [self initWithBackend:backend
 				decodedByteLimit:MADImageResourceDefaultDecodedByteLimit
 				encodedByteLimit:MADImageResourceDefaultEncodedByteLimit
-					  entryLimit:MADImageResourceDefaultEntryLimit];
+					  entryLimit:MADImageResourceDefaultEntryLimit
+		  smallObjectEntryLimit:MADImageResourceDefaultSmallObjectEntryLimit
+		 smallObjectByteAllowance:MADImageResourceDefaultSmallObjectByteAllowance
+		   fieldEncodedByteLimit:MADImageResourceFieldEncodedByteLimit
+	   fieldPixelBufferByteLimit:MADImageResourceFieldPixelBufferByteLimit];
 }
 
 - (instancetype)initWithBackend:(MADImageResourceBackend)backend
 			   decodedByteLimit:(NSUInteger)decodedByteLimit
 			   encodedByteLimit:(NSUInteger)encodedByteLimit
 					 entryLimit:(NSUInteger)entryLimit {
+	return [self initWithBackend:backend
+				decodedByteLimit:decodedByteLimit
+				encodedByteLimit:encodedByteLimit
+					  entryLimit:entryLimit
+		  smallObjectEntryLimit:entryLimit
+		 smallObjectByteAllowance:0
+		   fieldEncodedByteLimit:MADImageResourceFieldEncodedByteLimit
+	   fieldPixelBufferByteLimit:MADImageResourceFieldPixelBufferByteLimit];
+}
+
+- (instancetype)initWithBackend:(MADImageResourceBackend)backend
+			   decodedByteLimit:(NSUInteger)decodedByteLimit
+			   encodedByteLimit:(NSUInteger)encodedByteLimit
+					 entryLimit:(NSUInteger)entryLimit
+		  smallObjectEntryLimit:(NSUInteger)smallObjectEntryLimit
+		 smallObjectByteAllowance:(NSUInteger)smallObjectByteAllowance
+		   fieldEncodedByteLimit:(NSUInteger)fieldEncodedByteLimit
+	   fieldPixelBufferByteLimit:(NSUInteger)fieldPixelBufferByteLimit {
 	if (self = [super init]) {
 		_backend = backend;
 		_decodedByteLimit = decodedByteLimit;
 		_encodedByteLimit = encodedByteLimit;
 		_entryLimit = entryLimit;
+		_smallObjectEntryLimit = MAX(entryLimit, smallObjectEntryLimit);
+		_smallObjectByteAllowance = smallObjectByteAllowance;
+		_fieldEncodedByteLimit = fieldEncodedByteLimit;
+		_fieldPixelBufferByteLimit = fieldPixelBufferByteLimit;
 		_resources = [NSMutableArray array];
+		_resourcesByDigest = [NSMutableDictionary dictionary];
+		_resourcesByPointer = [NSMutableDictionary dictionary];
 #if defined(MAD_IMAGE_RESOURCE_BENCHMARK_DIAGNOSTICS)
 		_diagnosticsPending = YES;
 #endif
@@ -638,6 +728,10 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 		@"decodedByteLimit": @(_decodedByteLimit),
 		@"encodedByteLimit": @(_encodedByteLimit),
 		@"entryLimit": @(_entryLimit),
+		@"smallObjectEntryLimit": @(_smallObjectEntryLimit),
+		@"smallObjectByteAllowance": @(_smallObjectByteAllowance),
+		@"fieldEncodedByteLimit": @(_fieldEncodedByteLimit),
+		@"fieldPixelBufferByteLimit": @(_fieldPixelBufferByteLimit),
 		@"hits": @(_hitCount),
 		@"misses": @(_missCount),
 		@"evictions": @(_evictionCount),
@@ -648,10 +742,12 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 		@"retainedDecodedBytes": @(_retainedDecodedBytes),
 		@"retainedEncodedBytes": @(_retainedEncodedBytes),
 		@"retainedMetadataBytes": @(_retainedMetadataBytes),
+		@"retainedIndexBytes": @(_retainedIndexBytes),
 		@"retainedBytes": @(_retainedBytes),
 		@"retainedDecodedHighWaterBytes": @(_retainedDecodedHighWaterBytes),
 		@"retainedEncodedHighWaterBytes": @(_retainedEncodedHighWaterBytes),
 		@"decodedAllocationHighWaterBytes": @(_decodedAllocationHighWaterBytes),
+		@"plannedPixelBufferHighWaterBytes": @(_plannedPixelBufferHighWaterBytes),
 		@"retainedHighWaterBytes": @(_retainedHighWaterBytes),
 	};
 	NSError *error = nil;
@@ -664,32 +760,48 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 
 - (void)removeAllResources {
 	[_resources removeAllObjects];
+	[_resourcesByDigest removeAllObjects];
+	[_resourcesByPointer removeAllObjects];
 	_retainedDecodedBytes = 0;
 	_retainedEncodedBytes = 0;
 	_retainedMetadataBytes = 0;
+	_retainedIndexBytes = 0;
 	_retainedBytes = 0;
 }
 
-- (void)promoteResourceToFront:(NSUInteger)index {
-	if (index == 0) return;
-	MADStaticImageResource *resource = _resources[index];
-	[_resources removeObjectAtIndex:index];
-	[_resources insertObject:resource atIndex:0];
-}
-
-- (void)removeResourceAtIndex:(NSUInteger)index {
-	MADStaticImageResource *resource = _resources[index];
-	_retainedDecodedBytes -= resource.retainedDecodedBytes;
-	_retainedEncodedBytes -= resource.encodedBytes;
-	_retainedMetadataBytes -= resource.metadataBytes;
-	_retainedBytes = _retainedDecodedBytes + _retainedEncodedBytes + _retainedMetadataBytes;
-	[_resources removeObjectAtIndex:index];
+- (void)evictLeastRecentlyUsed {
+	if (_resources.count == 0) return;
+	NSUInteger victimIndex = 0;
+	NSUInteger lowestTick = _resources[0].lruTick;
+	for (NSUInteger index = 1; index < _resources.count; index++) {
+		NSUInteger tick = _resources[index].lruTick;
+		if (tick < lowestTick) {
+			lowestTick = tick;
+			victimIndex = index;
+		}
+	}
+	MADStaticImageResource *victim = _resources[victimIndex];
+	_retainedDecodedBytes -= victim.retainedDecodedBytes;
+	_retainedEncodedBytes -= victim.encodedBytes;
+	_retainedMetadataBytes -= victim.metadataBytes;
+	_retainedIndexBytes -= victim.indexBytes;
+	_retainedBytes = _retainedDecodedBytes + _retainedEncodedBytes +
+		_retainedMetadataBytes + _retainedIndexBytes;
+	if (_resourcesByDigest[victim.contentDigest] == victim) {
+		[_resourcesByDigest removeObjectForKey: victim.contentDigest];
+	}
+	NSNumber *pointerKey = MADImageResourcePointerKey(victim.encodedData);
+	if (_resourcesByPointer[pointerKey] == victim) {
+		[_resourcesByPointer removeObjectForKey: pointerKey];
+	}
+	[_resources removeObjectAtIndex: victimIndex];
 	_evictionCount++;
 }
 
-- (nullable MADStaticImageResource *)resourceForPNGData:(nullable NSData *)data
-												  error:(NSError * _Nullable __autoreleasing *)error {
-	if (data == nil || data.length == 0) return nil; // intentional blank placeholder
+- (nullable MADStaticImageResource *)resolvePNGData:(nullable NSData *)data
+									 fieldAdmission:(BOOL)fieldAdmission
+											  error:(NSError * _Nullable __autoreleasing *)error {
+	if (data == nil) return nil;
 	if (![data isKindOfClass:[NSData class]]) {
 		if (error != NULL) {
 			*error = MADImageResourceError(MADImageResourceErrorMalformedData,
@@ -698,17 +810,50 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 		}
 		return nil;
 	}
-	// Fast identity hit only against each live resource's retained canonical
-	// immutable payload.  No caller-supplied alias is retained: equal bytes in
-	// independently allocated objects go through the digest + equality path,
-	// and an evicted resource is no longer in the LRU to be matched.
-	for (NSUInteger index = 0; index < _resources.count; index++) {
-		MADStaticImageResource *resource = _resources[index];
-		if (resource.encodedData == data) {
-			[self promoteResourceToFront:index];
-			_hitCount++;
-			return resource;
+	if (data.length == 0) {
+		if (fieldAdmission) {
+			if (error != NULL) {
+				*error = MADImageResourceError(MADImageResourceErrorEmptyData,
+					NSLocalizedString(@"The field image value is empty.", @"Error when a field-backed image value is a zero-length BLOB."),
+					NSLocalizedString(@"The field returned zero-length binary data; only SQL NULL leaves the image blank.", @"Failure reason when a field image has zero-length data."));
+			}
+			return nil;
 		}
+		return nil; // intentional blank placeholder for a stored image element
+	}
+	if (fieldAdmission && data.length > _fieldEncodedByteLimit) {
+		_missCount++;
+		_decodeFailureCount++;
+		if (error != NULL) {
+			*error = MADImageResourceError(MADImageResourceErrorResourceLimitExceeded,
+				NSLocalizedString(@"The field image exceeds the allowed size.", @"Error when a field image's encoded PNG exceeds the admission ceiling."),
+				[NSString stringWithFormat:
+					NSLocalizedString(@"The encoded PNG is %1$lu bytes; the field image limit is %2$lu bytes.", @"Failure reason giving encoded and limit bytes for a field image."),
+					(unsigned long)data.length, (unsigned long)_fieldEncodedByteLimit]);
+		}
+		return nil;
+	}
+	// Identity fast path: O(1) against the live retained canonical payloads.
+	// Field admission checks the planned-pixel ceiling on a hit too: the same
+	// bytes may have entered through the static path with different limits.
+	MADStaticImageResource *identityHit = _resourcesByPointer[MADImageResourcePointerKey(data)];
+	if (identityHit != nil) {
+		if (fieldAdmission && identityHit.plannedPixelBufferBytes > _fieldPixelBufferByteLimit) {
+			_decodeFailureCount++;
+			if (error != NULL) {
+				*error = MADImageResourceError(MADImageResourceErrorResourceLimitExceeded,
+					NSLocalizedString(@"The field image exceeds the allowed size.", @"Error when a cached field image's planned pixel buffers exceed the admission ceiling."),
+					[NSString stringWithFormat:
+						NSLocalizedString(@"The image plans %1$lu bytes of pixel buffers (%2$lux%3$lu); the field image limit is %4$lu bytes.", @"Failure reason giving planned pixel-buffer bytes, dimensions and the field limit."),
+						(unsigned long)identityHit.plannedPixelBufferBytes,
+						(unsigned long)identityHit.pixelWidth, (unsigned long)identityHit.pixelHeight,
+						(unsigned long)_fieldPixelBufferByteLimit]);
+			}
+			return nil;
+		}
+		identityHit.lruTick = ++_accessCounter;
+		_hitCount++;
+		return identityHit;
 	}
 	NSData *immutable = [data copy];
 	if (immutable == nil) {
@@ -719,26 +864,58 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 		}
 		return nil;
 	}
-	// Look up by content digest only when the pointer was not already known.
-	// Every hash match is verified byte-for-byte before reuse.
-	NSData *digest = nil;
-	for (NSUInteger index = 0; index < _resources.count; index++) {
-		MADStaticImageResource *resource = _resources[index];
-		if (resource.encodedBytes != immutable.length) continue;
-		if (digest == nil) digest = [MADSHA256 digestOfData:immutable];
-		if (![resource.contentDigest isEqualToData:digest]) continue;
-		if (![resource isEqualToResourceBytes:immutable]) continue;
-		[self promoteResourceToFront:index];
+	NSData *digest = [MADSHA256 digestOfData: immutable];
+	MADStaticImageResource *digestHit = _resourcesByDigest[digest];
+	if (digestHit != nil && [digestHit isEqualToResourceBytes: immutable]) {
+		if (fieldAdmission && digestHit.plannedPixelBufferBytes > _fieldPixelBufferByteLimit) {
+			_decodeFailureCount++;
+			if (error != NULL) {
+				*error = MADImageResourceError(MADImageResourceErrorResourceLimitExceeded,
+					NSLocalizedString(@"The field image exceeds the allowed size.", @"Error when a cached field image's planned pixel buffers exceed the admission ceiling."),
+					[NSString stringWithFormat:
+						NSLocalizedString(@"The image plans %1$lu bytes of pixel buffers (%2$lux%3$lu); the field image limit is %4$lu bytes.", @"Failure reason giving planned pixel-buffer bytes, dimensions and the field limit."),
+						(unsigned long)digestHit.plannedPixelBufferBytes,
+						(unsigned long)digestHit.pixelWidth, (unsigned long)digestHit.pixelHeight,
+						(unsigned long)_fieldPixelBufferByteLimit]);
+			}
+			return nil;
+		}
+		digestHit.lruTick = ++_accessCounter;
 		_hitCount++;
-		return resource;
+		return digestHit;
 	}
 	_missCount++;
-	NSUInteger expectedWidth = 0, expectedHeight = 0;
-	if (!MADInspectPNGData(immutable, &expectedWidth, &expectedHeight, error)) {
+	NSUInteger expectedWidth = 0, expectedHeight = 0, sourceBytesPerPixel = 4;
+	if (!MADInspectPNGData(immutable, &expectedWidth, &expectedHeight, &sourceBytesPerPixel, error)) {
 		_decodeFailureCount++;
 		return nil;
 	}
-	if (digest == nil) digest = [MADSHA256 digestOfData:immutable];
+	NSUInteger plannedStride = 0, plannedSingle = 0, plannedCombined = 0;
+	if (!MADPlanPixelBuffers(expectedWidth, expectedHeight, sourceBytesPerPixel,
+							 &plannedStride, &plannedSingle, &plannedCombined)) {
+		_decodeFailureCount++;
+		if (error != NULL) {
+			*error = MADImageResourceError(MADImageResourceErrorUnsafeDimensions,
+				NSLocalizedString(@"The image element's dimensions are too large to decode safely.", @"Error when planned pixel-buffer arithmetic overflows."),
+				NSLocalizedString(@"The planned stride and pixel-buffer size would overflow.", @"Failure reason when planned decode buffers cannot be represented."));
+		}
+		return nil;
+	}
+	if (fieldAdmission && plannedCombined > _fieldPixelBufferByteLimit) {
+		_decodeFailureCount++;
+		if (error != NULL) {
+			*error = MADImageResourceError(MADImageResourceErrorResourceLimitExceeded,
+				NSLocalizedString(@"The field image exceeds the allowed size.", @"Error when a field image's planned pixel buffers exceed the admission ceiling."),
+				[NSString stringWithFormat:
+					NSLocalizedString(@"The image plans %1$lu bytes of pixel buffers (%2$lux%3$lu); the field image limit is %4$lu bytes.", @"Failure reason giving planned pixel-buffer bytes, dimensions and the field limit."),
+					(unsigned long)plannedCombined, (unsigned long)expectedWidth,
+					(unsigned long)expectedHeight, (unsigned long)_fieldPixelBufferByteLimit]);
+		}
+		return nil;
+	}
+	if (plannedCombined > _plannedPixelBufferHighWaterBytes) {
+		_plannedPixelBufferHighWaterBytes = plannedCombined;
+	}
 	BOOL retainDecoded = _backend != MADImageResourceBackendValidationOnly;
 	NSUInteger width = 0, height = 0, stride = 0, decodedBytes = 0;
 	NSString *format = nil;
@@ -811,6 +988,8 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 											 cairoSurface:(_backend == MADImageResourceBackendCairo ? surface : NULL)
 #endif
 		];
+	resource.plannedPixelBufferBytes = plannedCombined;
+	resource.lruTick = ++_accessCounter;
 	BOOL fits = _entryLimit > 0 &&
 				retainedDecoded <= _decodedByteLimit &&
 				resource.encodedBytes <= _encodedByteLimit;
@@ -818,27 +997,57 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 		_bypassCount++;
 		return resource;
 	}
-	while (_resources.count >= _entryLimit ||
-		   _retainedDecodedBytes + retainedDecoded > _decodedByteLimit ||
-		   _retainedEncodedBytes + resource.encodedBytes > _encodedByteLimit) {
-		if (_resources.count == 0) break;
-		[self removeResourceAtIndex:_resources.count - 1];
+	while (_resources.count > 0 &&
+		   (_retainedDecodedBytes + retainedDecoded > _decodedByteLimit ||
+			_retainedEncodedBytes + resource.encodedBytes > _encodedByteLimit)) {
+		[self evictLeastRecentlyUsed];
 	}
-	if (_resources.count >= _entryLimit ||
+	if (_resources.count + 1 > _entryLimit) {
+		NSUInteger totalAfter = _retainedDecodedBytes + _retainedEncodedBytes +
+			_retainedMetadataBytes + _retainedIndexBytes +
+			retainedDecoded + resource.encodedBytes +
+			resource.metadataBytes + resource.indexBytes;
+		BOOL allowanceEnabled = _smallObjectEntryLimit > _entryLimit && _smallObjectByteAllowance > 0;
+		if (allowanceEnabled && totalAfter <= _smallObjectByteAllowance) {
+			while (_resources.count > 0 && _resources.count + 1 > _smallObjectEntryLimit) {
+				[self evictLeastRecentlyUsed];
+			}
+		} else {
+			while (_resources.count > 0 && _resources.count >= _entryLimit) {
+				[self evictLeastRecentlyUsed];
+			}
+		}
+	}
+	NSUInteger effectiveLimit = MAX(_entryLimit, _smallObjectEntryLimit);
+	if (_resources.count + 1 > effectiveLimit ||
 		_retainedDecodedBytes + retainedDecoded > _decodedByteLimit ||
 		_retainedEncodedBytes + resource.encodedBytes > _encodedByteLimit) {
 		_bypassCount++;
 		return resource;
 	}
-	[_resources insertObject:resource atIndex:0];
+	[_resources addObject: resource];
+	_resourcesByDigest[resource.contentDigest] = resource;
+	_resourcesByPointer[MADImageResourcePointerKey(resource.encodedData)] = resource;
 	_retainedDecodedBytes += retainedDecoded;
 	_retainedEncodedBytes += resource.encodedBytes;
 	_retainedMetadataBytes += resource.metadataBytes;
-	_retainedBytes = _retainedDecodedBytes + _retainedEncodedBytes + _retainedMetadataBytes;
+	_retainedIndexBytes += resource.indexBytes;
+	_retainedBytes = _retainedDecodedBytes + _retainedEncodedBytes +
+		_retainedMetadataBytes + _retainedIndexBytes;
 	if (_retainedDecodedBytes > _retainedDecodedHighWaterBytes) _retainedDecodedHighWaterBytes = _retainedDecodedBytes;
 	if (_retainedEncodedBytes > _retainedEncodedHighWaterBytes) _retainedEncodedHighWaterBytes = _retainedEncodedBytes;
 	if (_retainedBytes > _retainedHighWaterBytes) _retainedHighWaterBytes = _retainedBytes;
 	return resource;
+}
+
+- (nullable MADStaticImageResource *)resourceForPNGData:(nullable NSData *)data
+												  error:(NSError * _Nullable __autoreleasing *)error {
+	return [self resolvePNGData: data fieldAdmission: NO error: error];
+}
+
+- (nullable MADStaticImageResource *)resourceForFieldPNGData:(nullable NSData *)data
+													   error:(NSError * _Nullable __autoreleasing *)error {
+	return [self resolvePNGData: data fieldAdmission: YES error: error];
 }
 
 @end

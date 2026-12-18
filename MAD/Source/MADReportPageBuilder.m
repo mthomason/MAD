@@ -121,6 +121,15 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 }
 
 + (void)prepareDocumentForRender:(id <MADDocumentRenderProtocol>)document {
+	NSError *error = nil;
+	if (![self prepareDocumentForRender: document error: &error] && error != nil) {
+		os_log_error(GetMadLog(), "%s: render preparation failed: %@", __PRETTY_FUNCTION__,
+					 error.localizedDescription);
+	}
+}
+
++ (BOOL)prepareDocumentForRender:(id <MADDocumentRenderProtocol>)document
+						   error:(NSError * _Nullable __autoreleasing *)error {
 	// The reload the viewer runs after a refresh, which the CLI has no view controller
 	// to run for it: sort the rows, then lay the report out.  MADPrintPageRenderer
 	// draws from the document's own formatter -- not from a second one built alongside
@@ -147,6 +156,8 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 	BOOL canPinForRenderPass = [document respondsToSelector: @selector(pinRenderResult:)] &&
 							   [document respondsToSelector: @selector(makeRenderResultPinImplicit)];
 	BOOL preparedRootPin = NO;
+	MADReportFormatter *reportFormatter = document.reportFormatter;
+	NSString *previousOverrideIdentifier = reportFormatter.overrideIdentifier;
 	// Windows Clang 20.1.8 + GNUstep-2.2 + ARC skips @finally on the normal return
 	// path; clean up in @catch and again after the block instead (MADQLExecutor).
 	@try {
@@ -180,7 +191,6 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 		if (!nodeScoped && !explicitlyPinned && renderResult == nil && renderTable == nil) {
 			renderTable = document.dataTable;
 		}
-		MADReportFormatter *reportFormatter = document.reportFormatter;
 		if (renderQuery != nil && renderTable != nil) {
 			// A node-scoped render reads the pinned node result table, whose order must
 			// be the node's own group order.  A standard report's table is sorted the
@@ -192,12 +202,19 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 		}
 		CGRect bounds = [self pageBoundsForDocument: document];
 		CGRect trimBox = [self pageTrimBoxForDocument: document];
+		// Each prepared render is one layout operation: release any previous
+		// operation's private layout scratch and start a fresh one, and restore
+		// the caller's cache namespace after the layout has been built so later
+		// normal formatting is not left on the preview namespace.
+		[reportFormatter discardScratchCaches];
 		reportFormatter.overrideIdentifier = renderQueryIdentifier != 0 ? [NSString stringWithFormat: @"madpreview-q%lld", renderQueryIdentifier] : @"madpreview";
 		reportFormatter.didRefresh = YES;
 		reportFormatter.layoutSize = bounds.size;
 		[reportFormatter setMarginUsingPrintableRect: trimBox];
 		[document format];
+		reportFormatter.overrideIdentifier = previousOverrideIdentifier;
 	} @catch (NSException *exception) {
+		reportFormatter.overrideIdentifier = previousOverrideIdentifier;
 		if (preparedRootPin) {
 			[document makeRenderResultPinImplicit];
 		}
@@ -206,10 +223,26 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 	if (preparedRootPin) {
 		[document makeRenderResultPinImplicit];
 	}
+	if (reportFormatter.renderError != nil) {
+		if (error != NULL) *error = reportFormatter.renderError;
+		return NO;
+	}
+	return YES;
 }
 
-+ (instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document {
-	[self prepareDocumentForRender: document];
++ (nullable instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document {
+	NSError *error = nil;
+	MADReportPageBuilder *builder = [self builderForDocument: document error: &error];
+	if (builder == nil && error != nil) {
+		os_log_error(GetMadLog(), "%s: render builder failed: %@", __PRETTY_FUNCTION__,
+					 error.localizedDescription);
+	}
+	return builder;
+}
+
++ (nullable instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document
+									  error:(NSError * _Nullable __autoreleasing *)error {
+	if (![self prepareDocumentForRender: document error: error]) return nil;
 	return [[self alloc] initWithDataSource: document];
 }
 
@@ -242,6 +275,18 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 													decodedByteLimit:decodedByteLimit
 													encodedByteLimit:encodedByteLimit
 														  entryLimit:entryLimit];
+}
+
+- (void)setImageResourceSmallObjectEntryLimit:(NSUInteger)smallObjectEntryLimit
+					  smallObjectByteAllowance:(NSUInteger)smallObjectByteAllowance {
+	_imageResources = [[MADImageResourceStore alloc] initWithBackend:_imageResources.backend
+													decodedByteLimit:_imageResources.decodedByteLimit
+													encodedByteLimit:_imageResources.encodedByteLimit
+														  entryLimit:_imageResources.entryLimit
+											  smallObjectEntryLimit:smallObjectEntryLimit
+											 smallObjectByteAllowance:smallObjectByteAllowance
+											   fieldEncodedByteLimit:_imageResources.fieldEncodedByteLimit
+										   fieldPixelBufferByteLimit:_imageResources.fieldPixelBufferByteLimit];
 }
 
 #pragma mark - MADDocumentObjectDataReferenceProtocol

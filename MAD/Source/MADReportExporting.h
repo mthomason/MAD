@@ -28,6 +28,10 @@ NS_ASSUME_NONNULL_BEGIN
 @protocol MADDocumentDataProtocol;
 @class RptqQuery;
 
+/// The exporter error code for a cooperatively cancelled export.  The export
+/// removes only its own staging file and leaves the destination untouched.
+#define MADReportExportErrorCancelled ((NSInteger)11)
+
 typedef NS_OPTIONS(NSUInteger, MADReportExportOptions) {
 	MADReportExportOptionsNone				= 0,
 
@@ -36,6 +40,42 @@ typedef NS_OPTIONS(NSUInteger, MADReportExportOptions) {
 	/// modification dates and trailer identifier; MADCLIPinPDFMetadata).
 	MADReportExportOptionsDeterministic	= 1 << 0,
 };
+
+/// Thread-safe cooperative cancellation for one export operation.  The process
+/// owner (the CLI's SIGINT path, for example) calls -cancel from a dispatch
+/// source or another thread while the export runs synchronously.  Exporters and
+/// the shared writer poll the token at page, row and commit boundaries; a
+/// cancelled export unwinds through its normal failure path, removes the staging
+/// file it owns and returns NO without touching the destination.  The atomic
+/// replacement boundary is the final rename: cancellation is checked immediately
+/// before it and never after it.
+@interface MADReportExportCancellation : NSObject
+
+/// Requests cancellation.  Idempotent and safe from any thread.
+- (void)cancel;
+
+/// YES after -cancel has been called.
+@property (readonly, nonatomic, getter=isCancelled) BOOL cancelled;
+
+/// The error an exporter reports after observing cancellation.
+- (NSError *)cancelledError;
+
+/// Installs a token as the current thread's operation-scoped cancellation for
+/// the duration of one export.  A nil token is ignored.  Tokens nest; every
+/// push must be paired with a pop.
++ (void)pushCurrentCancellation:(nullable MADReportExportCancellation *)cancellation;
++ (void)popCurrentCancellation;
+
+/// The current thread's innermost token, or nil outside an export operation.
++ (nullable MADReportExportCancellation *)currentCancellation;
+
+/// YES when the current thread's innermost token has been cancelled.
++ (BOOL)isCurrentCancelled;
+
+/// The cancellation error when the current operation is cancelled, else nil.
++ (nullable NSError *)currentCancellationError;
+
+@end
 
 @protocol MADReportExporting <NSObject>
 @required

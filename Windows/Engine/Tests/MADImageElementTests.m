@@ -17,10 +17,13 @@
 #import <MAD/MADDocumentObjectType.h>
 #import <MAD/MADImageResource.h>
 #import <MAD/MADPrintPageElement.h>
+#import <MAD/MADPrintPageRendererDataSource.h>
 #import <MAD/MADPrintPageElement+Constructor.h>
 #import <MAD/MADReportLineRepresentation.h>
 #import <MAD/MADStore.h>
 #import <MAD/RptqDocumentElementImage.h>
+#import <MAD/RptqDocumentElementImage+Extras.h>
+#import <MAD/RptqQueryField.h>
 #import <MAD/RptqStoreContext.h>
 
 /// A real 1x1 transparent PNG -- the wire format the image column carries.
@@ -258,6 +261,103 @@ static void testImageResourceStoreReuseLimitsAndBypass(void) {
 			 "validation-only reuses the validated content without decoding again");
 }
 
+
+@interface MADWindowsFieldImageDatasource : NSObject <MADPrintPageRendererDataSourceProtocol>
+@property (nonatomic, strong) NSDictionary *rowData;
+@property (nonatomic, strong) NSError *readError;
+@property (nonatomic, assign) NSUInteger columnReads;
+@property (nonatomic, strong) MADDatabase *database;
+@property (nonatomic, strong) MADDataTableFast *dataTable;
+@property (nonatomic, strong) MADReportFormatter *reportFormatter;
+@end
+@implementation MADWindowsFieldImageDatasource
+- (void)beginReadTransaction { }
+- (void)commitReadTransaction { }
+- (NSArray<MADResult *> *)groupLevelKeys:(int64_t)rowID { return @[]; }
+- (NSArray<MADResult *> *)groupKeys:(int64_t)rowID groupNumber:(int64_t)groupNumber { return @[]; }
+- (NSArray<NSString *> *)groupLevelKeyNames { return @[]; }
+- (NSDictionary<NSString *, MADResult *> *)dataForRow:(NSUInteger)rowID error:(NSError *__autoreleasing *)error { return nil; }
+- (NSDictionary *)dataForRowReportFirst { return nil; }
+- (NSDictionary *)dataForRowReportLast { return nil; }
+- (NSDictionary *)dataForRowPageFirst:(NSUInteger)pageIndex { return nil; }
+- (NSDictionary *)dataForRowPageLast:(NSUInteger)pageIndex { return nil; }
+- (NSDictionary *)dataForRow:(NSUInteger)rowID column:(NSString *)columnKey error:(NSError *__autoreleasing *)error {
+	self.columnReads++;
+	if (error != NULL) *error = self.readError;
+	return self.rowData;
+}
+- (NSArray<__kindof NSDictionary *> *)dataForGroups:(NSArray *)groupKeys groupID:(int64_t)groupID { return @[]; }
+- (__kindof NSObject<NSCopying> *)dataForRows:(NSArray *)rowIDs column:(NSString *)columnKey
+									   groups:(NSArray *)groupKeys function:(MTAggregateFunctionType)function
+									  groupBy:(MTAggregateGroupByType)groupBy { return nil; }
+- (NSUInteger)rowIDFirstOfReport { return 1; }
+- (NSUInteger)rowIDLastOfReport { return 1; }
+- (NSUInteger)rowIDFirstOfPage:(NSUInteger)page { return 1; }
+- (NSUInteger)rowIDLastOfPage:(NSUInteger)page { return 1; }
+- (NSArray<NSNumber *> *)rowIDsForPage:(NSUInteger)pageIndex { return @[]; }
+- (void)updatePrintingReportFormatter { }
+@end
+
+static void testFieldImagePresentationAdmissionAndRefusals(void) {
+	NSURL *directory = makeTempDirectory();
+	RptqStoreContext *context = openContextAtPath(directory, @"field-image.sqlite");
+	MAD_PASS([context loadAllWithError:NULL], "the context loads");
+	RptqQueryField *field = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:0];
+	field.outputKey = @"photo";
+	NSData *png = MADImageTestColorPNG(255, 0, 0);
+	RptqDocumentElementImage *element = (RptqDocumentElementImage *)[context insertObjectForEntity:@"RptqDocumentElementImage" identifier:0];
+	element.type = MADPrintPageElementTypeImage;
+	element.presentation = MADImageElementPresentationFieldPNG;
+	element.referencesField = field;
+	[element setPngData:nil];
+	MADWindowsFieldImageDatasource *datasource = [[MADWindowsFieldImageDatasource alloc] init];
+	MADImageResourceStore *store = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo];
+	MADDocumentObjectDataReference *reference = [MADDocumentObjectDataReference newDocumentObjectDataReference:datasource delegate:nil page:4 item:element itemID:9];
+	[reference setImageResourceStore:store];
+
+	datasource.rowData = @{ @"photo" : png };
+	MADPrintPageElement *drawing = [MADPrintPageElement newDocumentObject:reference];
+	MAD_PASS(drawing.renderError == nil, "a valid field PNG resolves without error");
+	MAD_PASS(datasource.columnReads == 1, "the field image performs one selected-column read");
+	MAD_PASS_EQUAL([(MADPrintPageElementImage *)drawing renderedImageData], png,
+				   "the validated field PNG bytes are exposed");
+	MAD_PASS(store.decodeCount == 1, "the operation store owns the field resource");
+
+	datasource.rowData = @{ @"photo" : [NSNull null] };
+	MADPrintPageElement *blank = [MADPrintPageElement newDocumentObject:reference];
+	MAD_PASS(blank.renderError == nil && [(MADPrintPageElementImage *)blank renderedImageData] == nil,
+			 "SQL NULL for a field image is blank geometry without error");
+
+	datasource.rowData = @{ @"photo" : @"not binary" };
+	MADPrintPageElement *wrong = [MADPrintPageElement newDocumentObject:reference];
+	NSError *underlying = wrong.renderError.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS(wrong.renderError != nil && [underlying.domain isEqualToString:MADFieldImageErrorDomain] &&
+			 underlying.code == MADFieldImageErrorWrongType,
+			 "a non-binary field value is a structured wrong-type refusal");
+
+	datasource.rowData = @{ @"photo" : [NSData data] };
+	MADPrintPageElement *empty = [MADPrintPageElement newDocumentObject:reference];
+	underlying = empty.renderError.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS(empty.renderError != nil && underlying.code == MADImageResourceErrorEmptyData,
+			 "zero-length field data refuses distinctly from SQL NULL");
+
+	// Field admission ceilings are checked before decode and do not apply to static images.
+	MADImageResourceStore *narrow = [[MADImageResourceStore alloc] initWithBackend:MADImageResourceBackendCairo
+		decodedByteLimit:1024 * 1024 encodedByteLimit:1024 * 1024 entryLimit:32
+		smallObjectEntryLimit:32 smallObjectByteAllowance:0
+		fieldEncodedByteLimit:png.length - 1 fieldPixelBufferByteLimit:1024 * 1024];
+	NSError *limitError = nil;
+	MAD_PASS([narrow resourceForFieldPNGData:png error:&limitError] == nil &&
+			 limitError.code == MADImageResourceErrorResourceLimitExceeded && narrow.decodeCount == 0,
+			 "field encoded bytes one above the ceiling are refused before decode");
+	MAD_PASS([narrow resourceForPNGData:png error:NULL] != nil,
+			 "static embedded images are not subject to field admission ceilings");
+	MAD_PASS([narrow resourceForFieldPNGData:[NSData data] error:&limitError] == nil &&
+			 limitError.code == MADImageResourceErrorEmptyData,
+			 "zero-length field data has its own refusal");
+	[[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
+}
+
 MAD_TEST_MAIN("MADImageElementTests",
 	MAD_TEST(testTheReferenceHandsBackTheStoredPNG),
 	MAD_TEST(testTheDrawingObjectAnswersTheStoredPNG),
@@ -265,4 +365,5 @@ MAD_TEST_MAIN("MADImageElementTests",
 	MAD_TEST(testTheLineRepresentationCarriesTheImage),
 	MAD_TEST(testATextLineHasNoImageData),
 	MAD_TEST(testImagePlaceholdersAndMalformedPayloads),
-	MAD_TEST(testImageResourceStoreReuseLimitsAndBypass));
+	MAD_TEST(testImageResourceStoreReuseLimitsAndBypass),
+	MAD_TEST(testFieldImagePresentationAdmissionAndRefusals));

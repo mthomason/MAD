@@ -31,6 +31,11 @@
 #import <MAD/MADOperationRefreshInitalizeMainDataTable.h>
 #import <MAD/MADReportExporterJSONReport.h>
 #import <MAD/MADReportExporterPDF.h>
+#import <MAD/MADReportExportWriter.h>
+#import <MAD/MADReportPageBuilder.h>
+#import <MAD/MADReportFormatter.h>
+#import <MAD/MADReportPageRepresentation.h>
+#import <MAD/MADImageResource.h>
 #import <MAD/MADReportExporterRegistry.h>
 #import <MAD/MADReportExporting.h>
 #import <MAD/RptqDocument.h>
@@ -1289,6 +1294,274 @@ static void testPDFExportPreservesDestinationOnRefusal(void) {
 	[fileManager removeItemAtPath: directory error: NULL];
 }
 
+
+#pragma mark - Cooperative cancellation and staging lifetime (BUG-006)
+
+@interface MADPDFReviewCancellingBuilder : MADReportPageBuilder
+@property (nonatomic, strong) MADReportExportCancellation *token;
+@property (nonatomic, assign) NSInteger cancelAfterPage;
+@end
+
+@implementation MADPDFReviewCancellingBuilder
+- (MADReportPageRepresentation *)buildPageAtIndex:(NSUInteger)pageIndex
+									   inPageRect:(CGRect)pageRect
+											 draw:(MADReportPageElementDrawBlock)draw
+											error:(NSError * __autoreleasing *)error {
+	MADReportPageRepresentation *page = [super buildPageAtIndex:pageIndex inPageRect:pageRect draw:draw error:error];
+	if (self.token != nil && (NSInteger)pageIndex == self.cancelAfterPage) [self.token cancel];
+	return page;
+}
+@end
+
+static BOOL MADPDFReviewDirectoryHasStaging(NSString *directory, NSString *prefix) {
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:NULL];
+	for (NSString *name in names) {
+		if (![name hasPrefix:prefix]) continue;
+		// The test places unrelated similarly named sentinels; they are not this
+		// operation's staging files.
+		if ([name rangeOfString:@"unrelated"].location != NSNotFound ||
+			[name rangeOfString:@"keep"].location != NSNotFound) continue;
+		return YES;
+	}
+	return NO;
+}
+
+static void testExportCancellationTokenAndThreadLocalScope(void) {
+	MADReportExportCancellation *token = [[MADReportExportCancellation alloc] init];
+	MAD_PASS(!token.isCancelled, "a fresh token is not cancelled");
+	MAD_PASS([MADReportExportCancellation currentCancellation] == nil &&
+			 ![MADReportExportCancellation isCurrentCancelled] &&
+			 [MADReportExportCancellation currentCancellationError] == nil,
+			 "no cancellation is installed outside an export");
+	[MADReportExportCancellation pushCurrentCancellation:token];
+	MAD_PASS([MADReportExportCancellation currentCancellation] == token && !token.isCancelled,
+			 "the pushed token is the thread's current cancellation");
+	[token cancel];
+	MAD_PASS(token.isCancelled && [MADReportExportCancellation isCurrentCancelled],
+			 "cancellation is visible through the installed token");
+	NSError *error = [MADReportExportCancellation currentCancellationError];
+	MAD_PASS(error != nil && [error.domain isEqualToString:@"MADReportExport"] &&
+			 error.code == MADReportExportErrorCancelled, "the cancellation error carries the export domain and code");
+	[token cancel];
+	MAD_PASS(token.isCancelled, "cancelling twice is idempotent");
+	[MADReportExportCancellation popCurrentCancellation];
+	MAD_PASS([MADReportExportCancellation currentCancellation] == nil &&
+			 ![MADReportExportCancellation isCurrentCancelled],
+			 "popping restores the previous empty scope");
+	[token release];
+}
+
+static void testWriterCancellationBoundaryPreservesDestination(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [NSUUID UUID].UUIDString];
+	[fileManager createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSString *destination = [directory stringByAppendingPathComponent: @"out.txt"];
+	NSData *sentinel = [@"existing destination" dataUsingEncoding: NSUTF8StringEncoding];
+	[sentinel writeToFile: destination atomically: YES];
+	NSString *unrelated = [directory stringByAppendingPathComponent: @".mad-export-unrelated.part"];
+	[@"unrelated" writeToFile: unrelated atomically: YES encoding: NSUTF8StringEncoding error: NULL];
+
+	MADReportExportCancellation *token = [[MADReportExportCancellation alloc] init];
+	[MADReportExportCancellation pushCurrentCancellation:token];
+	NSError *error = nil;
+	MADReportExportWriter *writer = [MADReportExportWriter streamingWriterToURL: [NSURL fileURLWithPath: destination] error: &error];
+	MAD_PASS(writer != nil && error == nil, "a writer opens for a valid destination");
+	MAD_PASS([writer writeString: @"partial bytes" error: &error],
+			 "data can be staged before cancellation");
+	MAD_PASS(MADPDFReviewDirectoryHasStaging(directory, @".mad-export-") && [fileManager fileExistsAtPath: unrelated],
+			 "staging appears beside the destination; the unrelated sibling is present");
+	[token cancel];
+	BOOL writeRefused = [writer writeString: @" more" error: &error];
+	MAD_PASS(!writeRefused && error != nil && error.code == MADReportExportErrorCancelled,
+			 "a cancelled writer refuses further bytes with the cancellation error");
+	error = nil;
+	BOOL finishRefused = [writer finishWithError: &error];
+	MAD_PASS(!finishRefused && error.code == MADReportExportErrorCancelled,
+			 "finish refuses the cancelled export before the replacement boundary");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: destination], sentinel,
+				   "the existing destination is byte-identical after cancellation");
+	MAD_PASS(!MADPDFReviewDirectoryHasStaging(directory, @".mad-export-"),
+			 "the cancelled writer removes only its own staging file");
+	MAD_PASS([fileManager fileExistsAtPath: unrelated], "an unrelated similarly named file is untouched");
+	[MADReportExportCancellation popCurrentCancellation];
+
+	// Cancellation observed only at finish: staged bytes are complete, but the
+	// atomic replacement boundary has not been crossed.
+	MADReportExportCancellation *lateToken = [[MADReportExportCancellation alloc] init];
+	[MADReportExportCancellation pushCurrentCancellation:lateToken];
+	MADReportExportWriter *lateWriter = [MADReportExportWriter streamingWriterToURL: [NSURL fileURLWithPath: destination] error: NULL];
+	MAD_PASS([lateWriter writeString: @"complete staged content" error: NULL],
+			 "a second writer stages complete content");
+	[lateToken cancel];
+	error = nil;
+	MAD_PASS(![lateWriter finishWithError: &error] && error.code == MADReportExportErrorCancelled,
+			 "cancellation immediately before commit refuses replacement");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: destination], sentinel,
+				   "the destination stays byte-identical when cancellation wins at the commit boundary");
+	MAD_PASS(!MADPDFReviewDirectoryHasStaging(directory, @".mad-export-"),
+			 "the finish-time cancellation removes its staging file");
+	[MADReportExportCancellation popCurrentCancellation];
+
+	// Retry after cancellation succeeds and replaces the destination atomically.
+	MADReportExportWriter *retry = [MADReportExportWriter streamingWriterToURL: [NSURL fileURLWithPath: destination] error: NULL];
+	MAD_PASS([retry writeString: @"retried content" error: NULL] && [retry finishWithError: NULL],
+			 "a retry after cancellation succeeds");
+	MAD_PASS_EQUAL([NSString stringWithContentsOfFile: destination encoding: NSUTF8StringEncoding error: NULL], @"retried content",
+				   "the retry replaces the destination with the new complete content");
+	MAD_PASS(!MADPDFReviewDirectoryHasStaging(directory, @".mad-export-") && [fileManager fileExistsAtPath: unrelated],
+			 "success leaves no staging and preserves the unrelated file");
+	[fileManager removeItemAtPath: directory error: NULL];
+}
+
+static void MADPDFReviewAssertCancelledExport(NSString *format, MADReportExportOptions options,
+											  MADReportExportCancellation *token, MADReportPageBuilder *builder) {
+	MAD_NEED(MADPDFExportDocument() != nil, @"could not open the London fixture");
+	MADHeadlessDocument *document = MADPDFExportDocument();
+	Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+	MAD_NEED(exporterClass != Nil, @"the exporter is missing");
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [NSUUID UUID].UUIDString];
+	[fileManager createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSString *destination = [directory stringByAppendingPathComponent: [@"out." stringByAppendingString: format]];
+	NSData *sentinel = [@"previous destination bytes" dataUsingEncoding: NSUTF8StringEncoding];
+	[sentinel writeToFile: destination atomically: YES];
+	NSString *unrelatedPDF = [directory stringByAppendingPathComponent: @".mad-pdf-unrelated.part"];
+	[@"keep" writeToFile: unrelatedPDF atomically: YES encoding: NSUTF8StringEncoding error: NULL];
+
+	[MADReportExportCancellation pushCurrentCancellation: token];
+	NSError *error = nil;
+	BOOL ok = NO;
+	if ([format isEqualToString: @"pdf"]) {
+		ok = [MADReportExporterPDFCairo writeDocument: document
+												toURL: [NSURL fileURLWithPath: destination]
+											  options: options
+										  pageBuilder: builder
+												error: &error];
+	} else {
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		ok = [exporter exportDocument: document toURL: [NSURL fileURLWithPath: destination] options: options error: &error];
+		[exporter release];
+	}
+	[MADReportExportCancellation popCurrentCancellation];
+	MAD_PASS(!ok && error != nil && [error.domain isEqualToString: @"MADReportExport"] &&
+			 error.code == MADReportExportErrorCancelled,
+			 "%s cancelled export returns NO with the cancellation error", [format UTF8String]);
+	MAD_PASS_EQUAL([NSData dataWithContentsOfFile: destination], sentinel,
+				   "%s cancelled export preserves the existing destination bytes", [format UTF8String]);
+	MAD_PASS(!MADPDFReviewDirectoryHasStaging(directory, @".mad-pdf-") &&
+			 !MADPDFReviewDirectoryHasStaging(directory, @".mad-export-"),
+			 "%s cancelled export leaves no staging file", [format UTF8String]);
+	MAD_PASS([fileManager fileExistsAtPath: unrelatedPDF], "%s cancellation leaves unrelated files untouched", [format UTF8String]);
+
+	// Absent destination stays absent.
+	NSString *absent = [directory stringByAppendingPathComponent: [@"absent." stringByAppendingString: format]];
+	[MADReportExportCancellation pushCurrentCancellation: token];
+	error = nil;
+	if ([format isEqualToString: @"pdf"]) {
+		ok = [MADReportExporterPDFCairo writeDocument: document toURL: [NSURL fileURLWithPath: absent]
+											  options: options pageBuilder: builder error: &error];
+	} else {
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		ok = [exporter exportDocument: document toURL: [NSURL fileURLWithPath: absent] options: options error: &error];
+		[exporter release];
+	}
+	[MADReportExportCancellation popCurrentCancellation];
+	MAD_PASS(!ok && error.code == MADReportExportErrorCancelled && ![fileManager fileExistsAtPath: absent],
+			 "%s cancelled export leaves an absent destination absent", [format UTF8String]);
+	MAD_PASS(!MADPDFReviewDirectoryHasStaging(directory, @".mad-pdf-") &&
+			 !MADPDFReviewDirectoryHasStaging(directory, @".mad-export-"),
+			 "%s absent-destination cancellation leaves no staging file", [format UTF8String]);
+	[fileManager removeItemAtPath: directory error: NULL];
+}
+
+static void testCancelledExportsLeaveNoStagingAcrossBackends(void) {
+	MAD_NEED(MADPDFExportDocument() != nil, @"could not open the London fixture");
+	MADReportExportCancellation *cancelled = [[MADReportExportCancellation alloc] init];
+	[cancelled cancel];
+	MADPDFReviewAssertCancelledExport(@"pdf", MADReportExportOptionsNone, cancelled, nil);
+	MADPDFReviewAssertCancelledExport(@"html", MADReportExportOptionsNone, cancelled, nil);
+	MADPDFReviewAssertCancelledExport(@"json", MADReportExportOptionsNone, cancelled, nil);
+	MADPDFReviewAssertCancelledExport(@"json-report", MADReportExportOptionsNone, cancelled, nil);
+	MADPDFReviewAssertCancelledExport(@"text", MADReportExportOptionsNone, cancelled, nil);
+	MADPDFReviewAssertCancelledExport(@"csv", MADReportExportOptionsNone, cancelled, nil);
+	[cancelled release];
+}
+
+static void testPDFCancellationAfterStagingAndBeforeCommit(void) {
+	MAD_NEED(MADPDFExportDocument() != nil, @"could not open the London fixture");
+	MADHeadlessDocument *document = MADPDFExportDocument();
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+
+	// Cancel after the first page is built: staging exists, unwind cleans it, the
+	// existing destination is untouched.
+	MADReportPageBuilder *probe = [MADReportPageBuilder builderForDocument: document];
+	NSUInteger pages = document.reportFormatter.numberOfPages;
+	MAD_PASS(pages > 1, "the fixture has multiple pages (%lu)", (unsigned long)pages);
+	[probe setImageResourceBackend: MADImageResourceBackendCairo];
+
+	for (int mode = 0; mode < 2; mode++) {
+		NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [NSUUID UUID].UUIDString];
+		[fileManager createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+		NSString *destination = [directory stringByAppendingPathComponent: @"mid.pdf"];
+		NSData *sentinel = [@"existing destination" dataUsingEncoding: NSUTF8StringEncoding];
+		[sentinel writeToFile: destination atomically: YES];
+		NSString *unrelated = [directory stringByAppendingPathComponent: @".mad-pdf-keep.part"];
+		[@"keep" writeToFile: unrelated atomically: YES encoding: NSUTF8StringEncoding error: NULL];
+
+		[MADReportPageBuilder prepareDocumentForRender: document];
+		MADPDFReviewCancellingBuilder *builder = [[[MADPDFReviewCancellingBuilder alloc] initWithDataSource: document] autorelease];
+		[builder setImageResourceBackend: MADImageResourceBackendCairo];
+		builder.token = [[[MADReportExportCancellation alloc] init] autorelease];
+		builder.cancelAfterPage = mode == 0 ? 0 : (NSInteger)pages - 1;
+		// The exporter calls prepareDocumentForRender; the token must survive on the
+		// object passed through the test seam.
+		[MADReportExportCancellation pushCurrentCancellation: builder.token];
+		NSError *error = nil;
+		BOOL ok = [MADReportExporterPDFCairo writeDocument: document
+													toURL: [NSURL fileURLWithPath: destination]
+												  options: MADReportExportOptionsNone
+											  pageBuilder: builder
+													error: &error];
+		[MADReportExportCancellation popCurrentCancellation];
+		MAD_PASS(!ok && error != nil && error.code == MADReportExportErrorCancelled,
+				 "mode %d: cancellation during the page walk returns the cancellation error", mode);
+		MAD_PASS_EQUAL([NSData dataWithContentsOfFile: destination], sentinel,
+					   "mode %d: the destination bytes stay unchanged before the replacement boundary", mode);
+		MAD_PASS(!MADPDFReviewDirectoryHasStaging(directory, @".mad-pdf-") &&
+				 !MADPDFReviewDirectoryHasStaging(directory, @".mad-export-"),
+				 "mode %d: the exporter removes its own staging file on unwind", mode);
+		MAD_PASS([fileManager fileExistsAtPath: unrelated],
+				 "mode %d: an unrelated similarly named staging file is untouched", mode);
+		[fileManager removeItemAtPath: directory error: NULL];
+	}
+
+	// A non-cancelled export through the same seam still succeeds and replaces the
+	// destination (mode 0 control with a fresh token).
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [NSUUID UUID].UUIDString];
+	[fileManager createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSString *destination = [directory stringByAppendingPathComponent: @"control.pdf"];
+	[@"previous" writeToFile: destination atomically: YES encoding: NSUTF8StringEncoding error: NULL];
+	[MADReportPageBuilder prepareDocumentForRender: document];
+	MADPDFReviewCancellingBuilder *control = [[[MADPDFReviewCancellingBuilder alloc] initWithDataSource: document] autorelease];
+	[control setImageResourceBackend: MADImageResourceBackendCairo];
+	control.token = [[[MADReportExportCancellation alloc] init] autorelease];
+	control.cancelAfterPage = -1;
+	[MADReportExportCancellation pushCurrentCancellation: control.token];
+	NSError *error = nil;
+	BOOL ok = [MADReportExporterPDFCairo writeDocument: document
+												toURL: [NSURL fileURLWithPath: destination]
+											  options: MADReportExportOptionsDeterministic
+										  pageBuilder: control
+												error: &error];
+	[MADReportExportCancellation popCurrentCancellation];
+	NSData *written = [NSData dataWithContentsOfFile: destination];
+	MAD_PASS(ok && error == nil && written.length > 5 && memcmp(written.bytes, "%PDF-", 5) == 0,
+			 "an uncancelled control export replaces the destination with a complete PDF");
+	MAD_PASS(!MADPDFReviewDirectoryHasStaging(directory, @".mad-pdf-"),
+			 "the successful control export leaves no staging file");
+	[fileManager removeItemAtPath: directory error: NULL];
+}
+
 MAD_TEST_MAIN("MADPDFExportTests",
 	MAD_TEST(testThePDFExporterIsAvailable),
 	MAD_TEST(testThePDFIsTheWalkedPagesAndTheirText),
@@ -1296,4 +1569,8 @@ MAD_TEST_MAIN("MADPDFExportTests",
 	MAD_TEST(testTheDeterministicExportIsTheSameBytes),
 	MAD_TEST(testAnOrdinaryExportStillWritesAPDF),
 	MAD_TEST(testPDFExportPreservesDestinationOnRefusal),
+	MAD_TEST(testExportCancellationTokenAndThreadLocalScope),
+	MAD_TEST(testWriterCancellationBoundaryPreservesDestination),
+	MAD_TEST(testCancelledExportsLeaveNoStagingAcrossBackends),
+	MAD_TEST(testPDFCancellationAfterStagingAndBeforeCommit),
 )

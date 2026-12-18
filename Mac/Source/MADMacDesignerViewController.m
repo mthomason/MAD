@@ -8,6 +8,7 @@
 #import "MADMacDocument.h"
 #import "MADMacTipBar.h"
 
+#import <MADFoundation/MADDataType.h>
 #import <MAD/MAD.h>
 #import <MADBarcodes/MADBarcodes.h>
 
@@ -155,6 +156,12 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 @property (nonatomic, strong) NSPopUpButton *barcodeBorderPopup;
 @property (nonatomic, strong) NSView *imagePickerRow;
 @property (nonatomic, strong) NSButton *chooseImageButton;
+@property (nonatomic, strong) NSView *showAsRow;
+@property (nonatomic, strong) NSPopUpButton *showAsPopup;
+@property (nonatomic, strong) NSView *imageFormatRow;
+@property (nonatomic, strong) NSTextField *imageFormatLabel;
+@property (nonatomic, strong) NSView *barcodePayloadModeRow;
+@property (nonatomic, strong) NSPopUpButton *barcodePayloadModePopup;
 
 // Typography & Appearance card
 @property (nonatomic, strong) NSPopUpButton *fontFamilyPopup;
@@ -889,6 +896,16 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 	_queryFieldRow = [self makeInspectorRowWithLabel:NSLocalizedString(@"Field", @"Inspector row label for the bound query field.") control:_queryFieldPopup];
 	[bindingStack addArrangedSubview:_queryFieldRow];
 
+	_showAsPopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+	_showAsPopup.target = self;
+	_showAsPopup.action = @selector(imagePresentationChanged:);
+	_showAsPopup.toolTip = NSLocalizedString(@"Whether the image shows an embedded asset or a database field as PNG.", @"Tooltip for the image Show as popup.");
+	_showAsPopup.accessibilityLabel = NSLocalizedString(@"Show As", @"Accessibility label for the Show as popup.");
+	[_showAsPopup addItemWithTitle:NSLocalizedString(@"Embedded Image", @"Data Field Show as option: an embedded image asset.")];
+	[_showAsPopup addItemWithTitle:NSLocalizedString(@"Image (PNG)", @"Data Field Show as option: a binary database field shown as PNG.")];
+	_showAsRow = [self makeInspectorRowWithLabel:NSLocalizedString(@"Show as", @"Inspector row label for the chosen presentation.") control:_showAsPopup];
+	[bindingStack addArrangedSubview:_showAsRow];
+
 	_aggregateTypePopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
 	_aggregateTypePopup.toolTip = NSLocalizedString(@"The aggregate function to apply.", @"Tooltip for the aggregate function popup.");
 	_aggregateTypePopup.accessibilityLabel = NSLocalizedString(@"Aggregate Function", @"Accessibility label for the aggregate function popup.");
@@ -968,12 +985,28 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 	_barcodeOptionsRow = [self makeInspectorRowWithLabel:NSLocalizedString(@"Options", @"Inspector row label for the barcode options.") control:bcOptControls];
 	[bindingStack addArrangedSubview:_barcodeOptionsRow];
 
+	_barcodePayloadModePopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+	_barcodePayloadModePopup.toolTip = NSLocalizedString(@"How the barcode converts field values into encoder input. Legacy keeps the historical formatting; canonical encodes exact scale-preserving machine text.", @"Tooltip for the barcode payload mode popup.");
+	_barcodePayloadModePopup.accessibilityLabel = NSLocalizedString(@"Barcode Payload Format", @"Accessibility label for the barcode payload mode popup.");
+	[_barcodePayloadModePopup addItemWithTitle:NSLocalizedString(@"Legacy (existing documents)", @"Barcode payload mode: historical formatting.")];
+	[_barcodePayloadModePopup addItemWithTitle:NSLocalizedString(@"Canonical (machine payload)", @"Barcode payload mode: canonical exact machine payload.")];
+	_barcodePayloadModePopup.target = self;
+	_barcodePayloadModePopup.action = @selector(barcodePayloadModeChanged:);
+	_barcodePayloadModeRow = [self makeInspectorRowWithLabel:NSLocalizedString(@"Payload", @"Inspector row label for the barcode encoder-input policy.") control:_barcodePayloadModePopup];
+	[bindingStack addArrangedSubview:_barcodePayloadModeRow];
+
 	_chooseImageButton = [NSButton buttonWithTitle:NSLocalizedString(@"Choose Image…", @"Inspector button that opens an image chooser.") target:self action:@selector(chooseImageFileAction:)];
 	_chooseImageButton.bezelStyle = NSBezelStyleRounded;
 	_chooseImageButton.toolTip = NSLocalizedString(@"Choose the image file this element displays.", @"Tooltip for the inspector choose-image button.");
 	_chooseImageButton.accessibilityLabel = NSLocalizedString(@"Choose Image", @"Accessibility label for the inspector choose-image button.");
 	_imagePickerRow = [self makeInspectorRowWithLabel:NSLocalizedString(@"Image", @"Inspector row label for the image file.") control:_chooseImageButton];
 	[bindingStack addArrangedSubview:_imagePickerRow];
+
+	_imageFormatLabel = [NSTextField labelWithString:NSLocalizedString(@"PNG required", @"Inspector format value for a field-backed PNG image.")];
+	_imageFormatLabel.font = [NSFont systemFontOfSize:11.0];
+	_imageFormatLabel.textColor = [NSColor secondaryLabelColor];
+	_imageFormatRow = [self makeInspectorRowWithLabel:NSLocalizedString(@"Format", @"Inspector row label for the field image format.") control:_imageFormatLabel];
+	[bindingStack addArrangedSubview:_imageFormatRow];
 
 	[_elementInspectorCardsStack addArrangedSubview:_contentBindingCard];
 	[_contentBindingCard.widthAnchor constraintEqualToAnchor:_elementInspectorCardsStack.widthAnchor].active = YES;
@@ -1511,7 +1544,7 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 	RptqDocumentSection *targetSec = [self ensureSelectedSection];
 	if (!targetSec) return;
 	NSPoint origin = [_canvasView nextAvailableOriginInSection:targetSec forElementSize:NSMakeSize(140.0, 22.0)];
-	[self addDataField:qf inSection:targetSec atPoint:origin];
+	[self insertDataFieldForQueryField:qf inSection:targetSec atPoint:origin];
 }
 
 #pragma mark - Inspector Synchronization
@@ -1560,12 +1593,15 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 		BOOL isAgg = [el isKindOfClass:[RptqDocumentElementAggregate class]];
 		BOOL isBarcode = [el isKindOfClass:[RptqDocumentElementBarcode class]];
 		BOOL isImg = [el isKindOfClass:[RptqDocumentElementImage class]];
+		BOOL isFieldImg = isImg && (((RptqDocumentElementImage *)el).presentation == MADImageElementPresentationFieldPNG ||
+									((RptqDocumentElementImage *)el).referencesField != nil);
 
 		NSString *kindName = NSLocalizedString(@"Element", @"Generic document element name.");
 		if (isLabel) kindName = NSLocalizedString(@"Static Label", @"Element type name: a text label that does not come from the query.");
 		else if (isData) kindName = NSLocalizedString(@"Data Field", @"Element type name: a field bound to the query.");
 		else if (isAgg) kindName = NSLocalizedString(@"Summary Aggregate", @"Element type name: an aggregate value.");
 		else if (isBarcode) kindName = NSLocalizedString(@"Barcode", @"Element type name: a barcode.");
+		else if (isFieldImg) kindName = NSLocalizedString(@"Data Field", @"Element type name: a field bound to the query.");
 		else if (isImg) kindName = NSLocalizedString(@"Image", @"Element type name: an image.");
 		if (selectedSet.count > 1) {
 			_elementTypeBadgeLabel.stringValue = [[NSString alloc] initWithFormat:NSLocalizedString(@"%1$lu Elements Selected (%2$@)", @"Inspector badge when several elements are selected. %1$lu is the count, %2$@ the kind."), (unsigned long)selectedSet.count, kindName];
@@ -1582,13 +1618,16 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 		}
 
 		_staticTextRow.hidden = !(isLabel || isBarcode);
-		_queryFieldRow.hidden = !(isData || isAgg || isBarcode);
+		_queryFieldRow.hidden = !(isData || isAgg || isBarcode || isFieldImg);
 		_aggregateFunctionRow.hidden = !isAgg;
 		_aggregateScopeRow.hidden = !isAgg;
 		_numericFormatRow.hidden = !(isData || isAgg);
 		_barcodeSymbologyRow.hidden = !isBarcode;
 		_barcodeOptionsRow.hidden = !isBarcode;
-		_imagePickerRow.hidden = !isImg;
+		_barcodePayloadModeRow.hidden = !isBarcode;
+		_imagePickerRow.hidden = !(isImg && !isFieldImg);
+		_showAsRow.hidden = !isImg;
+		_imageFormatRow.hidden = !isFieldImg;
 
 		if (isLabel) {
 			_elementTextField.stringValue = ((RptqDocumentElementLabel *)el).text ?: @"";
@@ -1600,9 +1639,21 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 			_barcodeHumanReadableCheck.state = bc.humanReadable ? NSControlStateValueOn : NSControlStateValueOff;
 			NSInteger borderIdx = MIN(2, MAX(0, bc.barcodeBorderStyle));
 			[_barcodeBorderPopup selectItemAtIndex:borderIdx];
+			[_barcodePayloadModePopup selectItemAtIndex: bc.payloadMode == MADBarcodePayloadModeCanonical ? 1 : 0];
 			NSInteger qfTag = bc.referencesField1 ? (NSInteger)bc.referencesField1.identifier : 0;
 			NSInteger qfIdx = [_queryFieldPopup indexOfItemWithTag:qfTag];
 			if (qfIdx >= 0) [_queryFieldPopup selectItemAtIndex:qfIdx];
+			else [_queryFieldPopup selectItemAtIndex:0];
+		}
+
+		if (isImg) {
+			[_showAsPopup selectItemAtIndex: isFieldImg ? 1 : 0];
+		}
+		if (isFieldImg) {
+			RptqQueryField *bound = ((RptqDocumentElementImage *)el).referencesField;
+			NSInteger tag = bound ? (NSInteger)bound.identifier : 0;
+			NSInteger idx = [_queryFieldPopup indexOfItemWithTag:tag];
+			if (idx >= 0) [_queryFieldPopup selectItemAtIndex:idx];
 			else [_queryFieldPopup selectItemAtIndex:0];
 		}
 
@@ -1846,8 +1897,33 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 	bc.inputStatic1 = @"MAD-2026";
 	bc.scale = 1.0f;
 	bc.barcodeHeight = 40;
+	// New barcode creation defaults to the canonical machine-payload policy;
+	// existing unmarked barcodes keep the legacy adapter until explicitly upgraded.
+	bc.payloadMode = MADBarcodePayloadModeCanonical;
 	[self attachElement:bc toSection:targetSec atPoint:origin withSize:NSMakeSize(160.0, 48.0)];
 	return bc;
+}
+
+- (RptqDocumentElementImage *)addFieldImage:(RptqQueryField *)queryField
+								  inSection:(RptqDocumentSection *)section
+									atPoint:(NSPoint)origin {
+	MADMacDocument *doc = self.madDocument;
+	RptqDocumentSection *targetSec = section ?: [self ensureSelectedSection];
+	if (!targetSec || !doc) return nil;
+	if (targetSec.hasRows.count == 0) {
+		_canvasView.selectedSection = targetSec;
+		[self ensureSelectedSection];
+	}
+	MADDataType fieldType = (MADDataType)queryField.databaseSchemaField.dataType;
+	if (queryField == nil || (fieldType != MADDataTypeBlob && fieldType != MADDataTypeImage)) return nil;
+	RptqStoreContext *ctx = doc.managedObjectContext;
+	RptqDocumentElementImage *img = (RptqDocumentElementImage *)[ctx insertObjectForEntity:NSStringFromClass([RptqDocumentElementImage class]) identifier:0];
+	img.type = MADPrintPageElementTypeImage;
+	img.presentation = MADImageElementPresentationFieldPNG;
+	img.referencesField = queryField;
+	[img setPngData: nil];
+	[self attachElement:img toSection:targetSec atPoint:origin withSize:NSMakeSize(96.0, 64.0)];
+	return img;
 }
 
 - (RptqDocumentElementImage *)addImageInSection:(RptqDocumentSection *)section
@@ -1893,6 +1969,32 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 	[self addStaticLabelInSection:sec atPoint:pt];
 }
 
+- (void)insertDataFieldForQueryField:(RptqQueryField *)qf
+						   inSection:(RptqDocumentSection *)sec
+							 atPoint:(NSPoint)pt {
+	MADDataType fieldType = (MADDataType)qf.databaseSchemaField.dataType;
+	if (qf != nil && (fieldType == MADDataTypeBlob || fieldType == MADDataTypeImage)) {
+		// A binary field starts with Choose presentation: Image (PNG) is an
+		// explicit choice, never inferred from data or a sample row.
+		NSAlert *alert = [[NSAlert alloc] init];
+		alert.messageText = NSLocalizedString(@"Choose a presentation for this field", @"Insert Data Field prompt title for a binary field.");
+		alert.informativeText = [NSString stringWithFormat:
+			NSLocalizedString(@"%1$@ is a %2$@ field. Show as Image (PNG) displays each row's PNG bytes; Text inserts an ordinary text Data Field.", @"Insert Data Field prompt explanation. %1$@ is the field name, %2$@ its data type."),
+			[self displayLabelForQueryField:qf], NSStringFromMADDataType(fieldType)];
+		[alert addButtonWithTitle:NSLocalizedString(@"Image (PNG)", @"Insert Data Field option: show the binary field as a PNG image.")];
+		[alert addButtonWithTitle:NSLocalizedString(@"Text", @"Insert Data Field option: insert an ordinary text data field.")];
+		[alert addButtonWithTitle:NSLocalizedString(@"Cancel", @"Cancel button title.")];
+		NSModalResponse response = [alert runModal];
+		if (response == NSAlertFirstButtonReturn) {
+			[self addFieldImage:qf inSection:sec atPoint:pt];
+		} else if (response == NSAlertSecondButtonReturn) {
+			[self addDataField:qf inSection:sec atPoint:pt];
+		}
+		return;
+	}
+	[self addDataField:qf inSection:sec atPoint:pt];
+}
+
 - (void)addDataFieldAction:(__unused id)sender {
 	RptqDocumentSection *sec = [self ensureSelectedSection];
 	if (!sec) return;
@@ -1901,7 +2003,7 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 		? _filteredQueryFields[(NSUInteger)selFieldRow]
 		: [self allQueryFields].firstObject;
 	NSPoint pt = [_canvasView nextAvailableOriginInSection:sec forElementSize:NSMakeSize(140.0, 22.0)];
-	[self addDataField:qf inSection:sec atPoint:pt];
+	[self insertDataFieldForQueryField:qf inSection:sec atPoint:pt];
 }
 
 - (void)addAggregateAction:(__unused id)sender {
@@ -2002,11 +2104,23 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 		bc.inputStatic1 = [srcBc.inputStatic1 copy];
 		bc.useStaticInput1 = srcBc.useStaticInput1;
 		bc.referencesField1 = srcBc.referencesField1;
+		bc.inputStatic2 = [srcBc.inputStatic2 copy];
+		bc.useStaticInput2 = srcBc.useStaticInput2;
+		bc.referencesField2 = srcBc.referencesField2;
+		bc.payloadMode = srcBc.payloadMode;
 		dup = bc;
 	} else if ([src isKindOfClass:[RptqDocumentElementImage class]]) {
-		RptqDocumentElementImage *img = [self addImageInSection:sec atPoint:dupOrigin];
-		img.image = ((RptqDocumentElementImage *)src).image;
-		dup = img;
+		RptqDocumentElementImage *srcImg = (RptqDocumentElementImage *)src;
+		BOOL srcField = srcImg.presentation == MADImageElementPresentationFieldPNG || srcImg.referencesField != nil;
+		if (srcField && srcImg.referencesField != nil) {
+			dup = [self addFieldImage:srcImg.referencesField inSection:sec atPoint:dupOrigin];
+		} else {
+			RptqDocumentElementImage *img = [self addImageInSection:sec atPoint:dupOrigin];
+			[img setPngData: srcImg.pngData];
+			img.presentation = srcImg.presentation;
+			img.referencesField = srcImg.referencesField;
+			dup = img;
+		}
 	}
 	if (dup != nil) {
 		[dup setSizeWidth:(float)srcRect.size.width height:(float)srcRect.size.height];
@@ -2308,6 +2422,34 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 			break;
 		}
 	}
+	if ([el isKindOfClass:[RptqDocumentElementImage class]]) {
+		RptqDocumentElementImage *img = (RptqDocumentElementImage *)el;
+		BOOL isFieldImg = img.presentation == MADImageElementPresentationFieldPNG || img.referencesField != nil;
+		if (!isFieldImg) return;
+		MADDataType fieldType = (MADDataType)chosen.databaseSchemaField.dataType;
+		if (chosen == nil || (fieldType != MADDataTypeBlob && fieldType != MADDataTypeImage)) {
+			NSAlert *alert = [[NSAlert alloc] init];
+			alert.messageText = NSLocalizedString(@"Image (PNG) needs a binary field", @"Inspector alert title when a non-binary field is chosen for a field image.");
+			alert.informativeText = NSLocalizedString(@"Choose a binary (BLOB or Image) field for an Image (PNG) Data Field. Decimal formatting on a text Data Field never changes scanned data.", @"Inspector alert explanation for a non-binary field image binding.");
+			[alert addButtonWithTitle:NSLocalizedString(@"OK", @"Default acknowledgement button title.")];
+			[alert runModal];
+			[self syncInspectorFromSelection];
+			return;
+		}
+		RptqQueryField *previous = img.referencesField;
+		NSDictionary *state = @{ @"element": img, @"presentation": @(img.presentation),
+								 @"field": chosen ?: [NSNull null], @"previousField": previous ?: [NSNull null] };
+		NSUndoManager *um = doc.undoManager;
+		if (um != nil) {
+			[[um prepareWithInvocationTarget:self] restoreImageSourceState:state];
+			if (!um.isUndoing) [um setActionName:NSLocalizedString(@"Change Image Source", @"Undo action name for changing an image element's field binding.")];
+		}
+		img.presentation = MADImageElementPresentationFieldPNG;
+		img.referencesField = chosen;
+		[doc notifyDocumentMutated];
+		[_canvasView setNeedsDisplay:YES];
+		return;
+	}
 	if ([el isKindOfClass:[RptqDocumentElementLabelDataField class]]) {
 		RptqDocumentElementLabelDataField *df = (RptqDocumentElementLabelDataField *)el;
 		df.referencesQueryField = chosen;
@@ -2339,6 +2481,126 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 	}
 	[doc notifyDocumentMutated];
 	[_canvasView setNeedsDisplay:YES];
+}
+
+- (void)restoreImageSourceState:(NSDictionary *)state {
+	RptqDocumentElementImage *img = state[@"element"];
+	if (![img isKindOfClass:[RptqDocumentElementImage class]]) return;
+	MADMacDocument *doc = self.madDocument;
+	img.presentation = (int16_t)[state[@"presentation"] shortValue];
+	id field = state[@"previousField"] ?: state[@"field"];
+	img.referencesField = (field == [NSNull null]) ? nil : field;
+	[doc notifyDocumentMutated];
+	[_canvasView setNeedsDisplay:YES];
+	[self syncInspectorFromSelection];
+}
+
+- (void)imagePresentationChanged:(__unused id)sender {
+	if (_isUpdatingInspector) return;
+	MADMacDocument *doc = self.madDocument;
+	RptqDocumentElement *el = _canvasView.primarySelectedElement;
+	if (![el isKindOfClass:[RptqDocumentElementImage class]]) return;
+	RptqDocumentElementImage *img = (RptqDocumentElementImage *)el;
+	BOOL wasField = img.presentation == MADImageElementPresentationFieldPNG || img.referencesField != nil;
+	BOOL wantsField = (_showAsPopup.indexOfSelectedItem == 1);
+	if (wantsField == wasField) return;
+	RptqQueryField *targetField = img.referencesField;
+	if (wantsField) {
+		if (targetField == nil) {
+			NSInteger tag = _queryFieldPopup.selectedItem.tag;
+			for (RptqQueryField *qf in [self allQueryFields]) {
+				if ((NSInteger)qf.identifier == tag) { targetField = qf; break; }
+			}
+		}
+		// The Field row is hidden while the image is embedded, so the hidden
+		// popup holds no chosen field. Pick the first compatible binary field
+		// for the conversion (the now-visible Field popup lets the user change
+		// it afterwards); only refuse when no binary field exists in the query.
+		if (targetField == nil) {
+			for (RptqQueryField *qf in [self allQueryFields]) {
+				MADDataType type = (MADDataType)qf.databaseSchemaField.dataType;
+				if (type == MADDataTypeBlob || type == MADDataTypeImage) {
+					targetField = qf;
+					break;
+				}
+			}
+		}
+		MADDataType fieldType = (MADDataType)targetField.databaseSchemaField.dataType;
+		if (targetField == nil || (fieldType != MADDataTypeBlob && fieldType != MADDataTypeImage)) {
+			NSAlert *alert = [[NSAlert alloc] init];
+			alert.messageText = NSLocalizedString(@"Image (PNG) needs a binary field", @"Inspector alert title when field source is chosen without a binary field.");
+			alert.informativeText = NSLocalizedString(@"Choose a binary (BLOB or Image) field for an Image (PNG) Data Field. The embedded asset is kept; switching back restores it.", @"Inspector alert explanation for choosing field source without a compatible field.");
+			[alert addButtonWithTitle:NSLocalizedString(@"OK", @"Default acknowledgement button title.")];
+			[alert runModal];
+			[self syncInspectorFromSelection];
+			return;
+		}
+	}
+	NSDictionary *state = @{ @"element": img, @"presentation": @(img.presentation),
+							 @"field": wantsField ? (targetField ?: [NSNull null]) : [NSNull null],
+							 @"previousField": img.referencesField ?: [NSNull null] };
+	NSUndoManager *um = doc.undoManager;
+	if (um != nil) {
+		[[um prepareWithInvocationTarget:self] restoreImageSourceState:state];
+		if (!um.isUndoing) [um setActionName:NSLocalizedString(@"Change Image Source", @"Undo action name for changing an image element's source.")];
+	}
+	if (wantsField) {
+		img.presentation = MADImageElementPresentationFieldPNG;
+		img.referencesField = targetField;
+	} else {
+		img.presentation = MADImageElementPresentationEmbedded;
+		img.referencesField = nil;
+	}
+	[doc notifyDocumentMutated];
+	[_canvasView setNeedsDisplay:YES];
+	[self syncInspectorFromSelection];
+}
+
+- (void)restoreBarcodePayloadState:(NSArray *)state {
+	RptqDocumentElementBarcode *bc = state.firstObject;
+	if (![bc isKindOfClass:[RptqDocumentElementBarcode class]]) return;
+	MADMacDocument *doc = self.madDocument;
+	bc.payloadMode = (int16_t)[state.lastObject shortValue];
+	[doc notifyDocumentMutated];
+	[_canvasView setNeedsDisplay:YES];
+	[self syncInspectorFromSelection];
+}
+
+- (void)barcodePayloadModeChanged:(__unused id)sender {
+	if (_isUpdatingInspector) return;
+	MADMacDocument *doc = self.madDocument;
+	RptqDocumentElement *el = _canvasView.primarySelectedElement;
+	if (![el isKindOfClass:[RptqDocumentElementBarcode class]]) return;
+	RptqDocumentElementBarcode *bc = (RptqDocumentElementBarcode *)el;
+	int16_t oldMode = bc.payloadMode;
+	int16_t newMode = (_barcodePayloadModePopup.indexOfSelectedItem == 1)
+		? MADBarcodePayloadModeCanonical : MADBarcodePayloadModeLegacy;
+	if (newMode == oldMode) return;
+	NSAlert *alert = [[NSAlert alloc] init];
+	alert.alertStyle = NSAlertStyleWarning;
+	if (newMode == MADBarcodePayloadModeCanonical) {
+		alert.messageText = NSLocalizedString(@"Upgrade this barcode to canonical payloads?", @"Barcode upgrade warning title.");
+		alert.informativeText = NSLocalizedString(@"Legacy formatting can change encoded data: a declared-scale decimal such as 10.50 reaches the encoder as 11, and locale formats can add grouping or currency symbols. Canonical formatting encodes exact text such as 10.50 and refuses lossy or unsupported values. This changes the scanned payload for this element only.", @"Barcode upgrade warning body with the 10.50 to 11 example.");
+		[alert addButtonWithTitle:NSLocalizedString(@"Upgrade to Canonical", @"Confirm button for upgrading a barcode's payload mode.")];
+	} else {
+		alert.messageText = NSLocalizedString(@"Use legacy payload formatting?", @"Barcode downgrade warning title.");
+		alert.informativeText = NSLocalizedString(@"Legacy formatting may drop a decimal's declared scale (10.50 can reach the encoder as 11) and can change the payload with the document locale. This changes the scanned payload for this element only.", @"Barcode downgrade warning body.");
+		[alert addButtonWithTitle:NSLocalizedString(@"Use Legacy", @"Confirm button for switching a barcode to legacy payload mode.")];
+	}
+	[alert addButtonWithTitle:NSLocalizedString(@"Cancel", @"Cancel button title.")];
+	if ([alert runModal] != NSAlertFirstButtonReturn) {
+		[self syncInspectorFromSelection];
+		return;
+	}
+	NSUndoManager *um = doc.undoManager;
+	if (um != nil) {
+		[[um prepareWithInvocationTarget:self] restoreBarcodePayloadState:@[ bc, @(oldMode) ]];
+		if (!um.isUndoing) [um setActionName:NSLocalizedString(@"Change Barcode Payload Format", @"Undo action name for changing a barcode's payload format.")];
+	}
+	bc.payloadMode = newMode;
+	[doc notifyDocumentMutated];
+	[_canvasView setNeedsDisplay:YES];
+	[self syncInspectorFromSelection];
 }
 
 - (void)aggregateTypeChanged:(__unused id)sender {
@@ -2426,6 +2688,8 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 	MADMacDocument *doc = self.madDocument;
 	RptqDocumentElement *el = _canvasView.primarySelectedElement;
 	if (![el isKindOfClass:[RptqDocumentElementImage class]]) return;
+	RptqDocumentElementImage *imgElement = (RptqDocumentElementImage *)el;
+	if (imgElement.presentation == MADImageElementPresentationFieldPNG || imgElement.referencesField != nil) return;
 	NSOpenPanel *panel = [NSOpenPanel openPanel];
 	panel.canChooseFiles = YES;
 	panel.canChooseDirectories = NO;
@@ -2955,7 +3219,7 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 			break;
 		}
 	}
-	[self addDataField:matched inSection:section atPoint:dropPoint];
+	[self insertDataFieldForQueryField:matched inSection:section atPoint:dropPoint];
 }
 
 - (void)designerCanvas:(__unused MADMacDesignerCanvasView *)canvasView
@@ -2967,7 +3231,7 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 			[self addStaticLabelInSection:section atPoint:dropPoint];
 			break;
 		case MADMacPaletteElementKindDataField:
-			[self addDataField:nil inSection:section atPoint:dropPoint];
+			[self insertDataFieldForQueryField:nil inSection:section atPoint:dropPoint];
 			break;
 		case MADMacPaletteElementKindAggregate:
 			[self addAggregateWithFunction:MTAggregateFunctionTypeSum queryField:nil inSection:section atPoint:dropPoint];

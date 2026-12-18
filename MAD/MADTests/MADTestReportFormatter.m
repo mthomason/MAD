@@ -117,6 +117,7 @@
 @property (nonatomic, strong) RptqQueryGroup *testGroup;
 @property (nonatomic, strong) MADTestReportFormatterDocument *document;
 @property (nonatomic, strong) MADReportFormatter *reportFormatter;
+@property (nonatomic, assign) NSUInteger cacheDirectoryReads;
 
 @end
 
@@ -263,6 +264,22 @@
 	self.document = nil;
 	self.reportFormatter = nil;
 	[super tearDown];
+}
+
+- (void)testOverrideIdentifierUsesPrivateScratchAndNeverSharedCache {
+	self.cacheDirectoryReads = 0;
+	self.reportFormatter.overrideIdentifier = @"madpreview";
+	[self.reportFormatter format:CGSizeMake(800, 600)];
+	XCTAssertNil(self.reportFormatter.renderError);
+	XCTAssertGreaterThan(self.reportFormatter.numberOfPages, (NSUInteger)0);
+	XCTAssertEqual(self.cacheDirectoryReads, (NSUInteger)0,
+				   @"override layout cache must not read the shared document cache directory");
+	NSArray <NSString *> *shared = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:self.testDirectory error:NULL];
+	for (NSString *name in shared) {
+		XCTAssertFalse([name hasSuffix:@".madac"], @"shared cache must not receive operation layout scratch: %@", name);
+	}
+	[self.reportFormatter discardScratchCaches];
+	XCTAssertEqual(self.reportFormatter.numberOfPages, (NSUInteger)0);
 }
 
 - (void)testGroupFooterRowIDAssociation {
@@ -730,6 +747,7 @@
 #pragma mark - MADCacheProtocol
 
 - (NSURL *)cachedFilesDirectory {
+	self.cacheDirectoryReads++;
 	return [NSURL fileURLWithPath:self.testDirectory isDirectory:YES];
 }
 

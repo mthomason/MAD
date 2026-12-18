@@ -22,6 +22,7 @@
 #import <sqlite3.h>
 #import <string.h>
 
+#import <MAD/MADDocumentObjectType.h>
 #import <MAD/MADStore.h>
 #import <MAD/MADStoreGraph.h>
 #import <MAD/MADStoreObject.h>
@@ -588,9 +589,85 @@ static void testRevisionThreeStoreMigratesToFourOnComposedSave(void) {
 	[[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
 }
 
+
+/// Saving a barcode with a canonical payload mode or a field-backed image element
+/// applies the 5→6 element-feature step in the same transaction: the shared
+/// RptqDocumentElement table gains payloadMode, presentation and
+/// referencesField_identifier, user_version becomes 6, and the values round-trip.
+/// A legacy barcode with no feature value leaves a fresh store at revision 2.
+static void testElementFeatureSaveMigratesToRevisionSixAndRoundTrips(void) {
+	NSURL *directory = makeTempDirectory();
+	NSURL *url = [directory URLByAppendingPathComponent:@"feature.sqlite"];
+	MADStore *store = [MADStore storeWithURL:url];
+	NSError *error = nil;
+	MAD_PASS([store openWithError:&error], "open failed: %s", [[error description] UTF8String]);
+	MAD_PASS(SQLiteUserVersion(url) == MADStoreCurrentVersion, "fresh store starts at the current revision");
+	MAD_PASS(!SQLiteTableHasColumn(url, @"RptqDocumentElement", @"payloadMode"),
+			 "the base schema has no feature columns yet");
+
+	MADStoreObject *barcode = [MADStoreObject objectWithEntity:@"RptqDocumentElementBarcode" identifier:10];
+	[barcode setAttributeValue:@9 forName:@"type"];
+	[barcode setAttributeValue:@(MADBarcodePayloadModeCanonical) forName:@"payloadMode"];
+	MAD_PASS([store writeObjects:@[ barcode ] deletingObjects:@[] error:&error],
+			 "canonical barcode write failed: %s", [[error description] UTF8String]);
+	MAD_PASS(SQLiteUserVersion(url) == MADStoreFeatureVersion && MADStoreFeatureVersion == 6,
+			 "saving a feature element advances the store to revision 6");
+	MAD_PASS(SQLiteTableHasColumn(url, @"RptqDocumentElement", @"payloadMode") &&
+			 SQLiteTableHasColumn(url, @"RptqDocumentElement", @"presentation") &&
+			 SQLiteTableHasColumn(url, @"RptqDocumentElement", @"referencesField_identifier"),
+			 "the feature step adds all three element columns");
+	MADStoreObject *readBarcode = [store objectForEntity:@"RptqDocumentElementBarcode" identifier:10 error:&error];
+	MAD_PASS([[readBarcode attributeValue:@"payloadMode"] integerValue] == MADBarcodePayloadModeCanonical,
+			 "the canonical payload mode round-trips");
+
+	MADStoreObject *image = [MADStoreObject objectWithEntity:@"RptqDocumentElementImage" identifier:11];
+	[image setAttributeValue:@2 forName:@"type"];
+	[image setAttributeValue:@(MADImageElementPresentationFieldPNG) forName:@"presentation"];
+	[image setReference:@7 forName:@"referencesField"];
+	MAD_PASS([store writeObjects:@[ image ] deletingObjects:@[] error:&error],
+			 "field image write failed: %s", [[error description] UTF8String]);
+	MADStoreObject *readImage = [store objectForEntity:@"RptqDocumentElementImage" identifier:11 error:&error];
+	MAD_PASS([[readImage attributeValue:@"presentation"] integerValue] == MADImageElementPresentationFieldPNG &&
+			 [[readImage referenceForName:@"referencesField"] longLongValue] == 7,
+			 "the field image presentation and field reference round-trip");
+	[store close];
+
+	// Reopening a revision-6 non-MADQL store succeeds and is not mistaken for a
+	// MADQL definition.
+	MADStore *reopened = [MADStore storeWithURL:url];
+	MAD_PASS([reopened openWithError:&error], "revision 6 reopens: %s", [[error description] UTF8String]);
+	MAD_PASS(reopened.storeVersion == 6 && !reopened.isMADQLStore,
+			 "a revision-6 element-feature store without MADQL tables opens as non-MADQL");
+	MADStoreObject *again = [reopened objectForEntity:@"RptqDocumentElementBarcode" identifier:10 error:&error];
+	MAD_PASS([[again attributeValue:@"payloadMode"] integerValue] == MADBarcodePayloadModeCanonical,
+			 "the payload mode survives reopen");
+	[reopened close];
+	[[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
+}
+
+static void testLegacyElementStoreDoesNotAdvanceRevision(void) {
+	NSURL *directory = makeTempDirectory();
+	NSURL *url = [directory URLByAppendingPathComponent:@"legacy.sqlite"];
+	MADStore *store = [MADStore storeWithURL:url];
+	NSError *error = nil;
+	MAD_PASS([store openWithError:&error], "open failed: %s", [[error description] UTF8String]);
+	MADStoreObject *barcode = [MADStoreObject objectWithEntity:@"RptqDocumentElementBarcode" identifier:12];
+	[barcode setAttributeValue:@9 forName:@"type"];
+	MAD_PASS([store writeObjects:@[ barcode ] deletingObjects:@[] error:&error],
+			 "legacy barcode write failed: %s", [[error description] UTF8String]);
+	MAD_PASS(SQLiteUserVersion(url) == MADStoreCurrentVersion,
+			 "an unmarked legacy barcode keeps the ordinary revision 2");
+	MAD_PASS(!SQLiteTableHasColumn(url, @"RptqDocumentElement", @"payloadMode"),
+			 "no feature columns are added for a legacy-only document");
+	[store close];
+	[[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
+}
+
 MAD_TEST_MAIN("MADStoreMigrationTests",
 	MAD_TEST(testVersionOneStoreMigratesOnOpen),
 	MAD_TEST(testOpeningTwiceIsIdempotent),
 	MAD_TEST(testFreshStoreIsCreatedAtTheCurrentVersion),
 	MAD_TEST(testMigratedStoreCarriesTheNewAttribute),
-	MAD_TEST(testRevisionThreeStoreMigratesToFourOnComposedSave));
+	MAD_TEST(testRevisionThreeStoreMigratesToFourOnComposedSave),
+	MAD_TEST(testElementFeatureSaveMigratesToRevisionSixAndRoundTrips),
+	MAD_TEST(testLegacyElementStoreDoesNotAdvanceRevision));

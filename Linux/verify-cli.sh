@@ -532,6 +532,68 @@ else
 	fail "Stage 2 first editable report (test script missing)"
 fi
 
+# --- Stage 3E.2B element, cancellation and concurrency ---------------------
+
+if [[ -f /repo/CLI/Tests/run-elements-3e2b-tests.py ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		python3 -I /repo/CLI/Tests/run-elements-3e2b-tests.py --mad /usr/local/bin/mad > "${WORK}/elements-3e2b.txt" 2>&1; then
+		pass "Stage 3E.2B elements"
+	else
+		cat "${WORK}/elements-3e2b.txt"
+		fail "Stage 3E.2B elements"
+	fi
+else
+	fail "Stage 3E.2B elements (test script missing)"
+fi
+
+if [[ -f /repo/CLI/Tests/run-export-interrupt-tests.py ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		python3 -I /repo/CLI/Tests/run-export-interrupt-tests.py --mad /usr/local/bin/mad > "${WORK}/export-interrupt.txt" 2>&1; then
+		pass "Stage 3E.2B export cancellation"
+	else
+		cat "${WORK}/export-interrupt.txt"
+		fail "Stage 3E.2B export cancellation"
+	fi
+else
+	fail "Stage 3E.2B export cancellation (test script missing)"
+fi
+
+if [[ -f /repo/CLI/Tests/run-concurrent-export-tests.py ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		python3 -I /repo/CLI/Tests/run-concurrent-export-tests.py --mad /usr/local/bin/mad > "${WORK}/concurrent-export.txt" 2>&1; then
+		pass "Stage 3E.2B concurrent export"
+	else
+		cat "${WORK}/concurrent-export.txt"
+		fail "Stage 3E.2B concurrent export"
+	fi
+else
+	fail "Stage 3E.2B concurrent export (test script missing)"
+fi
+
+if [[ -f /repo/CLI/Tests/run-signal-production-tests.py ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		python3 -I /repo/CLI/Tests/run-signal-production-tests.py --mad /usr/local/bin/mad > "${WORK}/signal-production.txt" 2>&1; then
+		pass "Stage 3E.2B signal production"
+	else
+		cat "${WORK}/signal-production.txt"
+		fail "Stage 3E.2B signal production"
+	fi
+else
+	fail "Stage 3E.2B signal production (test script missing)"
+fi
+
+if [[ -f /repo/CLI/Tests/run-scratch-failure-tests.py ]]; then
+	if MAD_CLI_MESSAGES=/usr/local/share/mad/messages/Messages.json \
+		python3 -I /repo/CLI/Tests/run-scratch-failure-tests.py --mad /usr/local/bin/mad > "${WORK}/scratch-failure.txt" 2>&1; then
+		pass "Stage 3E.2B scratch failure"
+	else
+		cat "${WORK}/scratch-failure.txt"
+		fail "Stage 3E.2B scratch failure"
+	fi
+else
+	fail "Stage 3E.2B scratch failure (test script missing)"
+fi
+
 # --- summary --------------------------------------------------------------
 
 rm -rf "${WORK}"

@@ -13,6 +13,7 @@
 #import "MADTestSupport.h"
 
 #import <Foundation/NSDecimalNumber.h>
+#import <Foundation/NSLocale.h>
 
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseField.h>
@@ -609,384 +610,309 @@ static void testBarcodePayloadCharacterization(void) {
 			 "changing the document locale changes the barcode payload (characterization)");
 }
 
-#pragma mark - Private experimental canonical payload formatter (test target only)
+#pragma mark - Production canonical payload policy (Stage 3E.2B)
 
-// This prototype is deliberately confined to this test target.  It is not
-// linked into the product, changes no barcode payload and adds no persistence or
-// UI.  Future explicit canonical machine-data barcodes can build on these rules.
-
-typedef NS_ENUM(NSInteger, MADBarcodePrototypeStatus) {
-	MADBarcodePrototypeStatusValue = 0,
-	MADBarcodePrototypeStatusNull,
-	MADBarcodePrototypeStatusAbsent,
-	MADBarcodePrototypeStatusUnsupportedType,
-	MADBarcodePrototypeStatusInvalidNumber,
-	MADBarcodePrototypeStatusLossyConversion,
-};
-
-static BOOL MADBarcodePrototypeParseDecimalText(NSString *text, BOOL *outNegative,
-												NSString **outDigits, NSInteger *outPower,
-												NSString **outReason) {
-	if (![text isKindOfClass:[NSString class]] || text.length == 0) {
-		if (outReason) *outReason = @"the decimal has no digits";
-		return NO;
-	}
-	NSUInteger index = 0;
-	BOOL negative = NO;
-	unichar first = [text characterAtIndex:0];
-	if (first == '+' || first == '-') {
-		negative = (first == '-');
-		index++;
-	}
-	NSString *mantissa = [text substringFromIndex:index];
-	NSInteger exponent = 0;
-	NSRange expRange = [mantissa rangeOfString:@"E" options:NSBackwardsSearch];
-	NSRange lowerExpRange = [mantissa rangeOfString:@"e" options:NSBackwardsSearch];
-	if (expRange.location == NSNotFound) expRange = lowerExpRange;
-	if (expRange.location != NSNotFound) {
-		NSString *expText = [mantissa substringFromIndex:expRange.location + 1];
-		mantissa = [mantissa substringToIndex:expRange.location];
-		if (expText.length == 0) {
-			if (outReason) *outReason = @"the decimal exponent is empty";
-			return NO;
-		}
-		BOOL expNegative = NO;
-		NSUInteger expIndex = 0;
-		if ([expText characterAtIndex:0] == '+' || [expText characterAtIndex:0] == '-') {
-			expNegative = ([expText characterAtIndex:0] == '-');
-			expIndex++;
-		}
-		if (expIndex == expText.length) {
-			if (outReason) *outReason = @"the decimal exponent has no digits";
-			return NO;
-		}
-		for (; expIndex < expText.length; expIndex++) {
-			unichar ch = [expText characterAtIndex:expIndex];
-			if (ch < '0' || ch > '9') {
-				if (outReason) *outReason = @"the decimal exponent is not numeric";
-				return NO;
-			}
-			exponent = exponent * 10 + (NSInteger)(ch - '0');
-			if (exponent > 1000) {
-				if (outReason) *outReason = @"the decimal exponent is out of range";
-				return NO;
-			}
-		}
-		if (expNegative) exponent = -exponent;
-	}
-	NSRange dotRange = [mantissa rangeOfString:@"."];
-	if (dotRange.location != NSNotFound) {
-		if ([mantissa rangeOfString:@"." options:0 range:NSMakeRange(dotRange.location + 1, mantissa.length - dotRange.location - 1)].location != NSNotFound) {
-			if (outReason) *outReason = @"the decimal has more than one decimal point";
-			return NO;
-		}
-	}
-	NSMutableString *digits = [NSMutableString string];
-	NSUInteger fractionLength = 0;
-	BOOL sawDot = NO;
-	for (NSUInteger i = 0; i < mantissa.length; i++) {
-		unichar ch = [mantissa characterAtIndex:i];
-		if (ch == '.') {
-			sawDot = YES;
-			continue;
-		}
-		if (ch < '0' || ch > '9') {
-			if (outReason) *outReason = @"the decimal contains a non-digit";
-			return NO;
-		}
-		[digits appendFormat:@"%C", ch];
-		if (sawDot) fractionLength++;
-	}
-	if (digits.length == 0) {
-		if (outReason) *outReason = @"the decimal has no digits";
-		return NO;
-	}
-	// Normalize leading zeros but keep at least one zero digit.
-	NSUInteger leading = 0;
-	while (leading + 1 < digits.length && [digits characterAtIndex:leading] == '0') leading++;
-	if (leading > 0) [digits deleteCharactersInRange:NSMakeRange(0, leading)];
-	BOOL zero = YES;
-	for (NSUInteger i = 0; i < digits.length; i++) {
-		if ([digits characterAtIndex:i] != '0') { zero = NO; break; }
-	}
-	if (zero) negative = NO;
-	if (outNegative) *outNegative = negative;
-	if (outDigits) *outDigits = [digits copy];
-	if (outPower) *outPower = exponent - (NSInteger)fractionLength;
-	return YES;
+static RptqDocumentElementBarcode *MADCanonicalElement(RptqStoreContext *context, RptqQueryField *field1,
+													   RptqQueryField *field2, int16_t barcodeType) {
+	RptqDocumentElementBarcode *element = MADBarcodeProviderElement(context, field1, field2, barcodeType);
+	element.payloadMode = MADBarcodePayloadModeCanonical;
+	return element;
 }
 
-static NSString *MADBarcodePrototypeFormatScaled(NSString *digits, BOOL negative,
-												  NSInteger power, NSInteger scale,
-												  NSString **outReason) {
-	NSInteger target = power + scale;
-	NSMutableString *scaled = [digits mutableCopy];
-	if (target >= 0) {
-		if (target > 200) {
-			if (outReason) *outReason = @"the decimal scale is out of range";
-			return nil;
-		}
-		for (NSInteger i = 0; i < target; i++) [scaled appendString:@"0"];
-	} else {
-		NSInteger drop = -target;
-		if ((NSUInteger)drop > scaled.length) {
-			BOOL zero = YES;
-			for (NSUInteger i = 0; i < scaled.length; i++) {
-				if ([scaled characterAtIndex:i] != '0') { zero = NO; break; }
-			}
-			if (!zero) {
-				if (outReason) *outReason = @"non-zero digits would be discarded at the declared scale";
-				return nil;
-			}
-			scaled = [@"0" mutableCopy];
-		} else {
-			NSRange suffix = NSMakeRange(scaled.length - (NSUInteger)drop, (NSUInteger)drop);
-			for (NSUInteger i = suffix.location; i < scaled.length; i++) {
-				if ([scaled characterAtIndex:i] != '0') {
-					if (outReason) *outReason = @"non-zero digits would be discarded at the declared scale";
-					return nil;
-				}
-			}
-			[scaled deleteCharactersInRange:suffix];
-			if (scaled.length == 0) scaled = [@"0" mutableCopy];
-		}
-	}
-	BOOL zero = YES;
-	for (NSUInteger i = 0; i < scaled.length; i++) {
-		if ([scaled characterAtIndex:i] != '0') { zero = NO; break; }
-	}
-	if (zero) negative = NO;
-	NSUInteger minimumLength = (NSUInteger)scale + 1;
-	while (scaled.length < minimumLength) [scaled insertString:@"0" atIndex:0];
-	if (scale == 0) {
-		return negative ? [@"-" stringByAppendingString:scaled] : [scaled copy];
-	}
-	NSUInteger split = scaled.length - (NSUInteger)scale;
-	NSMutableString *result = [NSMutableString stringWithCapacity:scaled.length + 2];
-	if (negative) [result appendString:@"-"];
-	[result appendString:[scaled substringToIndex:split]];
-	[result appendString:@"."];
-	[result appendString:[scaled substringFromIndex:split]];
-	return [result copy];
+static RptqQueryField *MADCanonicalTypedField(RptqStoreContext *context, RptqDocument *document,
+											  NSString *name, NSString *tableName,
+											  MADDataType dataType, NSInteger decimals) {
+	RptqQueryField *field = MADBarcodeProviderField(context, document, name, tableName);
+	field.databaseSchemaField.dataType = (int16_t)dataType;
+	field.databaseSchemaField.decimals = (int16_t)decimals;
+	return field;
 }
 
-static MADBarcodePrototypeStatus MADBarcodePrototypeFormat(id value, MADDataType dataType,
-															 NSInteger declaredScale, NSLocale *locale,
-															 NSString * __autoreleasing *outPayload,
-															 NSString * __autoreleasing *outReason) {
-	(void)locale; // canonical machine data never consults a locale
-	if (outPayload) *outPayload = nil;
-	if (outReason) *outReason = nil;
-	if (value == nil) {
-		if (outPayload) *outPayload = @"";
-		return MADBarcodePrototypeStatusAbsent;
-	}
-	if (value == [NSNull null]) {
-		if (outPayload) *outPayload = @"";
-		return MADBarcodePrototypeStatusNull;
-	}
-	if (declaredScale < 0) {
-		if (outReason) *outReason = @"the declared scale is negative";
-		return MADBarcodePrototypeStatusUnsupportedType;
-	}
-	NSString *digits = nil;
-	BOOL negative = NO;
-	NSInteger power = 0;
-	NSString *reason = nil;
-	if (dataType == MADDataTypeString || dataType == MADDataTypeVarChar) {
-		if (![value isKindOfClass:[NSString class]]) {
-			if (outReason) *outReason = @"a string slot received a non-string value";
-			return MADBarcodePrototypeStatusUnsupportedType;
-		}
-		if (outPayload) *outPayload = [value copy];
-		return MADBarcodePrototypeStatusValue;
-	}
-	if (dataType == MADDataTypeDecimal) {
-		if (![value isKindOfClass:[NSDecimalNumber class]]) {
-			if (outReason) *outReason = @"an exact decimal field received a non-decimal value";
-			return MADBarcodePrototypeStatusUnsupportedType;
-		}
-		NSDecimalNumber *decimal = (NSDecimalNumber *)value;
-		if ([decimal isEqualToNumber:[NSDecimalNumber notANumber]]) {
-			if (outReason) *outReason = @"the decimal is not a number";
-			return MADBarcodePrototypeStatusInvalidNumber;
-		}
-		if (!MADBarcodePrototypeParseDecimalText([decimal stringValue], &negative, &digits, &power, &reason)) {
-			if (outReason) *outReason = reason ?: @"the decimal text is invalid";
-			return MADBarcodePrototypeStatusInvalidNumber;
-		}
-	} else if (dataType == MADDataTypeInteger || dataType == MADDataTypeInt24 ||
-			   dataType == MADDataTypeShort || dataType == MADDataTypeLong ||
-			   dataType == MADDataTypeLongLong || dataType == MADDataTypeYear) {
-		if (![value isKindOfClass:[NSNumber class]] || [value isKindOfClass:[NSDecimalNumber class]]) {
-			if (outReason) *outReason = @"an integer field received a non-integer value";
-			return MADBarcodePrototypeStatusUnsupportedType;
-		}
-		const char *objCType = [(NSNumber *)value objCType];
-		if (objCType != NULL && (strcmp(objCType, @encode(double)) == 0 || strcmp(objCType, @encode(float)) == 0)) {
-			if (outReason) *outReason = @"binary floating point is not an exact integer";
-			return MADBarcodePrototypeStatusLossyConversion;
-		}
-		NSString *text = [(NSNumber *)value stringValue];
-		if (!MADBarcodePrototypeParseDecimalText(text, &negative, &digits, &power, &reason)) {
-			if (outReason) *outReason = reason ?: @"the integer text is invalid";
-			return MADBarcodePrototypeStatusInvalidNumber;
-		}
-		if (power < 0) {
-			// An integer representation with a fractional part is not an exact integer.
-			BOOL zero = YES;
-			for (NSUInteger i = 0; i < digits.length; i++)
-				if ([digits characterAtIndex:i] != '0') { zero = NO; break; }
-			if (!zero && power < 0 && (NSUInteger)(-power) < digits.length) {
-				// Values like 1.0 parse with trailing decimal digits but check later scale.
-			}
-		}
-	} else {
-		if (outReason) *outReason = @"the field type has no canonical payload rule";
-		return MADBarcodePrototypeStatusUnsupportedType;
-	}
-	NSString *formatted = MADBarcodePrototypeFormatScaled(digits, negative, power, declaredScale, &reason);
-	if (formatted == nil) {
-		if (outReason) *outReason = reason ?: @"the value cannot be represented exactly";
-		return MADBarcodePrototypeStatusLossyConversion;
-	}
-	if (outPayload) *outPayload = formatted;
-	return MADBarcodePrototypeStatusValue;
+static MADPrintPageElement *MADCanonicalRender(RptqDocumentElementBarcode *element, NSDictionary *rowData,
+											   MADBarcodeProviderDatasourceDouble **outDatasource) {
+	MADBarcodeProviderDatasourceDouble *datasource = [[MADBarcodeProviderDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	datasource.rowData = rowData;
+	if (outDatasource) *outDatasource = datasource;
+	return [MADPrintPageElement newDocumentObject:MADBarcodeProviderReference(element, datasource)];
 }
 
-static MADBarcodePrototypeStatus MADBarcodePrototypeFormatSlots(id slot1, MADDataType type1, NSInteger scale1,
-																id slot2, MADDataType type2, NSInteger scale2,
-																NSLocale *locale,
-																NSString * __autoreleasing *outPayload,
-																NSString * __autoreleasing *outReason) {
-	NSString *firstText = nil;
-	NSString *secondText = nil;
-	NSString *reason = nil;
-	MADBarcodePrototypeStatus first = MADBarcodePrototypeFormat(slot1, type1, scale1, locale, &firstText, &reason);
-	if (first != MADBarcodePrototypeStatusValue && first != MADBarcodePrototypeStatusNull &&
-		first != MADBarcodePrototypeStatusAbsent) {
-		if (outPayload) *outPayload = nil;
-		if (outReason) *outReason = reason;
-		return first;
+static void MADCanonicalAssertFailure(MADPrintPageElement *drawing, MADBarcodePayloadErrorCode code,
+									  NSString *fieldKey, const char *label) {
+	MAD_PASS(drawing.renderError != nil, "%s reports a structured render error", label);
+	MAD_PASS_EQUAL(drawing.renderError.domain, MADReportRenderErrorDomain, "%s uses the render domain", label);
+	MAD_PASS(drawing.renderError.code == MADReportRenderErrorPageBuildFailed, "%s is a page build error", label);
+	MAD_PASS_EQUAL(drawing.renderError.userInfo[MADReportRenderOperationErrorKey], @"barcode",
+				   "%s names the barcode operation", label);
+	MAD_PASS_EQUAL(drawing.renderError.userInfo[MADReportRenderPageIndexErrorKey], @2,
+				   "%s names the page", label);
+	MAD_PASS(drawing.renderError.userInfo[MADReportRenderElementIdentifierErrorKey] != nil,
+			 "%s names the element", label);
+	if (fieldKey != nil) {
+		MAD_PASS_EQUAL(drawing.renderError.userInfo[MADReportRenderFieldKeyErrorKey], fieldKey,
+					   "%s names the bound field", label);
 	}
-	MADBarcodePrototypeStatus second = MADBarcodePrototypeFormat(slot2, type2, scale2, locale, &secondText, &reason);
-	if (second != MADBarcodePrototypeStatusValue && second != MADBarcodePrototypeStatusNull &&
-		second != MADBarcodePrototypeStatusAbsent) {
-		if (outPayload) *outPayload = nil;
-		if (outReason) *outReason = reason;
-		return second;
-	}
-	if (outPayload) *outPayload = [(firstText ?: @"") stringByAppendingString:(secondText ?: @"")];
-	if (outReason) *outReason = nil;
-	if (first == MADBarcodePrototypeStatusValue || second == MADBarcodePrototypeStatusValue) {
-		return MADBarcodePrototypeStatusValue;
-	}
-	return first == MADBarcodePrototypeStatusNull || second == MADBarcodePrototypeStatusNull
-		? MADBarcodePrototypeStatusNull : MADBarcodePrototypeStatusAbsent;
+	NSError *underlying = drawing.renderError.userInfo[NSUnderlyingErrorKey];
+	MAD_PASS_EQUAL(underlying.domain, MADBarcodePayloadErrorDomain, "%s keeps the payload error domain", label);
+	MAD_PASS(underlying.code == code, "%s keeps payload code %ld (got %ld)", label, (long)code, (long)underlying.code);
+	MAD_PASS(underlying.localizedFailureReason.length > 0, "%s carries an actionable reason", label);
+	MAD_PASS([drawing valueForKey:@"_drawingObject"] == nil, "%s builds no drawing object", label);
+	MAD_PASS([(MADPrintPageElementBarcode *)drawing renderedImageData] == nil, "%s produces no image", label);
+	MAD_PASS_EQUAL([(MADPrintPageElementText *)drawing text], @"", "%s leaves the line text empty", label);
 }
 
-static void testBarcodeCanonicalPayloadPrototypeExactDecimalsAndLocales(void) {
-	NSLocale *enUS = [NSLocale localeWithLocaleIdentifier:@"en_US"];
-	NSLocale *deDE = [NSLocale localeWithLocaleIdentifier:@"de_DE"];
-	NSString *payload = nil;
-	NSString *reason = nil;
-	MADBarcodePrototypeStatus status = MADBarcodePrototypeFormat(
-		[NSDecimalNumber decimalNumberWithString:@"10.50"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"10.50"],
-			 "10.50 at declared scale 2 is canonical 10.50");
-	status = MADBarcodePrototypeFormat(
-		[NSDecimalNumber decimalNumberWithString:@"10.50"], MADDataTypeDecimal, 2, deDE, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"10.50"],
-			 "de_DE locale does not change the canonical decimal payload");
-	status = MADBarcodePrototypeFormat(
-		[NSDecimalNumber decimalNumberWithString:@"0.00"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"0.00"],
-			 "0.00 keeps its declared scale and has no negative zero");
-	status = MADBarcodePrototypeFormat(
-		[NSDecimalNumber decimalNumberWithString:@"-10.50"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"-10.50"],
-			 "-10.50 keeps its sign, trailing zero and ASCII point");
-	status = MADBarcodePrototypeFormat(
-		[NSDecimalNumber decimalNumberWithString:@"9007199254740992.01"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"9007199254740992.01"],
-			 "high-precision decimal survives without double conversion");
-	status = MADBarcodePrototypeFormat(
-		[NSDecimalNumber decimalNumberWithString:@"123456789012345678901234567890.12345678"], MADDataTypeDecimal, 8, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue &&
-			 [payload isEqualToString:@"123456789012345678901234567890.12345678"],
-			 "38-digit exact decimal survives at its declared scale");
-	status = MADBarcodePrototypeFormat(
-		[NSDecimalNumber decimalNumberWithString:@"12345678901234567890123456789012345678"], MADDataTypeDecimal, 0, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue &&
-			 [payload isEqualToString:@"12345678901234567890123456789012345678"],
-			 "large integers survive exactly");
-	status = MADBarcodePrototypeFormat(@(9007199254740993LL), MADDataTypeLongLong, 0, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"9007199254740993"],
-			 "a typed 64-bit integer above the double exact range survives exactly");
-	status = MADBarcodePrototypeFormat(
-		[NSDecimalNumber decimalNumberWithString:@"1234.5"], MADDataTypeDecimal, 2, deDE, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"1234.50"],
-			 "no grouping or currency symbols are introduced for a German locale");
+static void testCanonicalPayloadExactValuesAndLocaleIndependence(void) {
+	RptqStoreContext *context = MADBarcodeProviderStore();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *decimalField = MADCanonicalTypedField(context, document, @"Amount", @"Invoice", MADDataTypeDecimal, 2);
+	RptqDocumentElementBarcode *element = MADCanonicalElement(context, decimalField, nil, MADBarcodeTypeCODE128);
 
-	// Strings are preserved verbatim, including leading zeros.
-	status = MADBarcodePrototypeFormat(@"000123", MADDataTypeString, 0, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"000123"],
-			 "leading-zero string identifiers are preserved verbatim");
-	status = MADBarcodePrototypeFormat(@"", MADDataTypeString, 0, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@""],
-			 "an empty string is a value with an empty payload");
+	struct { NSString *input; NSInteger scale; NSString *expected; } decimals[] = {
+		{ @"10.50", 2, @"10.50" },
+		{ @"10.50", 3, @"10.500" },
+		{ @"-10.50", 2, @"-10.50" },
+		{ @"0.00", 2, @"0.00" },
+		{ @"10.500", 2, @"10.50" },
+		{ @"0", 2, @"0.00" },
+		{ @"-0.00", 2, @"0.00" },
+		{ @"9007199254740992.01", 2, @"9007199254740992.01" },
+		{ @"123456789012345678901234567890.12345678", 8, @"123456789012345678901234567890.12345678" },
+		{ @"12345678901234567890123456789012345678", 0, @"12345678901234567890123456789012345678" },
+	};
+	for (size_t i = 0; i < sizeof(decimals) / sizeof(decimals[0]); i++) {
+		decimalField.databaseSchemaField.decimals = (int16_t)decimals[i].scale;
+		NSDecimalNumber *value = [NSDecimalNumber decimalNumberWithString:decimals[i].input];
+		MADPrintPageElement *drawing = MADCanonicalRender(element, @{ @"Invoice0.Amount": value }, NULL);
+		MAD_PASS(drawing.renderError == nil, "canonical decimal %s at scale %ld renders",
+				 [decimals[i].input UTF8String], (long)decimals[i].scale);
+		MAD_PASS_EQUAL(MADBarcodePayloadString(drawing, @"input"), decimals[i].expected,
+					   "canonical decimal %s at scale %ld formats as %s",
+					   [decimals[i].input UTF8String], (long)decimals[i].scale, [decimals[i].expected UTF8String]);
+		MADBarcode *independent = [MADBarcode newBarcode:element input1:decimals[i].expected input2:@""];
+		MAD_PASS_EQUAL([(MADPrintPageElementBarcode *)drawing renderedImageData],
+					   [independent renderedPNGData], "the rendered PNG matches an independent encode");
+	}
+	// An exact decimal field may arrive as decimal text from the cache.
+	decimalField.databaseSchemaField.decimals = 2;
+	MADPrintPageElement *textDecimal = MADCanonicalRender(element, @{ @"Invoice0.Amount": @"10.50" }, NULL);
+	MAD_PASS(textDecimal.renderError == nil && [MADBarcodePayloadString(textDecimal, @"input") isEqualToString:@"10.50"],
+			 "canonical decimal text keeps its declared scale exactly");
 
-	// Absent and NULL keep the current blank-payload meaning, distinguished by status.
-	status = MADBarcodePrototypeFormat(nil, MADDataTypeDecimal, 2, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusAbsent && [payload isEqualToString:@""],
-			 "an absent value is blank and explicit");
-	status = MADBarcodePrototypeFormat([NSNull null], MADDataTypeDecimal, 2, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusNull && [payload isEqualToString:@""],
-			 "SQL NULL is blank and explicit");
+	// Locale-independent: enabling the element's numeric format with de_DE changes
+	// the human-readable formatting layer but never the canonical encoder input.
+	RptqNumericFormat *format = element.numericFormat;
+	if (format == nil) {
+		format = (RptqNumericFormat *)[context insertObjectForEntity:@"RptqNumericFormat" identifier:0];
+		element.numericFormat = format;
+	}
+	format.enabled = YES;
+	format.decimalCount = 2;
+	format.locale = [NSLocale localeWithLocaleIdentifier:@"de_DE"];
+	NSDecimalNumber *tenFifty = [NSDecimalNumber decimalNumberWithString:@"10.50"];
+	MADPrintPageElement *german = MADCanonicalRender(element, @{ @"Invoice0.Amount": tenFifty }, NULL);
+	format.locale = [NSLocale localeWithLocaleIdentifier:@"en_US"];
+	MADPrintPageElement *english = MADCanonicalRender(element, @{ @"Invoice0.Amount": tenFifty }, NULL);
+	MAD_PASS_EQUAL(MADBarcodePayloadString(german, @"input"), @"10.50", "de_DE locale does not change the canonical payload");
+	MAD_PASS_EQUAL(MADBarcodePayloadString(english, @"input"), @"10.50", "en_US locale does not change the canonical payload");
 
-	// Lossy conversions and unsupported types are refused, never rounded or guessed.
-	payload = @"sentinel";
-	reason = nil;
-	status = MADBarcodePrototypeFormat(
-		[NSDecimalNumber decimalNumberWithString:@"10.505"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusLossyConversion && payload == nil && reason.length > 0,
-			 "a decimal with non-zero digits beyond the declared scale is refused");
-	status = MADBarcodePrototypeFormat(
-		[NSDecimalNumber decimalNumberWithString:@"10.500"], MADDataTypeDecimal, 2, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"10.50"],
-			 "trailing zeros beyond the declared scale are exact, not lossy");
-	status = MADBarcodePrototypeFormat(@10.5, MADDataTypeNumber, 2, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusUnsupportedType && payload == nil,
-			 "a binary floating-point field is unsupported");
-	status = MADBarcodePrototypeFormat([NSData data], MADDataTypeBlob, 0, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusUnsupportedType && payload == nil,
-			 "binary data has no canonical decimal payload rule");
-	status = MADBarcodePrototypeFormat(@YES, MADDataTypeString, 0, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusUnsupportedType && payload == nil,
-			 "a boolean is not a string value");
-	status = MADBarcodePrototypeFormat([NSDate date], MADDataTypeDate, 0, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusUnsupportedType && payload == nil,
-			 "a date has no implicit canonical numeric payload");
+	// Exact integers use plain base ten; large 64-bit integers survive without double conversion.
+	RptqQueryField *integerField = MADCanonicalTypedField(context, document, @"Id", @"Invoice", MADDataTypeLongLong, 3);
+	RptqDocumentElementBarcode *integerElement = MADCanonicalElement(context, integerField, nil, MADBarcodeTypeCODE128);
+	MADPrintPageElement *large = MADCanonicalRender(integerElement, @{ @"Invoice0.Id": @(9007199254740993LL) }, NULL);
+	MAD_PASS(large.renderError == nil && [MADBarcodePayloadString(large, @"input") isEqualToString:@"9007199254740993"],
+			 "a 64-bit exact integer above the double range survives as plain base ten");
+	MADPrintPageElement *negative = MADCanonicalRender(integerElement, @{ @"Invoice0.Id": @(-42LL) }, NULL);
+	MAD_PASS(negative.renderError == nil && [MADBarcodePayloadString(negative, @"input") isEqualToString:@"-42"],
+			 "a signed exact integer encodes with its minus sign");
 
-	// Two slots: each formatted independently, concatenated with no separator added.
-	status = MADBarcodePrototypeFormatSlots(@"000123", MADDataTypeString, 0,
-											[NSDecimalNumber decimalNumberWithString:@"10.50"], MADDataTypeDecimal, 2,
-											enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"00012310.50"],
-			 "two slots preserve a leading-zero string and an exact scaled decimal");
-	status = MADBarcodePrototypeFormatSlots(@"000123", MADDataTypeString, 0, nil, MADDataTypeDecimal, 2,
-											enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"000123"],
-			 "an absent second slot adds nothing and is not an error");
-	status = MADBarcodePrototypeFormatSlots([NSDecimalNumber decimalNumberWithString:@"-10.50"], MADDataTypeDecimal, 2,
-											[NSDecimalNumber decimalNumberWithString:@"0.00"], MADDataTypeDecimal, 2,
-											deDE, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusValue && [payload isEqualToString:@"-10.500.00"],
-			 "two decimal slots format independently under the same canonical rules");
-	status = MADBarcodePrototypeFormatSlots([NSDecimalNumber decimalNumberWithString:@"10.505"], MADDataTypeDecimal, 2,
-											@"x", MADDataTypeString, 0, enUS, &payload, &reason);
-	MAD_PASS(status == MADBarcodePrototypeStatusLossyConversion && payload == nil,
-			 "a lossy slot refuses the whole two-slot payload");
+	// Strings stay verbatim: leading zeros, whitespace, signs, non-ASCII.
+	RptqQueryField *stringField = MADCanonicalTypedField(context, document, @"Code", @"Invoice", MADDataTypeString, 0);
+	RptqDocumentElementBarcode *stringElement = MADCanonicalElement(context, stringField, nil, MADBarcodeTypeCODE128);
+	NSString *strings[] = { @"000123", @"  A B  ", @"-10.50", @"+7", @"10.500" };
+	for (size_t i = 0; i < sizeof(strings) / sizeof(strings[0]); i++) {
+		MADPrintPageElement *drawing = MADCanonicalRender(stringElement, @{ @"Invoice0.Code": strings[i] }, NULL);
+		MAD_PASS(drawing.renderError == nil && [MADBarcodePayloadString(drawing, @"input") isEqualToString:strings[i]],
+				 "canonical string input %s is preserved verbatim", [strings[i] UTF8String]);
+	}
+	// Non-ASCII strings survive verbatim in the encoder input; a symbology that
+	// accepts the characters encodes the same bytes as an independent encoder call.
+	MADPrintPageElement *unicodeDrawing = MADCanonicalRender(stringElement, @{ @"Invoice0.Code": @"Café" }, NULL);
+	MAD_PASS(unicodeDrawing.renderError == nil &&
+			 [MADBarcodePayloadString(unicodeDrawing, @"input") isEqualToString:@"Café"],
+			 "canonical non-ASCII string input is preserved verbatim");
+	MADBarcode *expectedUnicode = [MADBarcode newBarcode:stringElement input1:@"Café" input2:@""];
+	NSData *expectedUnicodePNG = [expectedUnicode renderedPNGData];
+	MAD_PASS(expectedUnicodePNG != nil &&
+			 [[(MADPrintPageElementBarcode *)unicodeDrawing renderedImageData] isEqualToData:expectedUnicodePNG],
+			 "the non-ASCII payload encodes to the independently encoded PNG");
+	// Characters the existing zint wrapper refuses (ECI warning) fail the canonical
+	// encoder validation instead of drawing a partial or wrong symbol.
+	RptqDocumentElementBarcode *qrElement = MADCanonicalElement(context, stringField, nil, MADBarcodeTypeQrcode);
+	MADPrintPageElement *japanese = MADCanonicalRender(qrElement, @{ @"Invoice0.Code": @"日本" }, NULL);
+	MADCanonicalAssertFailure(japanese, MADBarcodePayloadErrorEncodingFailed, @"Invoice0.Code",
+							  "a QR payload whose ECI warning the encoder wrapper refuses");
+	[context.store close];
+}
+
+static void testCanonicalPayloadRefusalsAndCapacity(void) {
+	RptqStoreContext *context = MADBarcodeProviderStore();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *decimalField = MADCanonicalTypedField(context, document, @"Amount", @"Invoice", MADDataTypeDecimal, 2);
+	RptqDocumentElementBarcode *element = MADCanonicalElement(context, decimalField, nil, MADBarcodeTypeCODE128);
+
+	MADPrintPageElement *lossy = MADCanonicalRender(element,
+		@{ @"Invoice0.Amount": [NSDecimalNumber decimalNumberWithString:@"10.505"] }, NULL);
+	MADCanonicalAssertFailure(lossy, MADBarcodePayloadErrorLossyConversion, @"Invoice0.Amount",
+							  "10.505 at declared scale 2");
+
+	decimalField.databaseSchemaField.decimals = -1;
+	MADPrintPageElement *noScale = MADCanonicalRender(element,
+		@{ @"Invoice0.Amount": [NSDecimalNumber decimalNumberWithString:@"10.50"] }, NULL);
+	MADCanonicalAssertFailure(noScale, MADBarcodePayloadErrorMissingScale, @"Invoice0.Amount",
+							  "a decimal field with no usable declared scale");
+	decimalField.databaseSchemaField.decimals = 2;
+
+	RptqQueryField *numberField = MADCanonicalTypedField(context, document, @"Ratio", @"Invoice", MADDataTypeNumber, 2);
+	RptqDocumentElementBarcode *numberElement = MADCanonicalElement(context, numberField, nil, MADBarcodeTypeCODE128);
+	MADPrintPageElement *floatDrawing = MADCanonicalRender(numberElement, @{ @"Invoice0.Ratio": @10.5 }, NULL);
+	MADCanonicalAssertFailure(floatDrawing, MADBarcodePayloadErrorUnsupportedType, @"Invoice0.Ratio",
+							  "a binary floating-point field");
+
+	RptqQueryField *blobField = MADCanonicalTypedField(context, document, @"Data", @"Invoice", MADDataTypeBlob, 0);
+	RptqDocumentElementBarcode *blobElement = MADCanonicalElement(context, blobField, nil, MADBarcodeTypeCODE128);
+	MADPrintPageElement *blobDrawing = MADCanonicalRender(blobElement, @{ @"Invoice0.Data": [NSData data] }, NULL);
+	MADCanonicalAssertFailure(blobDrawing, MADBarcodePayloadErrorUnsupportedType, @"Invoice0.Data",
+							  "binary blob data");
+
+	RptqQueryField *stringField = MADCanonicalTypedField(context, document, @"Code", @"Invoice", MADDataTypeString, 0);
+	RptqDocumentElementBarcode *stringElement = MADCanonicalElement(context, stringField, nil, MADBarcodeTypeCODE128);
+	MADPrintPageElement *boolDrawing = MADCanonicalRender(stringElement, @{ @"Invoice0.Code": @YES }, NULL);
+	MADCanonicalAssertFailure(boolDrawing, MADBarcodePayloadErrorUnsupportedType, @"Invoice0.Code",
+							  "a boolean in a string field");
+	MADPrintPageElement *emptyField = MADCanonicalRender(stringElement, @{ @"Invoice0.Code": @"" }, NULL);
+	MADCanonicalAssertFailure(emptyField, MADBarcodePayloadErrorEmptyPayload, @"Invoice0.Code",
+							  "an empty configured string field");
+
+	RptqDocumentElementBarcode *emptyStatic = MADCanonicalElement(context, nil, nil, MADBarcodeTypeCODE128);
+	emptyStatic.useStaticInput1 = YES;
+	emptyStatic.inputStatic1 = @"";
+	MADPrintPageElement *emptyStaticDrawing = MADCanonicalRender(emptyStatic, @{}, NULL);
+	MADCanonicalAssertFailure(emptyStaticDrawing, MADBarcodePayloadErrorEmptyPayload, nil,
+							  "an empty configured static payload");
+
+	RptqDocumentElementBarcode *missingKeyElement = MADCanonicalElement(context, decimalField, nil, MADBarcodeTypeCODE128);
+	decimalField.databaseSchemaField.name = nil;
+	MADPrintPageElement *missingKey = MADCanonicalRender(missingKeyElement,
+		@{ @"Invoice0.Amount": [NSDecimalNumber decimalNumberWithString:@"10.50"] }, NULL);
+	MADCanonicalAssertFailure(missingKey, MADBarcodePayloadErrorMissingField, nil,
+							  "a configured field with no resolvable key");
+	decimalField.databaseSchemaField.name = @"Amount";
+
+	MADPrintPageElement *absentRow = MADCanonicalRender(element,
+		@{ @"Invoice0.Other": [NSDecimalNumber decimalNumberWithString:@"1.00"] }, NULL);
+	MADCanonicalAssertFailure(absentRow, MADBarcodePayloadErrorMissingField, @"Invoice0.Amount",
+							  "a configured field absent from the row");
+
+	MADBarcodeProviderDatasourceDouble *readDatasource = nil;
+	element.useStaticInput1 = NO;
+	NSError *readError = [NSError errorWithDomain:@"MADCanonicalRead" code:19 userInfo:@{
+		NSLocalizedDescriptionKey: @"row read failed" }];
+	MADPrintPageElement *readFailed = MADCanonicalRender(element, nil, &readDatasource);
+	readDatasource.rowError = readError;
+	[readFailed release];
+	readFailed = [MADPrintPageElement newDocumentObject:MADBarcodeProviderReference(element, readDatasource)];
+	MAD_PASS(readFailed.renderError != nil &&
+			 readFailed.renderError.userInfo[NSUnderlyingErrorKey] == readError &&
+			 [readFailed.renderError.userInfo[MADReportRenderOperationErrorKey] isEqualToString:@"data"],
+			 "a canonical read failure keeps the existing data-operation error and underlying error");
+	MAD_PASS([readFailed valueForKey:@"_drawingObject"] == nil, "a canonical read failure does not encode");
+
+	decimalField.outputKey = @"explicit_no_source";
+	MADPrintPageElement *noDatasource = [MADPrintPageElement newDocumentObject:MADBarcodeProviderReference(element, nil)];
+	MADCanonicalAssertFailure(noDatasource, MADBarcodePayloadErrorReadFailed, @"explicit_no_source",
+							  "a canonical field read with no data source");
+	decimalField.outputKey = @"";
+
+	// Symbology/capacity constraints are validated through the real encoder.
+	RptqDocumentElementBarcode *ean = MADCanonicalElement(context, nil, nil, MADBarcodeTypeEANX);
+	ean.useStaticInput1 = YES;
+	ean.inputStatic1 = @"NOT-AN-EAN";
+	MADPrintPageElement *encodingFailed = MADCanonicalRender(ean, @{}, NULL);
+	MADCanonicalAssertFailure(encodingFailed, MADBarcodePayloadErrorEncodingFailed, nil,
+							  "a payload the symbology refuses");
+	[context.store close];
+}
+
+static void testCanonicalPayloadSlotsNullSuppressionAndComposedKeys(void) {
+	RptqStoreContext *context = MADBarcodeProviderStore();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *field1 = MADCanonicalTypedField(context, document, @"Name", @"Invoice", MADDataTypeString, 0);
+	RptqQueryField *field2 = MADCanonicalTypedField(context, document, @"Amount", @"Invoice", MADDataTypeDecimal, 2);
+	field1.outputKey = @"composed_name";
+	field2.outputKey = @"composed_amount";
+
+	// Composed explicit output keys for both slots; one shared row read.
+	RptqDocumentElementBarcode *both = MADCanonicalElement(context, field1, field2, MADBarcodeTypeCODE128);
+	MADBarcodeProviderDatasourceDouble *datasource = nil;
+	MADPrintPageElement *drawing = MADCanonicalRender(both,
+		@{ @"composed_name": @"000123", @"composed_amount": [NSDecimalNumber decimalNumberWithString:@"10.50"] }, &datasource);
+	MAD_PASS(drawing.renderError == nil, "canonical field/field with explicit output keys renders");
+	MAD_PASS(datasource.rowReads == 1, "both canonical field slots share one row read");
+	MAD_PASS_EQUAL(MADBarcodePayloadString(drawing, @"input"), @"000123", "composed slot 1 binds its explicit output key");
+	MAD_PASS_EQUAL(MADBarcodePayloadString(drawing, @"primaryData"), @"10.50", "composed slot 2 keeps declared scale and key");
+	MAD_PASS_EQUAL([(MADPrintPageElementText *)drawing text], @"00012310.50", "joined line text has no added separator");
+	MADBarcode *independent = [MADBarcode newBarcode:both input1:@"000123" input2:@"10.50"];
+	MAD_PASS_EQUAL([(MADPrintPageElementBarcode *)drawing renderedImageData], [independent renderedPNGData],
+				   "two-slot canonical payload encodes independently as expected");
+
+	// Optional second slot unconfigured contributes nothing.
+	RptqQueryField *soloField = MADCanonicalTypedField(context, document, @"Solo", @"Invoice", MADDataTypeString, 0);
+	soloField.outputKey = @"solo";
+	MADDocumentObjectDataReferenceBarcode *unused = MADBarcodeProviderReference(both, datasource);
+	MAD_PASS([unused inputDataType:2] == MADDataTypeDecimal && [unused inputDeclaredScale:2] == 2,
+			 "slot metadata exposes the schema type and declared scale");
+	RptqDocumentElementBarcode *solo = MADCanonicalElement(context, soloField, nil, MADBarcodeTypeCODE128);
+	MADPrintPageElement *soloDrawing = MADCanonicalRender(solo, @{ @"solo": @"ABC" }, NULL);
+	MAD_PASS(soloDrawing.renderError == nil && [MADBarcodePayloadString(soloDrawing, @"input") isEqualToString:@"ABC"] &&
+			 [MADBarcodePayloadString(soloDrawing, @"primaryData") isEqualToString:@""],
+			 "an unconfigured optional second slot contributes nothing");
+
+	// Constant/field and field/constant preserve the same joining convention.
+	RptqDocumentElementBarcode *constantField = MADCanonicalElement(context, nil, field2, MADBarcodeTypeCODE128);
+	constantField.useStaticInput1 = YES;
+	constantField.inputStatic1 = @"PREFIX-";
+	MADPrintPageElement *mixed = MADCanonicalRender(constantField,
+		@{ @"composed_amount": [NSDecimalNumber decimalNumberWithString:@"-10.50"] }, &datasource);
+	MAD_PASS(mixed.renderError == nil && [MADBarcodePayloadString(mixed, @"input") isEqualToString:@"PREFIX-"] &&
+			 [MADBarcodePayloadString(mixed, @"primaryData") isEqualToString:@"-10.50"] &&
+			 [[(MADPrintPageElementText *)mixed text] isEqualToString:@"PREFIX--10.50"],
+			 "static slot 1 and field slot 2 compose under canonical formatting");
+
+	// A configured SQL NULL in either slot suppresses the entire symbol: no partial
+	// identifier and no render error.
+	MADPrintPageElement *nullFirst = MADCanonicalRender(both,
+		@{ @"composed_name": [NSNull null], @"composed_amount": [NSDecimalNumber decimalNumberWithString:@"10.50"] }, NULL);
+	MAD_PASS(nullFirst.renderError == nil, "SQL NULL in slot 1 suppresses the symbol without an error");
+	MAD_PASS_EQUAL([(MADPrintPageElementText *)nullFirst text], @"", "slot 1 NULL draws no partial identifier");
+	MAD_PASS([nullFirst valueForKey:@"_drawingObject"] == nil &&
+			 [(MADPrintPageElementBarcode *)nullFirst renderedImageData] == nil,
+			 "slot 1 NULL builds no symbol and no image");
+	MADPrintPageElement *nullSecond = MADCanonicalRender(both,
+		@{ @"composed_name": @"000123", @"composed_amount": [NSNull null] }, NULL);
+	MAD_PASS(nullSecond.renderError == nil && [((MADPrintPageElementText *)nullSecond).text isEqualToString:@""] &&
+			 [nullSecond valueForKey:@"_drawingObject"] == nil,
+			 "SQL NULL in the configured second slot suppresses the entire symbol");
+	MADPrintPageElement *nullStatic = MADCanonicalRender(constantField,
+		@{ @"composed_amount": [NSNull null] }, NULL);
+	MAD_PASS(nullStatic.renderError == nil && [((MADPrintPageElementText *)nullStatic).text isEqualToString:@""] &&
+			 [nullStatic valueForKey:@"_drawingObject"] == nil,
+			 "a static prefix is not drawn when the configured field slot is SQL NULL");
+
+	// NULL is distinct from an absent key (refusal) and from an empty string (refusal).
+	MADPrintPageElement *absent = MADCanonicalRender(both, @{ @"composed_name": @"000123" }, NULL);
+	MADCanonicalAssertFailure(absent, MADBarcodePayloadErrorMissingField, @"composed_amount",
+							  "an absent configured slot");
+	[context.store close];
 }
 
 MAD_TEST_MAIN("MADBarcodeExportTests",
@@ -997,4 +923,6 @@ MAD_TEST_MAIN("MADBarcodeExportTests",
 	MAD_TEST(testBarcodeElementPropagatesReadErrorBeforeEncoding),
 	MAD_TEST(testBarcodeElementExplicitOutputKeyMissNeverFallsBack),
 	MAD_TEST(testBarcodePayloadCharacterization),
-	MAD_TEST(testBarcodeCanonicalPayloadPrototypeExactDecimalsAndLocales));
+	MAD_TEST(testCanonicalPayloadExactValuesAndLocaleIndependence),
+	MAD_TEST(testCanonicalPayloadRefusalsAndCapacity),
+	MAD_TEST(testCanonicalPayloadSlotsNullSuppressionAndComposedKeys));

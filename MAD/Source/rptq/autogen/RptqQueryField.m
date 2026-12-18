@@ -10,6 +10,7 @@
 #import "RptqDatabaseSchemaField.h"
 #import "RptqDocumentElementAggregate.h"
 #import "RptqDocumentElementBarcode.h"
+#import "RptqDocumentElementImage.h"
 #import "RptqDocumentElementLabelDataField.h"
 #import "RptqQueryGroup.h"
 #import "RptqQueryLinks.h"
@@ -31,6 +32,7 @@
 @dynamic inBarcodeField1;
 @dynamic inBarcodeField2;
 @dynamic inDataObject;
+@dynamic inFieldImage;
 @dynamic inQueryGroup;
 @dynamic inQueryLinkLeft;
 @dynamic inQueryLinkRight;

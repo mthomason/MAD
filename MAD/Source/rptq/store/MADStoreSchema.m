@@ -13,7 +13,8 @@ NSString * const MADStoreIdentifierColumnSuffix = @"_identifier";
 NSInteger const MADStoreCurrentVersion = 2;
 NSInteger const MADStoreCompositionVersion = 4;
 NSInteger const MADStoreMADQLVersion = 5;
-NSInteger const MADStoreMaximumReadableVersion = 5;
+NSInteger const MADStoreFeatureVersion = 6;
+NSInteger const MADStoreMaximumReadableVersion = 6;
 
 #pragma mark - Attribute
 
@@ -372,6 +373,36 @@ static NSArray<MADStoreMigration *> *MADStoreCompositionMigrations(void) {
 	return migrations;
 }
 
+/// The 5→6 step, applied only when a document first saves an element using a
+/// canonical barcode payload mode or a field-backed PNG presentation.  Subentity
+/// attributes live on the shared RptqDocumentElement table; the step is column-
+/// presence guarded, so a composed or MADQL store at revision 4/5 also receives
+/// any composition columns it lacks before version 6 is stamped.
+static NSArray<MADStoreMigration *> *MADStoreFeatureMigrations(void) {
+	static NSArray<MADStoreMigration *> *migrations = nil;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		migrations = @[
+			[MADStoreMigration migrationFromVersion:5
+										  toVersion:6
+									  addingColumn:@"payloadMode"
+										 toTable:@"RptqDocumentElement"
+											type:MADStoreValueTypeInteger],
+			[MADStoreMigration migrationFromVersion:5
+										  toVersion:6
+									  addingColumn:@"presentation"
+										 toTable:@"RptqDocumentElement"
+											type:MADStoreValueTypeInteger],
+			[MADStoreMigration migrationFromVersion:5
+										  toVersion:6
+									  addingColumn:@"referencesField_identifier"
+										 toTable:@"RptqDocumentElement"
+											type:MADStoreValueTypeInteger],
+		];
+	});
+	return migrations;
+}
+
 /// The one many-to-many: a query selects schema fields, and a field knows the
 /// queries that select it.  Both sides name the same join table and their own
 /// column in it.
@@ -435,6 +466,18 @@ static NSArray<MADStoreEntity *> *MADStoreEntityDescriptors(void) {
 		queryHasLayoutSections.introducedInVersion = 4;
 		MADStoreRelationship *sectionOwnerQuery = ToOne(@"ownerQuery", @"RptqQuery", @"hasLayoutSections", YES);
 		sectionOwnerQuery.introducedInVersion = 4;
+
+		// The element feature fields, introduced in store revision 6.  Both are
+		// optional: an unset payloadMode leaves a barcode on the legacy adapter and
+		// an unset presentation leaves an image element as an embedded asset.
+		MADStoreAttribute *barcodePayloadMode = IntOpt(@"payloadMode");
+		barcodePayloadMode.introducedInVersion = 6;
+		MADStoreAttribute *imagePresentation = IntOpt(@"presentation");
+		imagePresentation.introducedInVersion = 6;
+		MADStoreRelationship *imageReferencesField = ToOne(@"referencesField", @"RptqQueryField", @"inFieldImage", YES);
+		imageReferencesField.introducedInVersion = 6;
+		MADStoreRelationship *queryFieldInFieldImage = ToMany(@"inFieldImage", @"RptqDocumentElementImage", @"referencesField");
+		queryFieldInFieldImage.introducedInVersion = 6;
 
 		#pragma mark Schema part
 
@@ -534,6 +577,7 @@ static NSArray<MADStoreEntity *> *MADStoreEntityDescriptors(void) {
 			ToMany(@"inBarcodeField1", @"RptqDocumentElementBarcode", @"referencesField1"),
 			ToMany(@"inBarcodeField2", @"RptqDocumentElementBarcode", @"referencesField2"),
 			ToMany(@"inDataObject", @"RptqDocumentElementLabelDataField", @"referencesQueryField"),
+			queryFieldInFieldImage,
 			ToMany(@"inQueryGroup", @"RptqQueryGroup", @"hasField"),
 			ToMany(@"inQueryLinkLeft", @"RptqQueryLinks", @"hasLeftField"),
 			ToMany(@"inQueryLinkRight", @"RptqQueryLinks", @"hasRightField"),
@@ -680,6 +724,7 @@ static NSArray<MADStoreEntity *> *MADStoreEntityDescriptors(void) {
 				IntOpt(@"option3"),
 				IntOpt(@"whitespaceWidth"),
 				IntOpt(@"inputMode"),
+				barcodePayloadMode,
 				TextOpt(@"inputField1"),
 				TextOpt(@"inputField2"),
 				TextOpt(@"inputStatic1"),
@@ -704,7 +749,10 @@ static NSArray<MADStoreEntity *> *MADStoreEntityDescriptors(void) {
 			], @[]),
 			Element(@"RptqDocumentElementImage", @[
 				BlobOpt(@"image"),
-			], @[]),
+				imagePresentation,
+			], @[
+				imageReferencesField,
+			]),
 			Element(@"RptqDocumentElementLabel", @[
 				TextOpt(@"text"),
 			], @[]),
@@ -805,6 +853,7 @@ static NSArray<MADStoreEntity *> *MADStoreEntityDescriptors(void) {
 @property (nonatomic, copy) NSArray<MADStoreEntity *> *tables;
 @property (nonatomic, copy) NSArray<MADStoreMigration *> *migrations;
 @property (nonatomic, copy) NSArray<MADStoreMigration *> *compositionMigrations;
+@property (nonatomic, copy) NSArray<MADStoreMigration *> *featureMigrations;
 @property (nonatomic, copy) NSDictionary<NSString *, MADStoreEntity *> *byName;
 @property (nonatomic, copy) NSDictionary<NSString *, MADStoreEntity *> *byTable;
 @end
@@ -907,6 +956,7 @@ static NSArray<MADStoreEntity *> *MADStoreEntityDescriptors(void) {
 	self.tables = tables;
 	self.migrations = MADStoreMigrations();
 	self.compositionMigrations = MADStoreCompositionMigrations();
+	self.featureMigrations = MADStoreFeatureMigrations();
 	self.byName = byName;
 
 	NSMutableDictionary<NSString *, MADStoreEntity *> *byTable = [NSMutableDictionary dictionaryWithCapacity:tables.count];

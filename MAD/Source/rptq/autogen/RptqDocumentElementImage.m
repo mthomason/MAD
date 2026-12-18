@@ -7,6 +7,7 @@
 //
 
 #import "RptqDocumentElementImage.h"
+#import "RptqQueryField.h"
 
 @implementation RptqDocumentElementImage
 
@@ -16,5 +17,7 @@
 
 
 @dynamic image;
+@dynamic presentation;
+@dynamic referencesField;
 
 @end

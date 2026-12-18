@@ -238,7 +238,8 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 	MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &failure];
 	BOOL wroteRow = NO;
 	BOOL done = NO;
-	while (failure == nil && sink.error == nil && !done) {
+	while (failure == nil && sink.error == nil && !done &&
+		   ![MADReportExportCancellation isCurrentCancelled]) {
 		@autoreleasepool {
 			NSError *rowError = nil;
 			NSDictionary <NSString *, id> *row = [reader nextRowWithError: &rowError];
@@ -264,6 +265,9 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 		}
 	}
 	[reader close];
+	if (failure == nil && [MADReportExportCancellation isCurrentCancelled]) {
+		failure = [MADReportExportCancellation currentCancellationError];
+	}
 	if (failure == nil && sink.error != nil) failure = sink.error;
 	if (failure != nil) {
 		if (error) *error = failure;

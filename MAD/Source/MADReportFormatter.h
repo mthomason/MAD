@@ -65,7 +65,24 @@ typedef NS_OPTIONS(NSUInteger, MADReportFormatterOptions) {
 - (void)format:(CGSize)printableSize;
 - (void)format:(CGSize)printableSize contentChanged:(BOOL)contextChanged;
 
-- (void)loadFromCache:(CGSize)printableSize;
+/// Loads the cached page layout/indexes for the current document state.
+/// Returns NO with @c renderError set when the cache could not be initialized;
+/// callers must not present the empty page array as a successful report.
+- (BOOL)loadFromCache:(CGSize)printableSize;
+
+/// Releases the operation-scoped page-layout/index scratch cache and clears
+/// the formatter's page arrays.  Call only after a render/export using this
+/// formatter has finished (normally or after cancellation); the next format
+/// rebuilds the pages.  Published result caches are untouched.
+- (void)discardScratchCaches;
+
+/// The structured failure from the most recent layout/index cache load, or nil
+/// after a successful load.  When an override namespace is set (madpreview /
+/// madpreview-qN / madprinter) and its private scratch cannot be created, or
+/// either cache database cannot be initialized, no shared-cache fallback is
+/// used: this error is set, the page arrays stay empty, and callers must report
+/// the failure rather than treat zero pages as a successful empty report.
+@property (readonly, nonatomic, nullable) NSError *renderError;
 
 - (NSEnumerator <__kindof MADSectionRepresentation *> *)layoutEnumerator:(NSUInteger)pageIndex;
 

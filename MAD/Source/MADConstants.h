@@ -34,6 +34,16 @@ extern NSString * const MADDocumentCapabilityMADQL;
 /// version 2 features (set operations, scalar functions, CAST, remainder).
 extern NSString * const MADDocumentCapabilityMADQLExtended;
 
+/// Required by documents containing a field-backed PNG image element (a Data
+/// Field shown as Image (PNG)).  Independent of the canonical barcode
+/// capability; an older capability-aware reader refuses either.
+extern NSString * const MADDocumentCapabilityFieldImagePNG;
+
+/// Required by documents containing a barcode element whose encoder inputs use
+/// the canonical machine-payload policy.  Independent of the field-image
+/// capability.
+extern NSString * const MADDocumentCapabilityCanonicalBarcode;
+
 // The `.mad` v1 header, per docs/project/MAD_FORMAT.md section 7.1: a fixed 16 bytes ahead of the
 // bzip2 stream, so a document is identified by content rather than by its extension.
 extern const uint8_t MADFileFormatMagic[8];		// "MADFILE\0"

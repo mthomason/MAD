@@ -17,6 +17,7 @@
 #import "RptqDocumentElementBarcode.h"
 #import "RptqDocumentElementLabelDataField.h"
 #import "RptqDocumentElementAggregate.h"
+#import "RptqDocumentElementImage.h"
 #import "RptqQueryLinks.h"
 #import "RptqQueryField.h"
 #import "RptqQueryGroup.h"
@@ -65,6 +66,13 @@
 						   inContext: context];
 		for (RptqDocumentElementLabelDataField *dataField in objects) {
 			addField(dataField.referencesQueryField);
+		}
+
+		// Field-backed PNG image elements (static images carry no field reference)
+		objects = [self objectOfType: [RptqDocumentElementImage class]
+						   inContext: context];
+		for (RptqDocumentElementImage *imageElement in objects) {
+			addField(imageElement.referencesField);
 		}
 
 		// Aggregate

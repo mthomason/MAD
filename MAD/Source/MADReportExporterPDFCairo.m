@@ -1049,7 +1049,13 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 
 	// The reload the viewer runs after a refresh, then the page's letter-and-1pt-trim
 	// geometry: the same preparation MADReportExporterPDF's Apple body runs.
-	[MADReportPageBuilder prepareDocumentForRender: renderDocument];
+	NSError *prepareError = nil;
+	if (![MADReportPageBuilder prepareDocumentForRender: renderDocument error: &prepareError]) {
+		if (error) *error = prepareError ?: [NSError errorWithDomain: @"MADReportExport" code: 5
+															   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The report could not be rendered.", @"Error when the report layout cache could not be initialized.") }];
+		return NO;
+	}
 	MADReportFormatter *reportFormatter = renderDocument.reportFormatter;
 
 	CGRect letterRect = [MADReportPageBuilder pageBoundsForDocument: renderDocument];
@@ -1073,6 +1079,10 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 	// Write into a private sibling staging file and replace the destination only
 	// after a complete PDF has been produced.  A failure leaves any existing
 	// destination byte-for-byte intact.
+	if ([MADReportExportCancellation isCurrentCancelled]) {
+		if (error) *error = [MADReportExportCancellation currentCancellationError];
+		return NO;
+	}
 	NSString *stagingPath = MADReportPDFStagingPath(path);
 	if (stagingPath == nil) {
 		if (error) {
@@ -1153,6 +1163,11 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 	NSError *pageError = nil;
 	BOOL pageFailed = NO;
 	for (NSUInteger pageIndex = 0; pageIndex < pages; pageIndex++) {
+		if ([MADReportExportCancellation isCurrentCancelled]) {
+			pageFailed = YES;
+			pageError = [MADReportExportCancellation currentCancellationError];
+			break;
+		}
 		@autoreleasepool {
 			MADReportPageRepresentation *page = [builder buildPageAtIndex: pageIndex
 															   inPageRect: trimBox
@@ -1215,6 +1230,15 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 			*error = [MADReportExporterPDFCairo errorWithCode: 5 description:
 					  NSLocalizedString(@"No PDF was written.", @"Error when the PDF export produced no file.")];
 		}
+		return NO;
+	}
+
+	// The atomic replacement boundary: cancellation observed before the rename
+	// discards this operation's staging file and leaves the destination untouched;
+	// once the rename succeeds the export is committed.
+	if ([MADReportExportCancellation isCurrentCancelled]) {
+		[fileManager removeItemAtPath: stagingPath error: NULL];
+		if (error) *error = [MADReportExportCancellation currentCancellationError];
 		return NO;
 	}
 

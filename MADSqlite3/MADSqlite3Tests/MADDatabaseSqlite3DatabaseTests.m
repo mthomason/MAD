@@ -242,8 +242,23 @@
 	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:@"testCache"
 														cachedDelegate:delegate
 																  types:types];
-	[cache initializeDatabase];
+	XCTAssertTrue([cache initializeDatabaseWithError:NULL]);
 	return cache;
+}
+
+- (void)testArrayCachingInitializationFailureReportsErrorWithoutHandle {
+	NSString *filePath = [self.tempDirectory URLByAppendingPathComponent:@"not-a-directory"].path;
+	[[NSFileManager defaultManager] createFileAtPath:filePath contents:[NSData data] attributes:nil];
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = [NSURL fileURLWithPath:filePath isDirectory:YES];
+	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:@"failureCache"
+														cachedDelegate:delegate
+																  types:[NSSet setWithObject:[NSString class]]];
+	NSError *error = nil;
+	XCTAssertFalse([cache initializeDatabaseWithError:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(cache.state, MADArrayCachingStateUnknown);
 }
 
 - (void)testArrayCachingLifecycle {

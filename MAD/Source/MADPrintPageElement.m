@@ -185,6 +185,33 @@ static NSError *MADPrintPageElementImageError(NSError *source,
 						   userInfo:info];
 }
 
+static NSError *MADFieldImageError(MADFieldImageErrorCode code, NSString *description, NSString *reason, NSError *cause) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = description ?: @"The field image value could not be used.";
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	if (cause != nil) info[NSUnderlyingErrorKey] = cause;
+	return [NSError errorWithDomain: MADFieldImageErrorDomain code: code userInfo: info];
+}
+
+static NSError *MADPrintPageElementFieldImageError(NSError *source,
+												   MADDocumentObjectDataReference *definition,
+												   NSString *fieldKey) {
+	if (source == nil) return nil;
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = source.localizedDescription;
+	NSString *reason = source.localizedFailureReason;
+	if (reason.length == 0) reason = source.localizedDescription;
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	info[NSUnderlyingErrorKey] = source;
+	if (definition.item != nil) info[MADReportRenderElementIdentifierErrorKey] = @(definition.item.identifier);
+	info[MADReportRenderPageIndexErrorKey] = @(definition.pageIndex);
+	if (fieldKey.length > 0) info[MADReportRenderFieldKeyErrorKey] = fieldKey;
+	info[MADReportRenderOperationErrorKey] = @"image";
+	return [NSError errorWithDomain: MADReportRenderErrorDomain
+							   code: MADReportRenderErrorPageBuildFailed
+						   userInfo: info];
+}
+
 @implementation MADPrintPageElementImage
 
 - (void)dealloc {
@@ -199,7 +226,6 @@ static NSError *MADPrintPageElementImageError(NSError *source,
 		if ([item respondsToSelector: @selector(identifier)]) {
 			_imageElementIdentifier = @(item.identifier);
 		}
-		NSData *pngData = [item respondsToSelector: @selector(pngData)] ? item.pngData : nil;
 		MADImageResourceStore *store = definition.imageResourceStore;
 		if (store == nil) {
 #if defined(__APPLE__)
@@ -208,6 +234,97 @@ static NSError *MADPrintPageElementImageError(NSError *source,
 			store = [[MADImageResourceStore alloc] initWithBackend: MADImageResourceBackendCairo];
 #endif
 		}
+		int16_t presentation = [item respondsToSelector: @selector(presentation)] ? item.presentation : 0;
+		RptqQueryField *boundField = [item respondsToSelector: @selector(referencesField)] ? item.referencesField : nil;
+		BOOL fieldBacked = presentation == MADImageElementPresentationFieldPNG ||
+			(presentation == MADImageElementPresentationEmbedded && boundField != nil);
+		if (presentation != MADImageElementPresentationEmbedded &&
+			presentation != MADImageElementPresentationFieldPNG) {
+			NSError *error = MADFieldImageError(MADFieldImageErrorUnsupportedPresentation,
+				NSLocalizedString(@"The image element's presentation is not supported.", @"Error when an image element's persisted presentation value is unknown."),
+				[NSString stringWithFormat:
+					NSLocalizedString(@"The image element declares presentation %d, which this build cannot render.", @"Failure reason naming an unsupported image presentation value."),
+					(int)presentation], nil);
+			self.renderError = MADPrintPageElementFieldImageError(error, definition, nil);
+			self.image = nil;
+			return self;
+		}
+		if (fieldBacked) {
+			RptqQueryField *field = boundField;
+			NSString *fieldKey = [definition valueFieldKeyForQueryField: field];
+			if (field == nil || fieldKey.length == 0) {
+				NSError *error = MADFieldImageError(MADFieldImageErrorMissingBinding,
+					NSLocalizedString(@"The image element has no field binding.", @"Error when a field-backed image element has no resolvable field binding."),
+					NSLocalizedString(@"The element's presentation is field-backed PNG but its field binding did not resolve to a result column.", @"Failure reason when a field image has no binding."), nil);
+				self.renderError = MADPrintPageElementFieldImageError(error, definition, nil);
+				self.image = nil;
+				return self;
+			}
+			NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = definition.datasource;
+			if (datasource == nil) {
+				NSError *error = MADFieldImageError(MADFieldImageErrorReadFailed,
+					NSLocalizedString(@"The field image's value could not be read.", @"Error when a field-backed image has no data source."),
+					NSLocalizedString(@"The element has no data source to read the field from.", @"Failure reason when a field image has no data source."), nil);
+				self.renderError = MADPrintPageElementFieldImageError(error, definition, fieldKey);
+				self.image = nil;
+				return self;
+			}
+			NSError *readError = nil;
+			NSDictionary *rowData = [datasource dataForRow: definition.detailRowId
+													column: fieldKey
+													 error: &readError];
+			if (readError != nil) {
+				NSError *error = MADFieldImageError(MADFieldImageErrorReadFailed,
+					NSLocalizedString(@"The field image's value could not be read.", @"Error when a field-backed image's row read fails."),
+					readError.localizedDescription, readError);
+				self.renderError = MADPrintPageElementFieldImageError(error, definition, fieldKey);
+				self.image = nil;
+				return self;
+			}
+			id rawValue = nil;
+			MADValueResolutionStatus status = MADResolveRowValue(rowData, fieldKey, &rawValue);
+			if (status == MADValueResolutionStatusNull) {
+				// SQL NULL leaves the element's geometry blank, with no error.
+				self.image = nil;
+				_staticImageResource = nil;
+				return self;
+			}
+			if (status == MADValueResolutionStatusAbsent) {
+				NSError *error = MADFieldImageError(MADFieldImageErrorValueAbsent,
+					NSLocalizedString(@"The field image's configured field is unavailable.", @"Error when a field-backed image's result column is absent from the row."),
+					[NSString stringWithFormat:
+						NSLocalizedString(@"The configured field '%@' is not present in the row read.", @"Failure reason naming an absent field image column."),
+						fieldKey], nil);
+				self.renderError = MADPrintPageElementFieldImageError(error, definition, fieldKey);
+				self.image = nil;
+				return self;
+			}
+			if (![rawValue isKindOfClass: [NSData class]]) {
+				NSError *error = MADFieldImageError(MADFieldImageErrorWrongType,
+					NSLocalizedString(@"The field image's value is not binary data.", @"Error when a field-backed image's column value is not an NSData BLOB."),
+					[NSString stringWithFormat:
+						NSLocalizedString(@"The field returned %@ instead of binary data.", @"Failure reason naming the unexpected value class for a field image."),
+						NSStringFromClass([rawValue class])], nil);
+				self.renderError = MADPrintPageElementFieldImageError(error, definition, fieldKey);
+				self.image = nil;
+				return self;
+			}
+			NSError *resourceError = nil;
+			MADStaticImageResource *resource = [store resourceForFieldPNGData: (NSData *)rawValue error: &resourceError];
+			if (resourceError != nil) {
+				self.renderError = MADPrintPageElementFieldImageError(resourceError, definition, fieldKey);
+				self.image = nil;
+				return self;
+			}
+			_staticImageResource = resource;
+#if __APPLE__
+			self.image = resource.nativeImage;
+#else
+			self.image = resource.encodedData;
+#endif
+			return self;
+		}
+		NSData *pngData = [item respondsToSelector: @selector(pngData)] ? item.pngData : nil;
 		NSError *resourceError = nil;
 		MADStaticImageResource *resource = [store resourceForPNGData: pngData error: &resourceError];
 		if (resourceError != nil) {
