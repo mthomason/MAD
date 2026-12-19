@@ -3925,4 +3925,222 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	}
 }
 
+
+/// Stage 3E.3B synthetic ordinary-report paging benchmark reusing the UX.3
+/// indexed layout lookup, page-controller lookup, visible draw and visible
+/// settlement instrumentation.  Skipped unless MAD_3E3B_UX3_SAMPLE names a
+/// synthetic document staged in the app-group Documents directory.  The test
+/// publishes the verified cache itself from the stable app-group SQLite source.
+- (void)testStage3E3BSyntheticPagingAndVisibleSettlementBenchmark {
+	NSString *sample = NSProcessInfo.processInfo.environment[@"MAD_3E3B_UX3_SAMPLE"];
+	if (sample.length == 0) {
+		XCTSkip(@"Set MAD_3E3B_UX3_SAMPLE to a staged synthetic sample name.");
+	}
+	NSURL *group = [[NSFileManager defaultManager]
+		containerURLForSecurityApplicationGroupIdentifier:@"group.everydayapps.mad.local"];
+	NSURL *directory = [[group URLByAppendingPathComponent:@"Documents" isDirectory:YES]
+		URLByAppendingPathComponent:@"MADUX3LiveEmployees" isDirectory:YES];
+	[[NSFileManager defaultManager] createDirectoryAtURL:directory
+							 withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSURL *madURL = [directory URLByAppendingPathComponent:[sample stringByAppendingPathExtension:@"mad"]];
+	if (![[NSFileManager defaultManager] fileExistsAtPath:madURL.path]) {
+		XCTSkip(@"Stage the synthetic document in the app-group Documents/MADUX3LiveEmployees directory.");
+	}
+	NSError *error = nil;
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self liveOpenDocument:document], @"open failed: %@", error);
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+	UIWindow *window = scene != nil ? [[UIWindow alloc] initWithWindowScene:scene]
+									: [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+	window.frame = CGRectMake(0, 0, 402, 874);
+	window.rootViewController = viewer;
+	[viewer loadViewIfNeeded];
+	[window makeKeyAndVisible];
+	[self runMainLoopFor:0.25];
+	if ([[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue] == 0) {
+		[viewer viewDidAppear:NO];
+	}
+	NSArray<NSError *> *errors = nil;
+	MADOperationRefreshReload *refresh = [self liveRefreshDocument:document viewer:viewer
+															timeout:240.0 errorsOut:&errors];
+	XCTAssertTrue(refresh.isFinished && refresh.completedSuccessfully,
+				  @"refresh failed: %@", errors);
+	XCTAssertEqual(errors.count, (NSUInteger)0);
+	XCTAssertTrue(document.resultVerified, @"result not verified after refresh");
+	[self liveWaitForPages:viewer timeout:180.0];
+	NSUInteger rows = document.currentResult.numberOfRows;
+	NSUInteger pages = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+	XCTAssertGreaterThan(rows, (NSUInteger)100000);
+	XCTAssertGreaterThan(pages, (NSUInteger)1000);
+	NSLog(@"UX3 SYNTHETIC phase refresh-done rows=%lu pages=%lu", (unsigned long)rows, (unsigned long)pages);
+	XCTAssertFalse(viewer.labelStatus.isDisplayingErrorStatus,
+				   @"benchmark viewer error: %@", viewer.labelStatus.attributedText.string);
+
+	// Indexed page-layout lookup, controller/view lookup and visible bitmap draw.
+	MADReportFormatter *formatter = document.reportFormatter;
+	NSUInteger sampleCount = 20;
+	NSMutableArray<NSNumber *> *pagesSampled = [NSMutableArray arrayWithCapacity:sampleCount];
+	uint64_t state = 0x555833ULL;
+	for (NSUInteger i = 0; i < sampleCount; i++) {
+		state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+		uint64_t r = state >> 33;
+		NSUInteger pageIndex;
+		if (i % 2 == 0) pageIndex = (NSUInteger)(r % (uint64_t)pages);
+		else {
+			NSUInteger tailStart = pages > 10 ? pages - pages / 10 : 0;
+			pageIndex = tailStart + (NSUInteger)(r % (uint64_t)MAX(pages - tailStart, (NSUInteger)1));
+			if (pageIndex >= pages) pageIndex = pages - 1;
+		}
+		[pagesSampled addObject:@(pageIndex)];
+	}
+	if (pages > 0) [pagesSampled replaceObjectAtIndex:0 withObject:@(pages - 1)];
+	NSMutableArray<NSDictionary *> *passResults = [NSMutableArray array];
+	for (NSUInteger pass = 0; pass < 2; pass++) {
+		NSLog(@"UX3 SYNTHETIC phase layout-pass %lu", (unsigned long)pass);
+		NSMutableArray<NSNumber *> *layoutLookupSamples = [NSMutableArray arrayWithCapacity:sampleCount];
+		NSMutableArray<NSNumber *> *controllerLookupSamples = [NSMutableArray arrayWithCapacity:sampleCount];
+		NSMutableArray<NSNumber *> *drawSamples = [NSMutableArray arrayWithCapacity:sampleCount];
+		for (NSNumber *number in pagesSampled) {
+			NSUInteger pageIndex = number.unsignedIntegerValue;
+			double t0 = MADLiveUptimeMs();
+			NSEnumerator<__kindof MADSectionRepresentation *> *pageLayout = [formatter layoutEnumerator:pageIndex];
+			NSUInteger sectionCount = 0;
+			for (__kindof MADSectionRepresentation *section in pageLayout) { (void)section; sectionCount++; }
+			double layoutMs = MADLiveUptimeMs() - t0;
+			XCTAssertGreaterThan(sectionCount, (NSUInteger)0);
+			t0 = MADLiveUptimeMs();
+			MADPageViewAttributes *attributes = [[MADPageViewAttributes alloc]
+				initWithCurrentPage:pageIndex + 1 total:pages size:document.paperSize];
+			MADDocumentPageController *controller = [MADDocumentPageController
+				newDocumentPageController:document pageAttributes:attributes];
+			controller.delegate = (id)viewer;
+			[controller loadViewIfNeeded];
+			UIView *pageView = controller.documentView;
+			double lookupMs = MADLiveUptimeMs() - t0;
+			XCTAssertNotNil(pageView);
+			t0 = MADLiveUptimeMs();
+			UIGraphicsBeginImageContextWithOptions(pageView.bounds.size, YES, 1.0);
+			[[UIColor whiteColor] setFill];
+			CGContextFillRect(UIGraphicsGetCurrentContext(), pageView.bounds);
+			[(MADReportPageView *)pageView drawRect:pageView.bounds];
+			UIGraphicsEndImageContext();
+			double drawMs = MADLiveUptimeMs() - t0;
+			XCTAssertNil(((MADReportPageView *)pageView).renderError);
+			[layoutLookupSamples addObject:@(layoutMs)];
+			[controllerLookupSamples addObject:@(lookupMs)];
+			[drawSamples addObject:@(drawMs)];
+		}
+		[passResults addObject:@{
+			@"pass": @(pass),
+			@"layoutLookup": MADLiveLatencyStats(layoutLookupSamples),
+			@"controllerLookup": MADLiveLatencyStats(controllerLookupSamples),
+			@"visibleDraw": MADLiveLatencyStats(drawSamples),
+		}];
+	}
+	NSLog(@"UX3 SYNTHETIC phase layout-passes-done");
+	// Sequential 10-page draw near the middle.
+	NSMutableArray<NSNumber *> *sequentialSamples = [NSMutableArray arrayWithCapacity:10];
+	NSUInteger scrollStart = pages > 60 ? pages / 2 : 0;
+	for (NSUInteger offset = 0; offset < 10 && scrollStart + offset < pages; offset++) {
+		NSUInteger pageIndex = scrollStart + offset;
+		MADPageViewAttributes *attributes = [[MADPageViewAttributes alloc]
+			initWithCurrentPage:pageIndex + 1 total:pages size:document.paperSize];
+		MADDocumentPageController *controller = [MADDocumentPageController
+			newDocumentPageController:document pageAttributes:attributes];
+		controller.delegate = (id)viewer;
+		[controller loadViewIfNeeded];
+		UIView *pageView = controller.documentView;
+		double t0 = MADLiveUptimeMs();
+		UIGraphicsBeginImageContextWithOptions(pageView.bounds.size, YES, 1.0);
+		[[UIColor whiteColor] setFill];
+		CGContextFillRect(UIGraphicsGetCurrentContext(), pageView.bounds);
+		[(MADReportPageView *)pageView drawRect:pageView.bounds];
+		UIGraphicsEndImageContext();
+		[sequentialSamples addObject:@(MADLiveUptimeMs() - t0)];
+	}
+	NSLog(@"UX3 SYNTHETIC phase sequential-done");
+	// Visible page navigation settlement through the real viewer window.
+	NSMutableArray<NSNumber *> *settlementSamples = [NSMutableArray arrayWithCapacity:10];
+	NSUInteger settlementCorrect = 0;
+	NSUInteger settlementFailures = 0;
+	Method originalMove = class_getInstanceMethod([MADViewerController class], @selector(moveToPageAtIndex:));
+	Method replacementMove = class_getInstanceMethod([MADViewerController class], @selector(madbench_moveToPageAtIndex:));
+	Method originalDraw = class_getInstanceMethod([MADReportPageView class], @selector(drawRect:));
+	Method replacementDraw = class_getInstanceMethod([MADReportPageView class], @selector(madbench_drawRect:));
+	BOOL moveSwizzled = NO, drawSwizzled = NO;
+	if (originalMove != NULL && replacementMove != NULL) {
+		method_exchangeImplementations(originalMove, replacementMove);
+		moveSwizzled = YES;
+	}
+	if (originalDraw != NULL && replacementDraw != NULL) {
+		method_exchangeImplementations(originalDraw, replacementDraw);
+		drawSwizzled = YES;
+	}
+	@try {
+		id slider = viewer.pageSlider;
+		id track = [slider valueForKey:@"slider"];
+		uint64_t settleState = 0xC0FFEEULL;
+		for (NSUInteger i = 0; i < 10; i++) {
+			settleState = settleState * 6364136223846793005ULL + 1442695040888963407ULL;
+			NSUInteger pageIndex = (NSUInteger)((settleState >> 33) % (uint64_t)pages);
+			if (i == 9) pageIndex = pages - 1;
+			MADBenchResetVisibilityRecorders();
+			double inputMs = MADLiveUptimeMs();
+			[track setValue:@((float)pageIndex) forKey:@"value"];
+			[track sendActionsForControlEvents:UIControlEventValueChanged];
+			[track sendActionsForControlEvents:UIControlEventTouchUpInside];
+			NSDictionary *stateDict = [self liveFinalStateDictionaryForViewer:viewer
+																   finalIndex:pageIndex
+																		pages:pages
+																 finalInputMs:inputMs];
+			BOOL correct = [stateDict[@"finalPageCorrect"] boolValue];
+			double settlement = [stateDict[@"settlementLatencyMs"] doubleValue];
+			if (correct && settlement >= 0.0) {
+				settlementCorrect++;
+				[settlementSamples addObject:@(settlement)];
+			} else {
+				settlementFailures++;
+			}
+		}
+	} @finally {
+		if (drawSwizzled) method_exchangeImplementations(replacementDraw, originalDraw);
+		if (moveSwizzled) method_exchangeImplementations(replacementMove, originalMove);
+		MADBenchClearVisibilityRecorders();
+	}
+	NSLog(@"UX3 SYNTHETIC phase settlement-done correct=%lu failures=%lu", (unsigned long)settlementCorrect, (unsigned long)settlementFailures);
+	XCTAssertEqual(settlementFailures, (NSUInteger)0, @"visible page navigation did not settle correctly");
+	XCTAssertEqual(settlementCorrect, (NSUInteger)10);
+
+	NSString *tag = NSProcessInfo.processInfo.environment[@"MAD_3E3B_UX3_TAG"] ?: @"run";
+	NSDictionary *results = @{
+		@"platform": @"iOS Simulator (not physical device)",
+		@"simulatorDevice": NSProcessInfo.processInfo.environment[@"SIMULATOR_MODEL_IDENTIFIER"] ?: @"unknown",
+		@"tag": tag,
+		@"rows": @(rows),
+		@"pages": @(pages),
+		@"randomSeekSampleCount": @(sampleCount),
+		@"randomSeekPasses": passResults,
+		@"sequentialDraw": MADLiveLatencyStats(sequentialSamples),
+		@"sequentialDrawSamplesMs": sequentialSamples,
+		@"visibleSettlement": @{
+			@"samples": @(10),
+			@"correct": @(settlementCorrect),
+			@"failures": @(settlementFailures),
+			@"latency": MADLiveLatencyStats(settlementSamples),
+			@"samplesMs": settlementSamples,
+		},
+		@"sourceActivity": @"synthetic refresh published verified cache; page measurement reads cache only",
+		@"memoryMB": @(MADLivePhysFootprintMB()),
+	};
+	NSURL *outputURL = [directory URLByAppendingPathComponent:
+		[NSString stringWithFormat:@"ux3-synthetic-%@.plist", tag]];
+	XCTAssertTrue([results writeToURL:outputURL atomically:YES]);
+	NSLog(@"UX3 SYNTHETIC %@: rows=%lu pages=%lu settlement=%@ output=%@",
+		  tag, (unsigned long)rows, (unsigned long)pages,
+		  MADLiveLatencyStats(settlementSamples), outputURL.path);
+	window.hidden = YES;
+	[self liveCloseDocument:document];
+}
+
 @end
