@@ -319,7 +319,7 @@ wrote /tmp/copy.mad (16261 bytes, reproducible)
 同一份文档在那里写出相同字节（London fixture 上为 16,261 字节，
 `Linux/README.md`）。
 
-**精确值（`--exact`）。** `mad export --format json|json-report --exact` 写入附加的 `mad.report/2` 契约：每列声明 `encoding`（`decimal-string`、`integer`、`number`、`boolean`、`base64`、`string`）；精确小数是按其声明小数位的规范不变字符串；超出 ±9007199254740992 的整数（包括有符号 64 位极值）为规范字符串，而安全整数仍为 JSON 数字；二进制为 base64（空 blob 为 `""`，SQL NULL 为 `null`）；布尔值为 JSON 布尔值；文本绝不会被重新解释为数字。不支持精确值的格式在写入前以 `E_UNSUPPORTED` 拒绝。不带 `--exact` 时，旧版 `mad.report/1` 字节保持不变，现有消费者可继续工作。`mad serve` 通过其 `exact-values` 能力协商同样的精确值；`node-result` 和 `export` 接受可选的布尔值 `exact`，精确节点结果增加 `valueEncoding: "exact"` 以及每列的 `encoding`。
+**精确值（`--exact`）。** `mad export --format json|json-report --exact` 写入附加的 `mad.report/2` 契约：每列声明 `encoding`（`decimal-string`、`integer`、`number`、`boolean`、`base64`、`string`）；精确小数是按其声明小数位的规范不变字符串；超出 ±9007199254740991（安全整数的连续范围；±2^53 虽然单独可精确表示但超出该范围，因此也将加引号；包括有符号 64 位极值）的整数为规范字符串，而安全整数仍为 JSON 数字；二进制为 base64（空 blob 为 `""`，SQL NULL 为 `null`）；布尔值为 JSON 布尔值；文本绝不会被重新解释为数字。不支持精确值的格式在写入前以 `E_UNSUPPORTED` 拒绝。不带 `--exact` 时，旧版 `mad.report/1` 字节保持不变，现有消费者可继续工作。`mad serve` 通过其 `exact-values` 能力协商同样的精确值；`node-result` 和 `export` 接受可选的布尔值 `exact`，精确节点结果增加 `valueEncoding: "exact"` 以及每列的 `encoding`。
 
 ### 3.8 本地化
 

@@ -91,7 +91,7 @@ its previous shape.  Each v2 column carries `encoding`; each value follows it:
 | Encoding | Type | JSON value |
 |---|---|---|
 | `decimal-string` | Decimal | canonical decimal string at the declared scale (no float/decimal rounding) |
-| `integer` | Integer/Long/LongLong/Short/Int24/Year | JSON number when `abs(value) <= 9007199254740992`; quoted canonical base-10 string when unsafe (including `INT64_MIN/MAX` and `9007199254740993`) |
+| `integer` | Integer/Long/LongLong/Short/Int24/Year | JSON number only inside the contiguous safe-integer range `abs(value) <= 9007199254740991` (2^53−1); quoted canonical base-10 string outside it, including ±2^53 (individually exact doubles but outside the contiguous range, since 2^53+1 is not representable), `INT64_MIN/MAX` and `9007199254740993` |
 | `number` | Float/Double/Number (approximate) | JSON number; non-finite refused |
 | `boolean` | Bit | JSON `true`/`false` |
 | `base64` | Blob/Image/Geometry | base64 string; empty blob is `""`, SQL NULL is `null` |
@@ -101,6 +101,20 @@ Exact encoding refuses malformed/non-finite/out-of-contract values with
 `MADReportExport` code 6 before publishing a destination; the previous file is
 preserved.  `--exact` on an exporter or format without exact support fails with
 `E_UNSUPPORTED` before side effects.
+
+The exact contract is strict on consumers as well as producers.  A v2 report
+must have unique root, column and row members; string column keys and names;
+unique column keys; a known encoding compatible with the declared type; every
+row member equal to a declared column and every declared column present; and
+`rows.length == query.rowCount`.  Exact node results likewise require a unique
+root, unique column keys/members, compatible type/encoding, positional rows
+whose cell count matches the declared columns, and `rows.length == rowCount`.
+Canonical decimal text has no exponent, leading `+`, extra leading zero,
+trailing-point or negative zero; canonical base64 must round-trip exactly;
+exact numbers must be finite and must not underflow a nonzero token to `0.0`;
+approximate integer numbers outside ±9007199254740991 are refused and must be
+strings.  Legacy v1/report and legacy node-result parsing remains permissive for
+older engines.
 
 ### `mad serve`
 
@@ -123,15 +137,27 @@ the same optional boolean `exact`.  Serve protocol versioning (`protocolVersion:
 | Legacy client (v1 parser) | `mad.report/1` and legacy node-result unchanged | Default export/node-result without `exact` remains legacy; opt-in `exact` gets v2/exact response |
 | Current .NET/WPF client, default request | Legacy v1 request succeeds on supported values; binary legacy node-result fails explicitly | Negotiated exact path (`exact: true`); verifies `mad.report/2` / `valueEncoding: exact` or throws, never silently accepting a lossy response |
 | Current .NET/WPF client, explicit exact | Refused explicitly (`MadEngineException`), no downgrade | Verified exact response |
-| Current .NET/WPF client, malformed exact payload | — | `FormatException` (missing/unknown encoding, malformed decimal/integer/boolean/base64, column mismatch) |
+| Current .NET/WPF client, malformed exact payload | — | `FormatException` (duplicate/missing column or row member, type/encoding mismatch, malformed decimal/integer/boolean/base64/number, row-count mismatch) |
+| Current .NET/WPF client, malformed protocol line | `MadEngineException` code -1 with a payload-free message; the malformed line is consumed and the next request keeps the session usable (verified against pinned engine `f645c14d` whose legacy binary node-result emits malformed JSON) | Same |
+| Current .NET/WPF client, `export` with both `path` and exact negotiation | — | After the engine writes the file, a bounded prefix check verifies the schema identifier is `mad.report/2`; a missing, malformed or downgraded file is refused |
 
 The production .NET/WPF models decode v2 by declared encoding:
 `decimal-string` becomes `ExactDecimal` (arbitrary-precision integer magnitude
 plus preserved scale text; exact comparison/sorting for the WPF grid);
 `integer` becomes `long`; `number` remains `double`; `boolean` becomes `bool`;
 `base64` remains the base64 text (with `null` distinct from `""`); `string`
-remains text.  Legacy v1 decoding keeps its historical conversion and uses
-`ExactDecimal` when a raw number cannot be represented exactly by `decimal`.
+remains text.  `ExactDecimal` preserves canonical display text and scale while
+equality, ordering and hash codes normalize all accepted numeric spellings
+(`100`, `100.00`, `1e2`, `10e1` and `0.1e3` compare equal, share a hash code and
+form one `HashSet`/`Dictionary` key; signed zero and differing scales behave the
+same).  Legacy v1 decoding keeps its historical conversion: a raw JSON number
+uses `System.Decimal` only when both its numeric value and applicable scale are
+faithfully representable (0..28 scale, 96-bit coefficient), and otherwise keeps
+the original token as `ExactDecimal`; this preserves what the engine serialized
+but cannot recover digits an older engine already destroyed before writing the
+JSON.  The production client also treats a malformed protocol line as a
+structured `MadEngineException` without including the raw response in the error
+message, and verifies the written file when an exact export uses `path`.
 Clients with no editing support for numeric formats display the stored setting
 read-only in WPF; unrelated edits and delete-undo preserve it.
 
@@ -176,3 +202,19 @@ found by the benchmark and removed before acceptance: non-`Number` fields take
 the direct schema-type path, and only ambiguous legacy `Number` fields consult
 the result-column proof.  Offline cached export succeeds after the provider is
 removed, and a failed refresh leaves the prior published generation readable.
+
+The CLI benchmark's `ORDER BY ... LIMIT 50 OFFSET ?` measurement is **SQLite
+ordered row-window retrieval**, not report-page navigation (it still walks the
+ordered index prefix and is retained unchanged as a bounded SQL measurement).
+Actual report-page navigation was measured separately on the same 331,603-row
+synthetic data through the existing UX.3 instrumentation on an iOS Simulator
+(iPhone 18,1; not a physical device; clean base and candidate, one bounded run
+each, 7,541 actual pages): indexed page-layout lookup p50 0.070→0.108 ms in
+the first random-seek pass and 0.0011→0.0011 ms in the warm pass; page
+controller/view lookup p50 0.157→0.268 ms and 0.160→0.154 ms; visible page
+draw p50 16.99→17.54 ms and 17.12→16.89 ms (p95 ~17.4→18.2 / 17.5→17.5 ms,
+with ~1.2 s first cold draw in both); sequential 10-page draw p50
+17.61→17.50 ms; and real slider/window visible-page settlement p50
+45.34→45.72 ms, p95 48.22→46.60 ms, with 10/10 visible pages settled correctly
+on both.  SQL OFFSET retrieval, indexed layout lookup, rendering and visible
+settlement are therefore reported as distinct measurements.

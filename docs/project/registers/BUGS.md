@@ -1299,6 +1299,14 @@ it skips rather than fails when no server is reachable.
 
 ## MAD Designer (app)
 
+### BUG-055 — Cleared error status still exposes a whitespace accessibility label on the iOS 26 simulator
+- **Component:** MAD Designer (UIKit) Viewer status label accessibility
+- **Status:** Confirmed (deterministic pre-existing failure on clean base `0b691ae3c42f97312f5087960ff26214c26c2c8f` and PR candidate; open, not introduced by PR #128)
+- **Where:** `MADDesigner/Source/MADLabelStatus.m` (`-clearErrorStatus`, `-updateDisplay`); assertion in `MADDesigner/Targets/MADDesignerUnitTests/MADStatusLabelRefreshTests.m` (`testErrorStatusStaysVisibleUntilClearedAndExposesDetail`, line 1057).
+- **Reproducer:** Run `testErrorStatusStaysVisibleUntilClearedAndExposesDetail` on the iPhone 17 Pro iOS 26.0 simulator runtime. Both clean base `0b691ae3c` and candidate `f489a57f6`/review HEAD failed deterministically 3/3 runs at `XCTAssertNil(label.accessibilityLabel)` with actual value `"   "`; `clearErrorStatus` fills `statusMessage1`/`statusMessage2`/`statusMessage3` with spaces and sets `accessibilityLabel = nil`, but UIKit derives an accessibility label from the whitespace attributed text on this runtime. No UIKit source changed on PR #128; the same assertion fails unchanged on the clean base.
+- **Impact:** After an error clears, VoiceOver/accessibility still sees a whitespace label instead of an absent/empty status, while the existing suite has one persistent red test. The assertion is valid (cleared error should not expose stale status) and is not weakened.
+- **Next decision / missing proof:** Owner decides whether to clear the status text/accessibility presentation without disturbing the intentional placeholder spacing/layout (potential follow-up; no UIKit source change in PR #128). Keep test unchanged until fixed; baseline and candidate repetition logs retained privately.
+
 Covered by the hosted `MADDesignerUnitTests` bundle (96 tests across
 `MADDesignerUnitTests.m`, `MADAppLogicTests.m`,
 `MADAppOperationConditionTests.m`, `MADOperationValidateSQLTests.m`, and

@@ -297,7 +297,7 @@ CSV、JSON、NDJSONはデータフォーマットです。それらは結果ペ�
 
 PDFへのレンダリングはAppleでは`MADPrintPageRenderer`を通ります。共有シートのラッパー`MADActivityItemProviderPdf`がそのもう1つの呼び出し元であり、`MADActivityItemProviderDelegate.h`がそれが話すプロトコルです。3つともアプリではなく`MAD`フレームワークにあります。ヘッドレスライターは`MADReportExporterPDFCairo`で、バンドルされたLiberationフェイスからのCairoとFreeTypeで同じウォーク済みページを描画します。
 
-**厳密な値（`--exact`）。** `mad export --format json|json-report --exact` は追加的な `mad.report/2` 契約を出力します。各列が `encoding`（`decimal-string`、`integer`、`number`、`boolean`、`base64`、`string`）を宣言し、厳密な小数は宣言されたスケールの正規不変文字列、±9007199254740992 を超える整数（符号付き64ビットの両端を含む）は正規文字列、安全な整数は JSON 数値、バイナリは base64（空ブロブは `""`、SQL NULL は `null`）、ブール値は JSON の真偽値となり、テキストが数値として再解釈されることはありません。厳密出力をサポートしない形式は書き込み前に `E_UNSUPPORTED` で拒否されます。`--exact` を付けない場合は従来の `mad.report/1` バイト列が変わらず、既存の利用者はそのまま動作します。`mad serve` は `exact-values` 能力で同じ厳密値の交渉を行い、`node-result` と `export` は任意の真偽値 `exact` を受け付け、厳密なノード結果は `valueEncoding: "exact"` と列ごとの `encoding` を追加します。
+**厳密な値（`--exact`）。** `mad export --format json|json-report --exact` は追加的な `mad.report/2` 契約を出力します。各列が `encoding`（`decimal-string`、`integer`、`number`、`boolean`、`base64`、`string`）を宣言し、厳密な小数は宣言されたスケールの正規不変文字列、±9007199254740991（安全な整数の連続範囲。±2^53 は個別には正確でも範囲外のため文字列になります。符号付き64ビットの両端を含む）を超える整数は正規文字列、安全な整数は JSON 数値、バイナリは base64（空ブロブは `""`、SQL NULL は `null`）、ブール値は JSON の真偽値となり、テキストが数値として再解釈されることはありません。厳密出力をサポートしない形式は書き込み前に `E_UNSUPPORTED` で拒否されます。`--exact` を付けない場合は従来の `mad.report/1` バイト列が変わらず、既存の利用者はそのまま動作します。`mad serve` は `exact-values` 能力で同じ厳密値の交渉を行い、`node-result` と `export` は任意の真偽値 `exact` を受け付け、厳密なノード結果は `valueEncoding: "exact"` と列ごとの `encoding` を追加します。
 
 ### 3.7.1 `mad write <doc.mad> --out <copy.mad>`
 
