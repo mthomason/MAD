@@ -252,8 +252,12 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 		_pageIndex != other.pageIndex) {
 		return NO;
 	}
-	if (_generationIdentifier != other.generationIdentifier &&
-		![_generationIdentifier isEqualToString:other.generationIdentifier]) return NO;
+	NSString *selfGeneration = _generationIdentifier;
+	NSString *otherGeneration = other.generationIdentifier;
+	BOOL sameGeneration = (selfGeneration == otherGeneration) ||
+		(selfGeneration != nil && otherGeneration != nil &&
+		 [selfGeneration isEqualToString:otherGeneration]);
+	if (!sameGeneration) return NO;
 	return (_columnKey == other.columnKey || [_columnKey isEqualToString:other.columnKey]) &&
 		(_groupValues == other.groupValues || [_groupValues isEqualToArray:other.groupValues]) &&
 		(_groupColumnTypes == other.groupColumnTypes || [_groupColumnTypes isEqualToArray:other.groupColumnTypes]) &&
@@ -297,7 +301,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	return self;
 }
 
-- (BOOL)lookupKey:(id<NSCopying>)key value:(id _Nullable * _Nullable)outValue {
+- (BOOL)lookupKey:(id<NSCopying>)key value:(id _Nullable __autoreleasing * _Nullable)outValue {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_cache_lookups);
 	[_lock lock];
 	MADRenderAggregateCacheEntry *entry = _entries[key];
@@ -731,7 +735,8 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 		key.groupColumnTypes = types;
 	}
 	if (scope == MTAggregateGroupByTypePage) {
-		key.pageRowIDs = rowIDs != nil ? [NSArray arrayWithArray:rowIDs] : @[];
+		NSArray *pageRows = rowIDs ?: @[];
+		key.pageRowIDs = [NSArray arrayWithArray:pageRows];
 	}
 	if (sortSensitive) {
 		NSMutableArray *sortKeys = [NSMutableArray arrayWithCapacity:sortDescriptors.count];
@@ -859,7 +864,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	groupKeys:(nullable NSArray *)groupKeys
 	groupNumber:(int64_t)groupNumber
 	pageIndex:(NSUInteger)pageIndex
-	error:(NSError * __autoreleasing *)error {
+	error:(NSError * _Nullable __autoreleasing *)error {
 	if (function != MTAggregateFunctionTypeFirst && function != MTAggregateFunctionTypeLast) {
 		if (error != NULL) {
 			*error = MADRenderAggregateError(MADReportRenderErrorAggregateDefinitionInvalid,

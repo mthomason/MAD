@@ -1677,7 +1677,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	groupKeys:(nullable NSArray *)groupKeys
 	groupNumber:(int64_t)groupNumber
 	pageIndex:(NSUInteger)pageIndex
-	error:(NSError * __autoreleasing *)error {
+	error:(NSError * _Nullable __autoreleasing *)error {
 	return [self.renderDataSource firstLastAggregateValueForField:columnKey
 		function:function scope:scope groupKeys:groupKeys groupNumber:groupNumber
 		pageIndex:pageIndex error:error];

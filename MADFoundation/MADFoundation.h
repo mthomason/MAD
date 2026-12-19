@@ -27,6 +27,7 @@ FOUNDATION_EXPORT const unsigned char MADFoundationVersionString[];
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADNotificationProgress.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADDataTableVirtual.h>
 #import <MADFoundation/MADCredential.h>
