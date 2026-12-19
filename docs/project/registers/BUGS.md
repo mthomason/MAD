@@ -51,6 +51,32 @@ the fix; only then is the complete entry moved to `BUGS_FIXED.md`.
 
 ## MAD (framework)
 
+### BUG-056 — Invalid or unset aggregate functions and scopes silently became SUM or an unfiltered report
+- **Component:** MAD aggregate query generation / CLI layout interchange
+- **Status:** Confirmed (reproduced by unit and CLI process tests; fixed on PR branch `fix/3e3b1-aggregates` commit `449bcb9f5`, pending review/merge)
+- **Where:** `MAD/Source/MADQueryCacheAggregateFunction.m` (`NSStringForAggregateFunctionType`, `-getSql:`), `CLI/Source/Authoring/MADCLILayoutInterchange.m` (`+modelForDocument:query:error:` aggregate emit branch).
+- **Reproducer:** On base `a28e3afaf`, `MADQueryCacheAggregateFunction` mapped `MTAggregateFunctionTypeUnknown`, `MTAggregateFunctionTypeNotSet` and every unmatched function value to `SUM`, and its scope switch let any non-page/section value fall through to report scope. CLI layout emit likewise initialized `function = @"sum"` and `scope = @"report"` and only replaced known enum cases, so a stored aggregate with an unknown function or scope was emitted as SUM or report instead of being refused. Unit tests now feed unknown/unset/numeric-invalid function values and unknown scope and assert nil SQL plus an error; CLI `run-aggregate-render-tests.py` checks layout rejection for `median`/`worksheet`/missing group, and mutates a stored aggregate's `functionType` and `groupType` to 99 (`layout emit` refuses E_LAYOUT and creates no output).
+- **Impact:** A malformed, newer or older stored aggregate could silently render a whole-column SUM or an unfiltered report aggregate, producing plausible but wrong totals. It now fails with an actionable aggregate/layout error before display or export.
+- **Next decision / missing proof:** Fix is on branch `fix/3e3b1-aggregates` (commit `449bcb9f5`), pending review/merge; keep open until merged. Existing invalid-function authoring checks remain the user-facing validation; no new functions are added.
+- **Test:** `MADQueryCacheAggregateFunctionTests testUnknownAndUnsetAggregateFunctionsAreRefused`, `testUnsupportedAggregateScopeIsRefused` (Apple/Linux/Windows copies); `CLI/Tests/run-aggregate-render-tests.py` `unknown_function`, `unknown_scope`, `unknown_group`, `stored_unknown_function`, `stored_unknown_scope`.
+
+### BUG-057 — SUM and AVG over non-numeric fields rendered a fabricated zero instead of refusing
+- **Component:** MAD aggregate query generation / rendered exports
+- **Status:** Confirmed (reproduced on base `a28e3afaf`; fixed on PR branch `fix/3e3b1-aggregates` commit `449bcb9f5`, pending review/merge)
+- **Where:** `MAD/Source/MADQueryCacheAggregateFunction.m` (`-getSql:` arithmetic field-type check).
+- **Reproducer:** On base, a report-footer `SUM` over the synthetic text column `label` (`Beta`, `alpha`, `gamma`) rendered `0` in JSON-report; `SUM` over a BLOB column was likewise not refused. The candidate refuses the query with `SUM requires a numeric field` and the export exits E_OUTPUT without producing a file; `MEAN` is covered identically. `COUNT`, `MIN` and `MAX` remain supported for non-numeric fields. Tests cover String, Blob, Date and Unknown column types; numeric Bit/Integer/Short/Long/LongLong/Int24/Float/Double/Number/Decimal types remain accepted.
+- **Impact:** Users could receive a convincing zero total for an aggregate that has no numeric meaning. Unsupported arithmetic now fails explicitly instead of inventing a value.
+- **Next decision / missing proof:** Fix is on branch `fix/3e3b1-aggregates` (commit `449bcb9f5`), pending review/merge; keep open until merged. Numeric coercion or string parsing is not performed.
+- **Test:** `MADQueryCacheAggregateFunctionTests testArithmeticAggregatesRequireNumericField` (Apple/Linux/Windows copies); `CLI/Tests/run-aggregate-render-tests.py` `sum_text`, `mean_text`, `sum_blob`.
+
+### BUG-058 — Text MIN/MAX used SQLite binary collation instead of the report's LSASC fold
+- **Component:** MAD aggregate query generation / text extrema rendering
+- **Status:** Confirmed (reproduced on base `a28e3afaf`; fixed on PR branch `fix/3e3b1-aggregates` commit `449bcb9f5`, pending review/merge)
+- **Where:** `MAD/Source/MADQueryCacheAggregateFunction.m` (`-getSql:` non-decimal MIN/MAX column expression), `MADFoundation/Source/NSString+Comparison.m` (`MADStringOrderedCompareUTF8` order).
+- **Reproducer:** On the synthetic `text_probe` rows `label = Beta, alpha, gamma` (explicit MADQL order), base JSON-report rendered `MIN(label) = Beta` because SQLite's default binary collation places uppercase `B` before lowercase `alpha`; the report formatter's LSASC fold orders `alpha < beta < gamma`, so the candidate renders `alpha` for MIN and `gamma` for MAX. Exact-decimal MIN/MAX continue through the decimal UDFs; numeric/blob types keep plain comparison. Unit tests assert `MIN(main.tbl.amount COLLATE LSASC)`/`MAX(...)` for text and unchanged SQL for integer columns.
+- **Impact:** Text extrema could disagree with report group ordering and folded group equality, including for case/accent-folded keys fixed under BUG-053. MIN/MAX now use the same type-derived collation as cache indexes and group boundaries.
+- **Next decision / missing proof:** Fix is on branch `fix/3e3b1-aggregates` (commit `449bcb9f5`), pending review/merge; keep open until merged. SQLite's tie result among fold-equal distinct spellings remains SQLite's choice; the selected value is a row value from the extremal folded key.
+- **Test:** `MADQueryCacheAggregateFunctionTests testTextMinMaxUseReportCollation` (Apple/Linux/Windows copies); `CLI/Tests/run-aggregate-render-tests.py` text-probe `MINLABEL`/`MAXLABEL`/`COUNTLABEL`.
 
 ### BUG-040 — Normal text rendering collapses absent fields with SQL NULL and empty text
 - **Component:** MAD report element text rendering / design-preview value resolution
