@@ -77,6 +77,14 @@ material. Search existing IDs and run `python3 -I scripts/docs/check_registers.p
 - **Impact:** Per-row CPU and autoreleased-memory overhead scales with every row from every provider on every refresh; it sits inside the same row loop as value conversion and cache insertion, so it directly taxes the core materialization path and increases peak memory on large reports. No benchmark was run in this review.
 - **Next decision / missing proof:** Decide whether progress notification is needed when there are no observers and whether the intended throttle should be restored/implemented; measure the row-path cost before selecting. No remediation is authorized by this record.
 
+### DEBT-011 — Query-field result-column key resolution is duplicated between layout completeness and element data references
+- **Component:** MAD document field availability / report element value resolution
+- **Status:** Open
+- **Where:** `MAD/Source/MADocument.m` (`resultColumnKeyForQueryField:`), `MAD/Source/MADDocumentObjectDataReference.m` (output-key/query-key resolution around lines 202, 400, 456, 574).
+- **Evidence:** Both paths derive a label/aggregate/group/data reference's result column key from `outputKey` or `[database queryKey:fieldName table:queryAlias]` (plus aggregate/group branches in the data reference). The corrective pass adds the document-side resolution solely to compare active query fields against materialized `columnKeys` for `isCurrentResultIncompleteForCurrentLayout`; the runtime lookup remains in the data reference.
+- **Impact:** A future change to output-key qualification, default-query/table aliasing or aggregate/group key rules can make layout completeness and runtime lookup disagree — either marking a materialized field as missing (blocking export) or accepting a binding the data source cannot resolve.
+- **Next decision / missing proof:** When next touching field key resolution, consider a shared helper on the query field/database or a common resolver used by both completeness and data-reference lookup; define both-resolution parity tests before changing either path. No remediation is authorized by this record.
+
 ### DEBT-010 — Per-row queue dispatch and cell/row allocations remain in the bulk materialization path
 - **Component:** MADSqlite3 row loop / `MADDataTableFast` insertion / row enumeration
 - **Status:** Open

@@ -25,6 +25,7 @@ Choose additional guides by task. Start with the narrowest match and follow cros
 
 - Ownership across platforms → `mad-architecture`. Command and serve contracts → `mad-cli`.
 - Archives and recovery → `mad-document`. Published generations and offline results → `mad-cache`. Layout and rendering → `mad-reporting`.
+- UIKit Designer nested scrolling, zoom and Viewer navigation → `mad-ios-navigation`.
 - Graph and generated SQL → `mad-query-engine`. Language and round trips → `mad-madql`.
 - Provider integration → `mad-driver`. Exact values and conversions → `mad-types`. Payroll fixtures and mixed-source races → `mad-test-lab`.
 - Source authorization, templates and trust → `mad-credentials`. Format implementations → `mad-exporter`. Individual visual objects → `mad-report-element`.

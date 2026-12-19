@@ -19,6 +19,7 @@
 #import "MADSectionRepresentation.h"
 
 #import <MADAPI/MADQuery.h>
+#import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/madlog.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADArrayCaching.h>
@@ -108,6 +109,9 @@ static NSError *MADRenderAggregateError(NSInteger code,
 @property (nonatomic, readwrite) BOOL resultPinnedExplicitly;
 @property (nonatomic, strong, nullable) MADPublicationPin *resultPublicationPin;
 @property (nonatomic, copy, nullable) NSString *legacyProtectedIdentifier;
+@property (nonatomic, weak, nullable) MADDataTableFast *knownColumnTable;
+@property (nonatomic, assign) NSUInteger knownColumnCount;
+@property (nonatomic, copy, nullable) NSSet<NSString *> *knownColumnIdentifiers;
 @end
 
 @implementation MADDocumentRenderDataSource
@@ -216,6 +220,28 @@ static NSError *MADRenderAggregateError(NSInteger code,
 	self.document.reportFormatter = reportFormatter;
 }
 
+- (BOOL)table:(MADDataTableFast *)table hasColumnKey:(nullable NSString *)columnKey {
+	if (columnKey.length == 0 || table == nil) return NO;
+	@synchronized (self) {
+		NSUInteger columnCount = table.numberOfColumns;
+		if (self.knownColumnIdentifiers != nil &&
+			self.knownColumnTable == table &&
+			self.knownColumnCount == columnCount) {
+			return [self.knownColumnIdentifiers containsObject:columnKey];
+		}
+		NSMutableSet<NSString *> *keys = [NSMutableSet setWithCapacity:columnCount * 2];
+		for (NSString *physicalKey in table.columnKeys) {
+			MADDataColumn *column = table.columns[physicalKey];
+			if (column.identifier.length > 0) [keys addObject:column.identifier];
+			if (column.fieldName.length > 0) [keys addObject:column.fieldName];
+		}
+		self.knownColumnTable = table;
+		self.knownColumnCount = columnCount;
+		self.knownColumnIdentifiers = [keys copy];
+		return [keys containsObject:columnKey];
+	}
+}
+
 - (NSDictionary *)dataForRow:(NSUInteger)rowID
 					  column:(NSString *)columnKey
 					   error:(NSError * __autoreleasing *)error {
@@ -224,6 +250,13 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		NSError *renderError = MADRenderDataError(columnKey, nil);
 		if (error != NULL) *error = renderError;
 		os_log_error(GetMadLog(), "%s Error: %@", __PRETTY_FUNCTION__, renderError);
+		return nil;
+	}
+	// A column key that is not in this materialized generation is an absent
+	// value (for example a label placed for a field the prior rows did not
+	// project), not a datasource read failure.  A real failure (missing table,
+	// SQL error, unrepresentable value) still propagates below.
+	if (![self table:table hasColumnKey:columnKey]) {
 		return nil;
 	}
 	NSError * errorQ = nil;

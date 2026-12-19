@@ -160,7 +160,13 @@ static inline UIEdgeInsets boundsInsets(CGFloat topLayoutGuide, CGFloat bottomLa
 	documentScroller.delegate = self;
 	[self.view addSubview: documentScroller];
 	self.documentScroller = documentScroller;
-
+	// Seed the intended viewport zoom as soon as the controller loads so a rapid
+	// scrub can carry it forward even before the first layout pass.
+	CGFloat initialZoom = self.pageViewAttributes.zoomScaleInital > 0.0
+		? (CGFloat)self.pageViewAttributes.zoomScaleInital : 1.0;
+	if (fabs(initialZoom - 1.0) > 0.0001) {
+		[documentScroller setZoomScale:initialZoom animated:NO];
+	}
 }
 
 - (void)viewWillAppear:(BOOL)animated {

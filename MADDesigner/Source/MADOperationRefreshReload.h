@@ -16,6 +16,8 @@
 
 @interface MADOperationRefreshReload : MADGroupOperation
 
+/// YES only when the refresh finished without errors or cancellation; NO on
+/// refresh/reload failure or cancellation.
 @property (readonly) BOOL completedSuccessfully;
 @property (nonatomic, readonly, weak) MADocument *document;
 

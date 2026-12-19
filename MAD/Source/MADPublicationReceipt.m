@@ -24,7 +24,23 @@
 #import <MAD/RptqStoreContext.h>
 #import <MAD/MADStore.h>
 #import <MAD/RptqDatabase.h>
+#import "rptq/RptqDatabase+Extras.h"
+#import "rptq/RptqDocument+Extras.h"
 #import <MAD/RptqQuery.h>
+#import <MAD/RptqQueryTable.h>
+#import "rptq/RptqQueryTable+Extras.h"
+#import <MAD/RptqQueryField.h>
+#import <MAD/RptqDatabaseSchemaField.h>
+#import <MAD/RptqDatabaseSchemaTable.h>
+#import <MAD/RptqDatabaseCredentals.h>
+#import <MAD/RptqQueryLinks.h>
+#import <MAD/RptqQueryPredicate.h>
+#import <MAD/RptqQueryGroup.h>
+#import <MAD/RptqQuerySort.h>
+
+#if defined(__APPLE__)
+#import <CoreFoundation/CFNumber.h>
+#endif
 
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 #import <MADAPI/MADDatabaseType.h>
@@ -1579,6 +1595,8 @@ static BOOL MADReceiptInstallPreparedFile(NSString *preparedPath,
 #endif
 }
 
+static NSSet<NSString *> *MADReceiptOwnPendingMapNames(NSArray<MADDataResult *> *results, NSURL *cacheDirectory);
+
 BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> document,
 												 MADDataResult *pendingResult,
 												 NSDictionary<NSNumber *, MADDataResult *> *nodeResults,
@@ -1757,11 +1775,20 @@ BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> docu
 				previousGeneration = previous[@"generation"];
 			}
 		}
-		BOOL retainedModern = MADPublicationCacheHasRetainedModernGeneration(document);
+		// Only this transaction's own staged maps may be disregarded; a foreign
+		// retained map, a referenced generation or a corrupt/incomplete publication
+		// still counts as modern state that a receipt-less document cannot update.
+		NSMutableArray<MADDataResult *> *ownStagedResults = [NSMutableArray arrayWithObject: pendingResult];
+		for (NSNumber *key in nodeResults) {
+			MADDataResult *node = nodeResults[key];
+			if (node != nil) [ownStagedResults addObject: node];
+		}
+		NSSet<NSString *> *ownPendingMaps = MADReceiptOwnPendingMapNames(ownStagedResults, cacheDirectory);
+		BOOL retainedModern = MADPublicationCacheHasRetainedModernGenerationIgnoring(document, ownPendingMaps);
 		if (!writeReceipt && !unpublished && (hadManifest || hadMarker || retainedModern)) {
 			if (blockError) {
 				*blockError = MADReceiptPublicationError(
-					@"This cache belongs to a modern publication receipt; this document type cannot update it. Refresh it with the headless engine.",
+					@"This cache belongs to a modern publication receipt; this document cannot update it. Refresh it with a current version of MAD.",
 					nil, previousGeneration, nil, NO);
 			}
 			return NO;
@@ -1926,6 +1953,283 @@ NSDate *MADPublicationManifestPublishedAt(NSDictionary *manifest) {
 	return [MADReceiptDateFormatter() dateFromString: value];
 }
 
+#pragma mark - Canonical row-semantics fingerprint
+
+static void MADRowSemanticsAppendBytes(NSMutableData *data, const uint8_t *bytes, NSUInteger length) {
+	uint64_t value = (uint64_t)length;
+	uint8_t header[8];
+	for (int i = 7; i >= 0; i--) {
+		header[i] = (uint8_t)(value & 0xffULL);
+		value >>= 8;
+	}
+	[data appendBytes: header length: sizeof(header)];
+	if (length > 0 && bytes != NULL) [data appendBytes: bytes length: length];
+}
+
+static void MADRowSemanticsAppendString(NSMutableData *data, NSString * _Nullable string) {
+	if (string == nil) {
+		uint8_t tag = 0;
+		[data appendBytes: &tag length: 1];
+		return;
+	}
+	uint8_t tag = 1;
+	[data appendBytes: &tag length: 1];
+	NSData *utf8 = [string dataUsingEncoding: NSUTF8StringEncoding] ?: [NSData data];
+	MADRowSemanticsAppendBytes(data, utf8.bytes, utf8.length);
+}
+
+static void MADRowSemanticsAppendTaggedString(NSMutableData *data, uint8_t tag, NSString * _Nullable string) {
+	[data appendBytes: &tag length: 1];
+	MADRowSemanticsAppendString(data, string);
+}
+
+static void MADRowSemanticsAppendInteger(NSMutableData *data, long long value) {
+	uint8_t tag = 0x10;
+	[data appendBytes: &tag length: 1];
+	MADRowSemanticsAppendString(data, [NSString stringWithFormat: @"%lld", value]);
+}
+
+static void MADRowSemanticsAppendBool(NSMutableData *data, BOOL value) {
+	uint8_t tag = 0x11;
+	uint8_t byte = value ? 1 : 0;
+	[data appendBytes: &tag length: 1];
+	[data appendBytes: &byte length: 1];
+}
+
+static void MADRowSemanticsAppendDouble(NSMutableData *data, uint8_t tag, double value) {
+	[data appendBytes: &tag length: 1];
+	uint64_t bits = 0;
+	memcpy(&bits, &value, sizeof(bits));
+	uint8_t bytes[8];
+	for (int i = 7; i >= 0; i--) {
+		bytes[i] = (uint8_t)(bits & 0xffULL);
+		bits >>= 8;
+	}
+	[data appendBytes: bytes length: sizeof(bytes)];
+}
+
+static void MADRowSemanticsAppendValue(NSMutableData *data, id _Nullable value);
+
+static void MADRowSemanticsAppendDictionary(NSMutableData *data, NSDictionary *dictionary) {
+	uint8_t tag = 0x29;
+	[data appendBytes: &tag length: 1];
+	NSArray *keys = [[dictionary allKeys] sortedArrayUsingComparator: ^NSComparisonResult(id left, id right) {
+		NSString *leftString = [left description] ?: @"";
+		NSString *rightString = [right description] ?: @"";
+		return [leftString compare: rightString];
+	}];
+	MADRowSemanticsAppendInteger(data, (long long)keys.count);
+	for (id key in keys) {
+		MADRowSemanticsAppendString(data, [key description]);
+		MADRowSemanticsAppendValue(data, dictionary[key]);
+	}
+}
+
+static void MADRowSemanticsAppendValue(NSMutableData *data, id _Nullable value) {
+	if (value == nil || value == [NSNull null]) {
+		uint8_t tag = 0x20;
+		[data appendBytes: &tag length: 1];
+		return;
+	}
+	if ([value isKindOfClass: [NSString class]]) {
+		MADRowSemanticsAppendTaggedString(data, 0x21, value);
+		return;
+	}
+	if ([value isKindOfClass: [NSNumber class]]) {
+		const char *type = [(NSNumber *)value objCType];
+		if (type == NULL) type = "?";
+#if defined(__APPLE__)
+		BOOL isBoolean = CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
+#else
+		BOOL isBoolean = (strcmp(type, @encode(BOOL)) == 0 && [value class] != [NSNumber class]);
+#endif
+		if (isBoolean) {
+			uint8_t tag = 0x22;
+			uint8_t byte = [(NSNumber *)value boolValue] ? 1 : 0;
+			[data appendBytes: &tag length: 1];
+			[data appendBytes: &byte length: 1];
+			return;
+		}
+		if ([value isKindOfClass: [NSDecimalNumber class]]) {
+			MADRowSemanticsAppendTaggedString(data, 0x23, [(NSDecimalNumber *)value description]);
+			return;
+		}
+		const char first = type[0];
+		if (first == 'f' || first == 'd') {
+			uint8_t tag = 0x25;
+			[data appendBytes: &tag length: 1];
+			MADRowSemanticsAppendString(data, [NSString stringWithUTF8String: type]);
+			MADRowSemanticsAppendDouble(data, 0x26, [(NSNumber *)value doubleValue]);
+			return;
+		}
+		uint8_t tag = 0x24;
+		[data appendBytes: &tag length: 1];
+		MADRowSemanticsAppendString(data, [NSString stringWithUTF8String: type]);
+		if (first == 'Q' || first == 'L' || first == 'I' || first == 'S') {
+			MADRowSemanticsAppendString(data, [NSString stringWithFormat: @"%llu",
+				[(NSNumber *)value unsignedLongLongValue]]);
+		} else {
+			MADRowSemanticsAppendString(data, [NSString stringWithFormat: @"%lld",
+				[(NSNumber *)value longLongValue]]);
+		}
+		return;
+	}
+	if ([value isKindOfClass: [NSDate class]]) {
+		MADRowSemanticsAppendDouble(data, 0x27, [(NSDate *)value timeIntervalSinceReferenceDate]);
+		return;
+	}
+	if ([value isKindOfClass: [NSData class]]) {
+		uint8_t tag = 0x28;
+		[data appendBytes: &tag length: 1];
+		NSData *bytes = value;
+		MADRowSemanticsAppendBytes(data, bytes.bytes, bytes.length);
+		return;
+	}
+	if ([value isKindOfClass: [NSArray class]]) {
+		uint8_t tag = 0x2A;
+		[data appendBytes: &tag length: 1];
+		NSArray *array = value;
+		MADRowSemanticsAppendInteger(data, (long long)array.count);
+		for (id item in array) MADRowSemanticsAppendValue(data, item);
+		return;
+	}
+	if ([value isKindOfClass: [NSDictionary class]]) {
+		MADRowSemanticsAppendDictionary(data, value);
+		return;
+	}
+	uint8_t tag = 0x2F;
+	[data appendBytes: &tag length: 1];
+	Class valueClass = [value class] ?: [NSObject class];
+	MADRowSemanticsAppendString(data, NSStringFromClass(valueClass));
+	MADRowSemanticsAppendString(data, [value description]);
+}
+
+static NSArray *MADRowSemanticsSortedByIdentifier(id collection) {
+	NSArray *objects = [collection isKindOfClass: [NSSet class]] ? [(NSSet *)collection allObjects]
+		: ([collection isKindOfClass: [NSArray class]] ? collection : @[]);
+	return [objects sortedArrayUsingComparator: ^NSComparisonResult(id left, id right) {
+		long long l = [[left valueForKey: @"identifier"] longLongValue];
+		long long r = [[right valueForKey: @"identifier"] longLongValue];
+		if (l < r) return NSOrderedAscending;
+		if (l > r) return NSOrderedDescending;
+		return NSOrderedSame;
+	}];
+}
+
+static void MADRowSemanticsAppendField(NSMutableData *data, RptqQueryField * _Nullable field) {
+	MADRowSemanticsAppendBool(data, field != nil);
+	if (field == nil) return;
+	MADRowSemanticsAppendInteger(data, field.identifier);
+	MADRowSemanticsAppendString(data, field.outputKey);
+	MADRowSemanticsAppendInteger(data, field.inQueryTable.identifier);
+	MADRowSemanticsAppendString(data, [field.inQueryTable queryAlias]);
+	RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
+	MADRowSemanticsAppendBool(data, schemaField != nil);
+	if (schemaField != nil) {
+		MADRowSemanticsAppendInteger(data, schemaField.identifier);
+		MADRowSemanticsAppendString(data, schemaField.name);
+		MADRowSemanticsAppendInteger(data, (long long)schemaField.dataType);
+		MADRowSemanticsAppendInteger(data, (long long)schemaField.decimals);
+		MADRowSemanticsAppendInteger(data, (long long)schemaField.width);
+		MADRowSemanticsAppendBool(data, schemaField.primaryKey);
+	}
+}
+
+NSString * _Nullable MADPublicationRowSemanticsFingerprint(id<MADDocumentDataProtocol> document,
+															   NSDictionary<NSString *, id> * _Nullable parameterValues) {
+	if (document == nil) return nil;
+	RptqDocument *model = document.activeDocumentModel;
+	NSMutableData *data = [NSMutableData data];
+	MADRowSemanticsAppendString(data, @"MAD-ROW-SEMANTICS-V2");
+	MADRowSemanticsAppendBool(data, document.limitResultsDesignMode);
+	if (model == nil) {
+		MADRowSemanticsAppendBool(data, NO);
+		MADRowSemanticsAppendInteger(data, 0);
+	} else {
+		MADRowSemanticsAppendBool(data, YES);
+		MADRowSemanticsAppendInteger(data, model.rootQuery.identifier);
+		MADRowSemanticsAppendInteger(data, model.defaultDatabase.identifier);
+	}
+	NSArray<RptqDatabase *> *databases = model != nil ? MADRowSemanticsSortedByIdentifier(model.hasDatabaseSchemas) : @[];
+	MADRowSemanticsAppendInteger(data, (long long)databases.count);
+	for (RptqDatabase *database in databases) {
+		MADRowSemanticsAppendInteger(data, database.identifier);
+		MADRowSemanticsAppendString(data, database.databaseDriverType);
+		MADRowSemanticsAppendInteger(data, (long long)database.databaseDriverTypeEnum);
+		RptqDatabaseCredentals *credential = database.ownedByUser;
+		MADRowSemanticsAppendBool(data, credential != nil);
+		if (credential != nil) {
+			MADRowSemanticsAppendInteger(data, credential.identifier);
+			MADRowSemanticsAppendString(data, credential.driverID);
+			MADRowSemanticsAppendInteger(data, credential.inUse.longLongValue);
+			MADRowSemanticsAppendString(data, credential.dbname);
+			MADRowSemanticsAppendString(data, credential.host);
+			MADRowSemanticsAppendInteger(data, credential.port);
+			MADRowSemanticsAppendString(data, credential.server);
+			MADRowSemanticsAppendString(data, credential.domain);
+			MADRowSemanticsAppendString(data, credential.url);
+		}
+		MADRowSemanticsAppendInteger(data, database.defaultQuery.identifier);
+		NSArray<RptqQuery *> *queries = MADRowSemanticsSortedByIdentifier(database.hasQueries);
+		MADRowSemanticsAppendInteger(data, (long long)queries.count);
+		for (RptqQuery *query in queries) {
+			MADRowSemanticsAppendInteger(data, query.identifier);
+			MADRowSemanticsAppendBool(data, query.override);
+			MADRowSemanticsAppendString(data, query.sqlSourceText);
+			MADRowSemanticsAppendString(data, query.overrideText);
+			NSArray<RptqQueryTable *> *tables = MADRowSemanticsSortedByIdentifier(query.hasQueryTables);
+			MADRowSemanticsAppendInteger(data, (long long)tables.count);
+			for (RptqQueryTable *table in tables) {
+				MADRowSemanticsAppendInteger(data, table.identifier);
+				MADRowSemanticsAppendString(data, table.alias);
+				MADRowSemanticsAppendInteger(data, table.dropIndex);
+				MADRowSemanticsAppendInteger(data, table.databaseSchemaTable.identifier);
+				MADRowSemanticsAppendString(data, table.databaseSchemaTable.name);
+				MADRowSemanticsAppendInteger(data, table.upstreamQuery.identifier);
+			}
+			NSArray<RptqQueryLinks *> *links = MADRowSemanticsSortedByIdentifier(query.hasQueryLinks);
+			MADRowSemanticsAppendInteger(data, (long long)links.count);
+			for (RptqQueryLinks *link in links) {
+				MADRowSemanticsAppendInteger(data, link.identifier);
+				MADRowSemanticsAppendInteger(data, link.type);
+				MADRowSemanticsAppendString(data, link.fieldLeftID);
+				MADRowSemanticsAppendString(data, link.fieldRightID);
+				MADRowSemanticsAppendString(data, link.tableLeftID);
+				MADRowSemanticsAppendString(data, link.tableRightID);
+				MADRowSemanticsAppendField(data, link.hasLeftField);
+				MADRowSemanticsAppendField(data, link.hasRightField);
+			}
+			NSArray<RptqQueryPredicate *> *predicates = MADRowSemanticsSortedByIdentifier(query.hasQueryPredicate);
+			MADRowSemanticsAppendInteger(data, (long long)predicates.count);
+			for (RptqQueryPredicate *predicate in predicates) {
+				MADRowSemanticsAppendInteger(data, predicate.identifier);
+				MADRowSemanticsAppendInteger(data, predicate.comparson);
+				MADRowSemanticsAppendString(data, predicate.leftFieldID);
+				MADRowSemanticsAppendString(data, predicate.rigthFieldID);
+				MADRowSemanticsAppendField(data, predicate.hasLeftField);
+				MADRowSemanticsAppendField(data, predicate.hasRightField);
+			}
+			NSArray<RptqQueryGroup *> *groups = MADRowSemanticsSortedByIdentifier(query.hasQueryGroups);
+			MADRowSemanticsAppendInteger(data, (long long)groups.count);
+			for (RptqQueryGroup *group in groups) {
+				MADRowSemanticsAppendInteger(data, group.identifier);
+				MADRowSemanticsAppendInteger(data, group.sort);
+				MADRowSemanticsAppendInteger(data, group.weight);
+				MADRowSemanticsAppendField(data, group.hasField);
+			}
+			RptqQuerySort *sort = query.hasQuerySort;
+			MADRowSemanticsAppendBool(data, sort != nil);
+			if (sort != nil) {
+				MADRowSemanticsAppendInteger(data, sort.identifier);
+				MADRowSemanticsAppendBool(data, sort.ascending);
+				MADRowSemanticsAppendField(data, sort.hasField);
+			}
+		}
+	}
+	MADRowSemanticsAppendDictionary(data, parameterValues ?: @{});
+	return MADPublicationSHA256HexForData(data);
+}
+
 #pragma mark - Format marker
 
 static BOOL MADReceiptMarkerVersionIsOne(id version) {
@@ -2045,13 +2349,39 @@ BOOL MADPublicationWriteFormatMarker(id<MADDocumentDataProtocol> document,
 	return YES;
 }
 
+/// The exact `.mdcache` leaf names this publication transaction is about to
+/// commit, and only when each result's map really names that directory.  Used
+/// to exclude the transaction's own staged state from the retained-modern scan.
+static NSSet<NSString *> *MADReceiptOwnPendingMapNames(NSArray<MADDataResult *> *results, NSURL *cacheDirectory) {
+	NSMutableSet<NSString *> *names = [NSMutableSet set];
+	NSString *directoryPath = cacheDirectory.path.stringByStandardizingPath;
+	if (directoryPath.length == 0) return names;
+	for (MADDataResult *result in results) {
+		NSString *identifier = result.identifier;
+		NSURL *mapURL = result.columnMapURL;
+		if (identifier.length == 0 || mapURL == nil) continue;
+		NSString *mapDirectory = mapURL.URLByDeletingLastPathComponent.path.stringByStandardizingPath;
+		if (![mapDirectory isEqualToString: directoryPath]) continue;
+		NSString *expected = [identifier stringByAppendingPathExtension:@"mdcache"];
+		if (![mapURL.lastPathComponent isEqualToString: expected]) continue;
+		[names addObject: expected];
+	}
+	return names;
+}
+
 BOOL MADPublicationCacheHasRetainedModernGeneration(id<MADDocumentDataProtocol> document) {
+	return MADPublicationCacheHasRetainedModernGenerationIgnoring(document, nil);
+}
+
+BOOL MADPublicationCacheHasRetainedModernGenerationIgnoring(id<MADDocumentDataProtocol> document,
+																							  NSSet<NSString *> *ignoredFileNames) {
 	NSURL *directory = MADReceiptCacheDirectory(document);
 	NSString *stableName = document.urlDataTableCache.lastPathComponent;
 	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory.path error: NULL];
 	for (NSString *name in names) {
 		if ([name.pathExtension isEqualToString: @"mdcache"] &&
-			(stableName.length == 0 || ![name isEqualToString: stableName])) {
+			(stableName.length == 0 || ![name isEqualToString: stableName]) &&
+			![ignoredFileNames containsObject: name]) {
 			return YES;
 		}
 	}
@@ -2350,15 +2680,15 @@ BOOL MADPublicationInstallGeneration(id<MADDocumentDataProtocol> document,
 	if (![document respondsToSelector: @selector(loadResultFromColumnMapURL:error:)] ||
 		![document respondsToSelector: @selector(installResult:forQueryIdentifier:isRoot:error:)]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-			@"Pinned generations need the headless document; use the native, Linux or Windows build.",
+			@"This document cannot read a published generation; refresh it under a current build.",
 			@"result", nil, nil);
 		return NO;
 	}
-	MADHeadlessDocument *headless = (MADHeadlessDocument *)document;
+	id reader = (id)document;
 	int64_t queryIdentifier = MADPublicationQueryIdentifierForGeneration(manifest, generation);
-	MADDataResult *result = [headless loadResultFromColumnMapURL: mapURL error: error];
+	MADDataResult *result = [reader loadResultFromColumnMapURL: mapURL error: error];
 	if (result == nil) return NO;
-	return [headless installResult: result
+	return [reader installResult: result
 			   forQueryIdentifier: queryIdentifier
 						   isRoot: queryIdentifier == 0
 							  error: error];

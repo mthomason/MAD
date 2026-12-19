@@ -44,6 +44,7 @@
 #import <MAD/MADPrintPageRenderer.h>
 #import <MAD/MADReportFormatter.h>
 #import <MAD/MADocument.h>
+#import <MAD/MADocumentResult.h>
 #import <MAD/MTPaper.h>
 #import <MAD/MADActivityItemProviderPdf.h>
 #import <MAD/MADNotificationDidFormatPage.h>
@@ -107,12 +108,26 @@
 @property (nonatomic, copy) NSString *lastRenderErrorSignature;
 
 @property (nonatomic, strong) MADOperationQueue *refreshQueue;
+/// UI operation ownership is main-thread confined.  Delivery methods validate
+/// again on main immediately before mutating Viewer state; a just-finished
+/// operation remains eligible for queued terminal callbacks until a newer
+/// operation of either family, cancellation, document change or dismissal.
+@property (nonatomic, weak, nullable) MADOperationRefreshReload *activeRefreshOperation;
+@property (nonatomic, weak, nullable) MADRefreshOperationReload *activeReloadOperation;
+@property (nonatomic, weak, nullable) MADOperationRefreshReload *lastFinishedRefreshOperation;
+@property (nonatomic, weak, nullable) MADRefreshOperationReload *lastFinishedReloadOperation;
+@property (nonatomic, strong, nullable) UITapGestureRecognizer *pageEntryTapRecognizer;
 
 + (void)setNavigationBarAppearanceTinted;
 + (void)setNavigationBarAppearanceHighlighted;
 - (void)setDisplayActive;
 - (void)setDisplayInactive;
 - (void)presentAlertWithTitle:(NSString *)title message:(nullable NSString *)message;
+- (void)presentVerificationFailureWithTitle:(NSString *)title
+									 error:(nullable NSError *)error
+								  fallback:(nullable NSString *)fallback;
+- (void)cancelActiveRefresh;
+- (BOOL)isCurrentOperation:(nullable MADOperation *)operation;
 
 @end
 

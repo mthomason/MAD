@@ -69,6 +69,7 @@ set(MADFOUNDATION_SOURCES
 	"${SOURCE_DIR}/MADExclusivityController.m"
 	"${SOURCE_DIR}/MADGroupOperation.m"
 	"${SOURCE_DIR}/MADOperation.m"
+	"${SOURCE_DIR}/MADProgressTracker.m"
 	"${SOURCE_DIR}/MADOperationBooleanAnd.m"
 	"${SOURCE_DIR}/MADOperationConditionHasResultString.m"
 	"${SOURCE_DIR}/MADOperationConditionMissingResultString.m"

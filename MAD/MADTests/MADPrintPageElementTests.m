@@ -72,6 +72,8 @@ typedef UIFont MADElementTestFont;
 // Answers
 @property (nonatomic, strong) id columnValue;
 @property (nonatomic, assign) BOOL answerNoRowData;
+@property (nonatomic, assign) BOOL designPreviewMode;
+@property (nonatomic, strong) NSError *columnError;
 @property (nonatomic, strong) NSArray <NSDictionary *> *dataForGroupsRows;
 @property (nonatomic, strong) NSDictionary *pageFirstRow;
 @property (nonatomic, strong) NSDictionary *pageLastRow;
@@ -151,7 +153,15 @@ typedef UIFont MADElementTestFont;
 	if (self.answerNoRowData) {
 		return nil;
 	}
+	if (self.columnError != nil) {
+		if (error) *error = self.columnError;
+		return nil;
+	}
 	return columnKey != nil && self.columnValue != nil ? @{ columnKey : self.columnValue } : @{};
+}
+
+- (BOOL)isDesignPreviewMode {
+	return self.designPreviewMode;
 }
 
 - (NSArray <__kindof NSDictionary *> *)dataForGroups:(NSArray *)groupKeys
@@ -556,6 +566,54 @@ typedef UIFont MADElementTestFont;
 	element = [[MADPrintPageElementTextDynamic alloc] initWithDefinition:definition];
 
 	XCTAssertEqualObjects(element.text, @"");
+}
+
+- (void)testDynamicLabelDistinguishesNullEmptyAbsentFailureAndPreviewPlaceholder {
+	MADPrintTestDataSource *source = [[MADPrintTestDataSource alloc] init];
+	MADPrintTestDynamicDefinition *definition = [[MADPrintTestDynamicDefinition alloc] init];
+	definition.testDatasource = source;
+	definition.testFieldKey = @"Invoice0.Total";
+	definition.formattedPrefix = @"";
+
+	// SQL NULL: blank, no error, even in a design preview.
+	source.columnValue = [NSNull null];
+	MADPrintPageElementTextDynamic *nullElement = [[MADPrintPageElementTextDynamic alloc] initWithDefinition:definition];
+	XCTAssertEqualObjects(nullElement.text, @"");
+	XCTAssertNil(nullElement.renderError);
+	source.designPreviewMode = YES;
+	nullElement = [[MADPrintPageElementTextDynamic alloc] initWithDefinition:definition];
+	XCTAssertEqualObjects(nullElement.text, @"");
+
+	// Empty string: blank, no error, distinct from NULL at the resolution boundary.
+	source.columnValue = @"";
+	MADPrintPageElementTextDynamic *emptyElement = [[MADPrintPageElementTextDynamic alloc] initWithDefinition:definition];
+	XCTAssertEqualObjects(emptyElement.text, @"");
+	XCTAssertNil(emptyElement.renderError);
+	source.designPreviewMode = NO;
+	emptyElement = [[MADPrintPageElementTextDynamic alloc] initWithDefinition:definition];
+	XCTAssertEqualObjects(emptyElement.text, @"");
+
+	// Missing key: normal rendering keeps the characterised blank; design preview
+	// shows an explicit missing-field placeholder naming the key.
+	source.columnValue = nil;
+	MADPrintPageElementTextDynamic *absentNormal = [[MADPrintPageElementTextDynamic alloc] initWithDefinition:definition];
+	XCTAssertEqualObjects(absentNormal.text, @"");
+	XCTAssertNil(absentNormal.renderError);
+	source.designPreviewMode = YES;
+	MADPrintPageElementTextDynamic *absentPreview = [[MADPrintPageElementTextDynamic alloc] initWithDefinition:definition];
+	NSString *expectedPlaceholder = [NSString localizedStringWithFormat:
+		NSLocalizedString(@"[Missing field: %@]", nil), @"Invoice0.Total"];
+	XCTAssertEqualObjects(absentPreview.text, expectedPlaceholder);
+	XCTAssertNil(absentPreview.renderError);
+
+	// A read failure remains an error and is never replaced by the placeholder.
+	source.columnValue = @42;
+	source.columnError = [NSError errorWithDomain:@"MADPrintTestRead" code:5
+										   userInfo:@{ NSLocalizedDescriptionKey: @"read failed" }];
+	MADPrintPageElementTextDynamic *failedElement = [[MADPrintPageElementTextDynamic alloc] initWithDefinition:definition];
+	XCTAssertEqualObjects(failedElement.text, @"");
+	XCTAssertNotNil(failedElement.renderError);
+	XCTAssertEqualObjects(failedElement.renderError.userInfo[NSUnderlyingErrorKey], source.columnError);
 }
 
 #pragma mark - MADPrintPageElementImage

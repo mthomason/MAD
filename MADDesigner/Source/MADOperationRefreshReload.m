@@ -14,6 +14,8 @@
 #import "MADRefreshOperationReload.h"
 #import "MADOperationRefreshReloadProtocol.h"
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADProgressTracker.h>
+#import <MADFoundation/MADOperationQueue.h>
 
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADKeyChain.h>
@@ -34,6 +36,18 @@
 
 #import <Foundation/NSArray.h>
 
+static NSError *MADRefreshReloadCancelledError(void) {
+	return [NSError errorWithDomain:MADOperationRefreshErrorDomain
+							   code:MADOperationRefreshErrorCancelled
+						   userInfo:@{
+		NSLocalizedDescriptionKey: NSLocalizedString(@"The refresh was cancelled before publication.",
+			@"Refresh cancelled before publication."),
+		NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Cancellation took effect before the new result was committed; the previous result was left unchanged.",
+			@"Refresh cancellation reason."),
+		@"code": @"E_CANCELLED"
+	}];
+}
+
 @interface MADOperationRefreshReload ()
 
 	@property (nonatomic, readwrite, weak) MADocument *document;
@@ -41,9 +55,9 @@
 	@property (nonatomic, readwrite, assign) BOOL completedSuccessfully;
 	@property (nonatomic, readwrite, strong) id /* UIViewController * */ <MADOperationRefreshReloadProtocol> viewController;
 	@property (nonatomic, readwrite, strong) MADDatabaseConnection *databaseConnection;
-	@property (atomic) NSUInteger latestRecordCount;
-	@property (atomic, assign) BOOL updatePending;
-	@property (nonatomic, strong) dispatch_queue_t updateQueue;
+	@property (nonatomic, strong) MADProgressTracker *rowProgressTracker;
+	@property (nonatomic, strong) NSLock *rowProgressLock;
+	@property (nonatomic, assign) BOOL rowProgressFinalized;
 
 @end
 
@@ -52,7 +66,8 @@
 }
 
 - (void)dealloc {
-	_updateQueue = NULL;
+	[self cancelRowProgress];
+	[[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 - (MADCredential *)getCredentialsForKey:(NSString *)key {
@@ -70,17 +85,84 @@
 			  databaseConnection: (MADDatabaseConnection *)databaseConnection {
 	if (self = [super init]) {
 		_skipCount = 0; _displayCount = 0;
+		_rowProgressLock = [[NSLock alloc] init];
+		_rowProgressFinalized = NO;
 		_databaseConnection = databaseConnection;
 		_viewController = viewController;
 		_document = document;
 		_completedSuccessfully = NO;
-		_updateQueue = dispatch_queue_create("com.mad.designer.updateQueue", DISPATCH_QUEUE_SERIAL);
+		MADProgressScheduler scheduler = ^(NSTimeInterval delay, dispatch_block_t work) {
+			if (delay <= 0.0 && [NSThread isMainThread]) {
+				work();
+			} else if (delay <= 0.0) {
+				dispatch_async(dispatch_get_main_queue(), work);
+			} else {
+				dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+							   dispatch_get_main_queue(), work);
+			}
+		};
+		MADProgressClock clock = ^NSTimeInterval{
+			return [NSProcessInfo processInfo].systemUptime;
+		};
+		_rowProgressTracker = [[MADProgressTracker alloc] initWithMinimumInterval:(1.0 / 30.0)
+																		scheduler:scheduler
+																			clock:clock];
+		// The tracker clears this handler on finish and cancel, so retaining the
+		// operation until the terminal delivery runs does not leave a cycle.
+		_rowProgressTracker.deliveryHandler = ^(NSUInteger value) {
+			MADOperationRefreshReload *sself = self;
+			if (sself.isCancelled) return;
+			id <MADOperationRefreshReloadProtocol> viewController = sself.viewController;
+			if (viewController == nil) return;
+			[viewController operation:sself updateRecordsRead:value];
+		};
 	}
 	return self;
 }
 
+- (BOOL)claimRowProgressFinalization {
+	[self.rowProgressLock lock];
+	BOOL already = self.rowProgressFinalized;
+	if (!already) self.rowProgressFinalized = YES;
+	[self.rowProgressLock unlock];
+	return !already;
+}
+
+- (void)cancelRowProgress {
+	if (![self claimRowProgressFinalization]) return;
+	[self.rowProgressTracker cancel];
+}
+
+- (void)cancel {
+	[self cancelRowProgress];
+	NSArray<NSOperation *> *operations = [self.internalQueue.operations copy];
+	for (NSOperation *operation in operations) {
+		if (operation != self.finishingOperation) [operation cancel];
+	}
+	[super cancel];
+}
+
+- (void)finishRowProgressWithValue:(NSUInteger)value success:(BOOL)success {
+	// Both the refresh completion block and the finishing operation can report
+	// the terminal count on different threads.  Exactly one of them wins, and a
+	// cancel that claimed the terminal state first cannot be overwritten by a
+	// late success (or the reverse).
+	if (![self claimRowProgressFinalization]) return;
+	if (success) {
+		[self.rowProgressTracker finishWithValue:value];
+	} else {
+		[self.rowProgressTracker cancel];
+	}
+}
+
+- (NSUInteger)rowsReceivedCount { return self.rowProgressTracker.updatesReceivedCount; }
+- (NSUInteger)rowDeliveriesScheduled { return self.rowProgressTracker.scheduledDeliveryCount; }
+- (NSUInteger)rowDeliveriesCompleted { return self.rowProgressTracker.deliveredCount; }
+- (NSUInteger)lastDeliveredRowCount { return self.rowProgressTracker.lastDeliveredValue; }
+
 - (void)execute {
 	if (self.cancelled) {
+		[self cancelRowProgress];
 		return [self finish];
 	}
 	if (_document.storeContext != nil && _document.storeContext.store.isMADQLStore) {
@@ -103,9 +185,21 @@
 	[refresh addDependency: initializeMainDataTable];
 	[refresh addDependency: getCredentials];
 	[refresh addDependency: initialize];
+	MADOperationRefreshReload * __weak weakRowProgressSelf = self;
+	__weak MADOperationRefresh *weakRefresh = refresh;
+	refresh.completionBlock = ^{
+		MADOperationRefreshReload *strongSelf = weakRowProgressSelf;
+		MADOperationRefresh *strongRefresh = weakRefresh;
+		if (strongSelf == nil) return;
+		BOOL success = strongRefresh != nil && strongRefresh.errors.count == 0 && !strongRefresh.isCancelled;
+		MADocument *strongDocument = strongSelf.document;
+		[strongSelf finishRowProgressWithValue:(strongDocument != nil ? strongDocument.numberOfResults : 0)
+										success:success];
+	};
 	
 	MADRefreshOperationReload *reload = [[MADRefreshOperationReload alloc] initWithDocument: document
 																			 viewController: (NSObject <MADOperationRefreshReloadProtocol> *)_viewController];
+	reload.groupOperation = self;
 	[reload addDependency:refresh];
 	
 	NSArray <__kindof NSOperation *> *operations = [[NSArray alloc] initWithObjects: getCredentials, initializeMainDataTable, initialize, reload, refresh, nil];
@@ -113,26 +207,38 @@
 	MADOperationRefreshReload * __weak wself = self;
 	NSBlockOperation *finishingOperation = [NSBlockOperation blockOperationWithBlock:^{
 		MADOperationRefreshReload *sself = wself;
+		if (sself == nil) return;
 		MADocument *sdocument = sself.document;
 		[sself ignoreDatabase:sdocument.database];
-		[sself updateNumberOfRecords:sdocument.numberOfResults];
-		sself.viewController = nil;
+		NSArray<NSError *> *refreshErrors = refresh.errors ?: @[];
+		NSArray<NSError *> *reloadErrors = reload.errors ?: @[];
+		BOOL cancelled = sself.isCancelled || refresh.isCancelled || reload.isCancelled ||
+			sself.finishingOperation.isCancelled;
+		BOOL refreshSucceeded = refreshErrors.count == 0 && !refresh.isCancelled;
+		[sself finishRowProgressWithValue:(sdocument != nil ? sdocument.numberOfResults : 0)
+									success:refreshSucceeded];
 		sself.databaseConnection = nil;
-		sself.completedSuccessfully = YES;
-		
-		if ([refresh.errors count] > 0) {
-			for (NSError *error in refresh.errors) {
+		sself.completedSuccessfully = NO;
+
+		if (refreshErrors.count > 0) {
+			for (NSError *error in refreshErrors) {
 				os_log_info(GetDesignerLog(), "%s: Finish error: %@", __PRETTY_FUNCTION__, error);
 			}
-			[sself finishWithError:[[refresh.errors firstObject] copy]];
+			[sself finishWithError:[refreshErrors.firstObject copy]];
 			return;
 		}
-		if ([reload.errors count] > 0) {
-			for (NSError *error in reload.errors) {
+		if (reloadErrors.count > 0) {
+			for (NSError *error in reloadErrors) {
 				os_log_info(GetDesignerLog(), "%s: Finish error: %@", __PRETTY_FUNCTION__, error);
 			}
+			[sself finishWithError:[reloadErrors.firstObject copy]];
+			return;
 		}
-
+		if (cancelled) {
+			[sself finishWithError:MADRefreshReloadCancelledError()];
+			return;
+		}
+		sself.completedSuccessfully = YES;
 		[sself finish];
 	}];
 	
@@ -248,16 +354,10 @@
 											   error: &error];
 		[provider closeAll];
 		if (ok) {
-			NSUInteger count = 0;
-			for (MADQLExecutionRecord *record in trace) {
-				if (record.nodeKind == MADQLBoundNodeKindSourceLocal && record.sourceName.length > 0) {
-					count += record.rowsMaterialized;
-				}
-			}
 			doc.refreshed = YES;
-			dispatch_async(dispatch_get_main_queue(), ^{
-				[sself updateNumberOfRecords: count];
-			});
+			// The terminal row count is delivered once by the finishing operation,
+			// after publication, so the reported count is the result's row count
+			// rather than a race between two terminal deliveries.
 		} else {
 			refreshError = error ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain
 														 code: MADOperationRefreshErrorExecute
@@ -267,6 +367,7 @@
 
 	MADRefreshOperationReload *reload = [[MADRefreshOperationReload alloc] initWithDocument: document
 																			viewController: (NSObject <MADOperationRefreshReloadProtocol> *)_viewController];
+	reload.groupOperation = self;
 	[reload addDependency: refresh];
 
 	NSBlockOperation *finishingOperation = [NSBlockOperation blockOperationWithBlock:^{
@@ -274,12 +375,15 @@
 		if (sself == nil) return;
 		MADocument *sdocument = sself.document;
 		[sself ignoreDatabase: sdocument.database];
-		sself.viewController = nil;
 		sself.databaseConnection = nil;
-		if (refreshError != nil) {
-			[sself finishWithError: refreshError];
+		sself.completedSuccessfully = NO;
+		if (refreshError != nil || sself.isCancelled || refresh.isCancelled) {
+			NSError *error = refreshError ?: MADRefreshReloadCancelledError();
+			[sself finishRowProgressWithValue:0 success:NO];
+			[sself finishWithError:error];
 			return;
 		}
+		[sself finishRowProgressWithValue:(sdocument != nil ? sdocument.numberOfResults : 0) success:YES];
 		sself.completedSuccessfully = YES;
 		[sself finish];
 	}];
@@ -291,46 +395,21 @@
 }
 
 - (void)reportDocumentDidReadRows:(NSNotification *)sender {
+	if (self.isCancelled) return;
+	id source = sender.object;
+	MADocument *document = self.document;
+	MADDatabase *ownDatabase = document != nil ? document.database : nil;
+	// Only the document's own database may report rows for this operation.  A nil
+	// database (closed document, failed preparation) or an unattributed post must
+	// not contaminate the count either.
+	if (ownDatabase == nil || source != ownDatabase) return;
 	NSNumber *rowNumber = sender.userInfo[MADDatabaseNumberOfRowsReadKey];
+	if (![rowNumber isKindOfClass:[NSNumber class]]) return;
 	[self updateNumberOfRecords:rowNumber.unsignedIntegerValue];
 }
 
 - (void)updateNumberOfRecords:(NSUInteger)numberOfRecords {
-	// Store latest value atomically
-	self.latestRecordCount = numberOfRecords;
-	
-	// Use serial queue for update management
-	dispatch_async(self.updateQueue, ^{
-		if (!self.updatePending) {
-			self.updatePending = YES;
-			
-			// Immediate first update
-			[self performUpdate];
-			
-			// Schedule deferred final update
-			dispatch_async(dispatch_get_main_queue(), ^{
-				if (self.updatePending) {
-					[self performFinalUpdate];
-				}
-			});
-		}
-	});
-}
-
-- (void)performUpdate {
-	self.updatePending = NO;
-	NSUInteger currentCount = self.latestRecordCount;
-	dispatch_async(dispatch_get_main_queue(), ^{
-		[self.viewController operation:self updateRecordsRead:currentCount];
-	});
-}
-
-- (void)performFinalUpdate {
-	self.updatePending = NO;
-	NSUInteger currentCount = self.latestRecordCount;
-	dispatch_async(dispatch_get_main_queue(), ^{
-		[self.viewController operation:self updateRecordsRead:currentCount];
-	});
+	[self.rowProgressTracker updateValue:numberOfRecords];
 }
 
 - (void)watchDatabase:(MADDatabase *)database {

@@ -10,6 +10,10 @@
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MADFoundation/madlog.h>
 
+@protocol MADOperationRefreshPreparation <NSObject>
+- (BOOL)prepareForRefreshWithError:(NSError * _Nullable * _Nullable)error;
+@end
+
 static NSString * const MADOperationRefreshInitializeErrorDomain =
 	@"com.everydayapps.operation.refresh.initialize";
 
@@ -38,8 +42,26 @@ static NSString * const MADOperationRefreshInitializeErrorDomain =
 		return [self finish];
 	}
 
+	id document = self.document;
+	if ([document respondsToSelector:@selector(prepareForRefreshWithError:)]) {
+		__block BOOL prepared = NO;
+		__block NSError *prepareError = nil;
+		dispatch_block_t prepare = ^{
+			prepared = [(id<MADOperationRefreshPreparation>)document prepareForRefreshWithError:&prepareError];
+		};
+		if ([NSThread isMainThread]) prepare();
+		else dispatch_sync(dispatch_get_main_queue(), prepare);
+		if (!prepared) {
+			NSError *failure = prepareError ?: [NSError errorWithDomain: MADOperationRefreshInitializeErrorDomain
+																   code: 2
+															   userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The refresh could not be prepared.", @"Refresh preparation failure without a detail.") }];
+			[self finishWithError:failure];
+			return;
+		}
+	}
 	NSError *error = nil;
-	MADDataResult *pending = [self.document beginRefreshResultWithError:&error];
+	MADDataResult *pending = [document beginRefreshResultWithError:&error];
 	if (pending == nil) {
 		NSError *failure = error ?: [NSError errorWithDomain: MADOperationRefreshInitializeErrorDomain
 														code: 1

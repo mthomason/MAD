@@ -26,6 +26,7 @@
 #import <MADCocoaExtensions/UIApplication+Helpers.h>
 
 #import "MADocument.h"
+#import "MADocumentResult.h"
 #import "MADReportFormatter.h"
 #import "MADPrintPageRenderer.h"
 
@@ -93,6 +94,12 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 		}
 		item = self.placeholderItem;
 	} else {                                                                                    //Return URL to PDF printout.
+		MADocument *document = self.document;
+		NSError *verifyError = nil;
+		if (document != nil && ![document verifyCurrentResultForExportWithError:&verifyError]) {
+			// Refuse before replacing preview.pdf or starting a PDF context.
+			return nil;
+		}
 		NSString *temporaryDirectoryPath = NSTemporaryDirectory();
 		NSURL *temporaryDirectory = [NSURL fileURLWithPath: temporaryDirectoryPath];
 		item = [temporaryDirectory URLByAppendingPathComponent:@"preview.pdf"];
@@ -112,6 +119,11 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 
 - (BOOL)writeToPdf:(NSURL *)fileURL withViewController:(UIViewController *)window {
 
+	MADocument *verifiedDocument = self.document;
+	NSError *verifyError = nil;
+	if (verifiedDocument != nil && ![verifiedDocument verifyCurrentResultForExportWithError:&verifyError]) {
+		return NO;
+	}
 	[self disableUserInteraction:window.view];
 
 	UIView *mainWindow = [[UIApplication sharedApplication] safeKeyWindow];

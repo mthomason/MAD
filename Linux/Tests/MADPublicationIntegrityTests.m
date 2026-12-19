@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #endif
 #import <MAD/MADPublicationReceipt.h>
+#import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADQLStatement.h>
 #import <MAD/MADQLDocumentPersistence.h>
 
@@ -153,6 +154,64 @@ static void testDeclarationDigestDependsOnOrderAndTypes(void) {
 				   "declaration digest is deterministic");
 }
 
+
+@interface MADPITestCacheDocument : MADHeadlessDocument
+@property (nonatomic, copy) NSURL *testCacheURL;
+@end
+
+@implementation MADPITestCacheDocument
+@synthesize testCacheURL = _testCacheURL;
+- (NSURL *)urlDataTableCache {
+	return _testCacheURL;
+}
+@end
+
+static void testOwnPendingMapIsIgnoredOnlyByExactNameWhileForeignGenerationsStillCount(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *directoryPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"mad-pending-map-%@", NSUUID.UUID.UUIDString]];
+	NSURL *directory = [NSURL fileURLWithPath: directoryPath isDirectory: YES];
+	MAD_PASS([fileManager createDirectoryAtURL: directory withIntermediateDirectories: YES attributes: nil error: NULL],
+			 "pending-map temp directory created");
+	NSURL *stableMapURL = [directory URLByAppendingPathComponent: @"stable.mdcache"];
+	MAD_PASS([fileManager createFileAtPath: stableMapURL.path contents: [NSData data] attributes: nil], "stable map created");
+	MADPITestCacheDocument *document = [[MADPITestCacheDocument alloc] initWithFileURL:
+		[directory URLByAppendingPathComponent: @"fixture.mad"]];
+	document.testCacheURL = stableMapURL;
+
+	MAD_PASS(!MADPublicationCacheHasRetainedModernGeneration(document), "only the stable map is not a retained modern generation");
+	MAD_PASS(!MADPublicationCacheHasRetainedModernGenerationIgnoring(document, nil), "nil ignore set matches the plain scan");
+
+	NSString *ownMap = [NSUUID.UUID.UUIDString stringByAppendingPathExtension: @"mdcache"];
+	MAD_PASS([fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent: ownMap]
+								  contents: [NSData data] attributes: nil], "own pending map created");
+	MAD_PASS(MADPublicationCacheHasRetainedModernGeneration(document), "a UUID map counts as foreign without an ignore set");
+	MAD_PASS(!MADPublicationCacheHasRetainedModernGenerationIgnoring(document, [NSSet setWithObject: ownMap]),
+			 "the exact own pending map is ignored");
+	MAD_PASS(MADPublicationCacheHasRetainedModernGenerationIgnoring(document, [NSSet setWithObject: @"different.mdcache"]),
+			 "a different ignored name does not hide the own map");
+	MAD_PASS(MADPublicationCacheHasRetainedModernGenerationIgnoring(document,
+		[NSSet setWithObject: [@"prefix" stringByAppendingString: ownMap]]),
+			 "a prefix of the own name does not ignore it");
+
+	NSString *foreignMap = [NSUUID.UUID.UUIDString stringByAppendingPathExtension: @"mdcache"];
+	MAD_PASS([fileManager createFileAtPath: [directoryPath stringByAppendingPathComponent: foreignMap]
+								  contents: [NSData data] attributes: nil], "foreign generation map created");
+	MAD_PASS(MADPublicationCacheHasRetainedModernGenerationIgnoring(document, [NSSet setWithObject: ownMap]),
+			 "a concurrent foreign generation still counts while only the own map is ignored");
+	MAD_PASS(!MADPublicationCacheHasRetainedModernGenerationIgnoring(document,
+		[NSSet setWithObjects: ownMap, foreignMap, nil]),
+			 "passing both exact names leaves only the stable map");
+	MAD_PASS([fileManager removeItemAtPath: [directoryPath stringByAppendingPathComponent: ownMap] error: NULL],
+			 "own pending map removed");
+	MAD_PASS(MADPublicationCacheHasRetainedModernGeneration(document),
+			 "the foreign generation remains retained");
+	MAD_PASS(MADPublicationCacheHasRetainedModernGenerationIgnoring(document, [NSSet setWithObject: ownMap]),
+			 "ignoring an absent own map does not hide a foreign generation");
+	[document release];
+	[fileManager removeItemAtURL: directory error: NULL];
+}
+
 static void testDurablePinProtectsPruneAndDeadMarkerIsReclaimed(void) {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSString *directoryPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -247,4 +306,5 @@ MAD_TEST_MAIN("MADPublicationIntegrityTests",
 			  MAD_TEST(testParameterIdentityCanonicalizationAndDistinctions),
 			  MAD_TEST(testDeclarationDigestDependsOnOrderAndTypes),
 			  MAD_TEST(testDurablePinProtectsPruneAndDeadMarkerIsReclaimed),
+			  MAD_TEST(testOwnPendingMapIsIgnoredOnlyByExactNameWhileForeignGenerationsStillCount),
 			  MAD_TEST(testWindowsOpenHandleLeavesRowForNextPrune));

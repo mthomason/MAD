@@ -227,6 +227,18 @@ FOUNDATION_EXPORT BOOL MADPublicationInstallGeneration(id<MADDocumentDataProtoco
 														NSError * _Nullable * _Nullable error);
 FOUNDATION_EXPORT NSDate * _Nullable MADPublicationManifestPublishedAt(NSDictionary *manifest);
 
+/// Canonical, length-prefixed SHA-256 fingerprint of the parts of a document
+/// definition that determine which rows a refresh returns, their order,
+/// grouping and source binding: selected query, databases and credentials,
+/// custom SQL, tables, joins, predicates, groups, sort, query limit mode and the
+/// typed runtime parameter bindings.  Selected display columns are omitted so a
+/// projection-only edit keeps the same fingerprint.  Values are typed so two
+/// bindings with identical display text never collide, and every field is
+/// length-prefixed so delimiters inside SQL or text cannot collide.  Returns nil
+/// when `document` is nil.
+FOUNDATION_EXPORT NSString * _Nullable MADPublicationRowSemanticsFingerprint(id<MADDocumentDataProtocol> document,
+																				  NSDictionary<NSString *, id> * _Nullable parameterValues);
+
 /// Strict, deterministic parameter declaration digest and value fingerprint
 /// helpers for the CLI app's 2-parameter identity record (documented contract).
 FOUNDATION_EXPORT NSString * const MADPublicationParameterFingerprintScheme;
@@ -243,7 +255,13 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable MADPublicationReadFor
 		id<MADDocumentDataProtocol> document,
 		BOOL * _Nullable exists,
 		NSError * _Nullable * _Nullable error);
+/// YES when the cache directory holds a retained modern generation map.  The
+/// commit path supplies the exact pending map names produced by its own
+/// transaction so its just-staged `.mdcache` is not mistaken for a foreign
+/// retained generation; readers pass nil and count every non-stable map.
 FOUNDATION_EXPORT BOOL MADPublicationCacheHasRetainedModernGeneration(id<MADDocumentDataProtocol> document);
+FOUNDATION_EXPORT BOOL MADPublicationCacheHasRetainedModernGenerationIgnoring(id<MADDocumentDataProtocol> document,
+																							  NSSet<NSString *> * _Nullable ignoredFileNames);
 
 NS_ASSUME_NONNULL_END
 

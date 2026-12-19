@@ -23,6 +23,7 @@
 #import <MADSqlite3/MADDataTableFast.h>
 
 #import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADDocumentExecution.h>
 #import <MAD/MADPublication.h>
 #import <MAD/MADQLError.h>
 #import <MAD/RptqStoreContext.h>
@@ -78,6 +79,21 @@ static NSError *MADOperationRefreshCancelledError(void) {
 		NSLocalizedFailureReasonErrorKey : NSLocalizedString(@"Cancellation took effect before the new result was committed; the previous result was left unchanged.", @"Refresh cancellation reason."),
 		@"code": @"E_CANCELLED"
 	}];
+}
+
+/// Translate a publication-layer stale staging refusal into the refresh
+/// operation's stable error contract (the same code the pre-execution
+/// adapter returned), preserving the descriptive message.
+static NSError *MADOperationRefreshPublicationError(NSError *publishError) {
+	if (publishError == nil) return nil;
+	if ([publishError.domain isEqualToString: MADDocumentExecutionErrorDomain] &&
+		publishError.code == MADDocumentExecutionErrorStaleResult) {
+		return [NSError errorWithDomain: MADOperationRefreshErrorDomain
+								   code: MADOperationRefreshErrorStale
+							   userInfo: @{ NSLocalizedDescriptionKey:
+			publishError.localizedDescription ?: NSLocalizedString(@"A newer refresh superseded the staged result; it was not published.", @"Stale publication refused.") }];
+	}
+	return publishError;
 }
 
 static BOOL MADOperationRefreshIsCancellationError(id error) {
@@ -633,7 +649,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 											  error: &publishError];
 	if (!published) {
 		if (error != NULL) {
-			*error = publishError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain
+			*error = MADOperationRefreshPublicationError(publishError) ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain
 														code: MADOperationRefreshErrorCache
 													userInfo: @{ NSLocalizedDescriptionKey:
 						NSLocalizedString(@"The refresh result could not be published.", @"Refresh publication failure without a detail.") }];
@@ -694,7 +710,17 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	self.stagedResult = staged;
 	// Never write into the live result: the initializer must have staged one.
 	if (staged == nil) {
-		NSError *error = [NSError errorWithDomain: MADOperationRefreshErrorDomain
+		NSError *dependencyError = nil;
+		for (NSOperation *dependency in self.dependencies) {
+			if ([dependency respondsToSelector:@selector(errors)]) {
+				NSArray<NSError *> *dependencyErrors = ((MADOperation *)dependency).errors;
+				if (dependencyErrors.count > 0) {
+					dependencyError = dependencyErrors.firstObject;
+					break;
+				}
+			}
+		}
+		NSError *error = dependencyError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain
 											code: MADOperationRefreshErrorNoPendingResult
 										userInfo: @{
 			NSLocalizedDescriptionKey : NSLocalizedString(@"The refresh result was not staged.", @"No staged result to fill."),
@@ -1037,7 +1063,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 											  error: &publishError];
 	if (!published) {
 		if (error != NULL) {
-			*error = publishError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain
+			*error = MADOperationRefreshPublicationError(publishError) ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain
 														code: MADOperationRefreshErrorCache
 													userInfo: @{ NSLocalizedDescriptionKey:
 						NSLocalizedString(@"The composed result could not be published.", @"Composed refresh publication failure without a detail.") }];
@@ -1069,6 +1095,15 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	if ([self cancellationRequested]) {
 		[self finishCancelledWithCleanup: nil];
 		return;
+	}
+	for (NSOperation *dependency in self.dependencies) {
+		if ([dependency respondsToSelector:@selector(errors)]) {
+			NSArray<NSError *> *dependencyErrors = ((MADOperation *)dependency).errors;
+			if (dependencyErrors.count > 0) {
+				[self completeWithError:dependencyErrors.firstObject cleanupErrors:nil];
+				return;
+			}
+		}
 	}
 	if (document == nil) {
 		[self completeWithError: [NSError errorWithDomain: MADOperationRefreshErrorDomain

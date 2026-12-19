@@ -76,7 +76,29 @@
 #pragma mark -
 #pragma mark Actions & Activities
 
+- (BOOL)verifyResultForExportWithTitle:(NSString *)title {
+	MADocument *document = self.document;
+	NSError *verifyError = nil;
+	if (document != nil && [document verifyCurrentResultForExportWithError:&verifyError]) {
+		return YES;
+	}
+	if (document == nil) {
+		verifyError = [NSError errorWithDomain:MADocumentErrorDomain
+											code:MADocumentErrorResultMissing
+										userInfo:@{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"There is no report result to print or export. Refresh the report first.",
+				@"Export refusal when no result is installed.") }];
+	}
+	[self presentVerificationFailureWithTitle:title
+										error:verifyError
+									 fallback:NSLocalizedString(@"The displayed result cannot be printed or exported. Refresh the report before trying again.",
+										 @"Fallback message when a result fails verification before printing or exporting.")];
+	return NO;
+}
+
 - (IBAction)activity:(id)sender {
+	NSString *exportTitle = NSLocalizedString(@"Export Unavailable", @"Alert title when export is unavailable.");
+	if (![self verifyResultForExportWithTitle:exportTitle]) return;
 	_activityExporting = YES;
 	self.pageSlider.enabled = NO;
 	
@@ -161,7 +183,13 @@
 		if (sharedController) {
 			MADViewerController *sself = weakself;
 			if (!sself) return;
-			
+			NSString *printTitle = NSLocalizedString(@"Print Unavailable", @"Alert title when printing is unavailable.");
+			if (![sself verifyResultForExportWithTitle:printTitle]) {
+				sself.pageSlider.enabled = YES;
+				[sself.tabBarController enableTabBarItems];
+				return;
+			}
+			sself.pageSlider.enabled = NO;
 			MADocument *document = sself.document;
 			document.activityDelegate = sself;
 			[document updatePrintingReportFormatter];
