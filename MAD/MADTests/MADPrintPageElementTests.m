@@ -243,6 +243,39 @@ typedef UIFont MADElementTestFont;
 
 @end
 
+// A data source that implements the optional unified First/Last selector.  The
+// element must use it in place of the legacy per-scope selectors.
+@interface MADPrintTestUnifiedDataSource : MADPrintTestDataSource
+@property (nonatomic, strong) id unifiedValue;
+@property (nonatomic, strong) NSError *unifiedError;
+@property (nonatomic, assign) BOOL calledUnified;
+@property (nonatomic, copy) NSString *unifiedColumn;
+@property (nonatomic, assign) MTAggregateGroupByType unifiedScope;
+@property (nonatomic, assign) int64_t unifiedGroupNumber;
+@property (nonatomic, assign) NSUInteger unifiedPageIndex;
+@end
+
+@implementation MADPrintTestUnifiedDataSource
+- (__kindof NSObject <NSCopying, NSSecureCoding> * _Nullable)firstLastAggregateValueForField:(NSString *)columnKey
+	function:(MTAggregateFunctionType)function
+	scope:(MTAggregateGroupByType)scope
+	groupKeys:(NSArray * _Nullable)groupKeys
+	groupNumber:(int64_t)groupNumber
+	pageIndex:(NSUInteger)pageIndex
+	error:(NSError * __autoreleasing *)error {
+	self.calledUnified = YES;
+	self.unifiedColumn = columnKey;
+	self.unifiedScope = scope;
+	self.unifiedGroupNumber = groupNumber;
+	self.unifiedPageIndex = pageIndex;
+	if (self.unifiedError != nil) {
+		if (error != NULL) *error = self.unifiedError;
+		return nil;
+	}
+	return (__kindof NSObject <NSCopying, NSSecureCoding> *)self.unifiedValue;
+}
+@end
+
 // A definition double for the types whose real reference needs a query graph: the
 // element asks it for exactly these selectors.  It subclasses the real reference so
 // the factory's casts stay honest.
@@ -824,7 +857,7 @@ typedef UIFont MADElementTestFont;
 	element = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
 
 	XCTAssertEqualObjects(element.text, @"99");
-	XCTAssertEqual(source.lastRowIDsPage, (NSUInteger)3);
+	XCTAssertNotEqual(source.lastRowIDsPage, (NSUInteger)3, @"a section aggregate must not read the page row-id list");
 	XCTAssertEqual(source.lastGroupKeysRowID, (int64_t)8);
 	XCTAssertEqual(source.lastGroupNumber, (int64_t)1);
 	XCTAssertEqualObjects(source.lastDataForRowsColumn, @"Invoice0.Total");
@@ -1003,6 +1036,54 @@ typedef UIFont MADElementTestFont;
 	definition.testType = MADPrintPageElementTypeGroupKey;
 	XCTAssertEqualObjects(NSStringFromClass([[MADPrintPageElement newDocumentObject:definition] class]),
 						  @"MADPrintPageElementTextGroupKey");
+}
+
+- (void)testAggregateInMemoryFirstLastPrefersUnifiedDatasourceValue {
+	MADPrintTestUnifiedDataSource *source = [[MADPrintTestUnifiedDataSource alloc] init];
+	source.groupKeysAnswer = @[ @"GroupKey" ];
+	source.unifiedValue = @1234;
+	MADPrintTestAggregateDefinition *definition = [[MADPrintTestAggregateDefinition alloc] init];
+	definition.testDatasource = source;
+	definition.testFieldKey = @"Invoice0.Total";
+	definition.testCalculateInMemory = YES;
+	definition.testGroupType = MTAggregateGroupByTypePage;
+	definition.testFunctionType = MTAggregateFunctionTypeLast;
+	definition.pageIndex = 4;
+
+	MADPrintPageElementAggregate *element = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
+	XCTAssertNil(element.renderError);
+	XCTAssertEqualObjects(element.text, @"1234");
+	XCTAssertTrue(source.calledUnified);
+	XCTAssertEqualObjects(source.unifiedColumn, @"Invoice0.Total");
+	XCTAssertEqual(source.unifiedScope, MTAggregateGroupByTypePage);
+	XCTAssertEqual(source.unifiedPageIndex, (NSUInteger)4);
+	XCTAssertEqual(source.lastPageLastIndex, (NSUInteger)0, @"legacy page selector must not run");
+	XCTAssertEqual(source.lastRowIDsPage, (NSUInteger)0, @"the unified datasource owns page membership");
+
+	source.unifiedError = [NSError errorWithDomain:@"UnifiedRead" code:77 userInfo:@{
+		NSLocalizedDescriptionKey: @"unified first/last failed" }];
+	MADPrintPageElementAggregate *failed = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
+	XCTAssertNotNil(failed.renderError);
+	XCTAssertEqualObjects(failed.text, @"");
+	XCTAssertEqualObjects(failed.renderError.userInfo[NSUnderlyingErrorKey], source.unifiedError);
+	XCTAssertEqual(failed.renderError.code, MADReportRenderErrorAggregateQueryFailed);
+}
+
+- (void)testAggregateInMemoryUnifiedFirstLastCachesNilAbsence {
+	MADPrintTestUnifiedDataSource *source = [[MADPrintTestUnifiedDataSource alloc] init];
+	source.groupKeysAnswer = @[ @"GroupKey" ];
+	source.unifiedValue = nil;
+	MADPrintTestAggregateDefinition *definition = [[MADPrintTestAggregateDefinition alloc] init];
+	definition.testDatasource = source;
+	definition.testFieldKey = @"Invoice0.Total";
+	definition.testCalculateInMemory = YES;
+	definition.testGroupType = MTAggregateGroupByTypeReport;
+	definition.testFunctionType = MTAggregateFunctionTypeFirst;
+
+	MADPrintPageElementAggregate *element = [[MADPrintPageElementAggregate alloc] initWithDefinition:definition];
+	XCTAssertTrue(source.calledUnified);
+	XCTAssertNil(element.renderError, @"an absent nested-page/report row is not an error");
+	XCTAssertEqualObjects(element.text, @"");
 }
 
 - (void)testFactoryReturnsNilForUnsupportedTypes {

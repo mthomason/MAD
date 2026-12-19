@@ -21,12 +21,14 @@
 #import <MADAPI/MADQuery.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADAggregateDiagnostics.h>
+#import <MADFoundation/NSString+Comparison.h>
 #import <MADFoundation/madlog.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADArrayCaching.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 
 #import <MADAPI/MADDatabase.h>
+#import <Foundation/NSLock.h>
 #import <MADAPI/MADAliases.h>
 #import <MAD/MADParameters+QueryCacheAggregate.h>
 #import <MAD/MADPublication.h>
@@ -102,6 +104,270 @@ static NSError *MADRenderAggregateError(NSInteger code,
 	return [NSError errorWithDomain:MADReportRenderErrorDomain code:effectiveCode userInfo:info];
 }
 
+
+static const NSUInteger MADRenderAggregateResultCacheCapacity = 256;
+
+static id MADRenderCacheCopyValue(id value) {
+	if (value == nil) return nil;
+	if ([value isKindOfClass:[NSString class]] ||
+		[value isKindOfClass:[NSNumber class]] ||
+		[value isKindOfClass:[NSData class]]) {
+		return [value copy];
+	}
+	if ([value isKindOfClass:[NSNull class]]) return [NSNull null];
+	return value;
+}
+
+static MADDataType MADRenderColumnTypeForKey(MADDataTableFast *table, NSString *key) {
+	if (key.length == 0 || table == nil) return MADDataTypeUnknown;
+	MADDataColumn *direct = table.columns[key];
+	if (direct != nil) return direct.type;
+	for (MADDataColumn *column in table.columns.allValues) {
+		if ([column.fieldName isEqualToString:key] ||
+			[column.identifier isEqualToString:key]) {
+			return column.type;
+		}
+	}
+	return MADDataTypeUnknown;
+}
+
+static id MADRenderNormalizeAggregateGroupValue(id value, MADDataType columnType) {
+	if (value == nil || [value isKindOfClass:[NSNull class]]) return [NSNull null];
+	if (columnType == MADDataTypeDecimal) {
+		NSString *text = nil;
+		if ([value isKindOfClass:[NSDecimalNumber class]] ||
+			[value isKindOfClass:[NSNumber class]]) {
+			text = [(NSNumber *)value stringValue];
+		} else if ([value isKindOfClass:[NSString class]]) {
+			text = (NSString *)value;
+		}
+		if (text.length > 0 && !MADDecimalStringIsNonFinite(text)) {
+			NSString *canonical = MADDecimalCanonicalString(text);
+			if (canonical != nil) return [canonical copy];
+		}
+		return MADRenderCacheCopyValue(value);
+	}
+	switch (columnType) {
+		case MADDataTypeBit:
+		case MADDataTypeInteger:
+		case MADDataTypeShort:
+		case MADDataTypeLong:
+		case MADDataTypeLongLong:
+		case MADDataTypeInt24:
+		case MADDataTypeNumber:
+		case MADDataTypeDouble:
+		case MADDataTypeFloat:
+		case MADDataTypeEnum: {
+			if ([value isKindOfClass:[NSNumber class]]) {
+				NSString *text = [(NSNumber *)value stringValue];
+				if (text.length > 0 && !MADDecimalStringIsNonFinite(text)) {
+					NSString *canonical = MADDecimalCanonicalString(text);
+					if (canonical != nil) return [canonical copy];
+				}
+			}
+			return MADRenderCacheCopyValue(value);
+		}
+		default:
+			break;
+	}
+	NSString *collation = [MADDatabaseSqlite3 collationForColumnType:columnType];
+	if ([collation isEqualToString:@"COLLATE LSASC"] && [value isKindOfClass:[NSString class]]) {
+		NSData *folded = MADStringOrderedFoldedUTF8Data((NSString *)value);
+		if (folded != nil) return folded;
+	}
+	return MADRenderCacheCopyValue(value);
+}
+
+@interface MADRenderAggregateCacheKey : NSObject <NSCopying>
+@property (nonatomic, copy, nullable) NSString *generationIdentifier;
+@property (nonatomic, assign) uint64_t tableIdentity;
+@property (nonatomic, assign) int64_t queryIdentifier;
+@property (nonatomic, copy) NSString *columnKey;
+@property (nonatomic, assign) int16_t columnType;
+@property (nonatomic, assign) int16_t functionType;
+@property (nonatomic, assign) int16_t groupByType;
+@property (nonatomic, copy) NSArray *groupValues;
+@property (nonatomic, copy) NSArray *groupColumnTypes;
+@property (nonatomic, assign) int64_t groupNumber;
+@property (nonatomic, assign) NSUInteger pageIndex;
+@property (nonatomic, copy) NSArray *pageRowIDs;
+@property (nonatomic, copy) NSArray *sortKeys;
+@property (nonatomic, copy) NSArray *sortAscending;
+@property (nonatomic, copy) NSArray *sortColumnTypes;
+@end
+
+@implementation MADRenderAggregateCacheKey
+
+- (instancetype)init {
+	if (self = [super init]) {
+		_columnKey = @"";
+		_groupValues = @[];
+		_groupColumnTypes = @[];
+		_pageRowIDs = @[];
+		_sortKeys = @[];
+		_sortAscending = @[];
+		_sortColumnTypes = @[];
+	}
+	return self;
+}
+
+- (id)copyWithZone:(NSZone *)zone __unused {
+	return self;
+}
+
+static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
+	return hash * 33u + value;
+}
+
+- (NSUInteger)hash {
+	NSUInteger hash = 5381u;
+	hash = MADCachedKeyMix(hash, _generationIdentifier.hash);
+	hash = MADCachedKeyMix(hash, (NSUInteger)(_tableIdentity ^ (_tableIdentity >> 32)));
+	hash = MADCachedKeyMix(hash, (NSUInteger)(_queryIdentifier ^ (_queryIdentifier >> 32)));
+	hash = MADCachedKeyMix(hash, _columnKey.hash);
+	hash = MADCachedKeyMix(hash, (NSUInteger)(uint16_t)_columnType);
+	hash = MADCachedKeyMix(hash, (NSUInteger)(uint16_t)_functionType);
+	hash = MADCachedKeyMix(hash, (NSUInteger)(uint16_t)_groupByType);
+	hash = MADCachedKeyMix(hash, _groupValues.hash);
+	hash = MADCachedKeyMix(hash, _groupColumnTypes.hash);
+	hash = MADCachedKeyMix(hash, (NSUInteger)(_groupNumber ^ (_groupNumber >> 32)));
+	hash = MADCachedKeyMix(hash, _pageIndex);
+	hash = MADCachedKeyMix(hash, _pageRowIDs.hash);
+	hash = MADCachedKeyMix(hash, _sortKeys.hash);
+	hash = MADCachedKeyMix(hash, _sortAscending.hash);
+	hash = MADCachedKeyMix(hash, _sortColumnTypes.hash);
+	return hash;
+}
+
+- (BOOL)isEqual:(id)object {
+	if (object == self) return YES;
+	if (![object isKindOfClass:[MADRenderAggregateCacheKey class]]) return NO;
+	MADRenderAggregateCacheKey *other = (MADRenderAggregateCacheKey *)object;
+	if (_tableIdentity != other.tableIdentity ||
+		_queryIdentifier != other.queryIdentifier ||
+		_columnType != other.columnType ||
+		_functionType != other.functionType ||
+		_groupByType != other.groupByType ||
+		_groupNumber != other.groupNumber ||
+		_pageIndex != other.pageIndex) {
+		return NO;
+	}
+	if (_generationIdentifier != other.generationIdentifier &&
+		![_generationIdentifier isEqualToString:other.generationIdentifier]) return NO;
+	return (_columnKey == other.columnKey || [_columnKey isEqualToString:other.columnKey]) &&
+		(_groupValues == other.groupValues || [_groupValues isEqualToArray:other.groupValues]) &&
+		(_groupColumnTypes == other.groupColumnTypes || [_groupColumnTypes isEqualToArray:other.groupColumnTypes]) &&
+		(_pageRowIDs == other.pageRowIDs || [_pageRowIDs isEqualToArray:other.pageRowIDs]) &&
+		(_sortKeys == other.sortKeys || [_sortKeys isEqualToArray:other.sortKeys]) &&
+		(_sortAscending == other.sortAscending || [_sortAscending isEqualToArray:other.sortAscending]) &&
+		(_sortColumnTypes == other.sortColumnTypes || [_sortColumnTypes isEqualToArray:other.sortColumnTypes]);
+}
+
+@end
+
+@interface MADRenderAggregateCacheEntry : NSObject
+@property (nonatomic, strong) id<NSCopying> key;
+@property (nonatomic, strong, nullable) id value;
+@end
+@implementation MADRenderAggregateCacheEntry
+@end
+
+@interface MADRenderAggregateResultCache : NSObject {
+	NSLock *_lock;
+	NSMutableDictionary<id<NSCopying>, MADRenderAggregateCacheEntry *> *_entries;
+	NSMutableArray<id<NSCopying>> *_order;
+	NSUInteger _capacity;
+}
+- (instancetype)initWithCapacity:(NSUInteger)capacity;
+- (BOOL)lookupKey:(id<NSCopying>)key value:(id _Nullable * _Nullable)outValue;
+- (void)storeKey:(id<NSCopying>)key value:(nullable id)value;
+- (void)removeAllObjects;
+- (NSUInteger)count;
+@end
+
+@implementation MADRenderAggregateResultCache
+
+- (instancetype)initWithCapacity:(NSUInteger)capacity {
+	if (self = [super init]) {
+		_capacity = MAX(capacity, (NSUInteger)1);
+		_lock = [[NSLock alloc] init];
+		_entries = [[NSMutableDictionary alloc] initWithCapacity:_capacity];
+		_order = [[NSMutableArray alloc] initWithCapacity:_capacity];
+	}
+	return self;
+}
+
+- (BOOL)lookupKey:(id<NSCopying>)key value:(id _Nullable * _Nullable)outValue {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_cache_lookups);
+	[_lock lock];
+	MADRenderAggregateCacheEntry *entry = _entries[key];
+	if (entry == nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_cache_misses);
+		[_lock unlock];
+		return NO;
+	}
+	MAD_AGGREGATE_DIAG_INC(MADDiag_cache_hits);
+	id storedKey = entry.key;
+	[_order removeObjectIdenticalTo:storedKey];
+	[_order addObject:storedKey];
+	id value = entry.value;
+	[_lock unlock];
+	if (outValue != NULL) *outValue = value;
+	return YES;
+}
+
+- (void)storeKey:(id<NSCopying>)key value:(nullable id)value {
+	if (key == nil) return;
+	id<NSCopying> copyKey = [key copyWithZone:NULL];
+	[_lock lock];
+	MADRenderAggregateCacheEntry *existing = _entries[copyKey];
+	if (existing != nil) {
+		existing.value = value;
+		[_order removeObjectIdenticalTo:existing.key];
+		[_order addObject:existing.key];
+		[_lock unlock];
+		return;
+	}
+	while (_order.count >= _capacity) {
+		id oldest = _order.firstObject;
+		if (oldest == nil) break;
+		[_order removeObjectAtIndex:0];
+		[_entries removeObjectForKey:oldest];
+		MAD_AGGREGATE_DIAG_INC(MADDiag_cache_evictions);
+	}
+	MADRenderAggregateCacheEntry *entry = [[MADRenderAggregateCacheEntry alloc] init];
+	entry.key = copyKey;
+	entry.value = value;
+	_entries[copyKey] = entry;
+	[_order addObject:copyKey];
+	MAD_AGGREGATE_DIAG_INC(MADDiag_cache_inserts);
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	uint64_t currentEntries = (uint64_t)_order.count;
+	if (currentEntries > MADAggregateDiagnosticCounters[MADDiag_cache_peak_entries]) {
+		MADAggregateDiagnosticCounters[MADDiag_cache_peak_entries] = currentEntries;
+	}
+#endif
+	[_lock unlock];
+}
+
+- (void)removeAllObjects {
+	[_lock lock];
+	MAD_AGGREGATE_DIAG_INC(MADDiag_cache_clears);
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_cache_entries_at_clear, _order.count);
+	[_entries removeAllObjects];
+	[_order removeAllObjects];
+	[_lock unlock];
+}
+
+- (NSUInteger)count {
+	[_lock lock];
+	NSUInteger count = _order.count;
+	[_lock unlock];
+	return count;
+}
+
+@end
+
 @interface MADDocumentRenderDataSource ()
 // YES when an export pinned a specific result with -pinResult:explicitly:YES.  The
 // formatter's own -pinRenderResultToCurrentResult pins with explicitly:NO, so a
@@ -113,6 +379,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 @property (nonatomic, weak, nullable) MADDataTableFast *knownColumnTable;
 @property (nonatomic, assign) NSUInteger knownColumnCount;
 @property (nonatomic, copy, nullable) NSSet<NSString *> *knownColumnIdentifiers;
+@property (nonatomic, strong) MADRenderAggregateResultCache *aggregateResultCache;
 @end
 
 @implementation MADDocumentRenderDataSource
@@ -120,8 +387,13 @@ static NSError *MADRenderAggregateError(NSInteger code,
 - (instancetype)initWithDocument:(id <MADDocumentRenderProtocol>)document {
 	if (self = [super init]) {
 		_document = document;
+		_aggregateResultCache = [[MADRenderAggregateResultCache alloc] initWithCapacity: MADRenderAggregateResultCacheCapacity];
 	}
 	return self;
+}
+
+- (void)clearAggregateResultCache {
+	[_aggregateResultCache removeAllObjects];
 }
 
 - (void)releaseResultProtection {
@@ -140,6 +412,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 }
 
 - (void)pinResult:(MADDataResult *)result explicitly:(BOOL)explicitly {
+	[self clearAggregateResultCache];
 	[self releaseResultProtection];
 	self.result = nil;
 	self.resultPinnedExplicitly = explicitly;
@@ -190,6 +463,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 
 - (void)clearImplicitPin {
 	if (!self.resultPinnedExplicitly) {
+		[self clearAggregateResultCache];
 		[self releaseResultProtection];
 		self.result = nil;
 	}
@@ -415,6 +689,67 @@ static NSError *MADRenderAggregateError(NSInteger code,
 	return result;
 }
 
+
+- (MADRenderAggregateCacheKey *)cacheKeyForColumnKey:(NSString *)columnKey
+											function:(MTAggregateFunctionType)function
+											   scope:(MTAggregateGroupByType)scope
+										   groupKeys:(nullable NSArray *)groupKeys
+										 groupNumber:(int64_t)groupNumber
+											  rowIDs:(nullable NSArray *)rowIDs
+										   pageIndex:(NSUInteger)pageIndex
+									   sortSensitive:(BOOL)sortSensitive
+											   table:(MADDataTableFast *)table {
+	MADRenderAggregateCacheKey *key = [[MADRenderAggregateCacheKey alloc] init];
+	id <MADDocumentRenderProtocol> document = self.document;
+	MADDataResult *result = self.result;
+	key.generationIdentifier = result.identifier;
+	key.tableIdentity = (uint64_t)(uintptr_t)table;
+	key.queryIdentifier = [document respondsToSelector:@selector(renderQueryIdentifier)]
+		? document.renderQueryIdentifier : 0;
+	key.columnKey = columnKey ?: @"";
+	key.columnType = (int16_t)MADRenderColumnTypeForKey(table, key.columnKey);
+	key.functionType = (int16_t)function;
+	key.groupByType = (int16_t)scope;
+	key.groupNumber = groupNumber;
+	key.pageIndex = scope == MTAggregateGroupByTypePage ? pageIndex : 0;
+	NSArray <NSSortDescriptor *> *sortDescriptors = table.sortDescriptors;
+	NSUInteger groupCount = groupKeys.count;
+	if (groupCount > 0) {
+		NSMutableArray *values = [NSMutableArray arrayWithCapacity:groupCount];
+		NSMutableArray *types = [NSMutableArray arrayWithCapacity:groupCount];
+		for (NSUInteger level = 0; level < groupCount; level++) {
+			MADDataType type = MADDataTypeUnknown;
+			if (level < sortDescriptors.count) {
+				type = MADRenderColumnTypeForKey(table, sortDescriptors[level].key);
+			}
+			[types addObject:@((int16_t)type)];
+			id raw = level < groupKeys.count ? groupKeys[level] : [NSNull null];
+			id normalized = MADRenderNormalizeAggregateGroupValue(raw, type);
+			[values addObject:normalized ?: [NSNull null]];
+		}
+		key.groupValues = values;
+		key.groupColumnTypes = types;
+	}
+	if (scope == MTAggregateGroupByTypePage) {
+		key.pageRowIDs = rowIDs != nil ? [NSArray arrayWithArray:rowIDs] : @[];
+	}
+	if (sortSensitive) {
+		NSMutableArray *sortKeys = [NSMutableArray arrayWithCapacity:sortDescriptors.count];
+		NSMutableArray *ascending = [NSMutableArray arrayWithCapacity:sortDescriptors.count];
+		NSMutableArray *sortTypes = [NSMutableArray arrayWithCapacity:sortDescriptors.count];
+		for (NSSortDescriptor *descriptor in sortDescriptors) {
+			NSString *sortKey = descriptor.key ?: @"";
+			[sortKeys addObject:sortKey];
+			[ascending addObject:@(descriptor.ascending)];
+			[sortTypes addObject:@((int16_t)MADRenderColumnTypeForKey(table, sortKey))];
+		}
+		key.sortKeys = sortKeys;
+		key.sortAscending = ascending;
+		key.sortColumnTypes = sortTypes;
+	}
+	return key;
+}
+
 - (MADResult *)dataForRows:(NSArray *)rowIDs column:(NSString *)columnKey groups:(NSArray *)groupKeys
 				  function:(MTAggregateFunctionType)function groupBy:(MTAggregateGroupByType)groupBy
 					 error:(NSError * __autoreleasing *)error {
@@ -458,6 +793,20 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		}
 		return nil;
 	}
+	MADRenderAggregateCacheKey *cacheKey = [self cacheKeyForColumnKey:columnKey
+		function:function
+		scope:groupBy
+		groupKeys:groupKeys
+		groupNumber:0
+		rowIDs:rowIDs
+		pageIndex:0
+		sortSensitive:(function == MTAggregateFunctionTypeFirst ||
+					   function == MTAggregateFunctionTypeLast)
+		table:table];
+	id cachedValue = nil;
+	if ([[self aggregateResultCache] lookupKey:cacheKey value:&cachedValue]) {
+		return (MADResult *)cachedValue;
+	}
 	NSDictionary <NSNumber *, MADResult *> *parameters = [MADParameters paramatersAggregateByType: groupBy
 																						 function: function
 																						   rowids: rowIDs
@@ -499,7 +848,99 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		}
 		return nil;
 	}
+	[[self aggregateResultCache] storeKey:cacheKey value:result];
 	return result;
+}
+
+
+- (nullable __kindof NSObject <NSCopying, NSSecureCoding> *)firstLastAggregateValueForField:(NSString *)columnKey
+	function:(MTAggregateFunctionType)function
+	scope:(MTAggregateGroupByType)scope
+	groupKeys:(nullable NSArray *)groupKeys
+	groupNumber:(int64_t)groupNumber
+	pageIndex:(NSUInteger)pageIndex
+	error:(NSError * __autoreleasing *)error {
+	if (function != MTAggregateFunctionTypeFirst && function != MTAggregateFunctionTypeLast) {
+		if (error != NULL) {
+			*error = MADRenderAggregateError(MADReportRenderErrorAggregateDefinitionInvalid,
+				NSLocalizedString(@"The aggregate function is not supported for this calculation.", @"Error when an aggregate has an unsupported function."),
+				NSLocalizedString(@"Only First and Last are evaluated from their scope's rows.", @"Failure reason when a non-First/Last aggregate reaches the in-memory path."),
+				columnKey, function, nil, 0);
+		}
+		return nil;
+	}
+	MADDataTableFast *table = self.dataTable;
+	if (table == nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
+		if (error != NULL) {
+			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+				[NSString stringWithFormat: NSLocalizedString(@"The aggregate %@ could not read its scope's rows.", @"Error when an in-memory aggregate cannot read rows because the report has no result table; %@ is the function name."), MADRenderAggregateFunctionName(function)],
+				NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
+				columnKey, function, nil, 0);
+		}
+		return nil;
+	}
+	NSArray *pageRowIDs = nil;
+	if (scope == MTAggregateGroupByTypePage) {
+		pageRowIDs = [self rowIDsForPage:pageIndex];
+	}
+	MADRenderAggregateCacheKey *cacheKey = [self cacheKeyForColumnKey:columnKey
+		function:function
+		scope:scope
+		groupKeys:groupKeys
+		groupNumber:groupNumber
+		rowIDs:pageRowIDs
+		pageIndex:pageIndex
+		sortSensitive:YES
+		table:table];
+	id cachedValue = nil;
+	if ([[self aggregateResultCache] lookupKey:cacheKey value:&cachedValue]) {
+		return (__kindof NSObject <NSCopying, NSSecureCoding> *)cachedValue;
+	}
+	id value = nil;
+	NSError *scopeError = nil;
+	BOOL isFirst = function == MTAggregateFunctionTypeFirst;
+	if (scope == MTAggregateGroupByTypeSection) {
+		NSArray <__kindof NSDictionary *> *rows = [self dataForGroups:groupKeys groupID:groupNumber error:&scopeError];
+		if (scopeError != nil) {
+			if (error != NULL) *error = scopeError;
+			return nil;
+		}
+		if (rows.count == 0) {
+			value = @"";
+		} else {
+			NSDictionary *row = isFirst ? rows.firstObject : rows.lastObject;
+			if ([row isKindOfClass:[NSDictionary class]]) value = row[columnKey];
+		}
+	} else if (scope == MTAggregateGroupByTypePage) {
+		NSDictionary *row = isFirst
+			? [self dataForRowPageFirst:pageIndex error:&scopeError]
+			: [self dataForRowPageLast:pageIndex error:&scopeError];
+		if (scopeError != nil) {
+			if (error != NULL) *error = scopeError;
+			return nil;
+		}
+		if ([row isKindOfClass:[NSDictionary class]]) value = row[columnKey];
+	} else if (scope == MTAggregateGroupByTypeReport) {
+		NSDictionary *row = isFirst
+			? [self dataForRowReportFirst:&scopeError]
+			: [self dataForRowReportLast:&scopeError];
+		if (scopeError != nil) {
+			if (error != NULL) *error = scopeError;
+			return nil;
+		}
+		if ([row isKindOfClass:[NSDictionary class]]) value = row[columnKey];
+	} else {
+		if (error != NULL) {
+			*error = MADRenderAggregateError(MADReportRenderErrorAggregateDefinitionInvalid,
+				NSLocalizedString(@"The aggregate could not read its scope's rows because the scope is unavailable.", @"Error when an aggregate's group-by scope is not one of report, page or group."),
+				NSLocalizedString(@"The aggregate does not name a supported scope.", @"Failure reason when an aggregate group-by type is unknown."),
+				columnKey, function, nil, 0);
+		}
+		return nil;
+	}
+	[[self aggregateResultCache] storeKey:cacheKey value:value];
+	return (__kindof NSObject <NSCopying, NSSecureCoding> *)value;
 }
 
 - (NSUInteger)rowIDFirstOfReport {

@@ -1014,6 +1014,18 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	return [self.renderDataSource dataForRowPageLast: pageIndex error: error];
 }
 
+- (nullable __kindof NSObject <NSCopying, NSSecureCoding> *)firstLastAggregateValueForField:(NSString *)columnKey
+	function:(MTAggregateFunctionType)function
+	scope:(MTAggregateGroupByType)scope
+	groupKeys:(nullable NSArray *)groupKeys
+	groupNumber:(int64_t)groupNumber
+	pageIndex:(NSUInteger)pageIndex
+	error:(NSError * __autoreleasing *)error {
+	return [self.renderDataSource firstLastAggregateValueForField:columnKey
+		function:function scope:scope groupKeys:groupKeys groupNumber:groupNumber
+		pageIndex:pageIndex error:error];
+}
+
 - (NSUInteger)rowIDFirstOfReport { return [self.renderDataSource rowIDFirstOfReport]; }
 
 - (NSUInteger)rowIDLastOfReport { return [self.renderDataSource rowIDLastOfReport]; }

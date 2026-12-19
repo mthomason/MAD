@@ -560,7 +560,10 @@ static NSError *MADAggregateElementEnrichedError(NSError *source,
 		__kindof NSObject <NSSecureCoding, NSCopying> *aggregateResult = nil;
 		if (![definition calculateInMemory]) {
 			
-			NSArray <NSNumber *> *rowIDsForPage  = [datasource rowIDsForPage:definition.pageIndex];
+			NSArray <NSNumber *> *rowIDsForPage = nil;
+			if (definition.groupType == MTAggregateGroupByTypePage) {
+				rowIDsForPage = [datasource rowIDsForPage:definition.pageIndex];
+			}
 			NSError *aggregateError = nil;
 			if ([datasource respondsToSelector: @selector(dataForRows:column:groups:function:groupBy:error:)]) {
 				aggregateResult = [(id)datasource dataForRows: rowIDsForPage
@@ -586,7 +589,26 @@ static NSError *MADAggregateElementEnrichedError(NSError *source,
 			NSArray <__kindof NSDictionary *> *dataForGroup = nil;
 			NSDictionary *dataOfInterest = nil;
 			NSError *aggregateError = nil;
-			switch (definition.groupType) {
+			BOOL usedUnifiedFirstLast = NO;
+			if ([datasource respondsToSelector: @selector(firstLastAggregateValueForField:function:scope:groupKeys:groupNumber:pageIndex:error:)]) {
+				NSObject *value = [(id)datasource firstLastAggregateValueForField:fieldKey
+					function:definition.functionType
+					scope:definition.groupType
+					groupKeys:groupKeys
+					groupNumber:definition.groupNumber
+					pageIndex:definition.pageIndex
+					error:&aggregateError];
+				if (aggregateError != nil) {
+					self.renderError = MADAggregateElementEnrichedError(aggregateError, definition.item, definition.pageIndex, definition.functionType, fieldKey);
+					self.text = @"";
+					return self;
+				}
+				aggregateResult = (__kindof NSObject <NSSecureCoding, NSCopying> *)value;
+				usedUnifiedFirstLast = YES;
+			}
+			if (usedUnifiedFirstLast) {
+				// The data source evaluated and cached the typed value.
+			} else switch (definition.groupType) {
 				case MTAggregateGroupByTypeSection: {
 					
 					if ([datasource respondsToSelector: @selector(dataForGroups:groupID:error:)]) {
@@ -671,7 +693,7 @@ static NSError *MADAggregateElementEnrichedError(NSError *source,
 				self.text = @"";
 				return self;
 			}
-			aggregateResult = dataOfInterest[fieldKey];
+			if (!usedUnifiedFirstLast) aggregateResult = dataOfInterest[fieldKey];
 		}
 		
 		NSError *formatError = nil;

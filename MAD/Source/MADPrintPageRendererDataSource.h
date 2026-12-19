@@ -128,6 +128,19 @@ extern NSString * const MADReportRenderFieldKeyErrorKey;
 - (nullable NSDictionary *)dataForRowPageLast:(NSUInteger)pageIndex
 										error:(NSError * _Nullable __autoreleasing *)error;
 
+/// Typed First/Last value for one field and scope.  `groupKeys` are the already
+/// resolved ancestor keys for section scope; `pageIndex` addresses the page for
+/// page scope.  A data source that implements this may reuse one typed result across
+/// placements within an unchanged prepared render; other data sources are still
+/// driven through the required selectors above.
+- (nullable __kindof NSObject <NSCopying, NSSecureCoding> *)firstLastAggregateValueForField:(NSString *)columnKey
+	function:(MTAggregateFunctionType)function
+	scope:(MTAggregateGroupByType)scope
+	groupKeys:(nullable NSArray *)groupKeys
+	groupNumber:(int64_t)groupNumber
+	pageIndex:(NSUInteger)pageIndex
+	error:(NSError * _Nullable __autoreleasing *)error;
+
 @end
 
 #endif

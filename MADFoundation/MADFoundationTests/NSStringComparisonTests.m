@@ -78,4 +78,23 @@
 	XCTAssertEqual(MADStringOrderedCompareUTF8("a", 1, "\xff", 1), NSOrderedAscending);
 }
 
+
+- (void)testFoldedUTF8DataMatchesTheComparisonOrder {
+	NSData *aUpper = MADStringOrderedFoldedUTF8Data(@"A");
+	NSData *aLower = MADStringOrderedFoldedUTF8Data(@"a");
+	XCTAssertNotNil(aUpper);
+	XCTAssertNotNil(aLower);
+	XCTAssertEqualObjects(aUpper, aLower);
+	XCTAssertEqualObjects(MADStringOrderedFoldedUTF8Data(@"Å"),
+						  MADStringOrderedFoldedUTF8Data(@"å"));
+	XCTAssertNotEqualObjects(MADStringOrderedFoldedUTF8Data(@"e"),
+							 MADStringOrderedFoldedUTF8Data(@"é"));
+	// NUL is retained as an ordinary UTF-8 byte, and nil folds as the empty data.
+	XCTAssertEqualObjects(MADStringOrderedFoldedUTF8Data([NSString stringWithFormat:@"a%cb", (char)0]),
+						  MADStringOrderedFoldedUTF8Data([NSString stringWithFormat:@"A%cB", (char)0]));
+	XCTAssertNotEqualObjects(MADStringOrderedFoldedUTF8Data([NSString stringWithFormat:@"a%cb", (char)0]),
+							 MADStringOrderedFoldedUTF8Data([NSString stringWithFormat:@"a%cc", (char)0]));
+	XCTAssertEqualObjects(MADStringOrderedFoldedUTF8Data(nil), [NSData data]);
+}
+
 @end
