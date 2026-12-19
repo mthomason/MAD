@@ -54,6 +54,7 @@ static BOOL MADAggregateFunctionSupportsArithmetic(MADDataType type) {
 		case MADDataTypeDouble:
 		case MADDataTypeNumber:
 		case MADDataTypeDecimal:
+		case MADDataTypeEnum:
 			return YES;
 		default:
 			return NO;

@@ -51,6 +51,7 @@
 		4CDA7A0D00000000000000A1 /* MADModelValueTypesTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0D00000000000000B1 /* MADModelValueTypesTests.m */; };
 		4CDA7A0E00000000000000A1 /* MADQueryPredicateTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0E00000000000000B1 /* MADQueryPredicateTests.m */; };
 		4CDA7A0F00000000000000A1 /* MADQueryCacheAggregateFunctionTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0F00000000000000B1 /* MADQueryCacheAggregateFunctionTests.m */; };
+		4CDA7A9900000000000000A1 /* MADRenderAggregateDataSourceTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A9900000000000000B1 /* MADRenderAggregateDataSourceTests.m */; };
 		4CDA7A1000000000000000A1 /* MADReportSectionRepresentationTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A1000000000000000B1 /* MADReportSectionRepresentationTests.m */; };
 		4CDA7A1100000000000000A1 /* MADNotificationAndOperationTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A1100000000000000B1 /* MADNotificationAndOperationTests.m */; };
 		4CDA7A1200000000000000A1 /* MADQuerySelectExpressionTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A1200000000000000B1 /* MADQuerySelectExpressionTests.m */; };
@@ -701,6 +702,7 @@
 		4CDA7A0D00000000000000B1 /* MADModelValueTypesTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADModelValueTypesTests.m; sourceTree = "<group>"; };
 		4CDA7A0E00000000000000B1 /* MADQueryPredicateTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQueryPredicateTests.m; sourceTree = "<group>"; };
 		4CDA7A0F00000000000000B1 /* MADQueryCacheAggregateFunctionTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQueryCacheAggregateFunctionTests.m; sourceTree = "<group>"; };
+		4CDA7A9900000000000000B1 /* MADRenderAggregateDataSourceTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADRenderAggregateDataSourceTests.m; sourceTree = "<group>"; };
 		4CDA7A1000000000000000B1 /* MADReportSectionRepresentationTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADReportSectionRepresentationTests.m; sourceTree = "<group>"; };
 		4CDA7A1100000000000000B1 /* MADNotificationAndOperationTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADNotificationAndOperationTests.m; sourceTree = "<group>"; };
 		4CDA7A1200000000000000B1 /* MADQuerySelectExpressionTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQuerySelectExpressionTests.m; sourceTree = "<group>"; };
@@ -2000,6 +2002,7 @@
 				4CDA7A0D00000000000000B1 /* MADModelValueTypesTests.m */,
 				4CDA7A0E00000000000000B1 /* MADQueryPredicateTests.m */,
 				4CDA7A0F00000000000000B1 /* MADQueryCacheAggregateFunctionTests.m */,
+				4CDA7A9900000000000000B1 /* MADRenderAggregateDataSourceTests.m */,
 				4CDA7A1000000000000000B1 /* MADReportSectionRepresentationTests.m */,
 				4CDA7A1100000000000000B1 /* MADNotificationAndOperationTests.m */,
 				4CDA7A1200000000000000B1 /* MADQuerySelectExpressionTests.m */,
@@ -2793,6 +2796,7 @@
 				4CDA7A0D00000000000000A1 /* MADModelValueTypesTests.m in Sources */,
 				4CDA7A0E00000000000000A1 /* MADQueryPredicateTests.m in Sources */,
 				4CDA7A0F00000000000000A1 /* MADQueryCacheAggregateFunctionTests.m in Sources */,
+				4CDA7A9900000000000000A1 /* MADRenderAggregateDataSourceTests.m in Sources */,
 				4CDA7A1000000000000000A1 /* MADReportSectionRepresentationTests.m in Sources */,
 				4CDA7A1100000000000000A1 /* MADNotificationAndOperationTests.m in Sources */,
 				4CDA7A1200000000000000A1 /* MADQuerySelectExpressionTests.m in Sources */,

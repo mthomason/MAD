@@ -29,6 +29,7 @@
 
 #import <MADAPI/MADDatabase.h>
 #import <Foundation/NSLock.h>
+#include <math.h>
 #import <MADAPI/MADAliases.h>
 #import <MAD/MADParameters+QueryCacheAggregate.h>
 #import <MAD/MADPublication.h>
@@ -131,13 +132,36 @@ static MADDataType MADRenderColumnTypeForKey(MADDataTableFast *table, NSString *
 	return MADDataTypeUnknown;
 }
 
+// NSNumber's -stringValue keeps about 16 significant digits, so two distinct
+// IEEE doubles whose values differ in the last bits collapse to the same string
+// (1.0000000000000002 and 1.0000000000000004 both answer "1").  A floating
+// group key must be rendered with a round-trip-representation spelling so the
+// cache key distinguishes exactly what SQLite's "column = ?" distinguishes.
+// NSDecimalNumber stays on its exact stringValue; integer NSNumber keeps its
+// exact decimal spelling.  The SQL predicate for a floating/Number column binds
+// the NSNumber itself (MADDatabaseDataBinding's double path), so this matches
+// the equality the predicate actually evaluates.
+static NSString *MADRenderNumericGroupValueText(NSNumber *number, MADDataType columnType) {
+	if ([number isKindOfClass:[NSDecimalNumber class]]) {
+		return number.stringValue;
+	}
+	const char *type = number.objCType;
+	BOOL floating = type != NULL && (type[0] == 'f' || type[0] == 'd');
+	if (floating && (columnType == MADDataTypeFloat || columnType == MADDataTypeDouble ||
+					 columnType == MADDataTypeNumber)) {
+		double value = number.doubleValue;
+		if (!isfinite(value)) return number.stringValue;
+		return [NSString stringWithFormat:@"%.17g", value];
+	}
+	return number.stringValue;
+}
+
 static id MADRenderNormalizeAggregateGroupValue(id value, MADDataType columnType) {
 	if (value == nil || [value isKindOfClass:[NSNull class]]) return [NSNull null];
 	if (columnType == MADDataTypeDecimal) {
 		NSString *text = nil;
-		if ([value isKindOfClass:[NSDecimalNumber class]] ||
-			[value isKindOfClass:[NSNumber class]]) {
-			text = [(NSNumber *)value stringValue];
+		if ([value isKindOfClass:[NSNumber class]]) {
+			text = MADRenderNumericGroupValueText((NSNumber *)value, columnType);
 		} else if ([value isKindOfClass:[NSString class]]) {
 			text = (NSString *)value;
 		}
@@ -159,7 +183,7 @@ static id MADRenderNormalizeAggregateGroupValue(id value, MADDataType columnType
 		case MADDataTypeFloat:
 		case MADDataTypeEnum: {
 			if ([value isKindOfClass:[NSNumber class]]) {
-				NSString *text = [(NSNumber *)value stringValue];
+				NSString *text = MADRenderNumericGroupValueText((NSNumber *)value, columnType);
 				if (text.length > 0 && !MADDecimalStringIsNonFinite(text)) {
 					NSString *canonical = MADDecimalCanonicalString(text);
 					if (canonical != nil) return [canonical copy];
@@ -187,6 +211,7 @@ static id MADRenderNormalizeAggregateGroupValue(id value, MADDataType columnType
 @property (nonatomic, assign) int16_t functionType;
 @property (nonatomic, assign) int16_t groupByType;
 @property (nonatomic, copy) NSArray *groupValues;
+@property (nonatomic, copy) NSArray *groupColumnKeys;
 @property (nonatomic, copy) NSArray *groupColumnTypes;
 @property (nonatomic, assign) int64_t groupNumber;
 @property (nonatomic, assign) NSUInteger pageIndex;
@@ -202,6 +227,7 @@ static id MADRenderNormalizeAggregateGroupValue(id value, MADDataType columnType
 	if (self = [super init]) {
 		_columnKey = @"";
 		_groupValues = @[];
+		_groupColumnKeys = @[];
 		_groupColumnTypes = @[];
 		_pageRowIDs = @[];
 		_sortKeys = @[];
@@ -213,6 +239,13 @@ static id MADRenderNormalizeAggregateGroupValue(id value, MADDataType columnType
 
 - (id)copyWithZone:(NSZone *)zone __unused {
 	return self;
+}
+
+/// Report-scope results are the expensive whole-report aggregates (for example a
+/// report-footer SUM over every row); the cache keeps them from being displaced by
+/// bounded page/group entries while the render snapshot is resident.
+- (BOOL)isReportScoped {
+	return _groupByType == MTAggregateGroupByTypeReport;
 }
 
 static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
@@ -229,6 +262,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	hash = MADCachedKeyMix(hash, (NSUInteger)(uint16_t)_functionType);
 	hash = MADCachedKeyMix(hash, (NSUInteger)(uint16_t)_groupByType);
 	hash = MADCachedKeyMix(hash, _groupValues.hash);
+	hash = MADCachedKeyMix(hash, _groupColumnKeys.hash);
 	hash = MADCachedKeyMix(hash, _groupColumnTypes.hash);
 	hash = MADCachedKeyMix(hash, (NSUInteger)(_groupNumber ^ (_groupNumber >> 32)));
 	hash = MADCachedKeyMix(hash, _pageIndex);
@@ -260,6 +294,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	if (!sameGeneration) return NO;
 	return (_columnKey == other.columnKey || [_columnKey isEqualToString:other.columnKey]) &&
 		(_groupValues == other.groupValues || [_groupValues isEqualToArray:other.groupValues]) &&
+		(_groupColumnKeys == other.groupColumnKeys || [_groupColumnKeys isEqualToArray:other.groupColumnKeys]) &&
 		(_groupColumnTypes == other.groupColumnTypes || [_groupColumnTypes isEqualToArray:other.groupColumnTypes]) &&
 		(_pageRowIDs == other.pageRowIDs || [_pageRowIDs isEqualToArray:other.pageRowIDs]) &&
 		(_sortKeys == other.sortKeys || [_sortKeys isEqualToArray:other.sortKeys]) &&
@@ -272,6 +307,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 @interface MADRenderAggregateCacheEntry : NSObject
 @property (nonatomic, strong) id<NSCopying> key;
 @property (nonatomic, strong, nullable) id value;
+@property (nonatomic, assign) BOOL reportScoped;
 @end
 @implementation MADRenderAggregateCacheEntry
 @end
@@ -280,6 +316,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	NSLock *_lock;
 	NSMutableDictionary<id<NSCopying>, MADRenderAggregateCacheEntry *> *_entries;
 	NSMutableArray<id<NSCopying>> *_order;
+	NSMutableArray<id<NSCopying>> *_reportOrder;
 	NSUInteger _capacity;
 }
 - (instancetype)initWithCapacity:(NSUInteger)capacity;
@@ -297,6 +334,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 		_lock = [[NSLock alloc] init];
 		_entries = [[NSMutableDictionary alloc] initWithCapacity:_capacity];
 		_order = [[NSMutableArray alloc] initWithCapacity:_capacity];
+		_reportOrder = [[NSMutableArray alloc] initWithCapacity:MIN(_capacity, (NSUInteger)16)];
 	}
 	return self;
 }
@@ -312,8 +350,9 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	}
 	MAD_AGGREGATE_DIAG_INC(MADDiag_cache_hits);
 	id storedKey = entry.key;
-	[_order removeObjectIdenticalTo:storedKey];
-	[_order addObject:storedKey];
+	NSMutableArray<id<NSCopying>> *order = entry.reportScoped ? _reportOrder : _order;
+	[order removeObjectIdenticalTo:storedKey];
+	[order addObject:storedKey];
 	id value = entry.value;
 	[_lock unlock];
 	if (outValue != NULL) *outValue = value;
@@ -324,48 +363,53 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	if (key == nil) return;
 	id<NSCopying> copyKey = [key copyWithZone:NULL];
 	[_lock lock];
+	BOOL reportScoped = [(id)copyKey isKindOfClass:[MADRenderAggregateCacheKey class]] &&
+		[(MADRenderAggregateCacheKey *)copyKey isReportScoped];
 	MADRenderAggregateCacheEntry *existing = _entries[copyKey];
 	if (existing != nil) {
 		existing.value = value;
-		[_order removeObjectIdenticalTo:existing.key];
-		[_order addObject:existing.key];
+		NSMutableArray<id<NSCopying>> *order = existing.reportScoped ? _reportOrder : _order;
+		[order removeObjectIdenticalTo:existing.key];
+		[order addObject:existing.key];
 		[_lock unlock];
 		return;
 	}
-	while (_order.count >= _capacity) {
-		id oldest = _order.firstObject;
+	// Evict the oldest non-report entry first, so report-scope totals stay
+	// resident while page/group entries cycle; the total remains bounded by
+	// _capacity and only report-scope entries are evicted when all slots are
+	// report-scope.
+	while (_entries.count >= _capacity) {
+		NSMutableArray<id<NSCopying>> *victimOrder = _order.count > 0 ? _order : _reportOrder;
+		id oldest = victimOrder.firstObject;
 		if (oldest == nil) break;
-		[_order removeObjectAtIndex:0];
+		[victimOrder removeObjectAtIndex:0];
 		[_entries removeObjectForKey:oldest];
 		MAD_AGGREGATE_DIAG_INC(MADDiag_cache_evictions);
 	}
 	MADRenderAggregateCacheEntry *entry = [[MADRenderAggregateCacheEntry alloc] init];
 	entry.key = copyKey;
 	entry.value = value;
+	entry.reportScoped = reportScoped;
 	_entries[copyKey] = entry;
-	[_order addObject:copyKey];
+	[(reportScoped ? _reportOrder : _order) addObject:copyKey];
 	MAD_AGGREGATE_DIAG_INC(MADDiag_cache_inserts);
-#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
-	uint64_t currentEntries = (uint64_t)_order.count;
-	if (currentEntries > MADAggregateDiagnosticCounters[MADDiag_cache_peak_entries]) {
-		MADAggregateDiagnosticCounters[MADDiag_cache_peak_entries] = currentEntries;
-	}
-#endif
+	MAD_AGGREGATE_DIAG_MAX(MADDiag_cache_peak_entries, _entries.count);
 	[_lock unlock];
 }
 
 - (void)removeAllObjects {
 	[_lock lock];
 	MAD_AGGREGATE_DIAG_INC(MADDiag_cache_clears);
-	MAD_AGGREGATE_DIAG_ADD(MADDiag_cache_entries_at_clear, _order.count);
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_cache_entries_at_clear, _entries.count);
 	[_entries removeAllObjects];
 	[_order removeAllObjects];
+	[_reportOrder removeAllObjects];
 	[_lock unlock];
 }
 
 - (NSUInteger)count {
 	[_lock lock];
-	NSUInteger count = _order.count;
+	NSUInteger count = _entries.count;
 	[_lock unlock];
 	return count;
 }
@@ -720,18 +764,29 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	NSUInteger groupCount = groupKeys.count;
 	if (groupCount > 0) {
 		NSMutableArray *values = [NSMutableArray arrayWithCapacity:groupCount];
+		NSMutableArray *columns = [NSMutableArray arrayWithCapacity:groupCount];
 		NSMutableArray *types = [NSMutableArray arrayWithCapacity:groupCount];
 		for (NSUInteger level = 0; level < groupCount; level++) {
+			NSString *columnKey = nil;
 			MADDataType type = MADDataTypeUnknown;
 			if (level < sortDescriptors.count) {
-				type = MADRenderColumnTypeForKey(table, sortDescriptors[level].key);
+				columnKey = sortDescriptors[level].key;
+				type = MADRenderColumnTypeForKey(table, columnKey);
 			}
+			// The predicate pairs groupKeys positionally with the table's sort
+			// descriptors (MADDataTableFast -whereClauseForGroupKeys:), so the
+			// column identity and its level order are part of the evaluated
+			// membership, not just the key values and their types.  Without
+			// this, changing a group field or reversing group levels can reuse a
+			// result computed for a different row set.
+			[columns addObject:columnKey ?: @""];
 			[types addObject:@((int16_t)type)];
 			id raw = level < groupKeys.count ? groupKeys[level] : [NSNull null];
 			id normalized = MADRenderNormalizeAggregateGroupValue(raw, type);
 			[values addObject:normalized ?: [NSNull null]];
 		}
 		key.groupValues = values;
+		key.groupColumnKeys = columns;
 		key.groupColumnTypes = types;
 	}
 	if (scope == MTAggregateGroupByTypePage) {
