@@ -1,7 +1,8 @@
 # Ordinary-report execution, publication and progress (UX.3)
 
-This record documents the UX.3 architecture on branch `feat/ios-ux3`, based on the
-PR #125 candidate `dad077ca5679e20b7bab625152a6b95eb394a21a`.  It covers the
+This record documents the UX.3 architecture on PR branch `feat/ios-ux3-ordinary-report`, based on
+merged master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc` (PR #125, tree-equivalent to its
+candidate `dad077ca5679e20b7bab625152a6b95eb394a21a`).  It covers the
 shared portable execution component used by UIKit `MADocument` and headless
 `MADHeadlessDocument`, the UIKit offline/publication policy, the design-preview
 boundary, responsive row progress, and the measured paging/index behavior.
@@ -305,8 +306,9 @@ physical-device results.
   passed 58 verify items and MADSERVE 493/493.
 * iOS apps: `MAD Designer` hosted unit suite 147 tests passed (5 live-fixture
   tests skipped without private staging) and `MAD Viewer` built successfully.
-* Windows: isolated checkout of `486c091ed` (shared/engine source identical
-  through `dc2cc2638`) under `C:\dev\MAD-ux3-486c091ed`, leaving `C:\dev\MAD`
+* Windows: isolated checkout of pre-rebase commit `486c091ed` (content-equivalent
+  to rebased `3dfac0b3a`; shared/engine source identical through `d6803fd56`)
+  under `C:\dev\MAD-ux3-486c091ed`, leaving `C:\dev\MAD`
   untouched; `Windows/Engine/build.ps1 -SkipToolchain` built 135 executables
   with 0 failures, including `MADPublicationIntegrityTests` (5/5);
   `dotnet test` passed `Mad.Client.Tests` 25/25 and
