@@ -92,8 +92,9 @@
 #if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
 static NSString *MADAggregateDiagTake(NSString *tag) {
 	char buffer[16384];
-	size_t written = MADAggregateDiagnosticsFormatSummary(buffer, sizeof(buffer), tag.UTF8String);
-	MADAggregateDiagnosticsReset();
+	MADAggregateDiagnosticContext *context = MADAggregateDiagnosticCurrentContext();
+	size_t written = MADAggregateDiagnosticsFormatSummaryForContext(context, buffer, sizeof(buffer), tag.UTF8String);
+	MADAggregateDiagnosticContextReset(context);
 	return [[NSString alloc] initWithBytes:buffer length:written encoding:NSUTF8StringEncoding] ?: @"";
 }
 #endif
@@ -2180,6 +2181,12 @@ static NSString *MADLiveColumnKeyEnding(NSArray<NSString *> *keys, NSString *fie
 	[queue addOperation:refresh];
 	[self waitForOperation:refresh timeout:timeout];
 	[self runMainLoopFor:0.5];
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	if (refresh != nil) {
+		MADAggregateDiagnosticCounters workerCounters = [refresh diagnosticCounters];
+		MADAggregateDiagnosticsMergeCounters(MADAggregateDiagnosticCurrentContext(), &workerCounters);
+	}
+#endif
 	if (outErrors) *outErrors = refresh.errors ?: @[];
 	(void)queue;
 	return refresh;

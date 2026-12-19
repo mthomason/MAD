@@ -55,9 +55,16 @@ int main(int argc, const char *argv[]) {
 		}
 #endif
 
-		int status = MADCLIMain(arguments);
 #if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
-		MADAggregateDiagnosticsWriteSummary(stderr, "cli");
+		MADAggregateDiagnosticContext diagnosticContext;
+		MADAggregateDiagnosticContextReset(&diagnosticContext);
+		MADAggregateDiagnosticSave diagnosticSave;
+		MADAggregateDiagnosticContextEnter(&diagnosticContext, &diagnosticSave);
+		int status = MADCLIMain(arguments);
+		MADAggregateDiagnosticContextLeave(&diagnosticSave);
+		MADAggregateDiagnosticsWriteSummaryForContext(stderr, &diagnosticContext, "cli");
+#else
+		int status = MADCLIMain(arguments);
 #endif
 		return status;
 	}

@@ -13,6 +13,10 @@
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/NSData+Comparison.h>
 #import <Foundation/NSDecimalNumber.h>
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+#import <MADFoundation/MADAggregateDiagnostics.h>
+#import <dispatch/dispatch.h>
+#endif
 
 @interface MADDataTypeTests : XCTestCase
 @end
@@ -134,5 +138,151 @@
 	XCTAssertEqual(MADDecimalStringCompare(@"9", @"1a"), NSOrderedAscending);
 	XCTAssertEqual(MADDecimalStringCompare(@"1a", @"2a"), NSOrderedAscending);
 }
+
+
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+
+/// Two simultaneous independent workloads on separate threads each own a
+/// context.  Resetting one mid-flight neither clears nor contaminates the
+/// other, and both finish with their own exact counts.
+- (void)testDiagnosticContextsIsolateConcurrentWorkloads {
+	__block MADAggregateDiagnosticContext contextA;
+	__block MADAggregateDiagnosticContext contextB;
+	MADAggregateDiagnosticContextReset(&contextA);
+	MADAggregateDiagnosticContextReset(&contextB);
+	dispatch_queue_t queue = dispatch_queue_create("mad.diag.workloads", DISPATCH_QUEUE_CONCURRENT);
+	dispatch_group_t group = dispatch_group_create();
+	dispatch_semaphore_t readyA = dispatch_semaphore_create(0);
+	dispatch_semaphore_t readyB = dispatch_semaphore_create(0);
+	dispatch_semaphore_t goA = dispatch_semaphore_create(0);
+	dispatch_semaphore_t goB = dispatch_semaphore_create(0);
+
+	dispatch_group_async(group, queue, ^{
+		MADAggregateDiagnosticSave save;
+		MADAggregateDiagnosticContextEnter(&contextA, &save);
+		MAD_AGGREGATE_DIAG_ADD(MADDiag_cache_lookups, 1);
+		dispatch_semaphore_signal(readyA);
+		dispatch_semaphore_wait(goA, DISPATCH_TIME_FOREVER);
+		for (int i = 0; i < 10; i++) MAD_AGGREGATE_DIAG_ADD(MADDiag_cache_lookups, 1);
+		MAD_AGGREGATE_DIAG_ADD(MADDiag_decimal_sum_steps, 4);
+		MADAggregateDiagnosticContextLeave(&save);
+	});
+	dispatch_group_async(group, queue, ^{
+		MADAggregateDiagnosticSave save;
+		MADAggregateDiagnosticContextEnter(&contextB, &save);
+		MAD_AGGREGATE_DIAG_ADD(MADDiag_cache_lookups, 2);
+		dispatch_semaphore_signal(readyB);
+		dispatch_semaphore_wait(goB, DISPATCH_TIME_FOREVER);
+		for (int i = 0; i < 20; i++) MAD_AGGREGATE_DIAG_ADD(MADDiag_cache_lookups, 1);
+		MADAggregateDiagnosticContextLeave(&save);
+	});
+
+	XCTAssertEqual(dispatch_semaphore_wait(readyA, DISPATCH_TIME_FOREVER), 0L);
+	XCTAssertEqual(dispatch_semaphore_wait(readyB, DISPATCH_TIME_FOREVER), 0L);
+	// Both workers are paused inside their own contexts.  Resetting A must not
+	// touch B's already-accumulated count.
+	MADAggregateDiagnosticContextReset(&contextA);
+	dispatch_semaphore_signal(goA);
+	dispatch_semaphore_signal(goB);
+	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+
+	XCTAssertEqual(contextA.counters.values[MADDiag_cache_lookups], (uint64_t)10);
+	XCTAssertEqual(contextA.counters.values[MADDiag_decimal_sum_steps], (uint64_t)4);
+	XCTAssertEqual(contextA.counters.values[MADDiag_cache_hits], (uint64_t)0);
+	XCTAssertEqual(contextB.counters.values[MADDiag_cache_lookups], (uint64_t)22);
+	XCTAssertEqual(contextB.counters.values[MADDiag_decimal_sum_steps], (uint64_t)0);
+	XCTAssertEqual(contextB.counters.values[MADDiag_cache_hits], (uint64_t)0);
+}
+
+/// Thread-default contexts are worker-local too: resetting one thread's
+/// default leaves another concurrent worker's counts intact.
+- (void)testDiagnosticThreadDefaultsAreWorkerLocal {
+	dispatch_queue_t queue = dispatch_queue_create("mad.diag.threads", DISPATCH_QUEUE_CONCURRENT);
+	dispatch_group_t group = dispatch_group_create();
+	dispatch_semaphore_t readyA = dispatch_semaphore_create(0);
+	dispatch_semaphore_t readyB = dispatch_semaphore_create(0);
+	dispatch_semaphore_t goA = dispatch_semaphore_create(0);
+	dispatch_semaphore_t goB = dispatch_semaphore_create(0);
+	__block uint64_t countA = 0;
+	__block uint64_t countB = 0;
+	dispatch_group_async(group, queue, ^{
+		MADAggregateDiagnosticsReset();
+		MAD_AGGREGATE_DIAG_ADD(MADDiag_page_builds, 5);
+		dispatch_semaphore_signal(readyA);
+		dispatch_semaphore_wait(goA, DISPATCH_TIME_FOREVER);
+		MAD_AGGREGATE_DIAG_ADD(MADDiag_page_builds, 1);
+		countA = MADAggregateDiagnosticCurrentContext()->counters.values[MADDiag_page_builds];
+	});
+	dispatch_group_async(group, queue, ^{
+		MADAggregateDiagnosticsReset();
+		MAD_AGGREGATE_DIAG_ADD(MADDiag_page_builds, 7);
+		dispatch_semaphore_signal(readyB);
+		dispatch_semaphore_wait(goB, DISPATCH_TIME_FOREVER);
+		countB = MADAggregateDiagnosticCurrentContext()->counters.values[MADDiag_page_builds];
+	});
+	XCTAssertEqual(dispatch_semaphore_wait(readyA, DISPATCH_TIME_FOREVER), 0L);
+	XCTAssertEqual(dispatch_semaphore_wait(readyB, DISPATCH_TIME_FOREVER), 0L);
+	MADAggregateDiagnosticsReset();
+	dispatch_semaphore_signal(goA);
+	dispatch_semaphore_signal(goB);
+	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+	XCTAssertEqual(countA, (uint64_t)6);
+	XCTAssertEqual(countB, (uint64_t)7);
+	XCTAssertEqual(MADAggregateDiagnosticCurrentContext()->counters.values[MADDiag_page_builds], (uint64_t)0);
+}
+
+/// Nesting restores the outer context; a queue hop adopts a context on the
+/// worker and returns to the caller's context afterwards; combining happens
+/// after the work has joined.
+- (void)testDiagnosticNestingQueueHopAndCombine {
+	__block MADAggregateDiagnosticContext outer;
+	MADAggregateDiagnosticContext inner;
+	MADAggregateDiagnosticContext worker;
+	MADAggregateDiagnosticContextReset(&outer);
+	MADAggregateDiagnosticContextReset(&inner);
+	MADAggregateDiagnosticContextReset(&worker);
+
+	MADAggregateDiagnosticSave outerSave;
+	MADAggregateDiagnosticContextEnter(&outer, &outerSave);
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_layout_passes, 2);
+	MADAggregateDiagnosticSave innerSave;
+	MADAggregateDiagnosticContextEnter(&inner, &innerSave);
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_layout_passes, 5);
+	MADAggregateDiagnosticContextLeave(&innerSave);
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_layout_passes, 1);
+
+	dispatch_sync(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+		MADAggregateDiagnosticSave hopSave;
+		MADAggregateDiagnosticContextEnter(&outer, &hopSave);
+		MAD_AGGREGATE_DIAG_ADD(MADDiag_page_builds, 3);
+		MADAggregateDiagnosticContextLeave(&hopSave);
+	});
+	MADAggregateDiagnosticContextLeave(&outerSave);
+
+	XCTAssertEqual(outer.counters.values[MADDiag_layout_passes], (uint64_t)3);
+	XCTAssertEqual(outer.counters.values[MADDiag_page_builds], (uint64_t)3);
+	XCTAssertEqual(inner.counters.values[MADDiag_layout_passes], (uint64_t)5);
+
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_page_builds, 9); // current thread default, not outer
+	MADAggregateDiagnosticSave workerSave;
+	MADAggregateDiagnosticContextEnter(&worker, &workerSave);
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_page_builds, 4);
+	MADAggregateDiagnosticContextLeave(&workerSave);
+	MADAggregateDiagnosticsMergeCounters(&outer, &worker.counters);
+	MADAggregateDiagnosticContextMerge(&outer, &inner);
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_page_builds, 2);
+	XCTAssertEqual(outer.counters.values[MADDiag_page_builds], (uint64_t)7);
+	XCTAssertEqual(outer.counters.values[MADDiag_layout_passes], (uint64_t)8);
+	XCTAssertEqual(MADAggregateDiagnosticCurrentContext()->counters.values[MADDiag_page_builds], (uint64_t)11);
+
+	char summary[1024];
+	size_t written = MADAggregateDiagnosticsFormatSummaryForContext(&outer, summary, sizeof(summary), "combine");
+	XCTAssertGreaterThan(written, (size_t)0);
+	XCTAssertEqual(strstr(summary, "tag=combine") != NULL, true);
+	XCTAssertEqual(strstr(summary, "layout_passes=8") != NULL, true);
+	XCTAssertEqual(strstr(summary, "page_builds=7") != NULL, true);
+}
+
+#endif
 
 @end

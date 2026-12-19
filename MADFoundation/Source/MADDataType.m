@@ -569,7 +569,14 @@ SEL MADDataTypeSelectorForSorting(MADDataType dataType) {
 
 #if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
 
-uint64_t MADAggregateDiagnosticCounters[MADDiag_counter_count];
+#if defined(_MSC_VER) && !defined(__clang__)
+#define MAD_AGGREGATE_DIAGNOSTIC_TLS __declspec(thread)
+#else
+#define MAD_AGGREGATE_DIAGNOSTIC_TLS _Thread_local
+#endif
+
+static MAD_AGGREGATE_DIAGNOSTIC_TLS MADAggregateDiagnosticContext *MADAggregateDiagnosticActiveContext;
+static MAD_AGGREGATE_DIAGNOSTIC_TLS MADAggregateDiagnosticContext MADAggregateDiagnosticDefaultContext;
 
 static const char * const MADAggregateDiagnosticCounterNames[MADDiag_counter_count] = {
 #define MAD_AGGREGATE_DIAG_NAME(name) #name,
@@ -577,20 +584,63 @@ static const char * const MADAggregateDiagnosticCounterNames[MADDiag_counter_cou
 #undef MAD_AGGREGATE_DIAG_NAME
 };
 
-void MADAggregateDiagnosticsReset(void) {
-	for (size_t index = 0; index < (size_t)MADDiag_counter_count; index++) {
-		MADAggregateDiagnosticCounters[index] = 0;
+MADAggregateDiagnosticContext *MADAggregateDiagnosticCurrentContext(void) {
+	MADAggregateDiagnosticContext *context = MADAggregateDiagnosticActiveContext;
+	return context != NULL ? context : &MADAggregateDiagnosticDefaultContext;
+}
+
+void MADAggregateDiagnosticContextEnter(MADAggregateDiagnosticContext *context,
+										MADAggregateDiagnosticSave *save) {
+	if (save == NULL) return;
+	save->previous = MADAggregateDiagnosticActiveContext;
+	if (context != NULL) {
+		MADAggregateDiagnosticActiveContext = context;
 	}
 }
 
-size_t MADAggregateDiagnosticsFormatSummary(char *buffer, size_t capacity, const char *tag) {
+void MADAggregateDiagnosticContextLeave(MADAggregateDiagnosticSave *save) {
+	if (save == NULL) return;
+	MADAggregateDiagnosticActiveContext = save->previous;
+}
+
+void MADAggregateDiagnosticContextReset(MADAggregateDiagnosticContext *context) {
+	if (context == NULL) return;
+	for (size_t index = 0; index < (size_t)MADDiag_counter_count; index++) {
+		context->counters.values[index] = 0;
+	}
+}
+
+void MADAggregateDiagnosticsReset(void) {
+	MADAggregateDiagnosticContextReset(MADAggregateDiagnosticCurrentContext());
+}
+
+void MADAggregateDiagnosticContextMerge(MADAggregateDiagnosticContext *destination,
+										const MADAggregateDiagnosticContext *source) {
+	if (destination == NULL || source == NULL) return;
+	MADAggregateDiagnosticsMergeCounters(destination, &source->counters);
+}
+
+void MADAggregateDiagnosticsMergeCounters(MADAggregateDiagnosticContext *destination,
+										  const MADAggregateDiagnosticCounters *source) {
+	if (destination == NULL || source == NULL) return;
+	for (size_t index = 0; index < (size_t)MADDiag_counter_count; index++) {
+		destination->counters.values[index] += source->values[index];
+	}
+}
+
+size_t MADAggregateDiagnosticsFormatSummaryForContext(const MADAggregateDiagnosticContext *context,
+													  char *buffer, size_t capacity, const char *tag) {
 	if (buffer == NULL || capacity == 0) return 0;
+	if (context == NULL) {
+		buffer[0] = '\0';
+		return 0;
+	}
 	size_t used = 0;
 	int written = snprintf(buffer, capacity, "MAD_AGG_DIAG tag=%s", tag != NULL && tag[0] != '\0' ? tag : "run");
 	if (written < 0) { buffer[0] = '\0'; return 0; }
 	used = (size_t)written < capacity ? (size_t)written : capacity - 1;
 	for (size_t index = 0; index < (size_t)MADDiag_counter_count; index++) {
-		uint64_t value = MADAggregateDiagnosticCounters[index];
+		uint64_t value = context->counters.values[index];
 		if (value == 0) continue;
 		if (used + 3 >= capacity) break;
 		written = snprintf(buffer + used, capacity - used, " %s=%llu",
@@ -604,12 +654,23 @@ size_t MADAggregateDiagnosticsFormatSummary(char *buffer, size_t capacity, const
 	return used;
 }
 
-void MADAggregateDiagnosticsWriteSummary(FILE *stream, const char *tag) {
+size_t MADAggregateDiagnosticsFormatSummary(char *buffer, size_t capacity, const char *tag) {
+	return MADAggregateDiagnosticsFormatSummaryForContext(MADAggregateDiagnosticCurrentContext(),
+														  buffer, capacity, tag);
+}
+
+void MADAggregateDiagnosticsWriteSummaryForContext(FILE *stream,
+												   const MADAggregateDiagnosticContext *context,
+												   const char *tag) {
 	if (stream == NULL) return;
 	char buffer[8192];
-	MADAggregateDiagnosticsFormatSummary(buffer, sizeof(buffer), tag);
+	MADAggregateDiagnosticsFormatSummaryForContext(context, buffer, sizeof(buffer), tag);
 	fprintf(stream, "%s\n", buffer);
 	fflush(stream);
+}
+
+void MADAggregateDiagnosticsWriteSummary(FILE *stream, const char *tag) {
+	MADAggregateDiagnosticsWriteSummaryForContext(stream, MADAggregateDiagnosticCurrentContext(), tag);
 }
 
 #endif

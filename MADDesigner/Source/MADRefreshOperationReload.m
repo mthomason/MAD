@@ -15,6 +15,9 @@
 #import <MAD/MADocument.h>
 #import <MAD/MADNotificationDidFormatPage.h>
 #import <MAD/MADReportFormatter.h>
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+#import <MADFoundation/MADAggregateDiagnostics.h>
+#endif
 
 @interface MADRefreshOperationReload ()
 
@@ -29,6 +32,8 @@
 @property (nonatomic, strong) NSDate *lastFormattingProgressDate;
 @property (nonatomic, assign) BOOL formattingDeliveryScheduled;
 @property (nonatomic, assign) BOOL formattingProgressEnded;
+
+- (void)executeBody;
 
 @end
 
@@ -70,6 +75,29 @@ static void MADRefreshOperationReloadRunOnMain(dispatch_block_t block) {
 - (BOOL)isAsynchronous { return YES; }
 
 - (void)execute {
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	MADAggregateDiagnosticContext *context = self.diagnosticContext;
+	MADAggregateDiagnosticSave save;
+	if (context != NULL) {
+		MADAggregateDiagnosticContextEnter(context, &save);
+	}
+	@try {
+		[self executeBody];
+	} @catch (NSException *exception) {
+		if (context != NULL) {
+			MADAggregateDiagnosticContextLeave(&save);
+		}
+		@throw;
+	}
+	if (context != NULL) {
+		MADAggregateDiagnosticContextLeave(&save);
+	}
+#else
+	[self executeBody];
+#endif
+}
+
+- (void)executeBody {
 	if (self.cancelled) return [self finish];
 	
 	MADRefreshOperationReload * __weak weakself = self;

@@ -178,11 +178,85 @@ typedef enum {
 } MADAggregateDiagnosticCounter;
 #undef MAD_AGGREGATE_DIAG_ENUM
 
-extern uint64_t MADAggregateDiagnosticCounters[MADDiag_counter_count];
+/* Isolated, operation/worker-owned storage.  There is no process-global
+   counter array and no shared reset.
+
+   - Each thread owns a zero-initialised default context (worker-local) and
+     an active-context pointer; an operation that stays on one thread uses
+     the default context and Reset/Format operate on that thread's context.
+   - Nested operations enter/leave an explicit context with a stack save
+     record: counters go to the innermost context and the previous one is
+     restored on leave.
+   - Across a queue hop the caller passes the context explicitly and enters it
+     on the worker thread (Enter/Leave); work on each thread accumulates into
+     one context at a time.
+   - Independent concurrent workloads on separate threads use separate
+     contexts (or separate operations) and never cross-reset each other.
+   - After joining workers, the caller combines fixed-size contexts with
+     Merge or MergeCounters and formats one compact summary.
+
+   Hot-path increments touch only the active context's fixed integer array:
+   no allocation, clock, logging, lock or shared atomic. */
+typedef struct MADAggregateDiagnosticCounters {
+	uint64_t values[MADDiag_counter_count];
+} MADAggregateDiagnosticCounters;
+
+typedef struct MADAggregateDiagnosticContext {
+	MADAggregateDiagnosticCounters counters;
+} MADAggregateDiagnosticContext;
+
+typedef struct MADAggregateDiagnosticSave {
+	MADAggregateDiagnosticContext *previous;
+} MADAggregateDiagnosticSave;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The current thread's active context, or its worker-local default context. */
+MADAggregateDiagnosticContext *MADAggregateDiagnosticCurrentContext(void);
+/* Queue-hop / nesting activation: saves the previous active context. */
+void MADAggregateDiagnosticContextEnter(MADAggregateDiagnosticContext *context,
+										MADAggregateDiagnosticSave *save);
+void MADAggregateDiagnosticContextLeave(MADAggregateDiagnosticSave *save);
+void MADAggregateDiagnosticContextReset(MADAggregateDiagnosticContext *context);
+/* Resets the calling thread's active/default context only. */
+void MADAggregateDiagnosticsReset(void);
+/* Combine after workers have been joined (single-owner, plain addition). */
+void MADAggregateDiagnosticContextMerge(MADAggregateDiagnosticContext *destination,
+										const MADAggregateDiagnosticContext *source);
+void MADAggregateDiagnosticsMergeCounters(MADAggregateDiagnosticContext *destination,
+										  const MADAggregateDiagnosticCounters *source);
+size_t MADAggregateDiagnosticsFormatSummaryForContext(const MADAggregateDiagnosticContext *context,
+													  char *buffer, size_t capacity, const char *tag);
+size_t MADAggregateDiagnosticsFormatSummary(char *buffer, size_t capacity, const char *tag);
+void MADAggregateDiagnosticsWriteSummaryForContext(FILE *stream,
+												   const MADAggregateDiagnosticContext *context,
+												   const char *tag);
+void MADAggregateDiagnosticsWriteSummary(FILE *stream, const char *tag);
+
+#ifdef __cplusplus
+}
+#endif
+
+static inline void MADAggregateDiagnosticAdd(MADAggregateDiagnosticCounter counter,
+											 uint64_t amount) {
+	MADAggregateDiagnosticContext *context = MADAggregateDiagnosticCurrentContext();
+	context->counters.values[counter] += amount;
+}
+
+static inline void MADAggregateDiagnosticMax(MADAggregateDiagnosticCounter counter,
+											 uint64_t value) {
+	MADAggregateDiagnosticContext *context = MADAggregateDiagnosticCurrentContext();
+	if (value > context->counters.values[counter]) {
+		context->counters.values[counter] = value;
+	}
+}
 
 #define MAD_AGGREGATE_DIAG_ADD(counter, amount) \
-	do { MADAggregateDiagnosticCounters[(counter)] += (uint64_t)(amount); } while (0)
-#define MAD_AGGREGATE_DIAG_INC(counter) MAD_AGGREGATE_DIAG_ADD((counter), 1)
+	MADAggregateDiagnosticAdd((counter), (uint64_t)(amount))
+#define MAD_AGGREGATE_DIAG_INC(counter) MADAggregateDiagnosticAdd((counter), 1)
+#define MAD_AGGREGATE_DIAG_MAX(counter, value) MADAggregateDiagnosticMax((counter), (uint64_t)(value))
 
 /* Scope and function slot indexes; inputs are the MTAggregateGroupByType and
    MTAggregateFunctionType raw values, passed as integers to keep this header
@@ -213,14 +287,11 @@ static inline int MADAggregateDiagnosticSlot(MADAggregateDiagnosticCounter base,
 		MADAggregateDiagnosticFunctionIndex(function);
 }
 
-void MADAggregateDiagnosticsReset(void);
-size_t MADAggregateDiagnosticsFormatSummary(char *buffer, size_t capacity, const char *tag);
-void MADAggregateDiagnosticsWriteSummary(FILE *stream, const char *tag);
-
 #else
 
 #define MAD_AGGREGATE_DIAG_ADD(counter, amount) ((void)0)
 #define MAD_AGGREGATE_DIAG_INC(counter) ((void)0)
+#define MAD_AGGREGATE_DIAG_MAX(counter, value) ((void)0)
 
 #endif
 
