@@ -4835,4 +4835,122 @@ static BOOL MADUxB1TextsContain(NSArray<NSString *> *texts, NSArray<NSString *> 
 	NSLog(@"UX3B1 SCRUB %@ output=%@", tag, outputURL.path);
 }
 
+/// Stage 3E.3B.1 review: cold full-table total on page one and on the last
+/// page, measured as a synchronous main-thread page build (stall) with repeat
+/// reuse, plus in-flight refresh cancellation and preserved generation/values.
+/// Skipped unless MAD_3E3B1_COLD_SAMPLES names staged synthetic samples.
+- (void)testStage3E3B1ColdTotalResponsiveness {
+	NSString *samplesParam = NSProcessInfo.processInfo.environment[@"MAD_3E3B1_COLD_SAMPLES"];
+	if (samplesParam.length == 0) {
+		XCTSkip(@"Set MAD_3E3B1_COLD_SAMPLES to staged synthetic sample names.");
+	}
+	setenv("MAD_3E3B1_CAPTURE_SECTIONS", "1", 1);
+	NSString *tag = NSProcessInfo.processInfo.environment[@"MAD_3E3B1_COLD_TAG"] ?: @"run";
+	NSURL *group = [[NSFileManager defaultManager]
+		containerURLForSecurityApplicationGroupIdentifier:@"group.everydayapps.mad.local"];
+	NSURL *directory = [[group URLByAppendingPathComponent:@"Documents" isDirectory:YES]
+		URLByAppendingPathComponent:@"MADUX3LiveEmployees" isDirectory:YES];
+	NSMutableDictionary *sampleResults = [NSMutableDictionary dictionary];
+	for (NSString *sample in [samplesParam componentsSeparatedByString:@","]) {
+		NSString *name = [sample stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+		if (name.length == 0) continue;
+		NSURL *madURL = [directory URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"mad"]];
+		if (![[NSFileManager defaultManager] fileExistsAtPath:madURL.path]) {
+			XCTSkip(@"Stage the synthetic cold-total document in the app-group Documents/MADUX3LiveEmployees directory.");
+		}
+		MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+		XCTAssertTrue([self liveOpenDocument:document], @"open %@ failed", name);
+		// Keep the viewer off-screen through the refresh so page one is not
+		// drawn (and its total not evaluated) before the cold measurement.
+		MADViewerController *viewer = [MADViewerController newViewerController:document];
+		[viewer loadViewIfNeeded];
+		NSArray<NSError *> *errors = nil;
+		double refreshStart = MADLiveUptimeMs();
+		MADOperationRefreshReload *refresh = [self liveRefreshDocument:document viewer:viewer
+																	timeout:240.0 errorsOut:&errors];
+		double refreshMs = MADLiveUptimeMs() - refreshStart;
+		XCTAssertTrue(refresh.isFinished && refresh.completedSuccessfully, @"%@ refresh failed: %@", name, errors);
+		XCTAssertEqual(errors.count, (NSUInteger)0);
+		XCTAssertTrue(document.resultVerified, @"%@ result not verified", name);
+		[self liveWaitForPages:viewer timeout:180.0];
+		NSUInteger rows = document.currentResult.numberOfRows;
+		NSUInteger pages = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+		XCTAssertEqual(rows, (NSUInteger)331603, @"%@ rows", name);
+		XCTAssertEqual(pages, (NSUInteger)7541, @"%@ pages", name);
+		NSString *generation = [document.currentResult.identifier copy];
+		BOOL headerSample = [name containsString:@"header"];
+		NSUInteger targetPage = headerSample ? 0 : pages - 1;
+		MADPrintPageRenderer *renderer = [[MADPrintPageRenderer alloc] initWithDataSource:document];
+		double coldStart = MADLiveUptimeMs();
+		NSDictionary *cold = [self uxb1DrawPageIndex:targetPage
+											category:headerSample ? @"page-1" : @"final"
+											   phase:[name stringByAppendingString:@"-cold-first"]
+											renderer:renderer document:document];
+		double coldWallMs = MADLiveUptimeMs() - coldStart;
+		NSDictionary *warm = [self uxb1DrawPageIndex:targetPage
+											category:headerSample ? @"page-1" : @"final"
+											   phase:[name stringByAppendingString:@"-cold-repeat"]
+											renderer:renderer document:document];
+		XCTAssertEqualObjects(cold[@"drew"], @YES);
+		XCTAssertEqualObjects(warm[@"drew"], @YES);
+		XCTAssertEqualObjects(cold[@"renderError"], @"");
+		XCTAssertEqualObjects(cold[@"sections"], warm[@"sections"]);
+		XCTAssertEqualObjects(cold[@"bodyIds"], warm[@"bodyIds"]);
+		NSMutableArray<NSString *> *allTexts = [NSMutableArray array];
+		for (NSDictionary *section in cold[@"sections"] ?: @[]) {
+			for (NSDictionary *line in section[@"lines"] ?: @[]) {
+				if ([line[@"text"] isKindOfClass:[NSString class]]) [allTexts addObject:line[@"text"]];
+			}
+		}
+		if (!headerSample) {
+			for (NSDictionary *line in cold[@"footerLines"][@"ReportFooter"] ?: @[]) {
+				if ([line[@"text"] isKindOfClass:[NSString class]]) [allTexts addObject:line[@"text"]];
+			}
+		}
+		XCTAssertTrue([allTexts containsObject:@"83728901.1800"], @"%@ missing report total: %@", name, allTexts);
+
+		// Cancel an in-flight refresh and confirm the published result stays.
+		MADOperationRefreshReload *cancelled = [[MADOperationRefreshReload alloc]
+			initWithDocument:document viewController:(id)viewer
+	  databaseConnection:document.database.databaseConnection];
+		MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+		queue.maxConcurrentOperationCount = 1;
+		[queue addOperation:cancelled];
+		[self runMainLoopFor:0.05];
+		double cancelStart = MADLiveUptimeMs();
+		[cancelled cancel];
+		[self waitForOperation:cancelled timeout:60.0];
+		double cancelMs = MADLiveUptimeMs() - cancelStart;
+		XCTAssertFalse(cancelled.completedSuccessfully, @"%@ cancelled refresh must not report success", name);
+		XCTAssertTrue(document.resultVerified, @"%@ cancelled refresh damaged previous result", name);
+		XCTAssertEqualObjects(document.currentResult.identifier, generation,
+							  @"%@ cancelled refresh replaced the published generation", name);
+		NSUInteger pagesAfterCancel = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+		XCTAssertEqual(pagesAfterCancel, pages, @"%@ cancelled refresh changed page count", name);
+
+		sampleResults[name] = @{
+			@"rows": @(rows), @"pages": @(pages), @"refreshMs": @(refreshMs),
+			@"targetPage": @(targetPage),
+			@"coldLatencyMs": cold[@"latencyMs"] ?: @0,
+			@"coldWallMs": @(coldWallMs),
+			@"warmLatencyMs": warm[@"latencyMs"] ?: @0,
+			@"coldDiagnostics": cold[@"diagnostics"] ?: @"",
+			@"warmDiagnostics": warm[@"diagnostics"] ?: @"",
+			@"cancelLatencyMs": @(cancelMs),
+			@"sampleStatus": @{ @"ok": @YES },
+		};
+		[self liveCloseDocument:document];
+	}
+	NSDictionary *results = @{
+		@"platform": @"iOS Simulator (not physical device)",
+		@"tag": tag,
+		@"samples": sampleResults,
+		@"memoryMB": @(MADLivePhysFootprintMB()),
+	};
+	NSURL *outputURL = [directory URLByAppendingPathComponent:
+		[NSString stringWithFormat:@"ux3b1-cold-%@.plist", tag]];
+	XCTAssertTrue([results writeToURL:outputURL atomically:YES]);
+	NSLog(@"UX3B1 COLD %@ output=%@", tag, outputURL.path);
+}
+
 @end
