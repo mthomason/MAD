@@ -15,6 +15,9 @@
 #import <MAD/MADPublication.h>
 #import <MAD/MADPublicationReceipt.h>
 #import <MAD/MADocumentResult.h>
+#import <MAD/RptqQueryTable+Extras.h>
+#import <MAD/RptqQueryPredicate.h>
+#import <MAD/RptqQueryGroup.h>
 
 #import <MADFoundation/MADOperationQueue.h>
 #import <MADSqlite3/MADDataTableFast.h>
@@ -24,6 +27,84 @@
 
 @interface MADOperationRefresh (MADOrdinaryTestCommitHook)
 - (BOOL)commitStagedPublicationWithError:(NSError * _Nullable * _Nullable)error;
+@end
+
+@interface MADocument (MADOrdinaryTestPrivate)
+- (MADDocumentExecution *)execution;
+- (void)captureCommittedResultIdentity;
+@end
+
+/// Representation classes whose headers are not part of the app test bundle's
+/// public framework surface; the page walk returns them and exposes these methods.
+@interface NSObject (MADOrdinaryRepresentationWalk)
+- (NSArray *)allSections;
+- (NSArray *)allRows;
+- (NSArray *)allLines;
+- (nullable NSString *)text;
+@end
+
+/// Pauses inside the execution host's pinned-render-result hook, which runs
+/// after publish's first pending-identity check and before the publication gate.
+@interface MADTestPausedPinDocument : MADocument
+@property (atomic, assign) BOOL pauseAtPinnedResult;
+@property (atomic, assign) BOOL pausedAtPinnedResult;
+@property (atomic, assign) BOOL releasePinnedResult;
+@end
+
+@implementation MADTestPausedPinDocument
+
+- (MADDataResult *)pinnedRenderResult {
+	if (self.pauseAtPinnedResult && !self.pausedAtPinnedResult) {
+		self.pausedAtPinnedResult = YES;
+		while (!self.releasePinnedResult) {
+			[NSThread sleepForTimeInterval:0.002];
+		}
+	}
+	return [super pinnedRenderResult];
+}
+
+@end
+
+/// Publishes through the shared execution directly so a test can replace the
+/// generation receipt inside the commit observer, after the commit installed
+/// the result but before the old post-gate manifest reread would have run.
+@interface MADTestManifestSwapDocument : MADocument
+@property (nonatomic, assign) BOOL swapManifestInCommitObserver;
+@end
+
+@implementation MADTestManifestSwapDocument
+
+- (BOOL)publishPendingResult:(MADDataResult *)pendingResult
+	   installingNodeResults:(NSDictionary<NSNumber *, MADDataResult *> *)nodeResults
+			refreshTelemetry:(MADRefreshTelemetry *)telemetry
+					   error:(NSError * __autoreleasing *)error {
+	MADPublicationCommitObserverBlock observer = nil;
+	if (self.swapManifestInCommitObserver) {
+		observer = ^(NSURL *cacheDirectory, NSString * __unused rootGeneration) {
+			NSDictionary *external = @{
+				@"version": @1,
+				@"generation": @"EXTERNAL-REPLACED-GENERATION",
+				@"publishedAt": @"2026-12-18T00:00:00Z",
+			};
+			NSData *data = [NSJSONSerialization dataWithJSONObject:external options:0 error:NULL];
+			if (data != nil) {
+				[data writeToURL:[cacheDirectory URLByAppendingPathComponent:@"generation.json"]
+						 options:NSDataWritingAtomic error:NULL];
+			}
+		};
+	}
+	BOOL published = [self.execution publishPendingResult:pendingResult
+								   installingNodeResults:nodeResults
+										 refreshTelemetry:telemetry
+										   validateCommit:nil
+											   didCommit:observer
+													error:error];
+	if (published) {
+		[self captureCommittedResultIdentity];
+	}
+	return published;
+}
+
 @end
 
 /// Pauses immediately before the publication commitment boundary.  Tests use
@@ -123,6 +204,16 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 - (nullable NSString *)buildItemsReportInDirectory:(NSString *)directory
 										 rowCount:(NSUInteger)rowCount
 											error:(NSError **)outError {
+	return [self buildItemsReportInDirectory:directory
+									rowCount:rowCount
+								labelFields:@[@"amount"]
+									 error:outError];
+}
+
+- (nullable NSString *)buildItemsReportInDirectory:(NSString *)directory
+										 rowCount:(NSUInteger)rowCount
+									labelFields:(NSArray<NSString *> *)labelFields
+											error:(NSError **)outError {
 	NSFileManager *fm = [NSFileManager defaultManager];
 	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
 	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:
@@ -172,13 +263,13 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	[queryTable setValue:schemaTable forKey:@"databaseSchemaTable"];
 	[queryTable setValue:query forKey:@"inQuery"];
 	NSMutableArray *queryFields = [NSMutableArray array];
-	RptqObject *amountQueryField = nil;
+	NSMutableDictionary<NSString *, RptqObject *> *fieldsByName = [NSMutableDictionary dictionary];
 	for (RptqObject *schemaField in schemaFields) {
 		RptqObject *field = [context insertObjectForEntity:@"RptqQueryField" identifier:0];
 		[field setValue:schemaField forKey:@"databaseSchemaField"];
 		[field setValue:queryTable forKey:@"inQueryTable"];
 		[queryFields addObject:field];
-		if ([[schemaField valueForKey:@"name"] isEqualToString:@"amount"]) amountQueryField = field;
+		fieldsByName[[schemaField valueForKey:@"name"]] = field;
 	}
 	[queryTable setValue:queryFields forKey:@"hasQueryFields"];
 	[document setValue:@[database] forKey:@"hasDatabaseSchemas"];
@@ -190,15 +281,19 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 		row.inSection = detail;
 		[detail addHasRowsFixed:row];
 	}
-	if (amountQueryField == nil) amountQueryField = queryFields.lastObject;
-	RptqDocumentElementLabelDataField *label = (RptqDocumentElementLabelDataField *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
-	label.type = MADPrintPageElementTypeLabelDynamic;
-	label.referencesQueryField = (RptqQueryField *)amountQueryField;
-	label.fieldID = @"amount";
-	label.tableID = @"items";
-	label.text = @"Amount";
-	[label setSizeWidth:140.0f height:20.0f];
-	[detail addDocumentObject:label withDropPoint:CGPointMake(12.0, 6.0) managedObjectContext:context];
+	CGFloat labelY = 6.0;
+	for (NSString *labelField in labelFields) {
+		RptqObject *queryField = fieldsByName[labelField] ?: queryFields.lastObject;
+		RptqDocumentElementLabelDataField *label = (RptqDocumentElementLabelDataField *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+		label.type = MADPrintPageElementTypeLabelDynamic;
+		label.referencesQueryField = (RptqQueryField *)queryField;
+		label.fieldID = labelField;
+		label.tableID = @"items";
+		label.text = labelField.capitalizedString ?: labelField;
+		[label setSizeWidth:140.0f height:20.0f];
+		[detail addDocumentObject:label withDropPoint:CGPointMake(12.0, labelY) managedObjectContext:context];
+		labelY += 24.0;
+	}
 
 	if (![context save:&error]) { if (outError) *outError = error; [store close]; return nil; }
 	[store close];
@@ -302,6 +397,32 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSError *rowError = nil;
 	NSDictionary *rowData = [result.dataTable dataForRow:row + 1 column:column error:&rowError];
 	return rowError != nil ? nil : rowData[column];
+}
+
+- (nullable NSArray<NSString *> *)renderedLineTextsForDocument:(MADocument *)document
+													 pageIndex:(NSUInteger)pageIndex
+													 error:(NSError **)outError {
+	MADPrintPageRenderer *renderer = [[MADPrintPageRenderer alloc] initWithDataSource:document];
+	CGSize paper = document.paperSize;
+	CGRect pageRect = CGRectMake(0.0, 0.0,
+		paper.width > 0.0 ? paper.width : 612.0,
+		paper.height > 0.0 ? paper.height : 792.0);
+	NSError *renderError = nil;
+	id page = [renderer buildPageAtIndex:pageIndex context:NULL inPageRect:pageRect error:&renderError];
+	if (page == nil) {
+		if (outError) *outError = renderError;
+		return nil;
+	}
+	NSMutableArray<NSString *> *texts = [NSMutableArray array];
+	for (id section in [page allSections]) {
+		for (id row in [section allRows]) {
+			for (id line in [row allLines]) {
+				NSString *text = [line text];
+				[texts addObject:text ?: @""];
+			}
+		}
+	}
+	return texts;
 }
 
 #pragma mark - First refresh
@@ -811,31 +932,25 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 
 	RptqStoreContext *context = document.storeContext;
 	RptqQueryField *existingField = nil;
+	RptqQueryField *amountField = nil;
 	for (RptqQueryField *field in [context objectsForEntity:@"RptqQueryField"]) {
-		if ([field.databaseSchemaField.name isEqualToString:@"name"]) {
-			existingField = field;
-			break;
-		}
+		if ([field.databaseSchemaField.name isEqualToString:@"name"]) existingField = field;
+		if ([field.databaseSchemaField.name isEqualToString:@"amount"]) amountField = field;
 	}
 	XCTAssertNotNil(existingField, @"fixture query has no name field");
+	XCTAssertNotNil(amountField, @"fixture query has no amount field");
 	RptqDocumentElementLabelDataField *existingLabel = (RptqDocumentElementLabelDataField *)[[context objectsForEntity:@"RptqDocumentElementLabelDataField"] firstObject];
 	XCTAssertNotNil(existingLabel);
 	existingLabel.text = @"Amount (edited style)";
 	existingLabel.fontsize = 14.0;
-	RptqDocumentElementLabelDataField *added = (RptqDocumentElementLabelDataField *)[context insertObjectForEntity:@"RptqDocumentElementLabelDataField" identifier:0];
-	added.type = MADPrintPageElementTypeLabelDynamic;
-	added.referencesQueryField = existingField;
-	added.fieldID = @"name";
-	added.tableID = @"items";
-	added.text = @"Name";
-	[added setSizeWidth:120.0f height:20.0f];
 	RptqDocumentSection *detail = document.activeDocumentModel.hasDetailSection;
-	[detail addDocumentObject:added withDropPoint:CGPointMake(12.0, 30.0) managedObjectContext:context];
 	XCTAssertTrue(context.hasChanges, @"layout edits did not mark the store dirty");
 	XCTAssertEqual(context.queryChangeRevision, queryRevision,
 				   @"layout edits advanced the query result revision");
 	XCTAssertFalse(document.isCurrentResultStaleForQueryChange);
 	XCTAssertTrue(document.resultVerified, @"layout edit invalidated the verified rows");
+	XCTAssertFalse([document isCurrentResultIncompleteForCurrentLayout]);
+	XCTAssertFalse(document.isDesignPreviewMode);
 	XCTAssertEqual(document.currentResult, result, @"layout edit replaced the row result");
 	XCTAssertEqualObjects(document.currentResult.identifier, generation);
 	XCTAssertEqualObjects([self manifestDataForDocument:document], manifestBefore);
@@ -848,6 +963,71 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertGreaterThan(document.numberOfPages, (NSUInteger)0,
 						 @"layout edit produced no pages from the reused rows");
 	XCTAssertEqual(document.currentResult, result, @"reformat replaced the row result");
+
+	// A label for an already materialized field reuses the verified rows and
+	// renders its value offline without a refresh.
+	RptqDocumentElementLabelDataField *materializedLabel = (RptqDocumentElementLabelDataField *)[context insertObjectForEntity:@"RptqDocumentElementLabelDataField" identifier:0];
+	materializedLabel.type = MADPrintPageElementTypeLabelDynamic;
+	materializedLabel.referencesQueryField = amountField;
+	materializedLabel.fieldID = @"amount";
+	materializedLabel.tableID = @"items";
+	materializedLabel.text = @"Amount copy";
+	[materializedLabel setSizeWidth:120.0f height:20.0f];
+	[detail addDocumentObject:materializedLabel withDropPoint:CGPointMake(12.0, 60.0) managedObjectContext:context];
+	XCTAssertEqual(context.queryChangeRevision, queryRevision);
+	XCTAssertFalse([document isCurrentResultIncompleteForCurrentLayout]);
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError],
+				  @"label for a materialized field refused export: %@", exportError);
+
+	// A label for an existing query field that was not materialized is a safe
+	// design preview: explicit placeholder, export refused, prior receipt kept.
+	RptqDocumentElementLabelDataField *added = (RptqDocumentElementLabelDataField *)[context insertObjectForEntity:@"RptqDocumentElementLabelDataField" identifier:0];
+	added.type = MADPrintPageElementTypeLabelDynamic;
+	added.referencesQueryField = existingField;
+	added.fieldID = @"name";
+	added.tableID = @"items";
+	added.text = @"Name";
+	[added setSizeWidth:120.0f height:20.0f];
+	[detail addDocumentObject:added withDropPoint:CGPointMake(12.0, 30.0) managedObjectContext:context];
+	XCTAssertTrue(context.hasChanges, @"layout edit did not mark the store dirty");
+	XCTAssertEqual(context.queryChangeRevision, queryRevision,
+				   @"adding a label advanced the query result revision");
+	XCTAssertFalse(document.isCurrentResultStaleForQueryChange);
+	XCTAssertTrue([document isCurrentResultIncompleteForCurrentLayout],
+				  @"a label for an unmaterialized field was reported complete");
+	XCTAssertTrue(document.isDesignPreviewMode,
+				  @"an unmaterialized existing field did not enter safe design preview");
+	XCTAssertTrue(document.resultVerified, @"the prior verified result was discarded");
+	XCTAssertEqual(document.currentResult, result, @"preview replaced the prior row result");
+	XCTAssertEqualObjects([self manifestDataForDocument:document], manifestBefore,
+						  @"adding a label rewrote the publication receipt");
+	exportError = nil;
+	XCTAssertFalse([document verifyCurrentResultForExportWithError:&exportError]);
+	XCTAssertEqual(exportError.domain, MADocumentErrorDomain);
+	XCTAssertEqual(exportError.code, MADocumentErrorResultIncomplete);
+	[document formatContentChange];
+	XCTAssertNil(document.reportFormatter.renderError, @"preview reformat failed: %@", document.reportFormatter.renderError);
+	NSError *previewError = nil;
+	NSArray<NSString *> *previewTexts = [self renderedLineTextsForDocument:document pageIndex:0 error:&previewError];
+	XCTAssertNotNil(previewTexts, @"preview page build failed: %@", previewError);
+	NSUInteger missingFieldLines = 0;
+	NSUInteger missingFieldNameLines = 0;
+	NSUInteger valueLines = 0;
+	for (NSString *text in previewTexts) {
+		if ([text containsString:@"Missing field"]) {
+			missingFieldLines++;
+			if ([text containsString:@"name"]) missingFieldNameLines++;
+		} else if (text.length > 0) {
+			valueLines++;
+		}
+	}
+	XCTAssertEqual(missingFieldLines, (NSUInteger)2,
+				   @"preview did not show one localized missing-field placeholder per row: %@", previewTexts);
+	XCTAssertEqual(missingFieldNameLines, (NSUInteger)2,
+				   @"preview placeholder did not name the missing field: %@", previewTexts);
+	XCTAssertGreaterThan(valueLines, (NSUInteger)0,
+						 @"materialized amount labels rendered blank offline: %@", previewTexts);
 
 	// A projection change (adding an output field) leaves row semantics intact:
 	// the prior rows may be previewed only as a clearly labelled design preview,
@@ -1017,6 +1197,348 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
 	[self closeDocument:document];
 	[[NSFileManager defaultManager] removeItemAtURL:directory error:NULL];
+}
+
+#pragma mark - Publication supersession, manifest identity and binding semantics
+
+// A refresh that passed its first pending check, then was superseded while it
+// prepared publication pins, must revalidate at the commit boundary: it refuses
+// without publishing, never clears the newer pending result, preserves the prior
+// verified publication and removes only its own staged resources.
+- (void)testSupersededRefreshCannotPublishOrClearNewerPendingState {
+	NSString *directory = [self newTemporaryDirectory];
+	NSError *error = nil;
+	NSString *path = [self buildItemsReportInDirectory:directory rowCount:2 error:&error];
+	XCTAssertNotNil(path, @"fixture failed: %@", error);
+	NSURL *madURL = [NSURL fileURLWithPath:path];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
+	MADTestPausedPinDocument *document = [[MADTestPausedPinDocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	NSArray<NSError *> *errors = nil;
+	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"baseline failed: %@", errors.firstObject);
+	MADDataResult *baseline = document.currentResult;
+	NSString *baselineGeneration = baseline.identifier;
+	NSDate *baselineDate = [document publishedAtForResult:baseline];
+	NSData *baselineManifest = [self manifestDataForDocument:document];
+	NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
+	XCTAssertTrue([self rewriteItemsSourceAtURL:sourceURL rowCount:3 error:&error], @"%@", error);
+
+	document.pauseAtPinnedResult = YES;
+	MADOperationRefresh *refreshA = [[MADOperationRefresh alloc] initWithDocument:document];
+	MADOperationQueue *queueA = [self startRefreshChainForDocument:document refreshOperation:refreshA];
+	[self pumpUntil:^BOOL{ return document.pausedAtPinnedResult; } timeout:15.0];
+	XCTAssertTrue(document.pausedAtPinnedResult, @"refresh A never reached the publication pin hook");
+	XCTAssertNotNil(document.pendingResult);
+	NSString *generationA = document.pendingResult.identifier;
+	XCTAssertTrue([generationA containsString:@"-"] || generationA.length > 0);
+
+	// Refresh B begins while A is paused after its pending-identity check.
+	MADDataResult *pendingB = [document beginRefreshResultWithError:&error];
+	XCTAssertNotNil(pendingB, @"newer refresh B could not stage: %@", error);
+	NSString *generationB = pendingB.identifier;
+	XCTAssertNotEqualObjects(generationA, generationB);
+	XCTAssertEqual(document.pendingResult, pendingB);
+
+	document.releasePinnedResult = YES;
+	[self pumpUntil:^BOOL{ return refreshA.isFinished; } timeout:30.0];
+	(void)queueA;
+	XCTAssertTrue(refreshA.isFinished);
+	XCTAssertGreaterThan(refreshA.errors.count, (NSUInteger)0, @"superseded refresh published successfully");
+	NSString *message = refreshA.errors.firstObject.localizedDescription ?: @"";
+	XCTAssertTrue([message containsString:@"superseded"] || [message containsString:@"newer refresh"],
+				  @"unexpected stale refusal: %@", refreshA.errors.firstObject);
+	XCTAssertEqual(document.currentResult, baseline);
+	XCTAssertEqualObjects(document.currentResult.identifier, baselineGeneration);
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)2);
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertEqualObjects([document publishedAtForResult:document.currentResult], baselineDate);
+	XCTAssertEqualObjects([self manifestDataForDocument:document], baselineManifest);
+	XCTAssertEqual(document.pendingResult, pendingB,
+				   @"superseded work cleared the newer pending result");
+	XCTAssertTrue(document.isCurrentResultStaleForQueryChange == NO);
+
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:cacheDirectory.path error:NULL];
+	for (NSString *name in names) {
+		XCTAssertFalse([name containsString:generationA],
+					   @"superseded refresh left owned staging or a pin behind: %@", names);
+	}
+	XCTAssertTrue([names containsObject:[@".mad-stage-" stringByAppendingString:generationB]],
+				  @"newer pending staging was removed: %@", names);
+	NSPredicate *baselinePinPredicate = [NSPredicate predicateWithFormat:@"SELF BEGINSWITH %@",
+		[@".mad-serve-pin-" stringByAppendingString:baselineGeneration]];
+	XCTAssertGreaterThan([names filteredArrayUsingPredicate:baselinePinPredicate].count, (NSUInteger)0,
+						 @"baseline pin was touched: %@", names);
+
+	NSError *discardError = [document discardPendingResult:pendingB];
+	XCTAssertNil(discardError, @"discarding B failed: %@", discardError);
+	XCTAssertNil(document.pendingResult);
+	names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:cacheDirectory.path error:NULL];
+	XCTAssertFalse([names containsObject:[@".mad-stage-" stringByAppendingString:generationB]],
+				   @"discarding B left its staging marker: %@", names);
+	XCTAssertEqual(document.currentResult, baseline);
+	NSError *exportError = nil;
+	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
+
+	// A complete refresh after the refused one still publishes and verifies.
+	errors = nil;
+	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"recovery refresh failed: %@", errors.firstObject);
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, baselineGeneration);
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)3);
+	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
+	[self closeDocument:document];
+}
+
+// The publication manifest installed after commit must be the one captured while
+// the shared publication lock was held for this transaction, not a later disk read.
+- (void)testCommittedPublicationManifestMatchesInstalledResultDespiteReceiptReplacement {
+	NSString *directory = [self newTemporaryDirectory];
+	NSError *error = nil;
+	NSString *path = [self buildItemsReportInDirectory:directory rowCount:2 error:&error];
+	XCTAssertNotNil(path, @"fixture failed: %@", error);
+	NSURL *madURL = [NSURL fileURLWithPath:path];
+	MADTestManifestSwapDocument *document = [[MADTestManifestSwapDocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	document.swapManifestInCommitObserver = YES;
+	NSArray<NSError *> *errors = nil;
+	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
+	MADDataResult *result = document.currentResult;
+	XCTAssertNotNil(result);
+	NSDictionary *installedManifest = document.execution.currentPublicationManifest;
+	XCTAssertNotNil(installedManifest);
+	XCTAssertEqualObjects(installedManifest[@"generation"], result.identifier,
+						  @"installed manifest does not describe the installed result");
+	NSData *diskData = [NSData dataWithContentsOfURL:
+		[document.urlDataTableCache.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"generation.json"]];
+	id diskManifest = diskData != nil ? [NSJSONSerialization JSONObjectWithData:diskData options:0 error:NULL] : nil;
+	XCTAssertTrue([diskManifest isKindOfClass:[NSDictionary class]]);
+	XCTAssertEqualObjects(((NSDictionary *)diskManifest)[@"generation"], @"EXTERNAL-REPLACED-GENERATION",
+						  @"commit observer did not replace the receipt");
+	XCTAssertNotNil([document publishedAtForResult:result]);
+	[self closeDocument:document];
+}
+
+- (void)testParameterAndTypedBindingChangesInvalidateVerification {
+	NSString *directory = [self newTemporaryDirectory];
+	NSError *error = nil;
+	NSString *path = [self buildItemsReportInDirectory:directory rowCount:2 error:&error];
+	XCTAssertNotNil(path, @"fixture failed: %@", error);
+	NSURL *madURL = [NSURL fileURLWithPath:path];
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	NSUInteger queryRevision = document.storeContext.queryChangeRevision;
+	NSArray<NSError *> *errors = nil;
+	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
+	XCTAssertTrue(document.resultVerified);
+	MADDataResult *baseline = document.currentResult;
+	NSString *generationA = baseline.identifier;
+	NSData *manifestBefore = [self manifestDataForDocument:document];
+
+	// A parameter-only binding change with no store edit invalidates verification.
+	document.publicationParameterValues = @{ @"p": @(1) };
+	XCTAssertEqual(document.storeContext.queryChangeRevision, queryRevision);
+	XCTAssertTrue(document.isCurrentResultStaleForQueryChange, @"parameter change was not detected");
+	XCTAssertFalse(document.resultVerified, @"result acquired under binding A verified for binding B");
+	XCTAssertFalse([document canDesignPreviewCurrentResult]);
+	XCTAssertFalse(document.isDesignPreviewMode);
+	NSError *exportError = nil;
+	XCTAssertFalse([document verifyCurrentResultForExportWithError:&exportError]);
+	XCTAssertEqual(exportError.domain, MADocumentErrorDomain);
+	XCTAssertEqual(exportError.code, MADocumentErrorResultStale);
+	XCTAssertEqualObjects([self manifestDataForDocument:document], manifestBefore);
+	XCTAssertEqual(document.currentResult, baseline);
+
+	// Same visible "1" with a different type remains a different binding.
+	document.publicationParameterValues = @{ @"p": @"1" };
+	XCTAssertTrue(document.isCurrentResultStaleForQueryChange);
+	XCTAssertFalse(document.resultVerified);
+
+	// Clearing the binding restores the prior verified result untouched.
+	document.publicationParameterValues = nil;
+	XCTAssertFalse(document.isCurrentResultStaleForQueryChange);
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
+	XCTAssertEqualObjects(document.currentResult.identifier, generationA);
+	XCTAssertEqualObjects([self manifestDataForDocument:document], manifestBefore);
+
+	// A refresh under an undeclared binding fails closed; the prior verified
+	// publication survives and becomes usable again once the binding is cleared.
+	document.publicationParameterValues = @{ @"p": @(1) };
+	errors = nil;
+	XCTAssertFalse([self runRefreshChainForDocument:document errors:&errors]);
+	XCTAssertGreaterThan(errors.count, (NSUInteger)0);
+	XCTAssertEqual(document.currentResult, baseline);
+	XCTAssertEqualObjects([self manifestDataForDocument:document], manifestBefore);
+	document.publicationParameterValues = nil;
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
+	[self closeDocument:document];
+}
+
+- (void)testRowSemanticsFingerprintDistinguishesTypedAndDelimitedBindings {
+	NSString *directory = [self newTemporaryDirectory];
+	NSError *error = nil;
+	NSString *path = [self buildItemsReportInDirectory:directory rowCount:1 error:&error];
+	XCTAssertNotNil(path, @"fixture failed: %@", error);
+	MADocument *document = [[MADocument alloc] initWithFileURL:[NSURL fileURLWithPath:path]];
+	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	NSDictionary *first = @{ @"a": @"x\ny=z", @"b": @(1) };
+	NSDictionary *reordered = @{ @"b": @(1), @"a": @"x\ny=z" };
+	NSString *base = MADPublicationRowSemanticsFingerprint(document, first);
+	XCTAssertNotNil(base);
+	XCTAssertEqualObjects(base, MADPublicationRowSemanticsFingerprint(document, reordered));
+	XCTAssertNotEqualObjects(base, MADPublicationRowSemanticsFingerprint(document, @{ @"a": @"x\ny=z", @"b": @"1" }));
+	XCTAssertNotEqualObjects(base, MADPublicationRowSemanticsFingerprint(document, @{ @"a": @"x\ny=z", @"b": @YES }));
+	XCTAssertNotEqualObjects(base, MADPublicationRowSemanticsFingerprint(document, @{ @"a": @"x\ny=z", @"b": @(1.0) }));
+	XCTAssertNotEqualObjects(base, MADPublicationRowSemanticsFingerprint(document, @{ @"a": @"x\ny=z", @"b": [NSNull null] }));
+	XCTAssertNotEqualObjects(base, MADPublicationRowSemanticsFingerprint(document, @{ @"a": @"x\ny=z", @"b": @"" }));
+
+	// The old textual snapshot's delimiters could collide between these two maps.
+	NSString *embedded = MADPublicationRowSemanticsFingerprint(document, @{ @"a": @"x\nparam:b=y" });
+	NSString *separate = MADPublicationRowSemanticsFingerprint(document, @{ @"a": @"x", @"b": @"y" });
+	XCTAssertNotNil(embedded);
+	XCTAssertNotNil(separate);
+	XCTAssertNotEqualObjects(embedded, separate, @"delimiter injection produced the same row-semantics identity");
+
+	// Changing a predicate's stored literal changes row semantics.
+	RptqStoreContext *context = document.storeContext;
+	RptqQuery *query = (RptqQuery *)[context objectForEntity:@"RptqQuery" identifier:100];
+	XCTAssertNotNil(query);
+	RptqQueryPredicate *predicate = (RptqQueryPredicate *)[context insertObjectForEntity:@"RptqQueryPredicate" identifier:0];
+	predicate.comparson = 0;
+	predicate.leftFieldID = @"alpha";
+	predicate.inQuery = query;
+	NSMutableSet *predicates = [query.hasQueryPredicate mutableCopy] ?: [NSMutableSet set];
+	[predicates addObject:predicate];
+	[query setValue:[predicates copy] forKey:@"hasQueryPredicate"];
+	NSString *withPredicate = MADPublicationRowSemanticsFingerprint(document, first);
+	XCTAssertNotEqualObjects(base, withPredicate);
+	predicate.leftFieldID = @"beta";
+	NSString *changedPredicate = MADPublicationRowSemanticsFingerprint(document, first);
+	XCTAssertNotEqualObjects(withPredicate, changedPredicate,
+							  @"a predicate literal change kept the same row-semantics identity");
+	[self closeDocument:document];
+}
+
+- (void)testUnboundAndInvalidFieldBindingsAreIncompleteDesignPreview {
+	NSString *directory = [self newTemporaryDirectory];
+	NSError *error = nil;
+	NSString *path = [self buildItemsReportInDirectory:directory rowCount:2 error:&error];
+	XCTAssertNotNil(path, @"fixture failed: %@", error);
+	NSURL *madURL = [NSURL fileURLWithPath:path];
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	NSArray<NSError *> *errors = nil;
+	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
+	NSData *manifestBefore = [self manifestDataForDocument:document];
+	RptqStoreContext *context = document.storeContext;
+	NSUInteger queryRevision = context.queryChangeRevision;
+
+	RptqDocumentElementLabelDataField *unbound = (RptqDocumentElementLabelDataField *)[context insertObjectForEntity:@"RptqDocumentElementLabelDataField" identifier:0];
+	unbound.type = MADPrintPageElementTypeLabelDynamic;
+	unbound.text = @"Unbound";
+	[unbound setSizeWidth:100.0f height:20.0f];
+	RptqDocumentSection *detail = document.activeDocumentModel.hasDetailSection;
+	[detail addDocumentObject:unbound withDropPoint:CGPointMake(12.0, 90.0) managedObjectContext:context];
+	XCTAssertEqual(context.queryChangeRevision, queryRevision);
+	XCTAssertTrue([document isCurrentResultIncompleteForCurrentLayout]);
+	XCTAssertTrue(document.isDesignPreviewMode);
+	NSError *exportError = nil;
+	XCTAssertFalse([document verifyCurrentResultForExportWithError:&exportError]);
+	XCTAssertEqual(exportError.code, MADocumentErrorResultIncomplete);
+	XCTAssertEqualObjects([self manifestDataForDocument:document], manifestBefore);
+	[document formatContentChange];
+	NSError *renderError = nil;
+	NSArray<NSString *> *unboundTexts = [self renderedLineTextsForDocument:document pageIndex:0 error:&renderError];
+	XCTAssertNotNil(unboundTexts, @"unbound-label preview failed: %@", renderError);
+	NSString *unboundPlaceholder = NSLocalizedString(@"[Missing field]", @"Design preview placeholder for an unbound data field.");
+	NSPredicate *placeholderPredicate = [NSPredicate predicateWithFormat:@"SELF == %@", unboundPlaceholder];
+	NSArray<NSString *> *unboundPlaceholders = [unboundTexts filteredArrayUsingPredicate:placeholderPredicate];
+	XCTAssertEqual(unboundPlaceholders.count, (NSUInteger)2,
+		@"unbound label did not render the localized placeholder per row: %@", unboundTexts);
+
+	// An invalid binding (query field without a schema field) is also incomplete.
+	RptqQueryTable *queryTable = [MADocumentSortedObjectsForTest(context, @"RptqQueryTable") firstObject];
+	RptqQueryField *invalidField = (RptqQueryField *)[context insertObjectForEntity:@"RptqQueryField" identifier:0];
+	[invalidField setValue:queryTable forKey:@"inQueryTable"];
+	NSMutableArray *fields = [queryTable.hasQueryFields.allObjects mutableCopy] ?: [NSMutableArray array];
+	[fields addObject:invalidField];
+	[queryTable setValue:[NSSet setWithArray:fields] forKey:@"hasQueryFields"];
+	RptqDocumentElementLabelDataField *invalidLabel = (RptqDocumentElementLabelDataField *)[context insertObjectForEntity:@"RptqDocumentElementLabelDataField" identifier:0];
+	invalidLabel.type = MADPrintPageElementTypeLabelDynamic;
+	invalidLabel.referencesQueryField = invalidField;
+	invalidLabel.text = @"Invalid";
+	[invalidLabel setSizeWidth:100.0f height:20.0f];
+	[detail addDocumentObject:invalidLabel withDropPoint:CGPointMake(12.0, 114.0) managedObjectContext:context];
+	XCTAssertTrue(document.isCurrentResultStaleForQueryChange);
+	XCTAssertTrue([document isCurrentResultIncompleteForCurrentLayout]);
+	XCTAssertTrue(document.isDesignPreviewMode);
+	XCTAssertFalse(document.resultVerified);
+	XCTAssertEqualObjects([self manifestDataForDocument:document], manifestBefore);
+	[self closeDocument:document];
+}
+
+- (void)testLegitimateNullEmptyAndZeroValuesAreNotMissingFields {
+	NSString *directory = [self newTemporaryDirectory];
+	NSError *error = nil;
+	NSString *path = [self buildItemsReportInDirectory:directory
+											  rowCount:2
+										   labelFields:@[@"id", @"name", @"amount"]
+												 error:&error];
+	XCTAssertNotNil(path, @"fixture failed: %@", error);
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
+	NSArray<NSString *> *updates = @[
+		@"UPDATE items SET name = '', amount = 0 WHERE id = 1;",
+		@"UPDATE items SET name = NULL, amount = NULL WHERE id = 2;",
+	];
+	BOOL updated = [self executeSQLiteAtURL:sourceURL statements:updates error:&error];
+	XCTAssertTrue(updated, @"%@", error);
+	NSURL *madURL = [NSURL fileURLWithPath:path];
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	NSArray<NSError *> *errors = nil;
+	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertFalse([document isCurrentResultIncompleteForCurrentLayout],
+				   @"NULL, empty and zero values were reported as missing fields");
+	XCTAssertFalse(document.isDesignPreviewMode);
+	NSError *exportError = nil;
+	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
+
+	NSURL *offlineURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"offline.sqlite3"]];
+	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtURL:sourceURL toURL:offlineURL error:NULL]);
+	RptqStoreContext *context = document.storeContext;
+	NSMutableDictionary<NSString *, RptqDocumentElementLabelDataField *> *labels = [NSMutableDictionary dictionary];
+	for (RptqDocumentElementLabelDataField *label in [context objectsForEntity:@"RptqDocumentElementLabelDataField"]) {
+		NSString *fieldName = label.referencesQueryField.databaseSchemaField.name;
+		if (fieldName.length > 0 && labels[fieldName] == nil) labels[fieldName] = label;
+	}
+	XCTAssertNotNil(labels[@"id"]);
+	XCTAssertNotNil(labels[@"name"]);
+	XCTAssertNotNil(labels[@"amount"]);
+	[document formatContentChange];
+	XCTAssertNil(document.reportFormatter.renderError);
+	NSError *renderError = nil;
+	NSArray<NSString *> *texts = [self renderedLineTextsForDocument:document pageIndex:0 error:&renderError];
+	XCTAssertNotNil(texts, @"legitimate-values page build failed: %@", renderError);
+	XCTAssertGreaterThan(texts.count, (NSUInteger)0);
+	for (NSString *text in texts) {
+		XCTAssertFalse([text containsString:@"Missing field"],
+					   @"NULL/empty/zero value rendered as a missing field: %@", texts);
+	}
+	NSUInteger emptyLines = 0;
+	NSUInteger zeroLines = 0;
+	for (NSString *text in texts) {
+		if (text.length == 0) emptyLines++;
+		if ([text isEqualToString:@"0"] || [text hasPrefix:@"0."]) zeroLines++;
+	}
+	XCTAssertGreaterThanOrEqual(emptyLines, (NSUInteger)3,
+								@"empty string and SQL NULL values were not blank: %@", texts);
+	XCTAssertGreaterThanOrEqual(zeroLines, (NSUInteger)1,
+								@"numeric zero rendered blank: %@", texts);
+	XCTAssertTrue([texts containsObject:@"1"], @"id value 1 missing: %@", texts);
+	XCTAssertTrue([texts containsObject:@"2"], @"id value 2 missing: %@", texts);
+	[self closeDocument:document];
 }
 
 @end

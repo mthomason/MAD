@@ -31,6 +31,7 @@ typedef NS_ENUM(NSInteger, MADocumentErrorCode) {
 	MADocumentErrorSaveDuringRefresh,
 	MADocumentErrorSaveDestinationUnavailable,
 	MADocumentErrorRefreshPreparationFailed,
+	MADocumentErrorResultIncomplete,
 };
 
 @interface MADocument (MADocumentResult)
@@ -44,8 +45,16 @@ typedef NS_ENUM(NSInteger, MADocumentErrorCode) {
 @property (readonly, nonatomic) BOOL resultVerified;
 
 /// YES when the installed result still matches the current query definition; a
-/// layout or style edit does not make it stale for these rows.
+/// layout or style edit does not make it stale for these rows.  Parameter-only
+/// binding changes are included: a result acquired under one binding is never
+/// considered current for another.
 @property (readonly, nonatomic) BOOL isCurrentResultStaleForQueryChange;
+
+/// YES when the installed rows lack a column required by the current layout or
+/// query projection (a newly placed label for a field that was not materialized,
+/// or an unbound/invalid field binding).  SQL NULL, empty strings, zero and empty
+/// sections are not missing fields.
+- (BOOL)isCurrentResultIncompleteForCurrentLayout;
 
 /// YES when the installed result can be shown as a clearly labelled design
 /// preview: either it is current for the query, or the only definition changes
@@ -53,9 +62,10 @@ typedef NS_ENUM(NSInteger, MADocumentErrorCode) {
 /// sort, parameters) identical so the prior rows still describe the same rows.
 - (BOOL)canDesignPreviewCurrentResult;
 
-/// YES while rendering a design preview of a prior result for a changed query
-/// whose row semantics are proven unchanged.  Missing fields render as explicit
-/// placeholders; verification and export still refuse the stale result.
+/// YES while rendering a design preview of a prior result whose row semantics
+/// are proven unchanged but which is either stale for a changed query or missing
+/// fields required by the current layout.  Missing fields render as explicit
+/// placeholders; verification and export still refuse the incomplete/stale result.
 - (BOOL)isDesignPreviewMode;
 
 /// The verified publication timestamp for a result: telemetry sidecar first,

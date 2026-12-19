@@ -35,6 +35,7 @@
 #import "MADocumentDesignerProtocol.h"
 #import "MADSectionLayoutManager.h"
 #import "MADQueryFull.h"
+#import "MADQueryActiveQueryFields.h"
 #import "MADRefreshTelemetry.h"
 #import "MADConstants.h"
 #import "MADocumentState.h"
@@ -152,6 +153,14 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, copy, nullable) NSString *resultExpectedDiskDigest;
 @property (nonatomic, copy, nullable) NSString *resultRowSemanticsSnapshot;
 @property (nonatomic, copy, nullable) NSString *refreshExpectedRowSemanticsSnapshot;
+@property (nonatomic, assign) NSUInteger publicationParameterRevision;
+@property (nonatomic, assign) BOOL previewStateCacheValid;
+@property (nonatomic, assign) NSUInteger previewStateChangeRevision;
+@property (nonatomic, assign) NSUInteger previewStateQueryRevision;
+@property (nonatomic, assign) NSUInteger previewStateParameterRevision;
+@property (nonatomic, assign) NSUInteger previewStateResultIdentifierHash;
+@property (nonatomic, assign) BOOL previewStateSnapshotMatches;
+@property (nonatomic, assign) BOOL previewStateFieldsIncomplete;
 @property (nonatomic, copy, nullable) NSURL *sessionCacheDirectory;
 @property (nonatomic, copy, nullable) NSURL *ownedSessionCacheDirectory;
 @property (nonatomic, copy, nullable) NSString *refreshExpectedDefinitionDigest;
@@ -184,84 +193,11 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 
 @end
 
-static NSArray *MADocumentSortedObjects(NSSet *objects) {
-	if (objects.count == 0) return @[];
-	return [objects.allObjects sortedArrayUsingComparator:^NSComparisonResult(id left, id right) {
-		long long l = [[left valueForKey:@"identifier"] longLongValue];
-		long long r = [[right valueForKey:@"identifier"] longLongValue];
-		if (l < r) return NSOrderedAscending;
-		if (l > r) return NSOrderedDescending;
-		return NSOrderedSame;
-	}];
-}
-
-static NSString *MADocumentFieldSemantics(RptqQueryField *field) {
-	if (field == nil) return @"-";
-	return [NSString stringWithFormat:@"%lld/%@/%@", (long long)field.identifier,
-		field.outputKey ?: @"", field.databaseSchemaField.name ?: @""];
-}
-
-/// The parts of an ordinary query definition that determine which rows, how many,
-/// and in which order they come back.  The selected output columns are omitted on
-/// purpose: adding or removing a display column changes the result's available
-/// fields, not the row set.  Any change to a source, custom SQL, table/alias,
-/// join, predicate, grouping, sort or published parameter value changes this
-/// snapshot and therefore refuses a design preview of the prior rows.
 static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
-	RptqDocument *model = document.activeDocumentModel;
-	if (model == nil) {
-		model = [RptqDocument newDocumentReadFromManagedObjectContext: document.storeContext];
-	}
-	NSMutableString *snapshot = [NSMutableString stringWithString:@"v1\n"];
-	NSArray<RptqDatabase *> *databases = [MADocumentSortedObjects(model.hasDatabaseSchemas) copy];
-	for (RptqDatabase *database in databases) {
-		RptqDatabaseCredentals *cred = database.ownedByUser;
-		[snapshot appendFormat:@"db:%lld:%@:%d:%@:%@:%lld:%@:%@:%@:%@\n",
-			(long long)database.identifier, database.databaseDriverType ?: @"", (int)database.databaseDriverTypeEnum,
-			cred.driverID ?: @"", cred.dbname ?: @"", (long long)cred.port, cred.host ?: @"",
-			cred.server ?: @"", cred.domain ?: @"", cred.url ?: @""];
-		NSArray<RptqQuery *> *queries = [MADocumentSortedObjects(database.hasQueries) copy];
-		for (RptqQuery *query in queries) {
-			[snapshot appendFormat:@"q:%lld:override=%d:sql=%@:overrideSql=%@\n",
-				(long long)query.identifier, query.override ? 1 : 0,
-				query.sqlSourceText ?: @"", query.overrideText ?: @""];
-			for (RptqQueryTable *table in MADocumentSortedObjects(query.hasQueryTables)) {
-				[snapshot appendFormat:@"  t:%lld:alias=%@:drop=%lld:schema=%lld:%@:upstream=%lld\n",
-					(long long)table.identifier, table.alias ?: @"", (long long)table.dropIndex,
-					(long long)table.databaseSchemaTable.identifier, table.databaseSchemaTable.name ?: @"",
-					(long long)table.upstreamQuery.identifier];
-			}
-			for (RptqQueryLinks *link in MADocumentSortedObjects(query.hasQueryLinks)) {
-				[snapshot appendFormat:@"  l:%lld:type=%d:%@:%@:left=%@:%@:right=%@:%@\n",
-					(long long)link.identifier, (int)link.type,
-					link.tableLeftID ?: @"", link.tableRightID ?: @"",
-					link.fieldLeftID ?: @"", MADocumentFieldSemantics(link.hasLeftField),
-					link.fieldRightID ?: @"", MADocumentFieldSemantics(link.hasRightField)];
-			}
-			for (RptqQueryPredicate *predicate in MADocumentSortedObjects(query.hasQueryPredicate)) {
-				[snapshot appendFormat:@"  p:%lld:cmp=%d:left=%@:%@:right=%@:%@\n",
-					(long long)predicate.identifier, (int)predicate.comparson,
-					predicate.leftFieldID ?: @"", MADocumentFieldSemantics(predicate.hasLeftField),
-					predicate.rigthFieldID ?: @"", MADocumentFieldSemantics(predicate.hasRightField)];
-			}
-			for (RptqQueryGroup *group in MADocumentSortedObjects(query.hasQueryGroups)) {
-				[snapshot appendFormat:@"  g:%lld:sort=%d:weight=%d:field=%@\n",
-					(long long)group.identifier, (int)group.sort, (int)group.weight,
-					MADocumentFieldSemantics(group.hasField)];
-			}
-			RptqQuerySort *sort = query.hasQuerySort;
-			if (sort != nil) {
-				[snapshot appendFormat:@"  s:%lld:asc=%d:field=%@\n",
-					(long long)sort.identifier, sort.ascending ? 1 : 0,
-					MADocumentFieldSemantics(sort.hasField)];
-			}
-		}
-	}
-	NSDictionary<NSString *, id> *parameters = document.publicationParameterValues;
-	for (NSString *key in [parameters.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-		[snapshot appendFormat:@"param:%@=%@\n", key, parameters[key]];
-	}
-	return [snapshot copy];
+	if (document == nil) return @"";
+	NSString *fingerprint = MADPublicationRowSemanticsFingerprint(document,
+		[document publicationParameterValues]);
+	return fingerprint ?: @"";
 }
 
 @implementation MADocument
@@ -356,6 +292,7 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	RptqStoreContext *context = self.documentStore.context;
 	self.resultQueryChangeRevision = context != nil ? context.queryChangeRevision : 0;
 	self.resultRowSemanticsSnapshot = self.currentResult != nil ? MADocumentRowSemanticsSnapshot(self) : nil;
+	self.previewStateCacheValid = NO;
 	self.resultVerified = (self.execution.publicationLoadState == MADDocumentPublicationLoadStateVerified &&
 						   self.currentResult != nil);
 	self.resultExpectedDiskDigest = [self.fileURL.path length] > 0 && self.execution.publicationLoadState == MADDocumentPublicationLoadStateVerified
@@ -382,32 +319,127 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	return self.execution.publicationLoadError;
 }
 
+#pragma mark - Design preview and field availability state
+
+- (nullable NSString *)resultColumnKeyForQueryField:(nullable RptqQueryField *)field {
+	if (field == nil) return nil;
+	NSString *outputKey = field.outputKey;
+	if (outputKey.length > 0) return outputKey;
+	RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
+	RptqQueryTable *queryTable = field.inQueryTable;
+	NSString *fieldName = schemaField.name;
+	NSString *queryAlias = [queryTable queryAlias];
+	if (fieldName.length == 0 || queryAlias.length == 0) return nil;
+	RptqQuery *query = queryTable.inQuery;
+	MADDatabase *database = [self.reportFormatter databaseForQuery:query] ?: self.database;
+	if (database == nil) return nil;
+	return [database queryKey:fieldName table:queryAlias];
+}
+
+/// YES when the installed rows do not contain every field the current layout
+/// and query projection require.  This is a structural check on bindings and
+/// materialized columns only: SQL NULL, empty strings, numeric zero and empty
+/// results all keep their values and are not missing fields.
+- (BOOL)computeFieldsIncompleteForResult:(MADDataResult *)result {
+	RptqStoreContext *context = self.storeContext;
+	RptqDocument *model = self.activeDocumentModel;
+	if (context == nil || model == nil || result == nil) return NO;
+	RptqQuery *renderedQuery = model.rootQuery ?: model.defaultDatabase.defaultQuery;
+	if (renderedQuery == nil) return NO;
+	NSSet<NSString *> *availableKeys = [NSSet setWithArray:result.columnKeys ?: @[]];
+	for (RptqDocumentElementLabelDataField *label in
+		 [context objectsForEntity:NSStringFromClass([RptqDocumentElementLabelDataField class])]) {
+		RptqQueryField *field = label.referencesQueryField;
+		if (field == nil) {
+			// An unbound dynamic label cannot be satisfied by any refresh.  Composed
+			// documents may keep per-node layouts, so only refuse an ordinary report.
+			if (model.rootQuery == nil) return YES;
+			continue;
+		}
+		RptqQuery *owner = field.inQueryTable.inQuery;
+		if (owner != nil && owner.identifier != renderedQuery.identifier) continue;
+		NSString *key = [self resultColumnKeyForQueryField:field];
+		if (key.length == 0 || ![availableKeys containsObject:key]) return YES;
+	}
+	MADQueryActiveQueryFields *active = [[MADQueryActiveQueryFields alloc] initWithContext:context
+																				 query:renderedQuery
+																		  requiredFields:nil];
+	for (RptqQueryField *field in active.queryFields) {
+		NSString *key = [self resultColumnKeyForQueryField:field];
+		if (key.length == 0 || ![availableKeys containsObject:key]) return YES;
+	}
+	return NO;
+}
+
+- (void)updatePreviewStateIfNeeded {
+	@synchronized (self) {
+		RptqStoreContext *context = self.storeContext;
+		NSUInteger changeRevision = context != nil ? context.changeRevision : 0;
+		NSUInteger queryRevision = context != nil ? context.queryChangeRevision : 0;
+		NSUInteger parameterRevision = self.publicationParameterRevision;
+		MADDataResult *result = self.currentResult;
+		NSUInteger resultHash = [result.identifier hash];
+		if (self.previewStateCacheValid &&
+			self.previewStateChangeRevision == changeRevision &&
+			self.previewStateQueryRevision == queryRevision &&
+			self.previewStateParameterRevision == parameterRevision &&
+			self.previewStateResultIdentifierHash == resultHash) {
+			return;
+		}
+		BOOL matches = NO;
+		BOOL incomplete = NO;
+		if (result != nil) {
+			NSString *stored = self.resultRowSemanticsSnapshot;
+			if (stored.length > 0) {
+				NSString *current = MADocumentRowSemanticsSnapshot(self);
+				matches = current.length > 0 && [current isEqualToString:stored];
+			}
+			incomplete = [self computeFieldsIncompleteForResult:result];
+		}
+		self.previewStateSnapshotMatches = matches;
+		self.previewStateFieldsIncomplete = incomplete;
+		self.previewStateChangeRevision = changeRevision;
+		self.previewStateQueryRevision = queryRevision;
+		self.previewStateParameterRevision = parameterRevision;
+		self.previewStateResultIdentifierHash = resultHash;
+		self.previewStateCacheValid = YES;
+	}
+}
+
 - (BOOL)isCurrentResultStaleForQueryChange {
 	RptqStoreContext *context = self.storeContext;
-	if (context == nil) return NO;
-	return context.queryChangeRevision != self.resultQueryChangeRevision;
+	if (context != nil && context.queryChangeRevision != self.resultQueryChangeRevision) return YES;
+	if (self.currentResult == nil) return NO;
+	[self updatePreviewStateIfNeeded];
+	return !self.previewStateSnapshotMatches;
+}
+
+- (BOOL)isCurrentResultIncompleteForCurrentLayout {
+	if (self.currentResult == nil) return NO;
+	[self updatePreviewStateIfNeeded];
+	return self.previewStateFieldsIncomplete;
 }
 
 - (BOOL)resultVerified {
-	// A query change after the refresh makes the installed rows describe a
-	// definition that no longer exists.  The rows may still be previewed under a
-	// clearly labelled previous/design state, but they are never verified for the
-	// changed query.
+	// A query, parameter or source change after the refresh makes the installed
+	// rows describe a definition or binding that no longer exists.  The rows may
+	// still be previewed under a clearly labelled previous/design state, but they
+	// are never verified for the changed query.
 	return _resultVerified && !self.isCurrentResultStaleForQueryChange;
 }
 
 - (BOOL)canDesignPreviewCurrentResult {
 	if (self.currentResult == nil) return NO;
-	if (!self.isCurrentResultStaleForQueryChange) return YES;
-	if (self.resultRowSemanticsSnapshot.length == 0) return NO;
-	NSString *current = MADocumentRowSemanticsSnapshot(self);
-	return current.length > 0 && [current isEqualToString:self.resultRowSemanticsSnapshot];
+	[self updatePreviewStateIfNeeded];
+	return self.previewStateSnapshotMatches;
 }
 
 - (BOOL)isDesignPreviewMode {
-	return self.currentResult != nil &&
-		self.isCurrentResultStaleForQueryChange &&
-		[self canDesignPreviewCurrentResult];
+	if (self.currentResult == nil) return NO;
+	[self updatePreviewStateIfNeeded];
+	BOOL staleOrIncomplete = self.isCurrentResultStaleForQueryChange ||
+		self.previewStateFieldsIncomplete;
+	return staleOrIncomplete && self.previewStateSnapshotMatches;
 }
 
 - (nullable NSURL *)ensureOwnedSessionCacheDirectoryWithError:(NSError * _Nullable * _Nullable)error {
@@ -498,13 +530,20 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 				@"Export refusal when no result is installed.") }];
 		return NO;
 	}
-	RptqStoreContext *context = self.storeContext;
-	if (context != nil && context.queryChangeRevision != self.resultQueryChangeRevision) {
+	if ([self isCurrentResultStaleForQueryChange]) {
 		if (error) *error = [NSError errorWithDomain:MADocumentErrorDomain
 												code:MADocumentErrorResultStale
 											userInfo:@{ NSLocalizedDescriptionKey:
 			NSLocalizedString(@"The query changed after this result was refreshed. Refresh the report before printing or exporting.",
 				@"Export refusal after a query edit made the result stale.") }];
+		return NO;
+	}
+	if ([self isCurrentResultIncompleteForCurrentLayout]) {
+		if (error) *error = [NSError errorWithDomain:MADocumentErrorDomain
+												code:MADocumentErrorResultIncomplete
+											userInfo:@{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The report layout uses fields that are not in the current result. Refresh the report before printing or exporting.",
+				@"Export refusal when a newly placed label references a field absent from the materialized rows.") }];
 		return NO;
 	}
 	NSError *verifyError = nil;
@@ -537,7 +576,11 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 }
 
 - (void)setPublicationParameterValues:(NSDictionary<NSString *, id> *)publicationParameterValues {
-	self.execution.publicationParameterValues = publicationParameterValues;
+	@synchronized (self) {
+		self.publicationParameterRevision += 1;
+		self.previewStateCacheValid = NO;
+		self.execution.publicationParameterValues = publicationParameterValues;
+	}
 }
 
 - (MADDataResult *)currentResult {
@@ -573,7 +616,8 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 					   error:(NSError * __autoreleasing *)error {
 	MADPublicationCommitValidationBlock validator = nil;
 	NSString *expectedDigest = self.refreshExpectedDefinitionDigest;
-	if (expectedDigest.length > 0) {
+	NSString *expectedRowSemantics = self.refreshExpectedRowSemanticsSnapshot;
+	if (expectedDigest.length > 0 || expectedRowSemantics.length > 0) {
 		__weak typeof(self) weakSelf = self;
 		validator = ^BOOL(NSURL *__unused cacheDirectory, NSString *definitionFingerprint, NSError **validationError) {
 			MADocument *strongSelf = weakSelf;
@@ -582,17 +626,33 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 				currentExpected = strongSelf.refreshExpectedDefinitionDigest;
 			}
 			if (currentExpected.length > 0 && definitionFingerprint != nil &&
-				[definitionFingerprint isEqualToString:currentExpected]) {
-				return YES;
+				![definitionFingerprint isEqualToString:currentExpected]) {
+				if (validationError) {
+					*validationError = [NSError errorWithDomain:MADocumentErrorDomain
+														   code:MADocumentErrorSourceChanged
+													   userInfo:@{ NSLocalizedDescriptionKey:
+						NSLocalizedString(@"The report changed on disk while it was refreshing. Refresh the report again to publish a verified result.",
+							@"Refresh refusal when the saved report changed between preparation and publication.") }];
+				}
+				return NO;
 			}
-			if (validationError) {
-				*validationError = [NSError errorWithDomain:MADocumentErrorDomain
-													   code:MADocumentErrorSourceChanged
-												   userInfo:@{ NSLocalizedDescriptionKey:
-					NSLocalizedString(@"The report changed on disk while it was refreshing. Refresh the report again to publish a verified result.",
-						@"Refresh refusal when the saved report changed between preparation and publication.") }];
+			if (expectedRowSemantics.length > 0) {
+				// A query, source or parameter binding edit made while the refresh
+				// ran would publish rows that describe the earlier binding.  Refuse
+				// rather than letting those rows become the verified result.
+				NSString *currentSemantics = MADocumentRowSemanticsSnapshot(strongSelf);
+				if (![currentSemantics isEqualToString:expectedRowSemantics]) {
+					if (validationError) {
+						*validationError = [NSError errorWithDomain:MADocumentErrorDomain
+															   code:MADocumentErrorResultStale
+														   userInfo:@{ NSLocalizedDescriptionKey:
+							NSLocalizedString(@"The query or its parameters changed while the report was refreshing. Refresh the report again.",
+								@"Refresh refusal when query semantics or parameters changed between preparation and publication.") }];
+					}
+					return NO;
+				}
 			}
-			return NO;
+			return YES;
 		};
 	}
 	BOOL published = [self.execution publishPendingResult:pendingResult
@@ -616,6 +676,7 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	self.resultQueryChangeRevision = expectedQueryRevision;
 	self.resultRowSemanticsSnapshot = self.refreshExpectedRowSemanticsSnapshot
 		?: MADocumentRowSemanticsSnapshot(self);
+	self.previewStateCacheValid = NO;
 	self.resultVerified = NO;
 	self.resultExpectedDiskDigest = nil;
 	MADDataResult *current = self.currentResult;

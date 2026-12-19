@@ -455,6 +455,26 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	__block MADPublicationPin *oldRootPin = nil;
 	__block NSDictionary<NSNumber *, MADPublicationPin *> *oldNodePins = nil;
 	[_publicationGateLock lock];
+	// Revalidate supersession at the commit boundary.  The early check above ran
+	// before pin preparation; another refresh may have staged a newer pending
+	// result while this operation was pinning.  The gate serializes staging and
+	// commit, so a pending identity that still matches here cannot change before
+	// the shared publication transaction runs, and superseded work never commits
+	// or clears the newer operation's pending state.
+	[_publicationStateLock lock];
+	BOOL stillPendingAtGate = (_pendingResult == pendingResult);
+	[_publicationStateLock unlock];
+	if (!stillPendingAtGate) {
+		[_publicationGateLock unlock];
+		for (MADPublicationPin *pin in newPins) [pin releasePin];
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDocumentExecutionErrorDomain
+										 code:MADDocumentExecutionErrorStaleResult
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"A newer refresh superseded the staged result; it was not published.", @"Stale publication refused.") }];
+		}
+		return NO;
+	}
 	BOOL published = MADPublicationCommitPendingResultWithHooks(self.host,
 		pendingResult,
 		nodeResults,
@@ -464,20 +484,50 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 		},
 		^(MADDataResult *publishedResult, MADRefreshTelemetry *publishedTelemetry) {
 			(void)publishedTelemetry;
-			[_publicationStateLock lock];
-			_dataTable = publishedResult.dataTable;
-			_currentResult = publishedResult;
-			if (nodeResults != nil) {
-				_nodeResults = [nodeResults copy];
+			// Capture the committed manifest while the shared publication lock is
+			// still held.  The receipt written by this transaction names the root
+			// generation just installed; reading it later, after the locks are
+			// released, could observe a second writer's receipt instead.
+			NSDictionary<NSString *, id> *committedManifest = nil;
+			BOOL unpublishedDirectory = MADPublicationDirectoryIsUnpublished(cacheDirectory);
+			if (!unpublishedDirectory) {
+				NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
+				NSData *data = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
+				id object = nil;
+				if (data != nil) {
+					@try {
+						object = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+					} @catch (__unused NSException *exception) { object = nil; }
+				}
+				if ([object isKindOfClass:[NSDictionary class]] &&
+					[((NSDictionary *)object)[@"generation"] isEqualToString:publishedResult.identifier]) {
+					committedManifest = [object copy];
+				}
 			}
-			oldRootPin = _currentResultPin;
-			oldNodePins = _nodeResultPins;
-			_currentResultPin = rootPin;
-			_nodeResultPins = nodePins.count > 0 ? [nodePins copy] : nil;
-			_pendingResult = nil;
-			_suppressCacheLoad = NO;
+			[self->_publicationStateLock lock];
+			self->_dataTable = publishedResult.dataTable;
+			self->_currentResult = publishedResult;
+			if (nodeResults != nil) {
+				self->_nodeResults = [nodeResults copy];
+			}
+			oldRootPin = self->_currentResultPin;
+			oldNodePins = self->_nodeResultPins;
+			self->_currentResultPin = rootPin;
+			self->_nodeResultPins = nodePins.count > 0 ? [nodePins copy] : nil;
+			if (self->_pendingResult == pendingResult) {
+				self->_pendingResult = nil;
+			}
+			self->_suppressCacheLoad = NO;
+			if (!unpublishedDirectory) {
+				self->_publicationLoadState = MADDocumentPublicationLoadStateVerified;
+				self->_publicationLoadError = nil;
+			} else {
+				self->_publicationLoadState = MADDocumentPublicationLoadStateMissing;
+				self->_publicationLoadError = nil;
+			}
+			self->_currentPublicationManifest = committedManifest;
 			installed = YES;
-			[_publicationStateLock unlock];
+			[self->_publicationStateLock unlock];
 		},
 		[protectedIdentifiers copy],
 		validateCommit,
@@ -502,26 +552,6 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	}
 	for (MADPublicationPin *pin in oldNodePins.allValues) [pin releasePin];
 	[oldRootPin releasePin];
-	[_publicationStateLock lock];
-	if (!MADPublicationDirectoryIsUnpublished(cacheDirectory)) {
-		_publicationLoadState = MADDocumentPublicationLoadStateVerified;
-		_publicationLoadError = nil;
-		// Keep the committed manifest available for same-path restamping.
-		NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
-		NSData *data = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
-		id object = nil;
-		if (data != nil) {
-			@try {
-				object = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-			} @catch (__unused NSException *exception) { object = nil; }
-		}
-		_currentPublicationManifest = [object isKindOfClass:[NSDictionary class]] ? object : nil;
-	} else {
-		_publicationLoadState = MADDocumentPublicationLoadStateMissing;
-		_publicationLoadError = nil;
-		_currentPublicationManifest = nil;
-	}
-	[_publicationStateLock unlock];
 	return YES;
 }
 
