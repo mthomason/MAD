@@ -19,6 +19,7 @@ public sealed class EngineService : IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private MadEngineClient? _client;
     private bool? _supportsClose;
+    private HashSet<string>? _capabilities;
 
     public EngineService(string? madExe = null, string? gnustepBin = null)
     {
@@ -431,6 +432,58 @@ public sealed class EngineService : IAsyncDisposable
         return LayoutModel.Parse(result);
     }
 
+    /// <summary>Sets (<paramref name="format"/> non-null) or explicitly resets (null) the
+    /// stored numeric format of the listed elements.  The method exists only on engines
+    /// advertising <c>set-element-numeric-format</c>; an engine without it is refused
+    /// before any mutation rather than silently erasing the stored setting.</summary>
+    public async Task<LayoutModel> SetElementNumericFormatAsync(int handle, IReadOnlyList<long> elements,
+        NumericFormatContent? format, long? query = null)
+    {
+        var parameters = new Dictionary<string, object?>
+        {
+            ["handle"] = handle,
+            ["elements"] = elements.ToArray(),
+        };
+        AddQueryParameter(parameters, query);
+        if (format != null)
+        {
+            if (format.DecimalCount < 0 || format.DecimalCount > 38)
+                throw new ArgumentOutOfRangeException(nameof(format), format.DecimalCount,
+                    "Numeric format decimalCount must be from 0 to 38.");
+            if (format.Locale != null && !IsValidLocale(format.Locale))
+                throw new ArgumentException("Numeric format locale must be a non-empty locale identifier.", nameof(format));
+        }
+        if (!await SupportsCapabilityAsync("set-element-numeric-format").ConfigureAwait(false))
+            throw new NotSupportedException("The running engine does not support setting element numeric formats.");
+        if (format == null)
+        {
+            parameters["numericFormat"] = null;
+        }
+        else
+        {
+            var value = new Dictionary<string, object?>
+            {
+                ["enabled"] = format.Enabled,
+                ["decimalCount"] = format.DecimalCount,
+            };
+            if (format.Locale != null) value["locale"] = format.Locale;
+            parameters["numericFormat"] = value;
+        }
+        var result = await CallAsync("set-element-numeric-format", parameters).ConfigureAwait(false);
+        return LayoutModel.Parse(result);
+    }
+
+    private static bool IsValidLocale(string locale)
+    {
+        if (locale.Length == 0 || locale.Length > 128) return false;
+        foreach (char c in locale)
+        {
+            bool valid = char.IsAsciiLetterOrDigit(c) || c is '_' or '@' or '.' or '-' or ';' or '=';
+            if (!valid) return false;
+        }
+        return true;
+    }
+
     public async Task<LayoutModel> SetSectionAsync(int handle, long section, double? height, bool? visible, bool? pageBreak, long? query = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["section"] = section };
@@ -479,20 +532,64 @@ public sealed class EngineService : IAsyncDisposable
             generation);
     }
 
-    public async Task<string> ExportAsync(int handle, string format, long? query = null, string? generation = null)
+    /// <summary>Reports whether the running engine advertises a capability.  A capability
+    /// lookup failure throws rather than guessing: an exact request is never silently
+    /// downgraded to a lossy transport.</summary>
+    public async Task<bool> SupportsCapabilityAsync(string capability)
+    {
+        HashSet<string> capabilities = await ReadCapabilitiesAsync().ConfigureAwait(false);
+        return capabilities.Contains(capability);
+    }
+
+    private static bool ExactExporterFormat(string format) => format == "json" || format == "json-report";
+
+    /// <summary>Decides whether an export asks for the exact typed transport.  Omitted
+    /// (<paramref name="exact"/> null) opts in when the running engine advertises
+    /// <c>exact-values</c>, so older engines keep working; an explicit true refuses an
+    /// engine or format without exact support instead of downgrading.</summary>
+    private async Task<bool> ResolveExactAsync(string format, bool? exact)
+    {
+        if (exact == false) return false;
+        if (exact == true && !ExactExporterFormat(format))
+            throw new NotSupportedException($"Exact values are not available for the '{format}' format.");
+        if (!ExactExporterFormat(format)) return false;
+        bool supported = await SupportsCapabilityAsync("exact-values").ConfigureAwait(false);
+        if (!supported && exact == true)
+            throw new MadEngineException(1,
+                "the running engine does not support exact values; the request was not downgraded.");
+        return supported;
+    }
+
+    public async Task<string> ExportAsync(int handle, string format, long? query = null, string? generation = null,
+        bool? exact = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle, ["format"] = format };
         AddQueryParameter(parameters, query);
+        bool exactValues = await ResolveExactAsync(format, exact).ConfigureAwait(false);
+        if (exactValues) parameters["exact"] = true;
         if (!string.IsNullOrEmpty(generation)) parameters["generation"] = generation;
         var result = await CallAsync("export", parameters).ConfigureAwait(false);
-        return result.GetProperty("data").GetString() ?? "";
+        string data = result.GetProperty("data").GetString() ?? "";
+        if (exactValues)
+        {
+            using var document = JsonDocument.Parse(data);
+            if (!document.RootElement.TryGetProperty("format", out var formatElement) ||
+                formatElement.ValueKind != JsonValueKind.String ||
+                formatElement.GetString() != "mad.report/2")
+            {
+                throw new MadEngineException(-1,
+                    "the engine did not honor the exact report request; no lossy result was accepted.");
+            }
+        }
+        return data;
     }
 
     /// <summary>Exports through the engine's own file writer and returns the byte count.
     /// The response's <c>data</c> member is text (the serve handler decodes the exporter's
     /// bytes as UTF-8), so it cannot carry a binary PDF; passing <c>path</c> makes the engine
     /// write the exporter's bytes to that file instead.</summary>
-    public async Task<long> ExportToPathAsync(int handle, string format, string path, long? query = null, string? generation = null)
+    public async Task<long> ExportToPathAsync(int handle, string format, string path, long? query = null, string? generation = null,
+        bool? exact = null)
     {
         var parameters = new Dictionary<string, object?>
         {
@@ -501,6 +598,8 @@ public sealed class EngineService : IAsyncDisposable
             ["path"] = path,
         };
         AddQueryParameter(parameters, query);
+        bool exactValues = await ResolveExactAsync(format, exact).ConfigureAwait(false);
+        if (exactValues) parameters["exact"] = true;
         if (!string.IsNullOrEmpty(generation)) parameters["generation"] = generation;
         var result = await CallAsync("export", parameters).ConfigureAwait(false);
         return result.GetProperty("bytes").GetInt64();
@@ -509,12 +608,39 @@ public sealed class EngineService : IAsyncDisposable
     /// <summary>Reads one node's materialized rows — the query-scoped result read. Omitted,
     /// it reads the report root's published result. <paramref name="summary"/> asks only for
     /// the metadata and generation, without materializing the rows.</summary>
-    public async Task<NodeResult> NodeResultAsync(int handle, long? query = null, bool summary = false)
+    public async Task<NodeResult> NodeResultAsync(int handle, long? query = null, bool summary = false, bool? exact = null)
     {
         var parameters = new Dictionary<string, object?> { ["handle"] = handle };
         AddQueryParameter(parameters, query);
         if (summary) parameters["summary"] = true;
+        bool exactValues;
+        if (exact == true)
+        {
+            if (!await SupportsCapabilityAsync("exact-values").ConfigureAwait(false))
+                throw new MadEngineException(1,
+                    "the running engine does not support exact values; the request was not downgraded.");
+            exactValues = true;
+        }
+        else if (exact == false)
+        {
+            exactValues = false;
+        }
+        else
+        {
+            exactValues = await SupportsCapabilityAsync("exact-values").ConfigureAwait(false);
+        }
+        if (exactValues) parameters["exact"] = true;
         var result = await CallAsync("node-result", parameters).ConfigureAwait(false);
+        if (exactValues)
+        {
+            if (!result.TryGetProperty("valueEncoding", out var valueEncoding) ||
+                valueEncoding.ValueKind != JsonValueKind.String ||
+                valueEncoding.GetString() != "exact")
+            {
+                throw new MadEngineException(-1,
+                    "the engine did not honor the exact node-result request; no lossy result was accepted.");
+            }
+        }
         return NodeResult.Parse(result);
     }
 
@@ -785,6 +911,35 @@ public sealed class EngineService : IAsyncDisposable
             }
         }
         return parameters;
+    }
+
+    private async Task<HashSet<string>> ReadCapabilitiesAsync()
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            EnsureStarted();
+            MadEngineClient client = _client!;
+            if (_capabilities == null)
+            {
+                EngineInfo info;
+                try
+                {
+                    info = await Task.Run(() => client.EngineInfo()).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    throw new MadEngineException(-1,
+                        $"could not read the engine's capabilities: {exception.Message}");
+                }
+                _capabilities = new HashSet<string>(info.Capabilities, StringComparer.Ordinal);
+            }
+            return _capabilities;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     private async Task<JsonElement> CallAsync(string method, IReadOnlyDictionary<string, object?>? parameters = null)

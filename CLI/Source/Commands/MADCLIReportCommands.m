@@ -3557,6 +3557,17 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 															phase: @"export"]];
 	}
 
+	BOOL exactValues = [context.options hasOptionNamed: @"exact"];
+	if (exactValues &&
+		(![exporterClass respondsToSelector: @selector(supportsExactValues)] ||
+		 ![exporterClass supportsExactValues])) {
+		return [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_UNSUPPORTED"
+														   reason: @"exact_unavailable"
+														  message: [NSString stringWithFormat:
+			@"--exact needs an exporter that produces exact typed values; --format %@ cannot.", format]
+															phase: @"parse"]];
+	}
+
 	NSString *outOption = [context.options stringForOptionNamed: @"out"];
 	BOOL toStdout = outOption.length == 0 || [outOption isEqualToString: @"-"];
 	NSURL *outURL = toStdout ? nil : [NSURL fileURLWithPath: [context resolvePath: outOption]];
@@ -3724,6 +3735,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 	MADReportExportOptions options = [context.options hasOptionNamed: @"deterministic"]
 		? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
+	if (exactValues) options |= MADReportExportOptionsExactValues;
 	NSURL *stagedURL = nil;
 	NSURL *deliveryURL = outURL;
 	if (outURL != nil) {
@@ -4037,6 +4049,7 @@ void MADCLIRegisterReportCommands(MADCLICommandRegistry *registry) {
 	[exportOptions addObject: [MADCLIOptionSpec value: @"out" summary: @"The artifact destination; - is stdout for streamable formats"]];
 	[exportOptions addObject: [MADCLIOptionSpec flag: @"cached" summary: @"Render the published cache; connect to nothing"]];
 	[exportOptions addObject: [MADCLIOptionSpec flag: @"deterministic" summary: @"Pin clock and filesystem values"]];
+	[exportOptions addObject: [MADCLIOptionSpec flag: @"exact" summary: @"Encode exact typed values for JSON exports (mad.report/2)"]];
 	[exportOptions addObject: [MADCLIOptionSpec flag: @"no-clobber" summary: @"Fail if --out already exists"]];
 	[exportOptions addObject: [MADCLIOptionSpec value: @"generation" summary: @"Render one retained generation by token"]];
 	[exportOptions addObject: [MADCLIOptionSpec value: @"max-age-seconds" summary: @"Reject a generation older than N seconds"]];

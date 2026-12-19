@@ -457,6 +457,12 @@
                                         <TextBox Text="{Binding ElementMargin, UpdateSourceTrigger=LostFocus}" Width="70" />
                                     </StackPanel>
 
+                                    <!-- The stored number format is read-only here: the WPF build
+                                         has no editor for it, and engine mutations preserve it. -->
+                                    <TextBlock Text="{infra:Loc Designer.NumericFormat}" Style="{StaticResource MAD.SectionHeader}" Margin="0,8,0,4" />
+                                    <TextBlock Text="{Binding ElementNumericFormatSummary}" Margin="0,0,0,2" />
+                                    <TextBlock Text="{Binding ElementNumericFormatReadOnly}" TextWrapping="Wrap" Margin="0,0,0,8" />
+
                                     <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                                         <Button Content="{infra:Loc Designer.Duplicate}" Command="{Binding DuplicateElementCommand}" Margin="0,0,6,0"
                                                 ToolTip="{infra:Loc Designer.Duplicate.Tooltip}"

@@ -68,6 +68,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface MADReportExporterJSON : NSObject <MADReportExporting>
 
+/// This exporter can produce the exact typed <c>mad.report/2</c> transport.
++ (BOOL)supportsExactValues;
+
+/// YES when the export in progress requested MADReportExportOptionsExactValues
+/// (mad.report/2).  Set for the duration of one export call.
+@property (readonly, nonatomic) BOOL exactValues;
+
 /// Writes the members of the top-level object in schema order to `sink`.  The
 /// rows are streamed from the source's slice reader one at a time.
 - (BOOL)writeEntriesToSink:(MADReportJSONSink *)sink

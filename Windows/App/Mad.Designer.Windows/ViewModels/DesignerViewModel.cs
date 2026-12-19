@@ -506,6 +506,10 @@ public sealed class DesignerViewModel : ObservableObject
             model = await _engine.SetElementTypographyAsync(_handle, new[] { newEl.Id }, CaptureTypography(el), _queryId);
             model = await _engine.SetElementBoxModelAsync(_handle, new[] { newEl.Id }, CaptureBoxModel(el), _queryId);
             model = await _engine.SetElementGeometryAsync(_handle, new[] { new ElementGeometry(newEl.Id, el.X, el.Y, el.W, el.H) }, _queryId);
+            if (el.NumericFormat is { } numericFormat)
+            {
+                model = await _engine.SetElementNumericFormatAsync(_handle, new[] { newEl.Id }, numericFormat, _queryId);
+            }
         }
         return model!;
     }
@@ -662,6 +666,26 @@ public sealed class DesignerViewModel : ObservableObject
         get => PrimaryElement?.VAlign switch { ElementVAlign.Top => 0, ElementVAlign.Bottom => 2, _ => 1 };
         set { if (_isUpdatingInspector || PrimaryElement is { }) SetTypography(vAlign: value); }
     }
+
+    /// <summary>The stored number format, shown read-only.  This build has no editor for it;
+    /// mutations to other properties preserve the stored object, and delete-undo restores it
+    /// through the capability-negotiated setter.</summary>
+    public string ElementNumericFormatSummary
+    {
+        get
+        {
+            if (PrimaryElement?.NumericFormat is not { } format)
+                return Localizer.Get("Designer.NumericFormat.None");
+            if (!format.Enabled)
+                return Localizer.Get("Designer.NumericFormat.Off");
+            string decimals = Localizer.Format("Designer.NumericFormat.Decimals", format.DecimalCount);
+            return string.IsNullOrEmpty(format.Locale)
+                ? decimals
+                : Localizer.Format("Designer.NumericFormat.WithLocale", format.DecimalCount, format.Locale);
+        }
+    }
+
+    public string ElementNumericFormatReadOnly => Localizer.Get("Designer.NumericFormat.ReadOnly");
 
     public double ElementBorderTop { get => PrimaryElement?.BorderTop ?? 0; set => SetBoxModel(borderTop: value); }
     public double ElementBorderBottom { get => PrimaryElement?.BorderBottom ?? 0; set => SetBoxModel(borderBottom: value); }
@@ -902,6 +926,8 @@ public sealed class DesignerViewModel : ObservableObject
         OnPropertyChanged(nameof(ElementBarcodeHumanReadable));
         OnPropertyChanged(nameof(ElementBarcodeBorderIndex));
         OnPropertyChanged(nameof(ElementBarcodeInputId));
+        OnPropertyChanged(nameof(ElementNumericFormatSummary));
+        OnPropertyChanged(nameof(ElementNumericFormatReadOnly));
     }
 }
 

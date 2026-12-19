@@ -39,6 +39,13 @@ typedef NS_OPTIONS(NSUInteger, MADReportExportOptions) {
 	/// unchanged report produce identical bytes (the PDF exporter's creation and
 	/// modification dates and trailer identifier; MADCLIPinPDFMetadata).
 	MADReportExportOptionsDeterministic	= 1 << 0,
+
+	/// Opt in to the exact transport contract where the format supports it: JSON
+	/// writes mad.report/2 with typed column metadata, exact decimals and unsafe
+	/// integers as canonical strings and binary as base64.  Without this flag the
+	/// legacy bytes are unchanged.  A format that cannot honour it is refused rather
+	/// than silently downgraded (docs/project/registers/BUGS.md, BUG-052).
+	MADReportExportOptionsExactValues	= 1 << 1,
 };
 
 /// Thread-safe cooperative cancellation for one export operation.  The process
@@ -100,6 +107,7 @@ typedef NS_OPTIONS(NSUInteger, MADReportExportOptions) {
 /// Why +isAvailable answers NO; nil when it answers YES.
 + (nullable NSString *)unavailableReason;
 
+
 /// Writes the document's data in this format to url, or to the standard output when
 /// url is nil (only for a format whose +requiresOutputPath is NO).
 - (BOOL)exportDocument:(id <MADDocumentDataProtocol>)document
@@ -117,6 +125,11 @@ typedef NS_OPTIONS(NSUInteger, MADReportExportOptions) {
                  toURL:(nullable NSURL *)url
                options:(MADReportExportOptions)options
                  error:(NSError * _Nullable __autoreleasing *)error;
+
+/// YES when this exporter honours MADReportExportOptionsExactValues.  Callers that
+/// need exact values must refuse an exporter that does not answer YES instead of
+/// sending an approximation (docs/project/registers/BUGS.md, BUG-052).
++ (BOOL)supportsExactValues;
 
 @end
 

@@ -194,6 +194,12 @@
   <sys:String x:Key="Designer.Align.Bottom">下</sys:String>
   <sys:String x:Key="Designer.Border">境界線 T/B/L/R</sys:String>
   <sys:String x:Key="Designer.PadMargin">パディング / マージン</sys:String>
+  <sys:String x:Key="Designer.NumericFormat">数値書式</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.None">未設定</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.Off">無効</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.Decimals">小数点以下 {0} 桁</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.WithLocale">小数点以下 {0} 桁（{1}）</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.ReadOnly">ドキュメントに保存されています。このビルドではここで編集できません。</sys:String>
   <sys:String x:Key="Designer.MLabel">M:</sys:String>
   <sys:String x:Key="Designer.Duplicate">複製</sys:String>
   <sys:String x:Key="Designer.Delete">削除</sys:String>

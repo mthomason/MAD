@@ -119,7 +119,13 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 
 @end
 
-@implementation MADReportExporterJSON
+@implementation MADReportExporterJSON {
+	BOOL _exactValues;
+}
+
+- (BOOL)exactValues {
+	return _exactValues;
+}
 
 + (void)load {
 	[MADReportExporterRegistry registerExporterClass: self];
@@ -141,6 +147,10 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 	return NO;
 }
 
++ (BOOL)supportsExactValues {
+	return YES;
+}
+
 + (BOOL)isAvailable {
 	return YES;
 }
@@ -157,7 +167,7 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 	// overrides the query variant (json-report) must not re-enter this method.
 	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document error: error];
 	if (source == nil) return NO;
-	return [self writeJSONWithSource: source toURL: url error: error];
+	return [self writeJSONWithSource: source toURL: url options: options error: error];
 }
 
 - (BOOL)exportDocument:(id <MADDocumentDataProtocol>)document
@@ -167,12 +177,14 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 				 error:(NSError * _Nullable __autoreleasing *)error {
 	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document query: query error: error];
 	if (source == nil) return NO;
-	return [self writeJSONWithSource: source toURL: url error: error];
+	return [self writeJSONWithSource: source toURL: url options: options error: error];
 }
 
 - (BOOL)writeJSONWithSource:(MADReportExportSource *)source
 					  toURL:(NSURL *)url
+					options:(MADReportExportOptions)options
 					  error:(NSError * _Nullable __autoreleasing *)error {
+	_exactValues = (options & MADReportExportOptionsExactValues) != 0;
 	MADReportExportWriter *writer = [MADReportExportWriter streamingWriterToURL: url error: error];
 	if (writer == nil) return NO;
 	MADReportJSONSink *sink = [[MADReportJSONSink alloc] initWithWriter: writer];
@@ -201,7 +213,8 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 	// a comma and a subclass appending a member after -super has one place to put its
 	// own.
 
-	[sink appendFormat: @"  \"format\": %@", [MADReportExporterJSON quotedString: MADReportExporterJSONFormat]];
+	NSString *formatName = _exactValues ? @"mad.report/2" : MADReportExporterJSONFormat;
+	[sink appendFormat: @"  \"format\": %@", [MADReportExporterJSON quotedString: formatName]];
 
 	[sink appendString: @",\n  \"document\": {\n"];
 	[sink appendFormat: @"    \"driver\": %@\n", [MADReportExporterJSON quotedString: source.driverName]];
@@ -224,9 +237,17 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 		[sink appendFormat: @"      \"table\": %@,\n",
 			table != nil ? [MADReportExporterJSON quotedString: table] : @"null"];
 
-		NSString *type = [source columnType: columnKey];
-		[sink appendFormat: @"      \"type\": %@\n",
-			type != nil ? [MADReportExporterJSON quotedString: type] : @"null"];
+		NSString *type = _exactValues ? [source exactColumnType: columnKey] : [source columnType: columnKey];
+		if (type == nil) type = [source columnType: columnKey];
+		if (_exactValues) {
+			[sink appendFormat: @"      \"type\": %@,\n",
+				type != nil ? [MADReportExporterJSON quotedString: type] : @"null"];
+			[sink appendFormat: @"      \"encoding\": %@\n",
+				[MADReportExporterJSON quotedString: [source columnEncoding: columnKey]]];
+		} else {
+			[sink appendFormat: @"      \"type\": %@\n",
+				type != nil ? [MADReportExporterJSON quotedString: type] : @"null"];
+		}
 
 		[sink appendString: @"    }"];
 		column++;
@@ -257,7 +278,28 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 				for (NSString *columnKey in source.columnKeys) {
 					if (column > 0) [sink appendString: @", "];
 					[sink appendFormat: @"%@: ", [MADReportExporterJSON quotedString: columnKey]];
-					[MADReportExporterJSON appendValue: row[columnKey] toSink: sink source: source columnKey: columnKey];
+					if (_exactValues) {
+						BOOL quoted = NO;
+						NSError *valueError = nil;
+						NSString *token = [source exactJSONTokenForValue: row[columnKey]
+														columnKey: columnKey
+													 isQuoted: &quoted
+														error: &valueError];
+						if (token == nil) {
+							failure = valueError ?: [NSError errorWithDomain: @"MADReportExport"
+																							 code: 6
+																						 userInfo: @{ NSLocalizedDescriptionKey:
+								NSLocalizedString(@"The exact export could not represent a value.", @"Error when an exact JSON export cannot encode a cell.") }];
+							break;
+						}
+						if (quoted) {
+							[sink appendString: [MADReportExporterJSON quotedString: token]];
+						} else {
+							[sink appendString: token];
+						}
+					} else {
+						[MADReportExporterJSON appendValue: row[columnKey] toSink: sink source: source columnKey: columnKey];
+					}
 					column++;
 				}
 				[sink appendString: @" }"];

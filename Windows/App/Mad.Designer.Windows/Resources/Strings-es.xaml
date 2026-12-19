@@ -194,6 +194,12 @@
   <sys:String x:Key="Designer.Align.Bottom">Abajo</sys:String>
   <sys:String x:Key="Designer.Border">Borde T/B/L/R</sys:String>
   <sys:String x:Key="Designer.PadMargin">Relleno / margen</sys:String>
+  <sys:String x:Key="Designer.NumericFormat">FORMATO NUMÉRICO</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.None">Sin definir</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.Off">Desactivado</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.Decimals">{0} decimales</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.WithLocale">{0} decimales ({1})</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.ReadOnly">Guardado en el documento; esta versión no puede editarlo aquí.</sys:String>
   <sys:String x:Key="Designer.MLabel">M:</sys:String>
   <sys:String x:Key="Designer.Duplicate">Duplicar</sys:String>
   <sys:String x:Key="Designer.Delete">Eliminar</sys:String>

@@ -20,6 +20,7 @@
 #define MAD_MADReportExportSource_h
 
 #import <Foundation/Foundation.h>
+#import <MADFoundation/MADDataType.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -99,6 +100,45 @@ NS_ASSUME_NONNULL_BEGIN
 /// The stored data type as a stable token -- "String", "Integer", "Date" -- or nil.
 /// Not RptqDatabaseSchemaField +dataTypeDisplay:, which is localized.
 - (nullable NSString *)columnType:(NSString *)columnKey;
+
+/// The declared data type used by the exact transport.  The schema field type is
+/// authoritative, except that a schema `Number` column whose verified result column
+/// declares exact `Decimal` storage is exact Decimal (a revision-5 document saved
+/// before the schema mapping was corrected).  A legacy `Number` result column stays
+/// approximate Number.
+- (MADDataType)exactDataTypeForColumn:(NSString *)columnKey;
+
+/// The exact-transport stable type token for a column, or nil when neither schema nor
+/// result metadata names its type.
+- (nullable NSString *)exactColumnType:(NSString *)columnKey;
+
+/// The exact-transport encoding token for a column: "decimal-string", "number",
+/// "string", "boolean" or "base64".
+- (NSString *)columnEncoding:(NSString *)columnKey;
+
+/// The canonical encoding token for a data type ("decimal-string", "number",
+/// "string", "boolean", "base64").
++ (NSString *)encodingNameForDataType:(MADDataType)dataType;
+
+/// The declared decimal scale for a column (schema field decimals, else the result
+/// column's declared precision, else 0).
+- (NSInteger)columnScale:(NSString *)columnKey;
+
+/// One cell as its exact-transport JSON token.  The returned text is either a JSON
+/// string value (quoted is YES, to be JSON-escaped by the caller) or a JSON literal
+/// (number, true, false or null).  Fails with `error` rather than approximating a
+/// value the column's declared type cannot represent exactly.
+- (nullable NSString *)exactJSONTokenForValue:(nullable id)value
+									columnKey:(NSString *)columnKey
+									 isQuoted:(nullable BOOL *)outQuoted
+										error:(NSError * _Nullable __autoreleasing *)error;
+
+/// The exact-transport JSON object for one cell: NSNull, NSNumber (safe integer,
+/// Boolean or finite approximate number) or NSString (exact decimal at its declared
+/// scale, unsafe integer digits, base64 binary, or text).
+- (nullable id)exactJSONValueForValue:(nullable id)value
+							columnKey:(NSString *)columnKey
+								error:(NSError * _Nullable __autoreleasing *)error;
 
 /// The rows in table order, each keyed by column key; nil when the result has no
 /// columns at all.

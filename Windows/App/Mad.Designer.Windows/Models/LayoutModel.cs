@@ -182,6 +182,11 @@ public sealed record LayoutElement(
     public AggregateInputType InputType { get; init; }
     public FormulaContent? Formula { get; init; }
 
+    /// <summary>The element's stored number format, or null when none is stored.  The
+    /// layout model carries it so edits to other properties and delete-undo round trips
+    /// cannot erase a setting this build does not edit.</summary>
+    public NumericFormatContent? NumericFormat { get; init; }
+
     internal static LayoutElement Parse(JsonElement e) => new(
         LayoutJson.Long(e, "id"),
         (ElementType)LayoutJson.Int(e, "type"),
@@ -226,7 +231,20 @@ public sealed record LayoutElement(
         Formula = e.TryGetProperty("formula", out var formula) && formula.ValueKind == JsonValueKind.Object
             ? FormulaContent.Parse(formula)
             : null,
+        NumericFormat = e.TryGetProperty("numericFormat", out var numericFormat) && numericFormat.ValueKind == JsonValueKind.Object
+            ? NumericFormatContent.Parse(numericFormat)
+            : null,
     };
+}
+
+/// <summary>An element's stored number format: whether it is applied, the fixed decimal
+/// count (0–38), and the optional locale identifier.</summary>
+public sealed record NumericFormatContent(bool Enabled, int DecimalCount, string? Locale = null)
+{
+    internal static NumericFormatContent Parse(JsonElement e) => new(
+        LayoutJson.Bool(e, "enabled"),
+        LayoutJson.Int(e, "decimalCount"),
+        LayoutJson.NullableStr(e, "locale"));
 }
 
 /// <summary>An image element's picture: the PNG bytes the engine stores, base64 encoded

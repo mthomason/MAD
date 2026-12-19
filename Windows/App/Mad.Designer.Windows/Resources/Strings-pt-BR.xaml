@@ -194,6 +194,12 @@
   <sys:String x:Key="Designer.Align.Bottom">Inferior</sys:String>
   <sys:String x:Key="Designer.Border">Borda T/B/L/R</sys:String>
   <sys:String x:Key="Designer.PadMargin">Preenchimento / Margem</sys:String>
+  <sys:String x:Key="Designer.NumericFormat">FORMATO NUMÉRICO</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.None">Não definido</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.Off">Desativado</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.Decimals">{0} casas decimais</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.WithLocale">{0} casas decimais ({1})</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.ReadOnly">Armazenado no documento; esta versão não pode editá-lo aqui.</sys:String>
   <sys:String x:Key="Designer.MLabel">M:</sys:String>
   <sys:String x:Key="Designer.Duplicate">Duplicar</sys:String>
   <sys:String x:Key="Designer.Delete">Excluir</sys:String>

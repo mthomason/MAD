@@ -67,6 +67,7 @@
 #import <MAD/RptqDatabaseSchemaField+Extras.h>
 #import <MAD/RptqDocumentSectionRows+Extras.h>
 #import <MAD/RptqDatabaseSchemaField.h>
+#import <MAD/RptqNumericFormat.h>
 
 #import <MADFoundation/MADCredential.h>
 
@@ -186,6 +187,7 @@ static NSString * const MADCLIServeMethodSetElementGeometry = @"set-element-geom
 static NSString * const MADCLIServeMethodSetElementContent = @"set-element-content";
 static NSString * const MADCLIServeMethodSetElementTypography = @"set-element-typography";
 static NSString * const MADCLIServeMethodSetElementBoxModel = @"set-element-box-model";
+static NSString * const MADCLIServeMethodSetElementNumericFormat = @"set-element-numeric-format";
 static NSString * const MADCLIServeMethodSetSection		= @"set-section";
 static NSString * const MADCLIServeMethodSetPaperSize	= @"set-paper-size";
 static NSString * const MADCLIServeMethodBarcodeTypes	= @"barcode-types";
@@ -2156,12 +2158,33 @@ static void MADCLIServeInstallNodeGeneration(MADCLIServeDocument *entry,
 /// A node's materialized rows: the selected query's output columns and rows, read
 /// from its retained result (the root's published result, or a non-root node's from
 /// the per-node map).  `refresh` stays whole-document; this is the query-scoped read.
+/// Reads the optional exact-values request.  Omitted is legacy behavior; a supplied
+/// value must be a JSON boolean: true asks for the exact typed transport and false
+/// keeps the legacy shape.  Anything else is a usage error rather than a guess.
+static BOOL MADCLIServeExactValuesParam(NSDictionary *params, BOOL *outValue, NSError **error) {
+	if (outValue != NULL) *outValue = NO;
+	id raw = params[@"exact"];
+	if (raw == nil) return YES;
+	if (![raw isKindOfClass: [NSNumber class]] || !MADNumberIsBoolean((NSNumber *)raw)) {
+		if (error != NULL) *error = MADCLIServeUsageError(@"exact must be a boolean.");
+		return NO;
+	}
+	if (outValue != NULL) *outValue = [(NSNumber *)raw boolValue];
+	return YES;
+}
+
 static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
 	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
 	if (entry == nil) return;
 
 	id <MADDocumentDataProtocol> document = entry.document.document;
 	NSError *error = nil;
+	BOOL exactValues = NO;
+	NSError *exactParamError = nil;
+	if (!MADCLIServeExactValuesParam(params, &exactValues, &exactParamError)) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(exactParamError));
+		return;
+	}
 	RptqQuery *query = MADCLIServeResolveLayoutQuery(document, params, &error);
 	if (query == nil) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(error));
@@ -2191,12 +2214,16 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 
 	NSMutableArray <NSDictionary *> *columns = [NSMutableArray arrayWithCapacity: source.columnKeys.count];
 	for (NSString *key in source.columnKeys) {
-		[columns addObject: @{
+		NSString *typeName = exactValues ? [source exactColumnType: key] : [source columnType: key];
+		if (typeName == nil) typeName = [source columnType: key];
+		NSMutableDictionary *column = [@{
 			@"key": key,
 			@"name": [source columnName: key] ?: key,
 			@"table": [source columnTable: key] ?: [NSNull null],
-			@"type": [source columnType: key] ?: [NSNull null],
-		}];
+			@"type": typeName ?: [NSNull null],
+		} mutableCopy];
+		if (exactValues) column[@"encoding"] = [source columnEncoding: key];
+		[columns addObject: [column copy]];
 	}
 
 	NSMutableArray <NSArray *> *rows = [NSMutableArray array];
@@ -2215,9 +2242,33 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 				}
 				NSMutableArray *values = [NSMutableArray arrayWithCapacity: source.columnKeys.count];
 				for (NSString *key in source.columnKeys) {
-					id value = row[key];
-					[values addObject: value != nil ? value : [NSNull null]];
+					if (exactValues) {
+						NSError *valueError = nil;
+						id exactValue = [source exactJSONValueForValue: row[key] columnKey: key error: &valueError];
+						if (valueError != nil || exactValue == nil) {
+							rowFailure = valueError ?: MADCLIServeUsageError([NSString stringWithFormat:
+								@"The exact node result could not encode column '%@'.", key]);
+							break;
+						}
+						[values addObject: exactValue];
+					} else {
+						id value = row[key];
+						if (value == nil) value = [NSNull null];
+						// Legacy node-result is a JSON transport.  Explicitly validate
+						// the primitive classes so platforms refuse an unrepresentable
+						// value (binary) with a structured error instead of emitting
+						// malformed JSON.
+						if (![value isKindOfClass: [NSNull class]] &&
+							![value isKindOfClass: [NSNumber class]] &&
+							![value isKindOfClass: [NSString class]]) {
+							rowFailure = MADCLIServeUsageError([NSString stringWithFormat:
+								@"The legacy node result cannot encode column '%@'; request exact values.", key]);
+							break;
+						}
+						[values addObject: value];
+					}
 				}
+				if (rowFailure != nil) break;
 				[rows addObject: values];
 			}
 		}
@@ -2250,7 +2301,7 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 			publishedAt = publication[@"publishedAt"];
 		}
 	}
-	MADCLIServeWriteResult(requestID, @{
+	NSMutableDictionary *resultObject = [@{
 		@"query": @(query.identifier),
 		@"name": query.name ?: @"",
 		@"rowCount": @(source.numberOfRows),
@@ -2258,7 +2309,9 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 		@"rows": rows,
 		@"generation": resultForQuery.identifier ?: [NSNull null],
 		@"publishedAt": publishedAt,
-	});
+	} mutableCopy];
+	if (exactValues) resultObject[@"valueEncoding"] = @"exact";
+	MADCLIServeWriteResult(requestID, [resultObject copy]);
 }
 
 /// Reads the optional reviewed generation.  An omitted key keeps ordinary export
@@ -2352,6 +2405,19 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
 			[NSString stringWithFormat: @"--format %@ is not available in this build: %@",
 				format, [exporterClass unavailableReason] ?: @"no reason given"]);
+		return;
+	}
+	BOOL exactValues = NO;
+	NSError *exactParamError = nil;
+	if (!MADCLIServeExactValuesParam(params, &exactValues, &exactParamError)) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(exactParamError));
+		return;
+	}
+	if (exactValues &&
+		(![exporterClass respondsToSelector: @selector(supportsExactValues)] ||
+		 ![exporterClass supportsExactValues])) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage,
+			[NSString stringWithFormat: @"exact needs an exporter that produces exact typed values; --format %@ cannot.", format]);
 		return;
 	}
 
@@ -2592,6 +2658,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	BOOL deterministic = [params[@"deterministic"] isKindOfClass: [NSNumber class]] && [params[@"deterministic"] boolValue];
 	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 	MADReportExportOptions exportOptions = deterministic ? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
+	if (exactValues) exportOptions |= MADReportExportOptionsExactValues;
 	BOOL ok = NO;
 	if ([exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
 		ok = [exporter exportDocument: document query: query toURL: outURL options: exportOptions error: &error];
@@ -4596,6 +4663,103 @@ static RptqQueryField *MADCLIServeFirstQueryField(RptqQuery *query) {
 	return nil;
 }
 
+static BOOL MADCLIServeNumericFormatLocaleIsValid(NSString *locale) {
+	if (locale.length == 0 || locale.length > 128) return NO;
+	NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+		@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@.-;="];
+	return [locale rangeOfCharacterFromSet: allowed.invertedSet].location == NSNotFound;
+}
+
+static BOOL MADCLIServeParseNumericFormat(id raw, BOOL *outReset, BOOL *outEnabled,
+										 int64_t *outDecimalCount, NSString **outLocale, NSString **error) {
+	if (outReset != NULL) *outReset = NO;
+	if (outEnabled != NULL) *outEnabled = NO;
+	if (outDecimalCount != NULL) *outDecimalCount = 0;
+	if (outLocale != NULL) *outLocale = nil;
+	if (raw == nil) {
+		if (error != NULL) *error = @"numericFormat is required.";
+		return NO;
+	}
+	if (raw == [NSNull null]) {
+		if (outReset != NULL) *outReset = YES;
+		return YES;
+	}
+	if (![raw isKindOfClass: [NSDictionary class]]) {
+		if (error != NULL) *error = @"numericFormat must be an object or null.";
+		return NO;
+	}
+	NSDictionary *dictionary = raw;
+	NSSet *known = [NSSet setWithArray: @[ @"enabled", @"decimalCount", @"locale" ]];
+	for (NSString *member in dictionary) {
+		if (![known containsObject: member]) {
+			if (error != NULL) *error = [NSString stringWithFormat: @"Unknown numericFormat member '%@'.", member];
+			return NO;
+		}
+	}
+	id enabledValue = dictionary[@"enabled"];
+	if (enabledValue == nil || ![enabledValue isKindOfClass: [NSNumber class]] ||
+		!MADNumberIsBoolean((NSNumber *)enabledValue)) {
+		if (error != NULL) *error = @"numericFormat.enabled must be a boolean.";
+		return NO;
+	}
+	id decimalCountValue = dictionary[@"decimalCount"];
+	if (decimalCountValue == nil || ![decimalCountValue isKindOfClass: [NSNumber class]] ||
+		MADNumberIsBoolean((NSNumber *)decimalCountValue)) {
+		if (error != NULL) *error = @"numericFormat.decimalCount must be an integer from 0 to 38.";
+		return NO;
+	}
+	double countValue = [(NSNumber *)decimalCountValue doubleValue];
+	if (!isfinite(countValue) || countValue != floor(countValue) ||
+		countValue < 0.0 || countValue > 38.0) {
+		if (error != NULL) *error = @"numericFormat.decimalCount must be an integer from 0 to 38.";
+		return NO;
+	}
+	id localeValue = dictionary[@"locale"];
+	if (localeValue != nil) {
+		if (![localeValue isKindOfClass: [NSString class]] ||
+			!MADCLIServeNumericFormatLocaleIsValid((NSString *)localeValue)) {
+			if (error != NULL) *error = @"numericFormat.locale must be a non-empty locale identifier.";
+			return NO;
+		}
+	}
+	if (outEnabled != NULL) *outEnabled = [(NSNumber *)enabledValue boolValue];
+	if (outDecimalCount != NULL) *outDecimalCount = (int64_t)countValue;
+	if (outLocale != NULL) *outLocale = localeValue != nil ? (NSString *)localeValue : nil;
+	return YES;
+}
+
+static void MADCLIServeApplyNumericFormat(RptqDocumentElement *element, BOOL reset, BOOL enabled,
+										  int64_t decimalCount, NSString *locale, RptqStoreContext *context) {
+	if (element == nil) return;
+	RptqNumericFormat *format = element.numericFormat;
+	if (format == nil) {
+		format = (RptqNumericFormat *)[context insertObjectForEntity:NSStringFromClass([RptqNumericFormat class]) identifier:0];
+		element.numericFormat = format;
+	}
+	if (reset) {
+		format.enabled = NO;
+		format.decimalCount = 0;
+		format.locale = nil;
+		return;
+	}
+	format.enabled = enabled;
+	format.decimalCount = decimalCount;
+	format.locale = locale.length > 0 ? (id)locale : nil;
+}
+
+static id MADCLIServeNumericFormatObject(RptqNumericFormat *format) {
+	if (format == nil) return [NSNull null];
+	NSMutableDictionary *object = [NSMutableDictionary dictionary];
+	object[@"enabled"] = @(format.enabled);
+	object[@"decimalCount"] = @(format.decimalCount);
+	id locale = format.locale;
+	NSString *identifier = nil;
+	if ([locale isKindOfClass: [NSString class]]) identifier = (NSString *)locale;
+	else if ([locale isKindOfClass: [NSLocale class]]) identifier = ((NSLocale *)locale).localeIdentifier;
+	if (identifier.length > 0) object[@"locale"] = identifier;
+	return [object copy];
+}
+
 static NSDictionary *MADCLIServeElementDict(RptqDocumentElement *element, int64_t sectionId) {
 	CGRect rect = MADCLIServeElementRect(element);
 
@@ -4725,6 +4889,7 @@ static NSDictionary *MADCLIServeElementDict(RptqDocumentElement *element, int64_
 		dictionary[@"inputType"] = @(aggregateInputType);
 		dictionary[@"formula"] = aggregateFormulaInfo ?: [NSNull null];
 	}
+	dictionary[@"numericFormat"] = MADCLIServeNumericFormatObject(element.numericFormat);
 	return dictionary;
 }
 
@@ -5481,6 +5646,44 @@ static void MADCLIServeSetElementBoxModel(NSDictionary *params, NSMutableDiction
 	MADCLIServeWriteResult(requestID, MADCLIServeLayoutModelDict(document, query));
 }
 
+static void MADCLIServeSetElementNumericFormat(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
+	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
+	if (entry == nil) return;
+
+	NSArray *ids = [params[@"elements"] isKindOfClass: [NSArray class]] ? params[@"elements"] : nil;
+	if (ids == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, @"elements must be an array.");
+		return;
+	}
+	BOOL reset = NO, enabled = NO;
+	int64_t decimalCount = 0;
+	NSString *locale = nil;
+	NSString *formatError = nil;
+	if (!MADCLIServeParseNumericFormat(params[@"numericFormat"], &reset, &enabled,
+									   &decimalCount, &locale, &formatError)) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, formatError ?: @"invalid numericFormat.");
+		return;
+	}
+	id <MADDocumentDataProtocol> document = entry.document.document;
+	NSError *queryError = nil;
+	RptqQuery *query = MADCLIServeResolveLayoutQuery(document, params, &queryError);
+	if (query == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitUsage, MADCLIDescriptionForError(queryError));
+		return;
+	}
+	[query ensureStructuralSectionsInContext: document.storeContext];
+	RptqStoreContext *context = document.storeContext;
+	for (id idNumber in ids) {
+		if (![idNumber isKindOfClass: [NSNumber class]]) continue;
+		RptqDocumentElement *element = (RptqDocumentElement *)[context objectForEntity: NSStringFromClass([RptqDocumentElement class]) identifier: [idNumber longLongValue]];
+		if (element == nil) continue;
+		if (!MADCLIServeElementBelongsToQuery(document, query, element)) continue;
+		MADCLIServeApplyNumericFormat(element, reset, enabled, decimalCount, locale, context);
+	}
+
+	MADCLIServeWriteResult(requestID, MADCLIServeLayoutModelDict(document, query));
+}
+
 static void MADCLIServeSetSection(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
 	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
 	if (entry == nil) return;
@@ -5785,6 +5988,8 @@ static BOOL MADCLIServeDispatch(NSDictionary *request, NSMutableDictionary <NSNu
 			MADCLIServeSetElementTypography(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodSetElementBoxModel]) {
 			MADCLIServeSetElementBoxModel(params, documents, requestID);
+		} else if ([method isEqualToString: MADCLIServeMethodSetElementNumericFormat]) {
+			MADCLIServeSetElementNumericFormat(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodSetSection]) {
 			MADCLIServeSetSection(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodSetPaperSize]) {

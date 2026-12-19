@@ -2,8 +2,9 @@
 
 namespace Mad.Designer.Windows.Models;
 
-/// <summary>One report column, as `mad.report/1` and `describe` both spell it.</summary>
-public sealed record ReportColumn(string Key, string Name, string? Table, string? Type);
+/// <summary>One report column, as `mad.report/1` and `describe` both spell it.  An exact
+/// <c>mad.report/2</c> column also declares its <see cref="Encoding"/>.</summary>
+public sealed record ReportColumn(string Key, string Name, string? Table, string? Type, string? Encoding = null);
 
 /// <summary>One stored-schema field (the `describe` tables list).</summary>
 public sealed record SchemaField(string Name, string Type, bool PrimaryKey);
