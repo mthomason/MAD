@@ -899,4 +899,79 @@
 	XCTAssertGreaterThan(beforeRepeat, afterFirst);
 }
 
+- (void)testCacheCapacityBoundariesAndCyclic257Keys {
+	[self newCacheDirectory];
+	MADReviewCountingTable *table = [[MADReviewCountingTable alloc] initWithId:9019 cacheDirectory:self.directories.lastObject];
+	[table addColumn:[self column:@"grp" type:MADDataTypeString]];
+	[table addColumn:[self column:@"amount" type:MADDataTypeInteger]];
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"grp" ascending:YES]]];
+	MADDataResult *result = [self resultForTable:table identifier:@"review-gen-boundary"];
+	MADReviewRenderDocument *document = [self documentWithResult:result];
+	MADDocumentRenderDataSource *datasource =
+		[[MADDocumentRenderDataSource alloc] initWithDocument:document];
+	[datasource pinResult:result explicitly:NO];
+	__block NSError *error = nil;
+	void (^sumGroup)(NSString *) = ^(NSString *key) {
+		error = nil;
+		id value = [datasource dataForRows:nil column:@"amount" groups:@[key]
+								  function:MTAggregateFunctionTypeSum
+								   groupBy:MTAggregateGroupByTypeSection error:&error];
+		XCTAssertNil(error);
+		XCTAssertNotNil(value);
+	};
+	NSMutableArray<NSString *> *keys = [NSMutableArray array];
+	for (NSUInteger index = 0; index <= 256; index++) {
+		[keys addObject:[NSString stringWithFormat:@"g%03lu", (unsigned long)index]];
+	}
+
+	// 255 entries fit and all 255 repeat as hits.
+	for (NSUInteger index = 0; index < 255; index++) sumGroup(keys[index]);
+	XCTAssertEqual(table.evaluationCount, (NSInteger)255);
+	for (NSUInteger index = 0; index < 255; index++) sumGroup(keys[index]);
+	XCTAssertEqual(table.evaluationCount, (NSInteger)255);
+
+	// The 256th entry fits and still leaves every entry resident.
+	sumGroup(keys[255]);
+	XCTAssertEqual(table.evaluationCount, (NSInteger)256);
+	for (NSUInteger index = 0; index < 256; index++) sumGroup(keys[index]);
+	XCTAssertEqual(table.evaluationCount, (NSInteger)256);
+
+	// The 257th entry evicts exactly the oldest entry (g000).
+	sumGroup(keys[256]);
+	XCTAssertEqual(table.evaluationCount, (NSInteger)257);
+	for (NSUInteger index = 1; index <= 256; index++) sumGroup(keys[index]);
+	XCTAssertEqual(table.evaluationCount, (NSInteger)257);
+	sumGroup(keys[0]);
+	XCTAssertEqual(table.evaluationCount, (NSInteger)258,
+				   @"the 257th entry displaces the least-recently used group result");
+
+	// A cyclic 257-key working set exceeds capacity, so after the initial fill
+	// each full cycle misses every key once and never grows beyond 256 entries.
+	[self newCacheDirectory];
+	MADReviewCountingTable *cyclicTable = [[MADReviewCountingTable alloc] initWithId:9020 cacheDirectory:self.directories.lastObject];
+	[cyclicTable addColumn:[self column:@"grp" type:MADDataTypeString]];
+	[cyclicTable addColumn:[self column:@"amount" type:MADDataTypeInteger]];
+	[cyclicTable sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"grp" ascending:YES]]];
+	MADDataResult *cyclicResult = [self resultForTable:cyclicTable identifier:@"review-gen-cyclic"];
+	MADReviewRenderDocument *cyclicDocument = [self documentWithResult:cyclicResult];
+	MADDocumentRenderDataSource *cyclicDatasource =
+		[[MADDocumentRenderDataSource alloc] initWithDocument:cyclicDocument];
+	[cyclicDatasource pinResult:cyclicResult explicitly:NO];
+	void (^sumCyclic)(NSString *) = ^(NSString *key) {
+		error = nil;
+		id value = [cyclicDatasource dataForRows:nil column:@"amount" groups:@[key]
+										function:MTAggregateFunctionTypeSum
+										 groupBy:MTAggregateGroupByTypeSection error:&error];
+		XCTAssertNil(error);
+		XCTAssertNotNil(value);
+	};
+	for (NSUInteger index = 0; index <= 256; index++) sumCyclic(keys[index]);
+	XCTAssertEqual(cyclicTable.evaluationCount, (NSInteger)257);
+	for (NSUInteger cycle = 0; cycle < 2; cycle++) {
+		for (NSUInteger index = 0; index <= 256; index++) sumCyclic(keys[index]);
+		XCTAssertEqual(cyclicTable.evaluationCount, (NSInteger)(257 + (cycle + 1) * 257),
+					   @"a cyclic 257-key workload exceeds the 256-entry bound and misses each key once per cycle");
+	}
+}
+
 @end
