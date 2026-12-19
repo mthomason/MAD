@@ -207,6 +207,37 @@ static NSError *MADMySQLFetchCancelledError(NSString *domain, NSString *detail) 
 	}];
 }
 
+// BIT(M) has no lossless representation in this build for M > 1: MADDataTypeBit
+// is Boolean and the cache stores a single integer.  Refuse wider columns from
+// the column metadata before any row is fetched, instead of returning a Boolean
+// collapse or a truncated bit pattern (docs/project/registers/BUGS.md, BUG-029).
+static const NSInteger MADMySQLFetchErrorUnsupportedBitWidth = 4535;
+static const NSInteger MADMySQLFetchErrorUnrepresentableBitValue = 4536;
+
+static NSError *MADMySQLFetchBitError(NSString *domain, NSInteger code, NSString *description) {
+	return [NSError errorWithDomain:domain ?: @"mad"
+							   code:code
+						   userInfo:@{
+		NSLocalizedDescriptionKey : description,
+		NSLocalizedFailureReasonErrorKey : description,
+	}];
+}
+
+static BOOL MADMySQLBitColumnWidthIsSupported(MYSQL_FIELD field) {
+	return field.type != MYSQL_TYPE_BIT || field.length == 1;
+}
+
+static NSError *MADMySQLUnsupportedBitWidthError(NSString *domain, MYSQL_FIELD field) {
+	unsigned long bits = (unsigned long)field.length;
+	NSString *columnName = [[NSString alloc] initWithBytes: field.name
+													length: field.name_length
+												  encoding: NSUTF8StringEncoding] ?: @"";
+	NSString *description = [NSString stringWithFormat:
+		NSLocalizedString(@"The MySQL column '%1$@' is BIT(%2$lu). This build reads only BIT(1) as Boolean; a wider BIT value has no lossless representation.", @"Error when a MySQL fetch meets a BIT column wider than one bit. %@ is the column name, %lu the bit width."),
+		columnName, bits];
+	return MADMySQLFetchBitError(domain, MADMySQLFetchErrorUnsupportedBitWidth, description);
+}
+
 static void MADMySQLFreeInputBindings(MYSQL_BIND *bindings, void **buffers,
 									  unsigned long *lengths, my_bool *nulls,
 									  NSUInteger count) {
@@ -372,10 +403,21 @@ static BOOL MADMySQLPrepareResultBindings(MYSQL_STMT *statement,
 						id <MADDataTableWriting> dataTable,
 						BOOL useExtendedNames,
 						MYSQL_BIND **outBindings,
-						NSUInteger *outFieldCount) {
+						NSUInteger *outFieldCount,
+						NSError * __autoreleasing *outError) {
 	NSUInteger fieldCount = statement->field_count;
 	*outBindings = NULL;
 	*outFieldCount = fieldCount;
+	// Refuse unsupported BIT widths from the column metadata before the table
+	// or any binding is changed, so neither a partial schema nor any row is
+	// published for a column this build cannot represent.
+	for (NSUInteger x = 0; x < fieldCount; x++) {
+		MYSQL_FIELD field = statement->fields[x];
+		if (!MADMySQLBitColumnWidthIsSupported(field)) {
+			if (outError != NULL) *outError = MADMySQLUnsupportedBitWidthError(NSStringFromClass([MADMySQLFetch class]), field);
+			return NO;
+		}
+	}
 	MYSQL_BIND *bindings = NULL;
 	if (fieldCount > 0) {
 		bindings = calloc(fieldCount, sizeof(MYSQL_BIND));
@@ -573,8 +615,10 @@ static BOOL MADMySQLPrepareResultBindings(MYSQL_STMT *statement,
 				}
 			} else {
 				if (!MADMySQLPrepareResultBindings(myStatement, mf, dataTable, useExtendedNames,
-											   &bindings, &boundFieldCount)) {
-					errorFetch = [MADMySQLException errorWithConnection:connection domain:[self domain] andCode:3534];
+											   &bindings, &boundFieldCount, &errorFetch)) {
+					if (errorFetch == nil) {
+						errorFetch = [MADMySQLException errorWithConnection:connection domain:[self domain] andCode:3534];
+					}
 					// Report it: without this the caller sees no error and treats a failed
 					// bind as success.
 					if (error != NULL) *error = errorFetch;
@@ -597,8 +641,10 @@ static BOOL MADMySQLPrepareResultBindings(MYSQL_STMT *statement,
 				} else {
 					if (parameters != nil && myStatement->field_count > 0) {
 						if (!MADMySQLPrepareResultBindings(myStatement, mf, dataTable, useExtendedNames,
-													   &bindings, &boundFieldCount)) {
-							errorFetch = [MADMySQLException errorWithConnection:connection domain:[self domain] andCode:3534];
+													   &bindings, &boundFieldCount, &errorFetch)) {
+							if (errorFetch == nil) {
+								errorFetch = [MADMySQLException errorWithConnection:connection domain:[self domain] andCode:3534];
+							}
 							if (error != NULL) *error = errorFetch;
 						}
 					}
@@ -752,11 +798,33 @@ static BOOL MADMySQLPrepareResultBindings(MYSQL_STMT *statement,
 
 
 						case MYSQL_TYPE_BIT: {
-							const unsigned char *bytes = (const unsigned char *)bindings[x].buffer;
-							unsigned long long value = 0;
-							unsigned long length = *(bindings[x].length);
-							for (unsigned long i = 0; i < length; i++) value = (value << 8) | bytes[i];
-							dict[key] = @(value);
+							// BIT(1) is the only BIT width this build represents (Boolean).
+							// Read exactly one byte after proving the provider's length and
+							// buffer agree: a wider or truncated payload is a refusal, never
+							// an out-of-bounds read or a silent truthiness collapse.
+							unsigned long length = bindings[x].length != NULL ? *(bindings[x].length) : 0;
+							BOOL truncated = bindings[x].error != NULL && *(bindings[x].error) != 0;
+							if (bindings[x].buffer == NULL || bindings[x].buffer_length < 1 ||
+								truncated || length != 1) {
+								conversionError = MADMySQLFetchBitError([self domain],
+									MADMySQLFetchErrorUnrepresentableBitValue,
+									[NSString stringWithFormat:
+										NSLocalizedString(@"The MySQL BIT(1) value in column '%@' is not a single byte this build can read.", @"Error when a MySQL BIT(1) result column delivers a truncated or unexpected payload. %@ is the column name."),
+										key ?: @""]);
+								failed = YES;
+								break;
+							}
+							const unsigned char byte = ((const unsigned char *)bindings[x].buffer)[0];
+							if (byte != 0 && byte != 1) {
+								conversionError = MADMySQLFetchBitError([self domain],
+									MADMySQLFetchErrorUnrepresentableBitValue,
+									[NSString stringWithFormat:
+										NSLocalizedString(@"The MySQL BIT(1) value in column '%@' is not a Boolean 0 or 1.", @"Error when a MySQL BIT(1) result column delivers a byte other than 0 or 1. %@ is the column name."),
+										key ?: @""]);
+								failed = YES;
+								break;
+							}
+							dict[key] = byte != 0 ? @YES : @NO;
 						} break;
 
 						case MYSQL_TYPE_STRING:
@@ -1120,14 +1188,21 @@ char *mySqlTypeForBindingAtPosition(MYSQL_BIND *bindings, int position) {
 			binding.error= calloc(1,sizeof(my_bool));
 			binding.is_null= calloc(1,sizeof(my_bool));
 			break;
-		case MYSQL_TYPE_BIT:
-			binding.buffer_type = MYSQL_TYPE_BIT;
-			binding.buffer_length=1;
-			binding.buffer = calloc(1,binding.buffer_length);
-			binding.length= calloc(1,sizeof(unsigned long));
-			binding.error= calloc(1,sizeof(my_bool));
-			binding.is_null= calloc(1,sizeof(my_bool));
-			break;
+		case MYSQL_TYPE_BIT: {
+			// The wire value is a big-endian byte string of ceil(M/8) bytes.  Bind it
+			// as a raw byte string sized for that width so a multi-byte payload can
+			// never overrun a one-byte buffer; the metadata pre-check refuses widths
+			// other than BIT(1) before this binding is built.
+			unsigned long bits = myStatement->fields[x].length;
+			unsigned long bytes = bits > 0 ? (bits + 7) / 8 : 0;
+			if (bytes == 0 || bytes > 8) bytes = 1;
+			binding.buffer_type = MYSQL_TYPE_STRING;
+			binding.buffer_length = bytes;
+			binding.buffer = calloc(1, binding.buffer_length);
+			binding.length = calloc(1, sizeof(unsigned long));
+			binding.error = calloc(1, sizeof(my_bool));
+			binding.is_null = calloc(1, sizeof(my_bool));
+		} break;
 		case MYSQL_TYPE_NULL:
 			// A column that is always NULL, such as the literal in "SELECT NULL". There
 			// is no buffer to read, but the server still writes the is_null flag, so the

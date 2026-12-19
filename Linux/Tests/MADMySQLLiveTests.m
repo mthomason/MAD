@@ -1385,6 +1385,91 @@ static void testExecuteSQLWithParametersCancellationStopsTheStatement(void) {
 	[database closeConnection:session];
 }
 
+static void testBitOnePreservesFalseTrueAndNullAndRefusesWiderWidths(void) {
+	MAD_SKIP(!serverIsAvailable(), @"No MySQL server reachable; see docs/project/build/DEVELOPER.md for the expected test instance.");
+	MADMySQLConnection *connection = nil;
+	MADDatabaseMySQL *database = openDatabase(&connection);
+	if (database == nil) return;
+	NSString *table = [[NSString alloc] initWithFormat: @"mad_bit_probe_%@",
+		[[[NSUUID UUID].UUIDString stringByReplacingOccurrencesOfString: @"-" withString: @""] lowercaseString]];
+	NSString *create = [[NSString alloc] initWithFormat:
+		@"CREATE TEMPORARY TABLE `%@` (id INT PRIMARY KEY, "
+		 "b1 BIT(1), b8 BIT(8), b9 BIT(9), b16 BIT(16), b64 BIT(64));", table];
+	NSString *insert = [[NSString alloc] initWithFormat:
+		@"INSERT INTO `%@` VALUES "
+		 "(1, b'0', b'00000000', b'000000000', b'0000000000000000', "
+		 " b'0000000000000000000000000000000000000000000000000000000000000000'), "
+		 "(2, b'1', b'10000000', b'100000000', b'0000000000000001', "
+		 " b'0000000000000000000000000000000000000000000000000000000000000001'), "
+		 "(3, NULL, NULL, NULL, NULL, NULL)", table];
+	NSError *statementError = nil;
+	runStatement(create, connection, &statementError);
+	MAD_PASS(statementError == nil, "CREATE succeeds");
+	runStatement(insert, connection, &statementError);
+	MAD_PASS(statementError == nil, "INSERT succeeds");
+
+	NSString *oneBit = [[NSString alloc] initWithFormat: @"SELECT id, b1 FROM `%@` ORDER BY id;", table];
+	NSError *error = nil;
+	MADDataTable *bitOne = fetch(oneBit, connection, &error);
+	MAD_PASS(error == nil, "BIT(1) fetch succeeds");
+	MAD_PASS([bitOne numberOfRows] == 3u, "BIT(1) returns every row");
+	MAD_PASS([bitOne numberOfColumns] == 2u, "BIT(1) returns both columns");
+	MADDataColumn *b1Column = bitOne.columns[bitOne.columnKeys[1]];
+	MAD_PASS(b1Column.type == MADDataTypeBit, "BIT(1) keeps its Bit type");
+	MAD_PASS(b1Column.dataLength == 1, "BIT(1) keeps its one-bit width metadata");
+	MAD_PASS_EQUAL([bitOne objectAtRow:0 column:1], @NO, "zero bit is false");
+	MAD_PASS_EQUAL([bitOne objectAtRow:1 column:1], @YES, "one bit is true");
+	MAD_PASS_EQUAL([bitOne objectAtRow:2 column:1], [NSNull null], "NULL stays distinct from false");
+
+	NSArray<NSArray *> *wide = @[
+		@[@"b8", @"BIT(8)"], @[@"b9", @"BIT(9)"], @[@"b16", @"BIT(16)"], @[@"b64", @"BIT(64)"]
+	];
+	for (NSArray *pair in wide) {
+		NSString *column = pair[0];
+		NSString *widthText = pair[1];
+		NSString *sql = [[NSString alloc] initWithFormat: @"SELECT id, %@ FROM `%@` ORDER BY id;", column, table];
+		NSError *wideError = nil;
+		MADDataTable *refused = fetch(sql, connection, &wideError);
+		MAD_PASS(wideError != nil, "a wider BIT column is refused");
+		MAD_PASS_EQUAL(wideError.domain, @"MADMySQLFetch", "the refusal uses the fetch error domain");
+		MAD_PASS(wideError.code == 4535, "the refusal reports the unsupported width error");
+		NSString *description = wideError.localizedDescription ?: @"";
+		MAD_PASS([description containsString:column], "the refusal names the column");
+		MAD_PASS([description containsString:widthText], "the refusal names the width");
+		MAD_PASS(![description containsString:@"255"], "the refusal does not echo the row's value");
+		MAD_PASS([refused numberOfRows] == 0u, "a refused acquisition publishes no rows");
+		MAD_PASS([refused numberOfColumns] == 0u, "a refused acquisition publishes no partial schema");
+	}
+
+	NSString *mixedSQL = [[NSString alloc] initWithFormat: @"SELECT id, b1, b16 FROM `%@` ORDER BY id;", table];
+	NSError *mixedError = nil;
+	MADDataTable *mixed = fetch(mixedSQL, connection, &mixedError);
+	MAD_PASS(mixedError != nil, "one unsupported column refuses the whole projection");
+	MAD_PASS(mixedError.code == 4535, "the mixed projection reports the unsupported width error");
+	MAD_PASS([mixed numberOfRows] == 0u, "the mixed projection publishes no rows");
+
+	MADDataTable *parameterized = [[MADDataTableVirtual alloc] initWithId: 1];
+	NSArray<MADDatabaseParameter *> *parameters = @[[MADDatabaseParameter integerParameterWithValue: 2]];
+	NSError *parameterError = nil;
+	BOOL parameterizedOK = [database executeSQL:[[NSString alloc] initWithFormat:
+		@"SELECT id, b16 FROM `%@` WHERE id = ?;", table]
+							   withParameters:parameters
+									fieldKeys:@[@"id", @"b16"]
+								 onConnection:connection
+						  intoResultTable:parameterized
+									withError:&parameterError];
+	MAD_PASS(!parameterizedOK, "the parameterized path refuses the width");
+	MAD_PASS(parameterError != nil && parameterError.code == 4535, "the parameterized refusal reports the width error");
+	MAD_PASS([parameterized numberOfRows] == 0u, "the parameterized refusal publishes no rows");
+
+	NSError *retryError = nil;
+	MADDataTable *retry = fetch(oneBit, connection, &retryError);
+	MAD_PASS(retryError == nil, "the session remains usable after a refusal");
+	MAD_PASS([retry numberOfRows] == 3u, "the retry returns every row");
+	MAD_PASS_EQUAL([retry objectAtRow:1 column:1], @YES, "the retry preserves the true bit");
+	[database closeConnection:connection];
+}
+
 MAD_TEST_MAIN("MADMySQLLiveTests",
 	MAD_TEST(testConnectToLocalServerSucceeds),
 	MAD_TEST(testConnectionDescriptionMentionsHostAndConnectedState),
@@ -1435,4 +1520,5 @@ MAD_TEST_MAIN("MADMySQLLiveTests",
 	MAD_TEST(testQueryCancellationBeforeStartFailsWithoutTouchingTheSession),
 	MAD_TEST(testExecuteSQLWithParametersBindsTypedValues),
 	MAD_TEST(testExecuteSQLWithParametersInjectionErrorsAndCleanup),
-	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement));
+	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement),
+	MAD_TEST(testBitOnePreservesFalseTrueAndNullAndRefusesWiderWidths));
