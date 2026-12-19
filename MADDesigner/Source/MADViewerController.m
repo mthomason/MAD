@@ -288,6 +288,20 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	if (labelStatus == nil) {
 		labelStatus = self.labelStatus;
 	}
+	if (labelStatus != nil) {
+		labelStatus.userInteractionEnabled = YES;
+		if (self.pageEntryTapRecognizer == nil) {
+			UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self
+																				  action:@selector(handlePageStatusTap:)];
+			tap.numberOfTapsRequired = 1;
+			self.pageEntryTapRecognizer = tap;
+		}
+		if (self.pageEntryTapRecognizer.view != labelStatus) {
+			[labelStatus addGestureRecognizer:self.pageEntryTapRecognizer];
+		}
+		labelStatus.accessibilityHint = NSLocalizedString(@"Double-tap to go to a page.",
+			@"Accessibility hint on the Viewer status label explaining direct page entry.");
+	}
 
 	UIBarButtonItem *buttonRefresh = [[UIBarButtonItem alloc] initWithBarButtonSystemItem: UIBarButtonSystemItemRefresh
 																				   target: self
@@ -339,12 +353,12 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	self.activeReloadOperation = reload;
 	buttonRefresh.enabled = NO;
 	[labelStatus clearErrorStatus];
-	if (document.isCurrentResultStaleForQueryChange) {
+	if (document.isCurrentResultStaleForQueryChange || [document isCurrentResultIncompleteForCurrentLayout]) {
 		if ([document canDesignPreviewCurrentResult]) {
 			// The prior rows still describe the same rows; show the new layout as a
 			// clearly labelled design preview.  The label's error status keeps this
 			// notice ahead of progress updates until the user starts a refresh, and
-			// export stays refused for the stale result.
+			// export stays refused for the stale or incomplete result.
 			[labelStatus displayErrorStatus:[self.class staleQueryPreviewMessage] detail:nil];
 		} else {
 			// A changed source, parameter, join, grouping, DISTINCT or ambiguous
@@ -679,10 +693,13 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 		self.activeRefreshOperation = refresh;
 
 		__weak MADViewerController *weakSelf = self;
+		__weak MADOperationRefreshReload *weakRefresh = refresh;
 		refresh.completionBlock = ^{
 			__strong MADViewerController *strongSelf = weakSelf;
-			if (strongSelf && strongSelf.activeRefreshOperation == refresh) {
+			MADOperationRefreshReload *strongRefresh = weakRefresh;
+			if (strongSelf && strongRefresh != nil && strongSelf.activeRefreshOperation == strongRefresh) {
 				strongSelf->_refreshing = NO;
+				strongSelf.lastFinishedRefreshOperation = strongRefresh;
 				strongSelf.activeRefreshOperation = nil;
 			}
 			[MADBarcodeCache.sharedCache flush];
@@ -797,8 +814,8 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 			pageViewController->_currentLocation.currentPage = viewController.pageViewAttributes.pageNumber - 1;
 			MADLabelStatus *labelStatus = self.labelStatus;
 			[labelStatus updatePageStatus: _currentLocation];
-			[pageViewController.pageSlider.pageSlider setValue: (float)pageViewController->_currentLocation.currentPage
-													  animated: YES];
+			[pageViewController.pageSlider setCurrentPageIndex:pageViewController->_currentLocation.currentPage
+													  animated:YES];
 		}
 	}
 }
@@ -812,6 +829,90 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 				   spineLocationForInterfaceOrientation:(UIInterfaceOrientation __unused)orientation {
 	pageViewController->_pageIsAnimating = NO;
 	return UIPageViewControllerSpineLocationMin;
+}
+
+#pragma mark -
+#pragma mark Direct page entry
+
+- (void)handlePageStatusTap:(UITapGestureRecognizer * __unused)sender {
+	if (self.presentedViewController != nil || self.document == nil) return;
+	NSUInteger totalPages = _currentLocation.totalPages;
+	if (totalPages == 0) return;
+	NSString *title = NSLocalizedString(@"Go to Page", @"Alert title for direct page entry from the Viewer status label.");
+	NSString *total = [NSNumberFormatter localizedStringFromNumber:@((long long)totalPages)
+													 numberStyle:NSNumberFormatterDecimalStyle] ?: @"";
+	NSString *message = [NSString localizedStringWithFormat:
+		NSLocalizedString(@"Enter a page number from 1 to %@.",
+			@"Direct page entry message; %@ is the grouped total page count."), total];
+	UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+																   message:message
+															preferredStyle:UIAlertControllerStyleAlert];
+	NSUInteger currentPageNumber = _currentLocation.currentPage + 1;
+	[alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+		textField.keyboardType = UIKeyboardTypeNumberPad;
+		textField.text = [NSString stringWithFormat:@"%lu", (unsigned long)currentPageNumber];
+	}];
+	[alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", @"Alert button that dismisses direct page entry.")
+											  style:UIAlertActionStyleCancel
+											handler:nil]];
+	__weak MADViewerController *weakSelf = self;
+	__weak UIAlertController *weakAlert = alert;
+	[alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Go", @"Alert button that confirms the entered page number.")
+											  style:UIAlertActionStyleDefault
+											handler:^(UIAlertAction * __unused action) {
+		MADViewerController *strongSelf = weakSelf;
+		UIAlertController *strongAlert = weakAlert;
+		if (strongSelf == nil) return;
+		UITextField *field = strongAlert.textFields.firstObject;
+		[strongSelf goToPageNumberText:field.text];
+	}]];
+	[self presentViewController:alert animated:YES completion:nil];
+}
+
++ (NSUInteger)pageNumberFromText:(nullable NSString *)text {
+	if (text.length == 0) return 0;
+	NSString *trimmed = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if (trimmed.length == 0) return 0;
+	NSLocale *locale = NSLocale.currentLocale;
+	NSString *groupingSeparator = [locale objectForKey:NSLocaleGroupingSeparator] ?: @",";
+	NSMutableString *digits = [NSMutableString stringWithCapacity:trimmed.length];
+	NSUInteger index = 0;
+	while (index < trimmed.length) {
+		NSRange range = [trimmed rangeOfComposedCharacterSequenceAtIndex:index];
+		NSString *character = [trimmed substringWithRange:range];
+		unichar c = [trimmed characterAtIndex:index];
+		if (c >= '0' && c <= '9') {
+			[digits appendFormat:@"%C", c];
+		} else if (c == ' ' || c == '\t' || c == 0x00A0 || c == 0x202F) {
+			// Whitespace between grouped digits is ignored.
+		} else if ([character isEqualToString:groupingSeparator] ||
+				   [character isEqualToString:@","] || [character isEqualToString:@"."]) {
+			// Grouping separators are accepted; non-digits such as a decimal
+			// separator with following digits still parse as grouping here only
+			// when no other characters remain.
+		} else {
+			return 0;
+		}
+		index += range.length;
+	}
+	if (digits.length == 0 || digits.length > 18) return 0;
+	long long value = digits.longLongValue;
+	if (value < 1) return 0;
+	return (NSUInteger)value;
+}
+
+- (BOOL)goToPageNumberText:(nullable NSString *)text {
+	NSUInteger totalPages = _currentLocation.totalPages;
+	if (totalPages == 0) return NO;
+	NSUInteger pageNumber = [self.class pageNumberFromText:text];
+	if (pageNumber == 0 || pageNumber > totalPages) return NO;
+	NSUInteger pageIndex = pageNumber - 1;
+	NSInteger previousPage = _currentLocation.currentPage;
+	[self moveToPageAtIndex:pageIndex];
+	if (_currentLocation.currentPage != pageIndex && pageIndex != (NSUInteger)previousPage) return NO;
+	[self.pageSlider setCurrentPageIndex:pageIndex animated:NO];
+	[self.labelStatus updatePageStatus:_currentLocation];
+	return YES;
 }
 
 #pragma mark -
@@ -1041,15 +1142,26 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 - (BOOL)isCurrentOperation:(nullable MADOperation *)operation {
 	// A direct or unattributed callback (tests, legacy notification-only paths)
 	// has no competing operation identity; attributed callbacks must match the
-	// operation this viewer currently owns.
+	// operation this viewer currently owns.  A just-finished operation is still
+	// accepted for its queued terminal progress delivery until a newer operation
+	// takes ownership, so clearing the active operation cannot drop the final
+	// row count or page position.
 	if (operation == nil) return YES;
 	if ([operation isKindOfClass:[MADOperationRefreshReload class]]) {
-		return operation == self.activeRefreshOperation;
+		if (operation == self.activeRefreshOperation) return YES;
+		if (self.activeRefreshOperation != nil) return NO;
+		return operation == self.lastFinishedRefreshOperation;
 	}
 	if ([operation isKindOfClass:[MADRefreshOperationReload class]]) {
 		NSOperation *owner = ((MADRefreshOperationReload *)operation).groupOperation;
-		if (owner != nil) return owner == self.activeRefreshOperation;
-		return operation == self.activeReloadOperation;
+		if (owner != nil) {
+			if (owner == self.activeRefreshOperation) return YES;
+			if (self.activeRefreshOperation != nil) return NO;
+			return owner == self.lastFinishedRefreshOperation;
+		}
+		if (operation == self.activeReloadOperation) return YES;
+		if (self.activeReloadOperation != nil || self.activeRefreshOperation != nil) return NO;
+		return operation == self.lastFinishedReloadOperation;
 	}
 	return NO;
 }
@@ -1059,6 +1171,8 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	MADRefreshOperationReload *reload = self.activeReloadOperation;
 	self.activeRefreshOperation = nil;
 	self.activeReloadOperation = nil;
+	self.lastFinishedRefreshOperation = nil;
+	self.lastFinishedReloadOperation = nil;
 	[refresh cancel];
 	[reload cancel];
 	@synchronized (self) {
@@ -1118,9 +1232,15 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 			__strong MADViewerController *strongSelf = weakSelf;
 			if (strongSelf) {
 				if ([operation isKindOfClass:[MADOperationRefreshReload class]]) {
-					if (strongSelf.activeRefreshOperation == operation) strongSelf.activeRefreshOperation = nil;
+					if (strongSelf.activeRefreshOperation == operation) {
+						strongSelf.lastFinishedRefreshOperation = (MADOperationRefreshReload *)operation;
+						strongSelf.activeRefreshOperation = nil;
+					}
 				} else if ([operation isKindOfClass:[MADRefreshOperationReload class]]) {
-					if (strongSelf.activeReloadOperation == operation) strongSelf.activeReloadOperation = nil;
+					if (strongSelf.activeReloadOperation == operation) {
+						strongSelf.lastFinishedReloadOperation = (MADRefreshOperationReload *)operation;
+						strongSelf.activeReloadOperation = nil;
+					}
 				}
 				strongSelf.pageSlider.numberOfPages = strongSelf->_currentLocation.totalPages;
 				if (!hadErrors) {
@@ -1219,6 +1339,8 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 - (void)setDocument:(MADocument *)document {
 	if (_document != document) {
 		[self cancelActiveRefresh];
+		self.lastFinishedRefreshOperation = nil;
+		self.lastFinishedReloadOperation = nil;
 		_document = document;
 		self.lastRenderError = nil;
 		self.lastRenderErrorSignature = nil;
@@ -1256,6 +1378,7 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	if (![self isCurrentOperation:operation]) return;
 	if ([operation isKindOfClass:[MADRefreshOperationReload class]] &&
 		self.activeReloadOperation == operation) {
+		self.lastFinishedReloadOperation = (MADRefreshOperationReload *)operation;
 		self.activeReloadOperation = nil;
 	}
 	[self finishReload:document];

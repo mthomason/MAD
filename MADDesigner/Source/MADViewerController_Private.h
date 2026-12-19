@@ -110,6 +110,9 @@
 @property (nonatomic, strong) MADOperationQueue *refreshQueue;
 @property (nonatomic, weak, nullable) MADOperationRefreshReload *activeRefreshOperation;
 @property (nonatomic, weak, nullable) MADRefreshOperationReload *activeReloadOperation;
+@property (nonatomic, weak, nullable) MADOperationRefreshReload *lastFinishedRefreshOperation;
+@property (nonatomic, weak, nullable) MADRefreshOperationReload *lastFinishedReloadOperation;
+@property (nonatomic, strong, nullable) UITapGestureRecognizer *pageEntryTapRecognizer;
 
 + (void)setNavigationBarAppearanceTinted;
 + (void)setNavigationBarAppearanceHighlighted;

@@ -10,357 +10,547 @@
 #import "MADSliderPageVertical.h"
 #import "MADLabelPageSlider.h"
 #import <MADFoundation/madlog.h>
-#import <MADCocoaExtensions/UIColor+EverydayApps.h>
-#import <MADCocoaExtensions/MADViewHelpers.h>
-#import <UIKit/UILabel.h>
-#import <UIKit/NSShadow.h>
-#import <UIKit/UITapGestureRecognizer.h>
-#import <UIKit/NSAttributedString.h>
-#import <UIKit/NSStringDrawing.h>
+#import <UIKit/UIAccessibility.h>
+#import <UIKit/UIColor.h>
+#import <UIKit/UIScreen.h>
+#import <math.h>
 
-static const CGFloat MADSliderPaginationWidth = 40.0;
-
-inline static double numberOfTicksCalc(CGFloat viewSizeHeight, CGFloat elementSizeHeight);
-inline static unsigned long availableLabelSlots(CGFloat viewSizeHeight, CGFloat elementSizeHeight, float maximumValue);
-static inline CGFloat MaxDimension(CGSize size);
-static inline CGAffineTransform translateForward(CGSize size);
-static inline CGAffineTransform rotate(void);
-static inline CGAffineTransform translateBack(CGSize size);
-
-#pragma mark -
-#pragma mark Static functions
-
-static inline double numberOfTicksCalc(CGFloat viewHeight, CGFloat elementHeight) { return viewHeight / elementHeight; }
-static inline CGFloat MaxDimension(CGSize size) { return MAX(size.width, size.height); }
-static inline CGAffineTransform translateForward(CGSize size) { return CGAffineTransformMakeTranslation(size.width / 2.0, size.width / 2.0); }
-static inline CGAffineTransform rotate(void) { return CGAffineTransformMakeRotation(3.0 / 2.0 * M_PI); }
-static inline CGAffineTransform translateBack(CGSize size) { return CGAffineTransformMakeTranslation(-size.width / 2.0, -size.width / 2.0); }
-
-static inline unsigned long availableLabelSlots(CGFloat viewSizeHeight, CGFloat elementSizeHeight, float maximumValue) {
-	double tickCount = numberOfTicksCalc(viewSizeHeight, elementSizeHeight);
-	if (tickCount <= 0) {
-		return 0;
-	} else if (tickCount > maximumValue) {
-		return (unsigned long)floor(maximumValue);
-	} else {
-		return (unsigned long)MAX(1, tickCount) - 1;
-	}
-}
+static const CGFloat MADSliderPaginationWidth = 44.0;
+static const CGFloat MADSliderTrackMargin = 4.0;
+static const NSTimeInterval MADSliderDeliveryMinimumInterval = 1.0 / 60.0;
+static const NSTimeInterval MADSliderIndicatorHideDelay = 1.4;
 
 @interface MADPageSlider ()
-
-	@property (nonatomic, strong, getter=pageSlider) MADSliderPageVertical *slider;
-	@property (nonatomic, strong) NSMutableArray <UILabel *> *labels;
-
+@property (nonatomic, strong, getter=pageSlider) MADSliderPageVertical *slider;
+@property (nonatomic, strong) MADLabelPageSlider *indicatorLabel;
+@property (nonatomic, strong, nullable) NSTimer *indicatorHideTimer;
+@property (nonatomic, assign) BOOL scrubbing;
+@property (nonatomic, assign) NSUInteger pendingPageIndex;
+@property (nonatomic, assign) NSUInteger lastDeliveredPageIndex;
+@property (nonatomic, assign) BOOL hasDeliveredPage;
+@property (nonatomic, assign) BOOL deliveryScheduled;
+@property (nonatomic, assign) uint64_t deliveryGeneration;
+@property (nonatomic, assign) NSTimeInterval lastDeliveryUptime;
+@property (nonatomic, assign) BOOL requestedEnabled;
 @end
 
 @implementation MADPageSlider {
 	NSUInteger _numberOfPages;
-	CGFloat _stringHeight;
-	CGRect _lastRect;
-	unsigned long _lastNumberOfTicks;
-	BOOL _enabledColor;
 }
 
-#pragma mark -
-#pragma mark Static Functions
+#pragma mark - Static conversion and text
 
-+ (CGSize)BoundsForAttributedString:(NSAttributedString *)string {
-	CGRect bounds = [string boundingRectWithSize: CGSizeMake(300.0, CGFLOAT_MAX)
-										 options: (NSStringDrawingOptions) (NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading)
-										 context: nil];
-	return bounds.size;
++ (NSUInteger)pageIndexForSliderValue:(float)value numberOfPages:(NSUInteger)numberOfPages {
+	if (numberOfPages == 0) return NSNotFound;
+	if (isnan(value)) return 0;
+	if (numberOfPages == 1) return 0;
+	float maximum = (float)(numberOfPages - 1);
+	if (value <= 0.0f) return 0;
+	if (value >= maximum) return numberOfPages - 1;
+	long rounded = lroundf(value);
+	if (rounded <= 0) return 0;
+	if ((unsigned long)rounded >= numberOfPages) return numberOfPages - 1;
+	return (NSUInteger)rounded;
 }
 
-+ (CGFloat)distanceBetweenTicks:(NSUInteger)numberOfTicks height:(CGFloat)height
-						padding:(CGFloat)padding rect:(CGRect)rect {
-	return numberOfTicks > 1 ? ((rect.size.height - padding * 2) / (CGFloat)numberOfTicks) - height : CGSizeZero.height;
++ (float)sliderValueForPageIndex:(NSUInteger)pageIndex numberOfPages:(NSUInteger)numberOfPages {
+	if (numberOfPages == 0) return 0.0f;
+	NSUInteger clamped = MIN(pageIndex, numberOfPages - 1);
+	// Zero-based page index is the slider value (minimum 0, maximum pages - 1).
+	return (float)clamped;
 }
 
-#pragma mark -
-#pragma mark Object
-
-- (void)dealloc {
-	_sliderDelegate = nil;
-	[_labels removeAllObjects];
++ (NSString *)indicatorTextForPageIndex:(NSUInteger)pageIndex
+						  numberOfPages:(NSUInteger)numberOfPages
+								 locale:(nullable NSLocale *)locale {
+	return [MADLabelPageSlider textForPageIndex:pageIndex
+								  numberOfPages:numberOfPages
+										 locale:locale];
 }
+
+#pragma mark - Init/dealloc
 
 - (instancetype)init {
-	if (self = [super initWithFrame:CGRectZero]) {
-		[self setupSliderAppearance];
-		[self setupLabelAttributes];
+	return [self initWithFrame:CGRectZero];
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+	if (self = [super initWithFrame:frame]) {
+		_numberOfPages = 0;
+		_pendingPageIndex = NSNotFound;
+		_lastDeliveredPageIndex = NSNotFound;
+		_hasDeliveredPage = NO;
+		_deliveryScheduled = NO;
+		_requestedEnabled = YES;
+		_scrubbing = NO;
+		self.backgroundColor = UIColor.clearColor;
+		self.opaque = NO;
+		self.clipsToBounds = NO;
+		self.isAccessibilityElement = NO;
+		self.hidden = YES;
+		self.userInteractionEnabled = NO;
+		self.contentMode = UIViewContentModeRedraw;
+		[self setupSlider];
+		[self setupAccessibility];
 	}
 	return self;
 }
 
-- (void)setupSliderAppearance {
-	self.tintColor = [MADColorEverydayApps newColorBlue];
+- (instancetype)initWithCoder:(NSCoder *)coder {
+	if (self = [super initWithCoder:coder]) {
+		_numberOfPages = 0;
+		_pendingPageIndex = NSNotFound;
+		_lastDeliveredPageIndex = NSNotFound;
+		_hasDeliveredPage = NO;
+		_deliveryScheduled = NO;
+		_requestedEnabled = YES;
+		_scrubbing = NO;
+		self.backgroundColor = UIColor.clearColor;
+		self.opaque = NO;
+		self.clipsToBounds = NO;
+		self.isAccessibilityElement = NO;
+		self.hidden = YES;
+		self.userInteractionEnabled = NO;
+		[self setupSlider];
+		[self setupAccessibility];
+	}
+	return self;
 }
 
-- (void)setupLabelAttributes {
-	NSAttributedString *testString = [[NSAttributedString alloc] initWithString:@"0" attributes:@{
-		NSFontAttributeName: [UIFont boldSystemFontOfSize:9.0],
-		NSStrokeWidthAttributeName: @-1.0
-	}];
-	CGSize bounds = [MADPageSlider BoundsForAttributedString:testString];
-	_stringHeight = bounds.height;
-	self.labels = nil;
+- (void)dealloc {
+	_deliveryGeneration += 1;
+	[_indicatorHideTimer invalidate];
+	_sliderDelegate = nil;
 }
 
-#pragma mark -
-#pragma mark View
+#pragma mark - Setup
+
+- (void)setupSlider {
+	MADSliderPageVertical *slider = [[MADSliderPageVertical alloc] initWithFrame:CGRectZero];
+	slider.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+	[slider addTarget:self action:@selector(handleSliderValueChanged:) forControlEvents:UIControlEventValueChanged];
+	[slider addTarget:self action:@selector(handleSliderDragEnded:) forControlEvents:UIControlEventTouchUpInside];
+	[slider addTarget:self action:@selector(handleSliderDragEnded:) forControlEvents:UIControlEventTouchUpOutside];
+	[slider addTarget:self action:@selector(handleSliderDragCancelled:) forControlEvents:UIControlEventTouchCancel];
+	slider.enabled = NO;
+	[self addSubview:slider];
+	_slider = slider;
+
+	MADLabelPageSlider *indicator = [[MADLabelPageSlider alloc] initWithFrame:CGRectZero];
+	indicator.hidden = YES;
+	indicator.alpha = 0.0;
+	[self addSubview:indicator];
+	_indicatorLabel = indicator;
+}
+
+- (void)setupAccessibility {
+	self.accessibilityLabel = NSLocalizedString(@"Report page",
+		@"Accessibility label for the right-edge page scrubber.");
+	self.accessibilityTraits = UIAccessibilityTraitAdjustable;
+	self.accessibilityElementsHidden = YES;
+	self.isAccessibilityElement = NO;
+}
+
+- (MADSliderPageVertical *)pageSlider {
+	if (_slider == nil) [self setupSlider];
+	return _slider;
+}
+
+#pragma mark - Geometry and layout
 
 - (void)layoutSubviews {
 	[super layoutSubviews];
-
-	// Calculate the frame this view should have based on its superview.
-	CGRect desiredFrame = CGRectMake(self.superview.frame.size.width - MADSliderPaginationWidth,
-									 CGPointZero.y,
-									 MADSliderPaginationWidth,
-									 self.superview.frame.size.height);
-	
-	// By checking if the frame is already correct, we break the layout-recursion loop.
+	UIView *superview = self.superview;
+	if (superview == nil) return;
+	UIEdgeInsets safeInsets = superview.safeAreaInsets;
+	CGFloat width = MADSliderPaginationWidth;
+	CGFloat height = MAX(0.0, superview.bounds.size.height - safeInsets.top - safeInsets.bottom);
+	CGFloat maxX = superview.bounds.size.width - safeInsets.right;
+	CGRect desiredFrame = CGRectMake(maxX - width, safeInsets.top, width, height);
 	if (!CGRectEqualToRect(self.frame, desiredFrame)) {
 		self.frame = desiredFrame;
-		// After changing our own frame, we must return. The layout system will call
-		// this method again with the correct geometry.
-		//return;
 	}
-	
-	// Ensure the slider's frame matches the bounds of the view
-	//self.pageSlider.frame = self.bounds;
+	if (!CGRectEqualToRect(self.slider.frame, self.bounds)) {
+		self.slider.frame = self.bounds;
+	}
+	if (self.indicatorLabel.hidden == NO) {
+		[self positionIndicatorLabel];
+	}
+}
 
-	// Update the frame of the page slider
-	//self.frame = CGRectMake(self.superview.frame.size.width - MADSliderPaginationWidth, CGPointZero.y, MADSliderPaginationWidth, self.superview.frame.size.height);
+- (void)layoutIndicatorLabel {
+	if (self.indicatorLabel.hidden == NO) {
+		[self positionIndicatorLabel];
+	}
+}
 
-	// Update the slider's frame
-	self.pageSlider.frame = CGRectMake(CGPointZero.x, CGPointZero.y, MADSliderPaginationWidth, self.superview.frame.size.height);
-	if (self.labels == nil) {
+- (void)positionIndicatorLabel {
+	MADLabelPageSlider *label = self.indicatorLabel;
+	if (label == nil) return;
+	CGSize size = [label sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
+	CGFloat labelWidth = MIN(ceil(size.width), MAX(0.0, self.bounds.size.width + 240.0));
+	CGFloat labelHeight = ceil(size.height);
+	CGRect thumbRect = [self.slider thumbRect];
+	CGRect thumbInSelf = [self.slider convertRect:thumbRect toView:self];
+	CGFloat x = CGRectGetMinX(thumbInSelf) - labelWidth - 10.0;
+	CGFloat y = CGRectGetMidY(thumbInSelf) - labelHeight / 2.0;
+	CGFloat maxVisibleY = MAX(0.0, self.bounds.size.height - labelHeight);
+	y = MIN(MAX(y, 0.0), maxVisibleY);
+	if (self.superview != nil) {
+		CGFloat minimumXInSuperview = 8.0;
+		if (self.frame.origin.x + x < minimumXInSuperview) {
+			x = minimumXInSuperview - self.frame.origin.x;
+		}
+	} else if (x < 0.0) {
+		x = 0.0;
+	}
+	label.frame = CGRectMake(round(x), round(y), labelWidth, labelHeight);
+}
+
+#pragma mark - Page state
+
+- (NSUInteger)numberOfPages {
+	return _numberOfPages;
+}
+
+- (void)setNumberOfPages:(NSUInteger)numberOfPages {
+	if (![NSThread isMainThread]) {
+		dispatch_async(dispatch_get_main_queue(), ^{ [self setNumberOfPages:numberOfPages]; });
 		return;
 	}
-
-	// Calculate the number of ticks based on the available height
-	CGRect rect = self.bounds;
-	unsigned long numberOfTicks = availableLabelSlots(rect.size.height, _stringHeight, self.maximumValue);
-
-	// If the rect and number of ticks haven't changed, return
-	//if (CGRectEqualToRect(rect, _lastRect) && numberOfTicks == _lastNumberOfTicks) {
-	//	return;
-	//}
-
-	// Update the last rect and number of ticks
-	_lastRect = rect;
-	_lastNumberOfTicks = numberOfTicks;
-
-	// Remove existing labels
-	for (UIView *label in self.labels) {
-		[label removeFromSuperview];
+	_numberOfPages = numberOfPages;
+	MADSliderPageVertical *slider = self.slider;
+	float maximum = numberOfPages > 1 ? (float)(numberOfPages - 1) : 0.0f;
+	NSUInteger currentIndex = [self.class pageIndexForSliderValue:slider.value
+													numberOfPages:_numberOfPages > 0 ? _numberOfPages : 1];
+	if (numberOfPages <= 1) {
+		currentIndex = 0;
 	}
-	[self.labels removeAllObjects];
-
-	// Calculate the distance between ticks
-	static CGFloat offsetTopBottom = 8.0;
-	CGFloat distanceBetweenTicks = [MADPageSlider distanceBetweenTicks:numberOfTicks height:_stringHeight
-															  padding:offsetTopBottom rect:rect];
-
-	// Position the labels
-	CGPoint drawingPoint = CGPointMake(rect.origin.x, rect.origin.y);
-	double tickValue = numberOfTicks > 1 ? self.maximumValue / (float)(numberOfTicks - 1) : 1;
-	for (NSUInteger i = 0; i < numberOfTicks; i++) {
-		if (i % 2 == 0) {
-			MADLabelPageSlider *label = [[MADLabelPageSlider alloc] initWithFrame:CGRectMake(CGPointZero.x, CGPointZero.y, rect.size.width, _stringHeight)];
-			label.pageNumber = (NSUInteger)roundl((long double)i * tickValue + 1);
-			label.enabled = _enabledColor;
-			[label translateToPoint:CGPointMake(drawingPoint.x, drawingPoint.y + offsetTopBottom)];
-			[self addSubview:label];
-			[self.labels addObject:label];
-		}
-		drawingPoint.y = drawingPoint.y +  _stringHeight + distanceBetweenTicks;
+	slider.minimumValue = 0.0f;
+	slider.maximumValue = maximum;
+	slider.value = (numberOfPages > 0) ? [self.class sliderValueForPageIndex:currentIndex
+															   numberOfPages:numberOfPages] : 0.0f;
+	self.deliveryGeneration += 1;
+	self.pendingPageIndex = NSNotFound;
+	self.deliveryScheduled = NO;
+	self.hasDeliveredPage = NO;
+	self.lastDeliveredPageIndex = NSNotFound;
+	BOOL showsTrack = numberOfPages > 1;
+	self.hidden = !showsTrack;
+	self.accessibilityElementsHidden = !showsTrack;
+	self.isAccessibilityElement = showsTrack;
+	BOOL effectiveEnabled = showsTrack && self.requestedEnabled;
+	self.userInteractionEnabled = effectiveEnabled;
+	slider.enabled = effectiveEnabled;
+	[self updateAccessibilityValue];
+	if (!showsTrack) {
+		[self hidePageIndicatorAnimated:NO];
+	} else if (self.indicatorLabel.hidden == NO) {
+		[self updateIndicatorForPageIndex:currentIndex];
 	}
+	[self setNeedsLayout];
 }
 
-- (void)didMoveToWindow {
-	[super didMoveToWindow];
-	if (self.window == nil) {
-		for (UILabel *label in self.labels) {
-			[label removeFromSuperview];
-		}
-		_lastNumberOfTicks = 0;
-		[self.pageSlider removeFromSuperview];
-		[self.labels removeAllObjects];
-		_slider = nil;
-	}
+- (BOOL)isEnabled {
+	return self.requestedEnabled && _numberOfPages > 1;
 }
 
-#pragma mark -
-#pragma mark Lazy load
-
-//#pragma GCC diagnostic push
-//#pragma GCC diagnostic ignored "-Warc-repeated-use-of-weak"
-- (MADSliderPageVertical *)pageSlider {
-	if (_slider == nil) {
-		MADSliderPageVertical *slider = [[MADSliderPageVertical alloc] init];
-		[slider addTarget: self action: @selector(handleSliderChangedPage:) forControlEvents: UIControlEventValueChanged];
-		[slider addTarget: self action: @selector(handleSliderDidFinishDrag:) forControlEvents: UIControlEventTouchUpInside];
-		
-		UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget: self
-																			  action: @selector(handleGestureTapSlider:)];
-		[slider addGestureRecognizer:tap];
-		
-		slider.transform = CGAffineTransformRotate(slider.transform, 1.0 / 2.0 * (CGFloat)M_PI);
-		self.transform = CGAffineTransformRotate(slider.transform, 3.0 / 2.0 * (CGFloat)M_PI);
-		[self addSubview:slider];
-		_slider = slider;
+- (void)setEnabled:(BOOL)enabled {
+	if (![NSThread isMainThread]) {
+		dispatch_async(dispatch_get_main_queue(), ^{ [self setEnabled:enabled]; });
+		return;
 	}
-	return _slider;
+	self.requestedEnabled = enabled;
+	BOOL effective = enabled && _numberOfPages > 1;
+	self.userInteractionEnabled = effective;
+	self.slider.enabled = effective;
+	if (!effective) {
+		[self.slider cancelTrackingInteraction];
+	}
+	[self updateAccessibilityValue];
+	[self setNeedsDisplay];
 }
-//#pragma GCC diagnostic pop
 
-#pragma mark -
-#pragma mark Page slider wrappers
+- (NSUInteger)currentPageIndex {
+	if (_numberOfPages == 0) return NSNotFound;
+	return [self.class pageIndexForSliderValue:self.slider.value numberOfPages:_numberOfPages];
+}
 
 - (float)value {
-	return self.pageSlider.value;
+	return self.slider.value;
 }
 
 - (void)setValue:(float)value {
-	self.pageSlider.value = value;
+	MADSliderPageVertical *slider = self.slider;
+	slider.value = value;
+	[self syncStateToProgrammaticValue];
 }
 
 - (float)minimumValue {
 	return self.slider.minimumValue;
 }
 
-- (void)setMinimumValue:(float)minimumValue {
-	if (self.pageSlider.minimumValue != minimumValue || minimumValue == 0.0) {
-		_lastNumberOfTicks = 0;
-	}
-	self.pageSlider.minimumValue = minimumValue;
-	[self setNeedsLayout];
-}
-
 - (float)maximumValue {
-	return self.pageSlider.maximumValue;
+	return self.slider.maximumValue;
 }
 
-- (void)setNumberOfPages:(NSUInteger)numberOfPages {
-	UISlider *s = self.slider;
-	s.maximumValue = (float)(numberOfPages > 0 ? numberOfPages - 1 : 0);
-	s.minimumValue = (float)0;
-	_numberOfPages = numberOfPages;
-	//[self setNeedsLayout];
-}
-
-- (NSMutableArray <UILabel *> *)labels {
-	if (_labels == nil) {
-		NSMutableArray *labels = [[NSMutableArray alloc] initWithCapacity: [self maximumNumberOfLabels]];
-		_labels = labels;
+- (void)setCurrentPageIndex:(NSUInteger)pageIndex animated:(BOOL)animated {
+	(void)animated;
+	if (_numberOfPages == 0) return;
+	NSUInteger clamped = MIN(pageIndex, _numberOfPages - 1);
+	float newValue = [self.class sliderValueForPageIndex:clamped numberOfPages:_numberOfPages];
+	MADSliderPageVertical *slider = self.slider;
+	if (slider.value != newValue) {
+		slider.value = newValue;
 	}
-	return _labels;
+	[self syncStateToProgrammaticValue];
 }
 
-- (void)setMaximumValue:(float)maximumValue {
-	if ((int)roundf(self.pageSlider.minimumValue) != (int)roundf(maximumValue) &&
-		(int)roundf(self.pageSlider.minimumValue) != (int)roundf(maximumValue) == 0) {
-		_lastNumberOfTicks = 0;
+- (void)syncStateToProgrammaticValue {
+	if (_numberOfPages == 0) return;
+	NSUInteger index = [self.class pageIndexForSliderValue:self.slider.value numberOfPages:_numberOfPages];
+	self.deliveryGeneration += 1;
+	self.pendingPageIndex = NSNotFound;
+	self.deliveryScheduled = NO;
+	self.lastDeliveredPageIndex = index;
+	self.hasDeliveredPage = YES;
+	[self updateAccessibilityValue];
+	if (self.indicatorLabel.hidden == NO) {
+		[self updateIndicatorForPageIndex:index];
 	}
-	self.pageSlider.maximumValue = maximumValue;
-	[self setNeedsLayout];
 }
 
-- (void)setEnabled:(BOOL)enabled {
-	if ([NSThread isMainThread]) {
-		[self configureEnabledState:enabled];
+#pragma mark - Scrubbing and paced delegate delivery
+
+/// Called on every touch change; the indicator follows the finger immediately
+/// while the delegate receives display-paced latest-page deliveries.
+- (void)handleSliderValueChanged:(MADSliderPageVertical *)sender {
+	if (_numberOfPages < 2) return;
+	NSUInteger index = [self.class pageIndexForSliderValue:sender.value numberOfPages:_numberOfPages];
+	if (index == NSNotFound) return;
+	self.scrubbing = sender.trackingTouch;
+	[self updateIndicatorForPageIndex:index];
+	[self showPageIndicator];
+	[self requestPageIndex:index final:NO];
+}
+
+- (void)handleSliderDragEnded:(MADSliderPageVertical *)sender {
+	if (_numberOfPages < 2) return;
+	NSUInteger index = [self.class pageIndexForSliderValue:sender.value numberOfPages:_numberOfPages];
+	if (index == NSNotFound) return;
+	float snapped = [self.class sliderValueForPageIndex:index numberOfPages:_numberOfPages];
+	if (sender.value != snapped) {
+		sender.value = snapped;
+	}
+	self.scrubbing = NO;
+	[self updateIndicatorForPageIndex:index];
+	[self requestPageIndex:index final:YES];
+	[self scheduleIndicatorHide];
+}
+
+- (void)handleSliderDragCancelled:(MADSliderPageVertical *)sender {
+	if (_numberOfPages < 2) return;
+	// An interrupted gesture keeps the exact page the user reached, snapped to a
+	// whole page, and delivers it as the terminal state.
+	NSUInteger index = [self.class pageIndexForSliderValue:sender.value numberOfPages:_numberOfPages];
+	if (index == NSNotFound) return;
+	float snapped = [self.class sliderValueForPageIndex:index numberOfPages:_numberOfPages];
+	if (sender.value != snapped) {
+		sender.value = snapped;
+	}
+	self.scrubbing = NO;
+	[self updateIndicatorForPageIndex:index];
+	[self requestPageIndex:index final:YES];
+	[self scheduleIndicatorHide];
+}
+
+- (void)requestPageIndex:(NSUInteger)index final:(BOOL)isFinal {
+	if (_numberOfPages == 0 || index == NSNotFound) return;
+	if (isFinal) {
+		self.deliveryGeneration += 1;
+		self.pendingPageIndex = NSNotFound;
+		self.deliveryScheduled = NO;
+		[self deliverPageIndexIfNeeded:index];
+		return;
+	}
+	if (self.deliveryScheduled && self.pendingPageIndex == index) return;
+	self.pendingPageIndex = index;
+	if (self.deliveryScheduled) return;
+	self.deliveryScheduled = YES;
+	uint64_t token = ++self.deliveryGeneration;
+	NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+	NSTimeInterval delay = 0.0;
+	if (self.hasDeliveredPage) {
+		NSTimeInterval elapsed = now - self.lastDeliveryUptime;
+		if (elapsed < MADSliderDeliveryMinimumInterval) {
+			delay = MADSliderDeliveryMinimumInterval - elapsed;
+		}
+	}
+	__weak MADPageSlider *weakSelf = self;
+	dispatch_block_t deliver = ^{
+		MADPageSlider *strongSelf = weakSelf;
+		if (strongSelf == nil) return;
+		if (token != strongSelf.deliveryGeneration || strongSelf.deliveryScheduled == NO) return;
+		strongSelf.deliveryScheduled = NO;
+		NSUInteger latest = strongSelf.pendingPageIndex;
+		strongSelf.pendingPageIndex = NSNotFound;
+		if (latest == NSNotFound) return;
+		[strongSelf deliverPageIndexIfNeeded:latest];
+	};
+	if (delay > 0.0) {
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+					   dispatch_get_main_queue(), deliver);
 	} else {
-		dispatch_async(dispatch_get_main_queue(), ^{
-			[self configureEnabledState:enabled];
-		});
+		dispatch_async(dispatch_get_main_queue(), deliver);
 	}
 }
 
-- (void)configureEnabledState:(BOOL)enabled {
-	//if (self.pageSlider.isEnabled == enabled && _enabledColor == enabled) {
-	//	return;
-	//}
-	
-	self.pageSlider.enabled = enabled;
-	
-	if (enabled) {
-		self.tintColor = [MADColorEverydayApps newColorRed];
-		_enabledColor = YES;
+- (void)deliverPageIndexIfNeeded:(NSUInteger)index {
+	if (_numberOfPages == 0 || index == NSNotFound) return;
+	NSUInteger clamped = MIN(index, _numberOfPages - 1);
+	if (self.hasDeliveredPage && clamped == self.lastDeliveredPageIndex) {
+		return;
+	}
+	self.lastDeliveredPageIndex = clamped;
+	self.hasDeliveredPage = YES;
+	self.lastDeliveryUptime = [NSProcessInfo processInfo].systemUptime;
+	id<MADPageSliderProtocol> delegate = self.sliderDelegate;
+	if ([delegate respondsToSelector:@selector(sliderDidChangeToPage:)]) {
+		[delegate sliderDidChangeToPage:clamped];
+	}
+}
+
+#pragma mark - Indicator
+
+- (BOOL)isPageIndicatorVisible {
+	return self.indicatorLabel != nil && self.indicatorLabel.hidden == NO &&
+		self.indicatorLabel.alpha > 0.01;
+}
+
+- (void)updateIndicatorForPageIndex:(NSUInteger)index {
+	if (_numberOfPages == 0) return;
+	MADLabelPageSlider *label = self.indicatorLabel;
+	if (label == nil) return;
+	[label configureForPageIndex:index numberOfPages:_numberOfPages locale:nil];
+	[self positionIndicatorLabel];
+}
+
+- (void)showPageIndicator {
+	if (_numberOfPages < 2) return;
+	[self.indicatorHideTimer invalidate];
+	self.indicatorHideTimer = nil;
+	MADLabelPageSlider *label = self.indicatorLabel;
+	if (label == nil) return;
+	[label.layer removeAllAnimations];
+	label.hidden = NO;
+	label.alpha = 1.0;
+	[self positionIndicatorLabel];
+}
+
+- (void)scheduleIndicatorHide {
+	if (self.indicatorLabel.hidden) return;
+	[self.indicatorHideTimer invalidate];
+	__weak MADPageSlider *weakSelf = self;
+	self.indicatorHideTimer = [NSTimer scheduledTimerWithTimeInterval:MADSliderIndicatorHideDelay
+															  repeats:NO
+																block:^(NSTimer * __unused timer) {
+		MADPageSlider *strongSelf = weakSelf;
+		if (strongSelf == nil) return;
+		strongSelf.indicatorHideTimer = nil;
+		if (strongSelf.scrubbing) return;
+		[strongSelf hidePageIndicatorAnimated:YES];
+	}];
+}
+
+- (void)hidePageIndicatorAnimated:(BOOL)animated {
+	[self.indicatorHideTimer invalidate];
+	self.indicatorHideTimer = nil;
+	MADLabelPageSlider *label = self.indicatorLabel;
+	if (label == nil || label.hidden) return;
+	[label.layer removeAllAnimations];
+	if (!animated || self.window == nil) {
+		label.alpha = 0.0;
+		label.hidden = YES;
+		return;
+	}
+	__weak MADPageSlider *weakSelf = self;
+	[UIView animateWithDuration:0.25 animations:^{
+		MADPageSlider *strongSelf = weakSelf;
+		strongSelf.indicatorLabel.alpha = 0.0;
+	} completion:^(BOOL finished) {
+		MADPageSlider *strongSelf = weakSelf;
+		if (strongSelf == nil || strongSelf.scrubbing) return;
+		if (finished || strongSelf.indicatorLabel.alpha <= 0.01) {
+			strongSelf.indicatorLabel.hidden = YES;
+		}
+	}];
+}
+
+#pragma mark - Accessibility
+
+- (void)updateAccessibilityValue {
+	if (_numberOfPages == 0) {
+		self.accessibilityValue = NSLocalizedString(@"Nothing to display.",
+			@"Accessibility value for the page scrubber when the report has no pages.");
 	} else {
-		self.tintColor = [UIColor lightGrayColor];
-		_enabledColor = NO;
+		self.accessibilityValue = [self.class indicatorTextForPageIndex:[self currentPageIndex]
+														 numberOfPages:_numberOfPages
+																locale:nil];
 	}
-	[self setNeedsDisplay];
-}
-
-- (BOOL)isEnabled {
-	if (![NSThread isMainThread]) {
-		os_log_info(GetDesignerLog(), "Warning: isEnabled called from a background thread.");
-	}
-	return self.pageSlider.isEnabled;
-}
-
-#pragma mark -
-#pragma mark Event handlers
-
-- (void)handleSliderChangedPage:(UISlider *)sender {
-	[self.sliderDelegate sliderDidChangeToPage:(NSUInteger)lroundf(sender.value)];
-}
-
-- (void)handleSliderDidFinishDrag:(UISlider *)sender {
-	sender.value = (float)lroundf(sender.value);               // Sets your slider to this value
-}
-
-- (void)handleGestureTapSlider:(UIGestureRecognizer *)tap {
-	if (![tap.view isKindOfClass:[UISlider class]]) {
-		return; // Ensure the view is a UISlider
-	}
-
-	UISlider *slider = (UISlider *)tap.view;
-	if (!slider.highlighted) {
-		CGPoint pt = [tap locationInView:slider];
-		CGFloat percentage = pt.x / slider.bounds.size.width;
-		CGFloat delta = slider.maximumValue - slider.minimumValue;
-		[slider setValue:slider.minimumValue + (float)(percentage * delta) animated:YES];
-		[self handleSliderDidFinishDrag:slider];
-		[self handleSliderChangedPage:slider];
+	if (self.requestedEnabled && _numberOfPages > 1) {
+		self.accessibilityTraits = UIAccessibilityTraitAdjustable;
+	} else {
+		self.accessibilityTraits = UIAccessibilityTraitAdjustable | UIAccessibilityTraitNotEnabled;
 	}
 }
 
-#pragma mark -
-#pragma mark Custom
-
-- (void)rotateBoundingSize:(CGSize)size inContext:(CGContextRef)context {
-	CGContextConcatCTM(context, translateForward(size));
-	CGContextConcatCTM(context, rotate());
-	CGContextConcatCTM(context, translateBack(size));
+- (void)adjustPageByDelta:(NSInteger)delta {
+	if (_numberOfPages < 2) return;
+	NSUInteger current = [self currentPageIndex];
+	if (current == NSNotFound) current = 0;
+	NSInteger target = (NSInteger)current + delta;
+	if (target < 0) target = 0;
+	if ((NSUInteger)target >= _numberOfPages) target = (NSInteger)_numberOfPages - 1;
+	NSUInteger index = (NSUInteger)target;
+	float newValue = [self.class sliderValueForPageIndex:index numberOfPages:_numberOfPages];
+	self.slider.value = newValue;
+	[self updateIndicatorForPageIndex:index];
+	[self showPageIndicator];
+	[self requestPageIndex:index final:YES];
+	[self scheduleIndicatorHide];
+	[self updateAccessibilityValue];
+	UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.accessibilityValue);
 }
 
-#pragma mark -
-#pragma mark Drawing
-
-- (CGRect)drawString:(NSAttributedString *)string atPoint:(CGPoint)point inContext:(CGContextRef)context {
-	CGContextSaveGState(context);
-	CGSize boundingSize = [MADPageSlider BoundsForAttributedString:string];
-	[self rotateBoundingSize:boundingSize inContext:context];
-	[string drawAtPoint:point];
-	CGContextRestoreGState(context);
-	
-	return CGRectMake(point.x, point.y, boundingSize.width, boundingSize.height);
+- (void)accessibilityIncrement {
+	[self adjustPageByDelta:1];
 }
 
-- (NSUInteger)maximumNumberOfLabels {
-	return (NSUInteger)(availableLabelSlots(MaxDimension(self.frame.size), _stringHeight, self.maximumValue) / 2) + 1;
+- (void)accessibilityDecrement {
+	[self adjustPageByDelta:-1];
 }
 
-#pragma mark -
-#pragma mark Debugging
+- (BOOL)accessibilityActivate {
+	if (_numberOfPages < 2) return NO;
+	return YES;
+}
+
+#pragma mark - Window lifecycle
+
+- (void)didMoveToWindow {
+	[super didMoveToWindow];
+	if (self.window == nil) {
+		[self.slider cancelTrackingInteraction];
+		self.scrubbing = NO;
+		[self hidePageIndicatorAnimated:NO];
+	} else {
+		[self setNeedsLayout];
+	}
+}
+
+#pragma mark - Debugging
 
 - (NSString *)debugDescription {
-	// It's crucial to check if we are on the main thread before accessing UI properties
-	// to ensure thread safety in our logging.
 	if (![NSThread isMainThread]) {
 		__block NSString *descriptionOnMain;
 		dispatch_sync(dispatch_get_main_queue(), ^{
@@ -368,9 +558,9 @@ static inline unsigned long availableLabelSlots(CGFloat viewSizeHeight, CGFloat 
 		});
 		return descriptionOnMain;
 	}
-	
-	NSString *sliderState = [NSString stringWithFormat:@"enabled: %@, value: %.2f, pages: %lu",
-							 self.isEnabled ? @"YES" : @"NO", self.value, (unsigned long)self.numberOfPages];
+	NSString *sliderState = [NSString stringWithFormat:@"enabled: %@, value: %.2f, pages: %lu, scrubbing: %@",
+							 self.isEnabled ? @"YES" : @"NO", self.value, (unsigned long)self.numberOfPages,
+							 self.scrubbing ? @"YES" : @"NO"];
 	return [NSString stringWithFormat:@"<%@: %p> frame: %@; state: {%@}",
 			NSStringFromClass([self class]), self, NSStringFromCGRect(self.frame), sliderState];
 }

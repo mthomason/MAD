@@ -30,4 +30,67 @@
 	// Intentionally empty; see the file comment.
 }
 
+- (void)attachScreenshotNamed:(NSString *)name {
+	XCTAttachment *attachment = [XCTAttachment attachmentWithScreenshot:[XCUIScreen.mainScreen screenshot]];
+	attachment.name = name;
+	attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
+	[self addAttachment:attachment];
+}
+
+/// Drives real coordinate gestures on the sample report in the Designer: double
+/// tap zoom cycling, pinch, outer document pan, nested section pan and element
+/// tap/drag.  The environment's XCUITest accessibility tree is empty (see the
+/// header comment), so coordinate gestures and screenshots/video are the
+/// evidence; no assertion depends on an accessibility query.
+- (void)testDesignerNestedScrollingZoomAndElementGestures {
+	XCUIApplication *app = [[XCUIApplication alloc] init];
+	app.launchArguments = @[@"-UITestOpenSample", @"London", @"-UITestSelectTab", @"Designer"];
+	[app launch];
+	[NSThread sleepForTimeInterval:2.0];
+	XCUIElement *dontAllow = app.alerts.buttons[@"Don’t Allow"];
+	if (dontAllow.exists) {
+		[dontAllow tap];
+	} else {
+		XCUIApplication *springboard = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.springboard"];
+		XCUIElement *systemDeny = springboard.buttons[@"Don’t Allow"];
+		if (systemDeny.exists) [systemDeny tap];
+	}
+	[NSThread sleepForTimeInterval:13.0];
+	XCTAssertEqual(app.state, XCUIApplicationStateRunningForeground);
+	[self attachScreenshotNamed:@"designer-01-open"];
+
+	XCUICoordinate *clear = [app coordinateWithNormalizedOffset:CGVectorMake(0.92, 0.78)];
+	[clear doubleTap];
+	[NSThread sleepForTimeInterval:1.0];
+	[self attachScreenshotNamed:@"designer-02-double-tap-zoom"];
+
+	[app pinchWithScale:2.0 velocity:1.0];
+	[NSThread sleepForTimeInterval:1.0];
+	[self attachScreenshotNamed:@"designer-03-pinch"];
+
+	XCUICoordinate *outerStart = [app coordinateWithNormalizedOffset:CGVectorMake(0.94, 0.80)];
+	XCUICoordinate *outerEnd = [app coordinateWithNormalizedOffset:CGVectorMake(0.94, 0.25)];
+	[outerStart pressForDuration:0.05 thenDragToCoordinate:outerEnd];
+	[NSThread sleepForTimeInterval:1.0];
+	[self attachScreenshotNamed:@"designer-04-outer-pan"];
+
+	XCUICoordinate *sectionStart = [app coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.78)];
+	XCUICoordinate *sectionEnd = [app coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.30)];
+	[sectionStart pressForDuration:0.05 thenDragToCoordinate:sectionEnd];
+	[NSThread sleepForTimeInterval:1.0];
+	[self attachScreenshotNamed:@"designer-05-section-pan"];
+
+	XCUICoordinate *element = [app coordinateWithNormalizedOffset:CGVectorMake(0.45, 0.42)];
+	[element tap];
+	[NSThread sleepForTimeInterval:0.5];
+	[self attachScreenshotNamed:@"designer-06-element-select"];
+	[element pressForDuration:0.1 thenDragToCoordinate:[app coordinateWithNormalizedOffset:CGVectorMake(0.58, 0.48)]];
+	[NSThread sleepForTimeInterval:1.0];
+	[self attachScreenshotNamed:@"designer-07-element-drag"];
+
+	[clear doubleTap];
+	[NSThread sleepForTimeInterval:1.0];
+	[self attachScreenshotNamed:@"designer-08-double-tap-cycle"];
+}
+
 @end

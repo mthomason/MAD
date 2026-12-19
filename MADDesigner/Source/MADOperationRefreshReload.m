@@ -44,6 +44,7 @@
 	@property (nonatomic, readwrite, strong) id /* UIViewController * */ <MADOperationRefreshReloadProtocol> viewController;
 	@property (nonatomic, readwrite, strong) MADDatabaseConnection *databaseConnection;
 	@property (nonatomic, strong) MADProgressTracker *rowProgressTracker;
+	@property (nonatomic, strong) NSLock *rowProgressLock;
 	@property (nonatomic, assign) BOOL rowProgressFinalized;
 
 @end
@@ -53,7 +54,7 @@
 }
 
 - (void)dealloc {
-	[_rowProgressTracker cancel];
+	[self cancelRowProgress];
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
@@ -72,6 +73,8 @@
 			  databaseConnection: (MADDatabaseConnection *)databaseConnection {
 	if (self = [super init]) {
 		_skipCount = 0; _displayCount = 0;
+		_rowProgressLock = [[NSLock alloc] init];
+		_rowProgressFinalized = NO;
 		_databaseConnection = databaseConnection;
 		_viewController = viewController;
 		_document = document;
@@ -105,9 +108,21 @@
 	return self;
 }
 
+- (BOOL)claimRowProgressFinalization {
+	[self.rowProgressLock lock];
+	BOOL already = self.rowProgressFinalized;
+	if (!already) self.rowProgressFinalized = YES;
+	[self.rowProgressLock unlock];
+	return !already;
+}
+
+- (void)cancelRowProgress {
+	if (![self claimRowProgressFinalization]) return;
+	[self.rowProgressTracker cancel];
+}
+
 - (void)cancel {
-	[_rowProgressTracker cancel];
-	self.rowProgressFinalized = YES;
+	[self cancelRowProgress];
 	NSArray<NSOperation *> *operations = [self.internalQueue.operations copy];
 	for (NSOperation *operation in operations) {
 		if (operation != self.finishingOperation) [operation cancel];
@@ -116,8 +131,11 @@
 }
 
 - (void)finishRowProgressWithValue:(NSUInteger)value success:(BOOL)success {
-	if (self.rowProgressFinalized) return;
-	self.rowProgressFinalized = YES;
+	// Both the refresh completion block and the finishing operation can report
+	// the terminal count on different threads.  Exactly one of them wins, and a
+	// cancel that claimed the terminal state first cannot be overwritten by a
+	// late success (or the reverse).
+	if (![self claimRowProgressFinalization]) return;
 	if (success) {
 		[self.rowProgressTracker finishWithValue:value];
 	} else {
@@ -132,6 +150,7 @@
 
 - (void)execute {
 	if (self.cancelled) {
+		[self cancelRowProgress];
 		return [self finish];
 	}
 	if (_document.storeContext != nil && _document.storeContext.store.isMADQLStore) {
@@ -155,10 +174,12 @@
 	[refresh addDependency: getCredentials];
 	[refresh addDependency: initialize];
 	MADOperationRefreshReload * __weak weakRowProgressSelf = self;
+	__weak MADOperationRefresh *weakRefresh = refresh;
 	refresh.completionBlock = ^{
 		MADOperationRefreshReload *strongSelf = weakRowProgressSelf;
+		MADOperationRefresh *strongRefresh = weakRefresh;
 		if (strongSelf == nil) return;
-		BOOL success = refresh.errors.count == 0 && !refresh.isCancelled;
+		BOOL success = strongRefresh != nil && strongRefresh.errors.count == 0 && !strongRefresh.isCancelled;
 		MADocument *strongDocument = strongSelf.document;
 		[strongSelf finishRowProgressWithValue:(strongDocument != nil ? strongDocument.numberOfResults : 0)
 										success:success];
@@ -311,14 +332,10 @@
 											   error: &error];
 		[provider closeAll];
 		if (ok) {
-			NSUInteger count = 0;
-			for (MADQLExecutionRecord *record in trace) {
-				if (record.nodeKind == MADQLBoundNodeKindSourceLocal && record.sourceName.length > 0) {
-					count += record.rowsMaterialized;
-				}
-			}
 			doc.refreshed = YES;
-			[sself finishRowProgressWithValue:count success:YES];
+			// The terminal row count is delivered once by the finishing operation,
+			// after publication, so the reported count is the result's row count
+			// rather than a race between two terminal deliveries.
 		} else {
 			refreshError = error ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain
 														 code: MADOperationRefreshErrorExecute
@@ -357,11 +374,11 @@
 	if (self.isCancelled) return;
 	id source = sender.object;
 	MADocument *document = self.document;
-	if (source != nil && document != nil && document.database != nil &&
-		!(source == document.database)) {
-		// Another document's refresh shares the process-wide notification name.
-		return;
-	}
+	MADDatabase *ownDatabase = document != nil ? document.database : nil;
+	// Only the document's own database may report rows for this operation.  A nil
+	// database (closed document, failed preparation) or an unattributed post must
+	// not contaminate the count either.
+	if (ownDatabase == nil || source != ownDatabase) return;
 	NSNumber *rowNumber = sender.userInfo[MADDatabaseNumberOfRowsReadKey];
 	if (![rowNumber isKindOfClass:[NSNumber class]]) return;
 	[self updateNumberOfRecords:rowNumber.unsignedIntegerValue];
