@@ -20,6 +20,7 @@ Start at the affected boundary. For a query returning wrong SQL, inspect compila
 - Fill the supplied `MADDataTableWriting` destination. Verify zero-row column metadata, bounded streaming, late provider errors and sink failures. For PostgreSQL inspect single-row mode on the actual execution path. A search hit for PQexec elsewhere does not establish full-result buffering here.
 - Audit connection ownership on success, error and cancellation. SQL Server can close the supplied process during execution. Never double-close. A cancellation check can run concurrently. End statement-specific monitoring before reuse and verify a subsequent query.
 - Pair offline registration and type tests with real provider tests. Force an error after valid rows, verify no partial publication and check the next request. Report unavailable live suites separately. Use mad-test-lab for multi-source races.
+- Classify provider findings separately: observed incorrect values (confirmed by live synthetic probes), source-level memory-safety concerns (not runtime-confirmed unless sanitizer evidence exists), and runtime-confirmed memory diagnostics. Route memory-safety findings through the private `SECURITY.md` advisory process; do not publish sensitive diagnostic or exploit details in public docs, registers, PR artifacts or test output. Prioritize containment before general type work when unsafe parsing is present (see Stage 3E.3A BUG-029).
 
 ## New provider handoff
 
