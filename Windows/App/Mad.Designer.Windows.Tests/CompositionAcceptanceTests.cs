@@ -20,6 +20,25 @@ public sealed class CompositionAcceptanceTests
 
     public CompositionAcceptanceTests(ITestOutputHelper output) => _output = output;
 
+    // Exact transport values are ExactDecimal/long; legacy engines hand back decimal.
+    // Compare numeric meaning across both without routing through double.
+    private static string NumericKey(object? value) => value switch
+    {
+        ExactDecimal exact => exact.Text,
+        decimal number => number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        long integer => integer.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        int integer => integer.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        double approximate => approximate.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+        _ => throw new Xunit.Sdk.XunitException($"expected a numeric value, got {value?.GetType().Name ?? "null"}"),
+    };
+
+    private static bool NumericEquals(object? value, decimal expected)
+        => ExactDecimal.Parse(NumericKey(value)).CompareTo(ExactDecimal.Parse(
+               expected.ToString(System.Globalization.CultureInfo.InvariantCulture))) == 0;
+
+    private static bool NumericalEquals(object? value, string expected)
+        => ExactDecimal.Parse(NumericKey(value)).CompareTo(ExactDecimal.Parse(expected)) == 0;
+
     /// <summary>The invoices/payments fixtures the composition tests pin: two SQLite sources
     /// (invoices has one per row; payments two for invoice 1), joined on invoice_id, whose root
     /// output is exactly (1,100,40) (1,100,60) (2,200,null) (3,300,null).</summary>
@@ -117,13 +136,13 @@ public sealed class CompositionAcceptanceTests
                         report.Columns.Select(c => c.Key).ToArray());
                     Assert.Equal(4, report.Rows.Count);
 
-                    IReadOnlyDictionary<string, object?> invoice2 = report.Rows.Single(r => Equals(r["invoice_id"], 2m));
-                    Assert.Equal(200m, invoice2["invoice_amount"]);
+                    IReadOnlyDictionary<string, object?> invoice2 = report.Rows.Single(r => NumericEquals(r["invoice_id"], 2m));
+                    Assert.True(NumericalEquals(invoice2["invoice_amount"], "200"));
                     Assert.Null(invoice2["payment_amount"]);
 
-                    var invoice1Payments = report.Rows.Where(r => Equals(r["invoice_id"], 1m))
-                        .Select(r => r["payment_amount"]).OrderBy(v => v).ToArray();
-                    Assert.Equal(new object?[] { 40m, 60m }, invoice1Payments);
+                    var invoice1Payments = report.Rows.Where(r => NumericEquals(r["invoice_id"], 1m))
+                        .Select(r => r["payment_amount"]).OrderBy(v => ExactDecimal.Parse(NumericKey(v))).ToArray();
+                    Assert.Equal(new[] { "40", "60" }, invoice1Payments.Select(NumericKey).ToArray());
                     _output.WriteLine("PASS: exported JSON preserves the output keys and joined rows");
                 }
                 finally

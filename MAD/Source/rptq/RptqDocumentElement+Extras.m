@@ -107,6 +107,21 @@ static NSError *MADDocumentElementDefinitionError(MADDocumentElementDefinitionEr
 // agree byte for byte, measured for en_US, fr_FR, de_DE, ja_JP, en_GB and es_ES
 // (Linux/README.md).  en_US is the fallback because it is the locale the samples were
 // designed in: the reference PDF's bytes do not move.
+// GNUstep's -[NSLocale localeIdentifier] may carry ICU keyword settings after
+// an '@' (for example en_US@calendar=gregorian;currency=usd;...).  New
+// elements record the portable language_region prefix instead, so the stored
+// identifier stays valid for layout interchange and serve clients on every
+// platform.
+static NSString *MADDefaultNumericFormatLocaleIdentifier(void) {
+	NSString *identifier = [NSLocale currentLocale].localeIdentifier;
+	if (![identifier isKindOfClass: [NSString class]] || identifier.length == 0) return @"en_US";
+	NSRange keywords = [identifier rangeOfString: @"@"];
+	if (keywords.location != NSNotFound && keywords.location > 0) {
+		identifier = [identifier substringToIndex: keywords.location];
+	}
+	return identifier.length > 0 ? identifier : @"en_US";
+}
+
 static NSLocale *MADNumericFormatLocale(RptqNumericFormat *format) {
 	id locale = format.locale;
 	if ([locale isKindOfClass: [NSLocale class]]) return locale;
@@ -157,6 +172,151 @@ static NSNumberFormatter *MADCurrencyNumberFormatter(NSLocale *locale, NSInteger
 		formatters[key] = formatter;
 	}
 	return formatter;
+}
+
+// NSNumberFormatter formats through binary floating point on GNUstep and rounds
+// an 18-digit exact decimal (12345678901234.5678 became .5700).  Learn the
+// locale's currency layout from the same formatter with a small integral sample,
+// then place the exact scaled decimal digits into that layout unchanged.
+static NSDictionary <NSString *, id> *MADCurrencyExactTemplate(NSNumberFormatter *formatter, NSString *key, NSInteger decimalCount) {
+	static NSMutableDictionary <NSString *, NSDictionary <NSString *, id> *> *templates;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		templates = [[NSMutableDictionary alloc] init];
+	});
+	NSDictionary <NSString *, id> *cached = templates[key];
+	if (cached != nil) return cached;
+	NSString *positive = [formatter stringFromNumber: [NSDecimalNumber decimalNumberWithString: @"1234567"]];
+	NSString *negative = [formatter stringFromNumber: [NSDecimalNumber decimalNumberWithString: @"-1234567"]];
+	if (positive == nil || negative == nil) return nil;
+	NSCharacterSet *notDigits = [[NSCharacterSet decimalDigitCharacterSet] invertedSet];
+	NSRange posFirst = [positive rangeOfCharacterFromSet: notDigits.invertedSet];
+	NSRange negFirst = [negative rangeOfCharacterFromSet: notDigits.invertedSet];
+	if (posFirst.location == NSNotFound || negFirst.location == NSNotFound) return nil;
+	// prefix: characters before the first digit; suffix: characters after the
+	// last digit (scan past a currency suffix/code to find the final digit).
+	NSUInteger posEnd = positive.length;
+	while (posEnd > posFirst.location) {
+		unichar c = [positive characterAtIndex: posEnd - 1];
+		if (c >= '0' && c <= '9') break;
+		posEnd--;
+	}
+	if (posEnd <= posFirst.location) return nil;
+	NSUInteger negEnd = negative.length;
+	while (negEnd > negFirst.location) {
+		unichar c = [negative characterAtIndex: negEnd - 1];
+		if (c >= '0' && c <= '9') break;
+		negEnd--;
+	}
+	if (negEnd <= negFirst.location) return nil;
+	NSString *posPrefix = [positive substringToIndex: posFirst.location];
+	NSString *posSuffix = [positive substringFromIndex: posEnd];
+	NSString *negPrefix = [negative substringToIndex: negFirst.location];
+	NSString *negSuffix = [negative substringFromIndex: negEnd];
+	// Walk the integer sample's digits to learn grouping separator and decimal
+	// separator; the sample has exactly seven integer digits.
+	NSMutableArray <NSString *> *between = [NSMutableArray array];
+	NSMutableString *digits = [NSMutableString string];
+	NSString *pending = @"";
+	NSUInteger digitCount = 0;
+	for (NSUInteger i = posFirst.location; i < posEnd; i++) {
+		unichar c = [positive characterAtIndex: i];
+		if (c >= '0' && c <= '9') {
+			[digits appendFormat: @"%C", c];
+			[between addObject: pending];
+			pending = @"";
+			digitCount++;
+		} else {
+			pending = [pending stringByAppendingFormat: @"%C", c];
+		}
+	}
+	if (digitCount < 7) return nil;
+	NSString *groupSeparator = @"";
+	for (NSUInteger i = 1; i < 7; i++) {
+		if (i < between.count && [(NSString *)between[i] length] > 0) {
+			groupSeparator = between[i];
+			break;
+		}
+	}
+	NSString *decimalSeparator = @"";
+	if (decimalCount > 0 && between.count > 7) decimalSeparator = between[7];
+	NSInteger groupSize = 3;
+	if (groupSeparator.length == 0) {
+		groupSize = 0;
+	} else {
+		// Count the last integer group in the sample ("1,234,567" -> 3).
+		NSUInteger last = 6, count = 1;
+		while (last > 0) {
+			last--;
+			if ([(NSString *)between[last + 1] length] == 0) count++;
+			else break;
+		}
+		if (count > 0) groupSize = (NSInteger)count;
+	}
+	NSDictionary <NSString *, id> *template = @{
+		@"posPrefix": posPrefix, @"posSuffix": posSuffix,
+		@"negPrefix": negPrefix, @"negSuffix": negSuffix,
+		@"groupSeparator": groupSeparator, @"decimalSeparator": decimalSeparator,
+		@"groupSize": @(groupSize),
+	};
+	templates[key] = template;
+	return template;
+}
+
+static NSString *MADCurrencyExactFormatCanonical(NSString *canonical, NSLocale *locale, NSInteger decimalCount);
+
+static NSString *MADCurrencyExactDecimalString(NSDecimalNumber *value, NSLocale *locale, NSInteger decimalCount) {
+	if (locale == nil) return nil;
+	NSString *spelled = value.stringValue;
+	if (spelled == nil || MADDecimalStringIsNonFinite(spelled)) return nil;
+	NSString *canonical = MADDecimalCanonicalString(spelled);
+	if (canonical == nil) return nil;
+	return MADCurrencyExactFormatCanonical(canonical, locale, decimalCount);
+}
+
+static NSString *MADCurrencyExactFormatCanonical(NSString *canonical, NSLocale *locale, NSInteger decimalCount) {
+	if (decimalCount < 0) decimalCount = 0;
+	if (decimalCount > 38) decimalCount = 38;
+	NSNumberFormatter *formatter = MADCurrencyNumberFormatter(locale, decimalCount);
+	NSString *key = [[NSString alloc] initWithFormat: @"%@|%ld", locale.localeIdentifier ?: @"", (long)decimalCount];
+	NSDictionary <NSString *, id> *template = MADCurrencyExactTemplate(formatter, key, decimalCount);
+	if (template == nil) return nil;
+	NSString *scaled = decimalCount > 0 ? MADDecimalStringAtScale(canonical, decimalCount) : MADDecimalCanonicalString(canonical);
+	if (scaled == nil) return nil;
+	BOOL negative = [scaled hasPrefix: @"-"];
+	NSString *unsignedText = negative ? [scaled substringFromIndex: 1] : scaled;
+	NSRange dot = [unsignedText rangeOfString: @"."];
+	NSString *integerPart = dot.location == NSNotFound ? unsignedText : [unsignedText substringToIndex: dot.location];
+	NSString *fractionPart = dot.location == NSNotFound ? @"" : [unsignedText substringFromIndex: dot.location + 1];
+	if (decimalCount > 0 && fractionPart.length < (NSUInteger)decimalCount) {
+		NSMutableString *padded = [fractionPart mutableCopy];
+		while (padded.length < (NSUInteger)decimalCount) [padded appendString: @"0"];
+		fractionPart = padded;
+	}
+	NSInteger groupSize = [template[@"groupSize"] integerValue];
+	NSString *groupSeparator = template[@"groupSeparator"];
+	NSMutableString *grouped = [NSMutableString stringWithCapacity: integerPart.length + 8];
+	if (groupSize > 0 && integerPart.length > (NSUInteger)groupSize) {
+		NSUInteger lead = integerPart.length % (NSUInteger)groupSize;
+		if (lead > 0) [grouped appendString: [integerPart substringToIndex: lead]];
+		NSUInteger position = lead;
+		while (position < integerPart.length) {
+			if (grouped.length > 0) [grouped appendString: groupSeparator];
+			[grouped appendString: [integerPart substringWithRange: NSMakeRange(position, (NSUInteger)groupSize)]];
+			position += (NSUInteger)groupSize;
+		}
+	} else {
+		[grouped appendString: integerPart];
+	}
+	NSMutableString *result = [NSMutableString string];
+	[result appendString: negative ? template[@"negPrefix"] : template[@"posPrefix"]];
+	[result appendString: grouped];
+	if (decimalCount > 0) {
+		[result appendString: template[@"decimalSeparator"]];
+		[result appendString: fractionPart];
+	}
+	[result appendString: negative ? template[@"negSuffix"] : template[@"posSuffix"]];
+	return [result copy];
 }
 
 //
@@ -233,7 +393,7 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 		// its text column.  Without it the rendered money falls back to a fixed locale
 		// (MADNumericFormatLocale), which is right for old documents and wrong for a
 		// French user's new ones.
-		numericFormat.locale = (id)[NSLocale currentLocale].localeIdentifier;
+		numericFormat.locale = (id)MADDefaultNumericFormatLocaleIdentifier();
 		self.numericFormat = numericFormat;
 	}
 	if (self.padding == nil) {
@@ -954,9 +1114,14 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 				
 				if (((MADCurrencyFormatter *)self.numericFormat).enabled) {
 					MADCurrencyFormatter *numericFormat = (MADCurrencyFormatter *)self.numericFormat;
-					NSNumberFormatter *formatter = MADCurrencyNumberFormatter(MADNumericFormatLocale(self.numericFormat),
-																			  numericFormat.decimalCount);
-					result = [formatter stringFromNumber:value];
+					NSLocale *numericLocale = MADNumericFormatLocale(self.numericFormat);
+					if ([value isKindOfClass:[NSDecimalNumber class]]) {
+						result = MADCurrencyExactDecimalString((NSDecimalNumber *)value, numericLocale, numericFormat.decimalCount);
+					}
+					if (result == nil) {
+						NSNumberFormatter *formatter = MADCurrencyNumberFormatter(numericLocale, numericFormat.decimalCount);
+						result = [formatter stringFromNumber:value];
+					}
 				} else {
 					// The numeric format's count is the author's choice; zero is the
 					// unconfigured default, so a decimal value keeps its source field's
@@ -1006,11 +1171,25 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 				}
 			} else if ([value isKindOfClass:[NSString class]] &&
 					   dataType == MADDataTypeDecimal) {
-				NSInteger digits = self.numericFormat.decimalCount;
-				if (digits <= 0 && decimals > 0) digits = decimals;
-				if (digits < 0) digits = 0;
-				if (digits > 38) digits = 38;
-				result = MADDecimalStringAtScale((NSString *)value, digits);
+				NSString *text = (NSString *)value;
+				if (((MADCurrencyFormatter *)self.numericFormat).enabled) {
+					NSString *canonical = MADDecimalStringIsNonFinite(text) ? nil : MADDecimalCanonicalString(text);
+					if (canonical != nil) {
+						result = MADCurrencyExactFormatCanonical(canonical, MADNumericFormatLocale(self.numericFormat),
+																 self.numericFormat.decimalCount);
+					}
+					if (result == nil) {
+						NSNumberFormatter *formatter = MADCurrencyNumberFormatter(MADNumericFormatLocale(self.numericFormat),
+																				  self.numericFormat.decimalCount);
+						result = [formatter stringFromNumber:value];
+					}
+				} else {
+					NSInteger digits = self.numericFormat.decimalCount;
+					if (digits <= 0 && decimals > 0) digits = decimals;
+					if (digits < 0) digits = 0;
+					if (digits > 38) digits = 38;
+					result = MADDecimalStringAtScale(text, digits);
+				}
 			} else {
 				result = [[NSString alloc] initWithFormat:@"%@", value];
 			}
@@ -1175,6 +1354,17 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 		return nil;
 	}
 	copy.type = self.type;
+	if (self.numericFormat != nil) {
+		RptqNumericFormat *destinationFormat = copy.numericFormat;
+		if (destinationFormat == nil) {
+			destinationFormat = (RptqNumericFormat *)[context insertObjectForEntity:NSStringFromClass([RptqNumericFormat class]) identifier:0];
+			copy.numericFormat = destinationFormat;
+		}
+		destinationFormat.enabled = self.numericFormat.enabled;
+		destinationFormat.decimalCount = self.numericFormat.decimalCount;
+		id locale = self.numericFormat.locale;
+		destinationFormat.locale = locale != nil ? (id)[locale copy] : nil;
+	}
 
 	if ([self isKindOfClass:[RptqDocumentElementLabelDataField class]]) {
 		RptqDocumentElementLabelDataField *source = (RptqDocumentElementLabelDataField *)self;

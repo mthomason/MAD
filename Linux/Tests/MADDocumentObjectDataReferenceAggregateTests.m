@@ -23,6 +23,8 @@
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseField.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADDataColumn.h>
+#import <MADSqlite3/MADDataTableFast.h>
 
 #import "MADMock.h"
 #import <MAD/MADDocumentObjectDataReference.h>
@@ -275,6 +277,52 @@ static void testErrorMethodsReportUnresolvedDefinitionAndUnrepresentableDecimal(
 	MAD_PASS(error.localizedFailureReason.length > 0, "value error has a failure reason");
 }
 
+
+#pragma mark - Exact decimal proof and refusal
+
+static void testExactDecimalAggregateFromResultProofScalesAndRefusesOverflow(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *field = queryFieldNamed(@"Total", @"Invoice", context, document);
+	field.databaseSchemaField.dataType = MADDataTypeNumber;
+	field.databaseSchemaField.decimals = 4;
+	RptqDocumentElementAggregate *element = aggregateElementInContext(context, field);
+	element.functionType = MTAggregateFunctionTypeSum;
+	MADDataReferenceAggregateDatasourceDouble *datasource = [[MADDataReferenceAggregateDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:NULL];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7721 cacheDirectory:[NSURL fileURLWithPath:directory]];
+	MADDataColumn *column = [[MADDataColumn alloc] initWithIdentifier:@"Invoice0.Total"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	column.dataPercision = 4;
+	[table addColumn:column];
+	datasource.dataTable = table;
+	MADDocumentObjectDataReferenceAggregate *reference = referenceForElement(element, datasource);
+
+	NSError *error = nil;
+	MAD_PASS_EQUAL([reference formattedStringForValue:@"12345678901243.9478" error:&error], @"12345678901243.9478",
+				   "the exact decimal aggregate keeps its scale through the stale Number schema proof");
+	MAD_PASS(error == nil, "the exact decimal aggregate succeeds");
+	MAD_PASS_EQUAL([reference formattedStringForValue:@"-0.0001" error:&error], @"-0.0001", "negative exact aggregate keeps its sign");
+	MAD_PASS(error == nil, "the negative aggregate succeeds");
+	MAD_PASS_EQUAL([reference formattedStringForValue:@"1234567890123456789012345678901234.5678" error:&error],
+				   @"1234567890123456789012345678901234.5678", "the 38-digit aggregate limit is preserved");
+	MAD_PASS(error == nil, "the 38-digit aggregate succeeds");
+
+	error = nil;
+	MAD_PASS([reference formattedStringForValue:@"123456789012345678901234567890123456789" error:&error] == nil,
+			 "a 39-digit result exceeds the exact decimal contract and is refused");
+	MAD_PASS(error != nil, "the overflow refusal reports an error");
+	if (error != nil) {
+		MAD_PASS_EQUAL(error.domain, MADReportRenderErrorDomain, "the refusal uses the render error domain");
+		MAD_PASS(error.code == MADReportRenderErrorAggregateValueUnrepresentable, "the refusal reports the unrepresentable code");
+		MAD_PASS_EQUAL(error.userInfo[MADReportRenderAggregateFieldErrorKey], @"Total", "the refusal names the aggregate field");
+		MAD_PASS(error.localizedFailureReason.length > 0, "the refusal carries a failure reason");
+	}
+}
+
 MAD_TEST_MAIN("MADDocumentObjectDataReferenceAggregateTests",
 	MAD_TEST(testFactoryReturnsAggregateReference),
 	MAD_TEST(testGroupAndFunctionSettingsAreSurfacedFromTheElement),
@@ -284,4 +332,5 @@ MAD_TEST_MAIN("MADDocumentObjectDataReferenceAggregateTests",
 	MAD_TEST(testFieldKeyIsNilWithoutADatasource),
 	MAD_TEST(testFieldKeyUsesTheComposedOutputKey),
 	MAD_TEST(testFormattedStringUsesTheAggregateFieldType),
-	MAD_TEST(testErrorMethodsReportUnresolvedDefinitionAndUnrepresentableDecimal));
+	MAD_TEST(testErrorMethodsReportUnresolvedDefinitionAndUnrepresentableDecimal),
+	MAD_TEST(testExactDecimalAggregateFromResultProofScalesAndRefusesOverflow));

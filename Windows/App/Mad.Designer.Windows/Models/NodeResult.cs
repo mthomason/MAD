@@ -6,8 +6,8 @@ using System.Text.Json;
 namespace Mad.Designer.Windows.Models;
 
 /// <summary>One column of a node's materialized result, as the engine's <c>node-result</c>
-/// spells it.</summary>
-public sealed record NodeResultColumn(string Key, string Name, string? Table, string? Type);
+/// spells it.  An exact result also declares <see cref="Encoding"/>.</summary>
+public sealed record NodeResultColumn(string Key, string Name, string? Table, string? Type, string? Encoding = null);
 
 /// <summary>A node's materialized rows — the query-scoped read of the selected node's
 /// retained result (the root's published result, or a source's from the per-node map).
@@ -21,26 +21,101 @@ public sealed record NodeResult(
     IReadOnlyList<NodeResultColumn> Columns,
     IReadOnlyList<IReadOnlyList<object?>> Rows,
     string? Generation = null,
-    string? PublishedAt = null)
+    string? PublishedAt = null,
+    string? ValueEncoding = null)
 {
-    public static NodeResult Parse(JsonElement root)
+    public static NodeResult Parse(JsonElement root, bool summary = false)
     {
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new FormatException("The node-result payload must be a JSON object.");
+        var rootNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!rootNames.Add(property.Name))
+                throw new FormatException("The node-result payload repeats a member.");
+        }
         long query = root.TryGetProperty("query", out var q) && q.ValueKind == JsonValueKind.Number ? q.GetInt64() : 0;
         string name = root.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
         int rowCount = root.TryGetProperty("rowCount", out var rc) && rc.ValueKind == JsonValueKind.Number ? rc.GetInt32() : 0;
         string? generation = root.TryGetProperty("generation", out var g) && g.ValueKind == JsonValueKind.String ? g.GetString() : null;
         string? publishedAt = root.TryGetProperty("publishedAt", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        string? valueEncoding = root.TryGetProperty("valueEncoding", out var ve) && ve.ValueKind == JsonValueKind.String
+            ? ve.GetString() : null;
+        if (root.TryGetProperty("valueEncoding", out var veRaw) && veRaw.ValueKind != JsonValueKind.String)
+            throw new FormatException("The node-result valueEncoding must be a string.");
+        if (valueEncoding != null && valueEncoding != "exact")
+            throw new FormatException($"Unsupported node-result valueEncoding '{valueEncoding}'.");
+        bool exact = valueEncoding == "exact";
+        if (exact)
+        {
+            if (!root.TryGetProperty("query", out var exactQuery) || exactQuery.ValueKind != JsonValueKind.Number ||
+                !exactQuery.TryGetInt64(out _))
+                throw new FormatException("An exact node result requires an integer query identifier.");
+            if (!root.TryGetProperty("name", out var exactName) || exactName.ValueKind != JsonValueKind.String)
+                throw new FormatException("An exact node result requires a string name.");
+            if (!root.TryGetProperty("rowCount", out var exactRows) || exactRows.ValueKind != JsonValueKind.Number ||
+                !exactRows.TryGetInt32(out int exactRowCount) || exactRowCount < 0)
+                throw new FormatException("An exact node result requires a non-negative integer rowCount.");
+            if (!root.TryGetProperty("columns", out var requiredColumns) || requiredColumns.ValueKind != JsonValueKind.Array)
+                throw new FormatException("An exact node result requires a columns array.");
+            if (!root.TryGetProperty("rows", out var requiredRows) || requiredRows.ValueKind != JsonValueKind.Array)
+                throw new FormatException("An exact node result requires a rows array.");
+            foreach (string optional in new[] { "generation", "publishedAt" })
+            {
+                if (root.TryGetProperty(optional, out var optionalValue) &&
+                    optionalValue.ValueKind != JsonValueKind.String && optionalValue.ValueKind != JsonValueKind.Null)
+                    throw new FormatException($"The exact node-result member '{optional}' must be a string or null.");
+            }
+        }
 
         var columns = new List<NodeResultColumn>();
+        var columnKeys = new HashSet<string>(StringComparer.Ordinal);
         if (root.TryGetProperty("columns", out var columnsEl) && columnsEl.ValueKind == JsonValueKind.Array)
         {
             foreach (var column in columnsEl.EnumerateArray())
             {
+                if (exact)
+                {
+                    if (column.ValueKind != JsonValueKind.Object)
+                        throw new FormatException("An exact node-result column must be an object.");
+                    var unique = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var property in column.EnumerateObject())
+                    {
+                        if (!unique.Add(property.Name))
+                            throw new FormatException("An exact node-result column repeats a member.");
+                    }
+                }
+                string? columnKey = column.TryGetProperty("key", out var ck) && ck.ValueKind == JsonValueKind.String
+                    ? ck.GetString() : null;
+                if (exact && columnKey == null)
+                    throw new FormatException("An exact node-result column requires a string key.");
+                string? encoding = column.TryGetProperty("encoding", out var ce) && ce.ValueKind == JsonValueKind.String
+                    ? ce.GetString() : null;
+                if (exact && !ReportValueConverter.IsKnownEncoding(encoding))
+                    throw new FormatException(
+                        $"Exact node-result column '{columnKey}' has no supported encoding.");
+                string? type = column.TryGetProperty("type", out var cty) && cty.ValueKind == JsonValueKind.String
+                    ? cty.GetString() : null;
+                if (exact)
+                {
+                    if (!column.TryGetProperty("name", out var cnRequired) || cnRequired.ValueKind != JsonValueKind.String)
+                        throw new FormatException("An exact node-result column requires a string name.");
+                    foreach (string optional in new[] { "table", "type" })
+                    {
+                        if (!column.TryGetProperty(optional, out var optionalValue) ||
+                            (optionalValue.ValueKind != JsonValueKind.String && optionalValue.ValueKind != JsonValueKind.Null))
+                            throw new FormatException($"An exact node-result column requires a string or null member '{optional}'.");
+                    }
+                    ReportValueConverter.ValidateTypeEncoding(type, encoding!, columnKey!);
+                    if (!columnKeys.Add(columnKey!))
+                        throw new FormatException($"Exact node-result repeats column key '{columnKey}'.");
+                }
                 columns.Add(new NodeResultColumn(
-                    column.GetProperty("key").GetString() ?? "",
+                    columnKey ?? "",
                     column.TryGetProperty("name", out var cn) && cn.ValueKind == JsonValueKind.String ? cn.GetString() ?? "" : "",
                     column.TryGetProperty("table", out var ct) && ct.ValueKind == JsonValueKind.String ? ct.GetString() : null,
-                    column.TryGetProperty("type", out var cty) && cty.ValueKind == JsonValueKind.String ? cty.GetString() : null));
+                    type,
+                    encoding));
             }
         }
 
@@ -49,13 +124,39 @@ public sealed record NodeResult(
         {
             foreach (var row in rowsEl.EnumerateArray())
             {
+                if (exact && row.ValueKind != JsonValueKind.Array)
+                    throw new FormatException("An exact node-result row must be an array.");
                 var values = new List<object?>();
-                foreach (var cell in row.EnumerateArray()) values.Add(ConvertValue(cell));
+                int index = 0;
+                foreach (var cell in row.EnumerateArray())
+                {
+                    if (exact)
+                    {
+                        if (index >= columns.Count)
+                            throw new FormatException("An exact node-result row has more cells than columns.");
+                        var column = columns[index];
+                        values.Add(ReportValueConverter.ConvertExact(cell, column.Key, column.Encoding, column.Type));
+                    }
+                    else
+                    {
+                        values.Add(ReportValueConverter.ConvertLegacy(cell));
+                    }
+                    index++;
+                }
+                if (exact && index != columns.Count)
+                    throw new FormatException("An exact node-result row does not match the declared columns.");
                 rows.Add(values);
             }
         }
+        if (exact)
+        {
+            if (summary && rows.Count != 0)
+                throw new FormatException("An exact node-result summary must not include rows.");
+            if (!summary && rows.Count != rowCount)
+                throw new FormatException("Exact node-result row count does not match rowCount.");
+        }
 
-        return new NodeResult(query, name, rowCount, columns, rows, generation, publishedAt);
+        return new NodeResult(query, name, rowCount, columns, rows, generation, publishedAt, valueEncoding);
     }
 
     public DataTable ToDataTable()
@@ -103,16 +204,4 @@ public sealed record NodeResult(
         return tail.Trim().Trim('"');
     }
 
-    private static object? ConvertValue(JsonElement element)
-    {
-        return element.ValueKind switch
-        {
-            JsonValueKind.String => element.GetString(),
-            JsonValueKind.Number => element.GetDecimal(),
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Null => null,
-            _ => element.GetRawText(),
-        };
-    }
 }

@@ -449,6 +449,18 @@ static RptqQueryPredicate *MADReportExporterAddImpossiblePredicate(MADHeadlessDo
 - (int16_t)decimals { return self.testDecimals; }
 @end
 
+@interface MADTestTypedSchemaField : RptqDatabaseSchemaField
+@property (nonatomic, assign) int16_t testDataType;
+@property (nonatomic, assign) int16_t testDecimals;
+@end
+
+@implementation MADTestTypedSchemaField
+- (int16_t)dataType { return self.testDataType; }
+- (int16_t)decimals { return self.testDecimals; }
+- (NSString *)name { return nil; }
+- (RptqDatabaseSchemaTable *)inTable { return nil; }
+@end
+
 static MADTestExportDocument *MADTestTextExportDocument(NSString *directory,
 														 NSArray <NSString *> *columnKeys,
 														 NSArray <NSDictionary *> *rows,
@@ -471,6 +483,34 @@ static MADTestExportDocument *MADTestTextExportDocument(NSString *directory,
 	if (fields != nil) [query.fields addEntriesFromDictionary: fields];
 	document.mainQuery = query;
 	document.numberOfResults = reportedRows;
+	return document;
+}
+
+static MADTestExportDocument *MADTestExactExportDocument(NSString *directory,
+														 NSArray<NSString *> *columnKeys,
+														 NSArray<NSNumber *> *columnTypes,
+														 NSArray<NSDictionary *> *rows,
+														 NSDictionary<NSString *, RptqDatabaseSchemaField *> *fields) {
+	MADTestCountingTable *table = [[MADTestCountingTable alloc] initWithId: 9912
+															cacheDirectory: [NSURL fileURLWithPath: directory]];
+	NSUInteger index = 0;
+	for (NSString *columnKey in columnKeys) {
+		MADDataColumn *column = [[MADDataColumn alloc] initWithIdentifier: columnKey];
+		column.fieldName = columnKey;
+		column.type = index < columnTypes.count ? (MADDataType)columnTypes[index].intValue : MADDataTypeString;
+		[table addColumn: column];
+		index++;
+	}
+	table.testRows = rows;
+	table.failAfterRow = NSNotFound;
+	MADTestExportDocument *document = [[MADTestExportDocument alloc] init];
+	document.dataTable = table;
+	MADTestExportQuery *query = [[MADTestExportQuery alloc] init];
+	query.fieldKeys = [NSMutableArray arrayWithArray: columnKeys];
+	query.fields = [NSMutableDictionary dictionary];
+	if (fields != nil) [query.fields addEntriesFromDictionary: fields];
+	document.mainQuery = query;
+	document.numberOfResults = rows.count;
 	return document;
 }
 
@@ -5902,4 +5942,162 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 	XCTAssertEqual(decimalCount, (NSUInteger)24);
 }
 
+
+#pragma mark - Exact JSON transport
+
+- (void)testExactJSONExportDeclaresEncodingsAndPreservesValues {
+	NSString *directory = MADTestTextTemporaryDirectory();
+	NSArray<NSString *> *keys = @[
+		@"id", @"unsafe", @"i64max", @"i64min", @"safe", @"at53", @"negsafe", @"negat53",
+		@"amount", @"big", @"neg",
+		@"flag", @"text", @"nultext", @"emptytext", @"blob", @"emptyblob", @"nothing",
+	];
+	NSArray<NSNumber *> *types = @[
+		@(MADDataTypeInteger), @(MADDataTypeLongLong), @(MADDataTypeLongLong), @(MADDataTypeLongLong),
+		@(MADDataTypeLongLong), @(MADDataTypeLongLong), @(MADDataTypeLongLong), @(MADDataTypeLongLong),
+		@(MADDataTypeDecimal), @(MADDataTypeDecimal), @(MADDataTypeDecimal),
+		@(MADDataTypeBit), @(MADDataTypeString), @(MADDataTypeString), @(MADDataTypeString),
+		@(MADDataTypeBlob), @(MADDataTypeBlob), @(MADDataTypeString),
+	];
+	MADTestTypedSchemaField *amount = [[MADTestTypedSchemaField alloc] init];
+	amount.testDataType = MADDataTypeDecimal; amount.testDecimals = 4;
+	MADTestTypedSchemaField *big = [[MADTestTypedSchemaField alloc] init];
+	big.testDataType = MADDataTypeDecimal; big.testDecimals = 10;
+	MADTestTypedSchemaField *neg = [[MADTestTypedSchemaField alloc] init];
+	neg.testDataType = MADDataTypeDecimal; neg.testDecimals = 4;
+	MADTestTypedSchemaField *idField = [[MADTestTypedSchemaField alloc] init];
+	idField.testDataType = MADDataTypeInteger;
+	MADTestTypedSchemaField *unsafeField = [[MADTestTypedSchemaField alloc] init];
+	unsafeField.testDataType = MADDataTypeLongLong;
+	MADTestTypedSchemaField *maxField = [[MADTestTypedSchemaField alloc] init];
+	maxField.testDataType = MADDataTypeLongLong;
+	MADTestTypedSchemaField *minField = [[MADTestTypedSchemaField alloc] init];
+	minField.testDataType = MADDataTypeLongLong;
+	MADTestTypedSchemaField *safeField = [[MADTestTypedSchemaField alloc] init];
+	safeField.testDataType = MADDataTypeLongLong;
+	MADTestTypedSchemaField *at53Field = [[MADTestTypedSchemaField alloc] init];
+	at53Field.testDataType = MADDataTypeLongLong;
+	MADTestTypedSchemaField *negSafeField = [[MADTestTypedSchemaField alloc] init];
+	negSafeField.testDataType = MADDataTypeLongLong;
+	MADTestTypedSchemaField *negAt53Field = [[MADTestTypedSchemaField alloc] init];
+	negAt53Field.testDataType = MADDataTypeLongLong;
+	MADTestTypedSchemaField *flagField = [[MADTestTypedSchemaField alloc] init];
+	flagField.testDataType = MADDataTypeBit;
+	MADTestTypedSchemaField *textField = [[MADTestTypedSchemaField alloc] init];
+	textField.testDataType = MADDataTypeString;
+	MADTestTypedSchemaField *nulTextField = [[MADTestTypedSchemaField alloc] init];
+	nulTextField.testDataType = MADDataTypeString;
+	MADTestTypedSchemaField *emptyTextField = [[MADTestTypedSchemaField alloc] init];
+	emptyTextField.testDataType = MADDataTypeString;
+	MADTestTypedSchemaField *blobField = [[MADTestTypedSchemaField alloc] init];
+	blobField.testDataType = MADDataTypeBlob;
+	MADTestTypedSchemaField *emptyBlobField = [[MADTestTypedSchemaField alloc] init];
+	emptyBlobField.testDataType = MADDataTypeBlob;
+	MADTestTypedSchemaField *nothingField = [[MADTestTypedSchemaField alloc] init];
+	nothingField.testDataType = MADDataTypeString;
+	NSDictionary *fields = @{
+		@"id": idField, @"unsafe": unsafeField, @"i64max": maxField, @"i64min": minField,
+		@"safe": safeField, @"at53": at53Field, @"negsafe": negSafeField, @"negat53": negAt53Field,
+		@"amount": amount, @"big": big, @"neg": neg, @"flag": flagField,
+		@"text": textField, @"nultext": nulTextField, @"emptytext": emptyTextField,
+		@"blob": blobField, @"emptyblob": emptyBlobField, @"nothing": nothingField,
+	};
+	NSData *blob = [NSData dataWithBytes: "\x00\xff\x10opaque" length: 9];
+	NSString *nulText = [NSString stringWithFormat: @"a%Cb", (unichar)0];
+	NSArray<NSDictionary *> *rows = @[ @{
+		@"id": @1,
+		@"unsafe": @9007199254740993LL,
+		@"i64max": @(LLONG_MAX),
+		@"i64min": @(LLONG_MIN),
+		@"safe": @9007199254740991LL,
+		@"at53": @9007199254740992LL,
+		@"negsafe": @-9007199254740991LL,
+		@"negat53": @-9007199254740992LL,
+		@"amount": [NSDecimalNumber decimalNumberWithString: @"12345678901234.5678"],
+		@"big": [NSDecimalNumber decimalNumberWithString: @"1234567890123456789012345678.1234567891"],
+		@"neg": [NSDecimalNumber decimalNumberWithString: @"-0.0001"],
+		@"flag": @NO,
+		@"text": @"00123",
+		@"nultext": nulText,
+		@"emptytext": @"",
+		@"blob": blob,
+		@"emptyblob": [NSData data],
+		@"nothing": [NSNull null],
+	} ];
+	MADTestExportDocument *document = MADTestExactExportDocument(directory, keys, types, rows, fields);
+	MADTestCountingTable *table = (MADTestCountingTable *)document.dataTable;
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"exact.json"]];
+	NSError *error = nil;
+	MADReportExporterJSON *exporter = [[MADReportExporterJSON alloc] init];
+	XCTAssertTrue([MADReportExporterJSON supportsExactValues]);
+	XCTAssertTrue([exporter exportDocument: document toURL: url options: MADReportExportOptionsExactValues error: &error], @"%@", error);
+	NSString *text = MADTestTextStringFromData([NSData dataWithContentsOfURL: url]);
+	XCTAssertNotNil(text);
+	XCTAssertTrue([text rangeOfString: @"\"format\": \"mad.report/2\""].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"encoding\": \"decimal-string\""].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"unsafe\": \"9007199254740993\""].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"i64min\": \"-9223372036854775808\""].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"safe\": 9007199254740991"].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"at53\": \"9007199254740992\""].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"negsafe\": -9007199254740991"].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"negat53\": \"-9007199254740992\""].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"amount\": \"12345678901234.5678\""].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"big\": \"1234567890123456789012345678.1234567891\""].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"text\": \"00123\""].location != NSNotFound);
+
+	NSDictionary *root = [NSJSONSerialization JSONObjectWithData: [NSData dataWithContentsOfURL: url] options: 0 error: NULL];
+	NSDictionary *row = root[@"rows"][0];
+	XCTAssertEqualObjects(root[@"format"], @"mad.report/2");
+	XCTAssertEqualObjects(row[@"id"], @1);
+	XCTAssertEqualObjects(row[@"unsafe"], @"9007199254740993");
+	XCTAssertEqualObjects(row[@"i64max"], @"9223372036854775807");
+	XCTAssertEqualObjects(row[@"i64min"], @"-9223372036854775808");
+	XCTAssertEqualObjects(row[@"safe"], @9007199254740991LL);
+	XCTAssertEqualObjects(row[@"at53"], @"9007199254740992");
+	XCTAssertEqualObjects(row[@"negsafe"], @-9007199254740991LL);
+	XCTAssertEqualObjects(row[@"negat53"], @"-9007199254740992");
+	XCTAssertEqualObjects(row[@"amount"], @"12345678901234.5678");
+	XCTAssertEqualObjects(row[@"big"], @"1234567890123456789012345678.1234567891");
+	XCTAssertEqualObjects(row[@"neg"], @"-0.0001");
+	XCTAssertEqualObjects(row[@"flag"], @NO);
+	XCTAssertEqualObjects(row[@"text"], @"00123");
+	XCTAssertEqualObjects(row[@"nultext"], nulText);
+	XCTAssertEqualObjects(row[@"emptytext"], @"");
+	XCTAssertEqualObjects(row[@"blob"], [blob base64EncodedStringWithOptions: 0]);
+	XCTAssertEqualObjects(row[@"emptyblob"], @"");
+	XCTAssertTrue(row[@"nothing"] == [NSNull null]);
+
+	// The legacy export keeps its v1 shape and omits the exact metadata.
+	NSURL *legacyURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"legacy.json"]];
+	error = nil;
+	XCTAssertTrue([exporter exportDocument: document toURL: legacyURL options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSString *legacy = MADTestTextStringFromData([NSData dataWithContentsOfURL: legacyURL]);
+	XCTAssertTrue([legacy rangeOfString: @"\"format\": \"mad.report/1\""].location != NSNotFound);
+	XCTAssertTrue([legacy rangeOfString: @"\"encoding\""].location == NSNotFound);
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
+- (void)testExactJSONExportRefusesUnrepresentableValueAndPreservesDestination {
+	NSString *directory = MADTestTextTemporaryDirectory();
+	MADTestTypedSchemaField *amount = [[MADTestTypedSchemaField alloc] init];
+	amount.testDataType = MADDataTypeDecimal; amount.testDecimals = 4;
+	MADTestExportDocument *document = MADTestExactExportDocument(directory, @[@"amount"], @[@(MADDataTypeDecimal)],
+		@[ @{ @"amount": @"NaN" } ], @{ @"amount": amount });
+	MADTestCountingTable *table = (MADTestCountingTable *)document.dataTable;
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"refused.json"]];
+	NSData *previous = [@"previous report bytes\n" dataUsingEncoding: NSUTF8StringEncoding];
+	XCTAssertTrue([previous writeToURL: url atomically: YES]);
+	NSError *error = nil;
+	XCTAssertFalse([[[MADReportExporterJSON alloc] init] exportDocument: document toURL: url
+																options: MADReportExportOptionsExactValues error: &error]);
+	XCTAssertEqualObjects(error.domain, @"MADReportExport");
+	XCTAssertEqual(error.code, (NSInteger)6);
+	XCTAssertEqualObjects(error.userInfo[@"MADReportExportColumnKey"], @"amount");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL: url], previous, @"a refused exact export leaves the previous destination");
+	XCTAssertFalse([error.localizedDescription rangeOfString: @"NaN"].location != NSNotFound,
+				   @"the refusal does not echo the rejected value");
+	[table closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
 @end

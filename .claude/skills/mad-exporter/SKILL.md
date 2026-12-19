@@ -26,3 +26,7 @@ Use a fixture with public order different from layout order, Unicode, quoted tex
 - `MAD/MADTests/MADReportExporterTests.m` — `testTheBuiltInFormatsAreRegisteredByLinking`
 - `MAD/MADTests/MADReportExporterTests.m` — `testASecondExporterForOneNameRaises`
 - `MAD/MADTests/MADReportExporterTests.m` — `testRenderOperationPinsOneGeneration`
+
+## Stage 3E.3B exact export option
+
+- `+supportsExactValues` on the exporter class opts a format into `MADReportExportOptionsExactValues`; callers must check it before side effects and refuse unsupported formats (`E_UNSUPPORTED`/`exact_unavailable`). JSON/JSON-report implement it as `mad.report/2`: declared `encoding`s, canonical decimal/unsafe-integer strings, base64 binary and complete refusal (`MADReportExport` code 6, column key in userInfo, no raw value) while preserving an existing destination on failure. Legacy `mad.report/1` output remains byte-identical. See `MAD/Source/MADReportExportSource.m` and `docs/project/design/STAGE3E3B_DATA_INTEGRITY.md`.

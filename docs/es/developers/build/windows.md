@@ -560,6 +560,8 @@ objeto anidado `barcode` (§6j); un elemento de imagen lleva `image{data}`, la i
 PNG en base64 (vacío cuando no tiene ninguna — §6k). `fields[]` lista los campos de consulta (con ids de almacén)
 para el navegador de la barra lateral y el popup de vinculación.
 
+**Valores exactos y formato numérico mediante `serve`.** `engine-info` anuncia `exact-values` y `set-element-numeric-format`. `node-result` y `export` aceptan un `exact` booleano opcional; un `node-result` exacto añade `valueEncoding: "exact"`, `encoding` por columna y valores tipados exactos (cadenas decimales canónicas a la escala declarada, enteros no seguros como cadenas, binarios base64), mientras que una solicitud omitida o falsa mantiene la respuesta heredada. Una columna binaria que el serializador heredado no puede codificar falla explícitamente con un error estructurado. `set-element-numeric-format` con `{handle, elements, numericFormat: {enabled, decimalCount, locale?} | null}` establece o restablece explícitamente el formato almacenado; `layout-model` incluye el `numericFormat` de cada elemento (o null). Un motor más antiguo sin la capacidad mantiene la ruta heredada para solicitudes predeterminadas, mientras que una solicitud exacta explícita se rechaza en lugar de degradarse. El Diseñador WPF muestra el formato numérico almacenado en modo de solo lectura y lo conserva en ediciones no relacionadas y al deshacer eliminaciones.
+
 ## 6g. Fase 6d — el espacio de trabajo Viewer (renderizar, tamaño de página, exportar, imprimir)
 
 La Fase 6d termina el MAD Viewer sobre el shell 6a–6c. El visor del Mac renderiza un

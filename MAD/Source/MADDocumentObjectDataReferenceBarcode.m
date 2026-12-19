@@ -65,12 +65,22 @@
 }
 
 - (NSString *)formattedStringForValue1:(id)value {
-	return [self.item formattedString: self.item.referencesField1.databaseSchemaField.dataType
+	RptqQueryField *field = self.item.referencesField1;
+	MADDataType dataType = (MADDataType)field.databaseSchemaField.dataType;
+	if (field != nil && dataType == MADDataTypeNumber) {
+		dataType = [self resolvedDataTypeForQueryField: field fieldKey: self.fieldKey1];
+	}
+	return [self.item formattedString: dataType
 							 forValue: value];
 }
 
 - (NSString *)formattedStringForValue2:(id)value {
-	return [self.item formattedString: self.item.referencesField2.databaseSchemaField.dataType
+	RptqQueryField *field = self.item.referencesField2;
+	MADDataType dataType = (MADDataType)field.databaseSchemaField.dataType;
+	if (field != nil && dataType == MADDataTypeNumber) {
+		dataType = [self resolvedDataTypeForQueryField: field fieldKey: self.fieldKey2];
+	}
+	return [self.item formattedString: dataType
 							 forValue: value];
 }
 
@@ -95,7 +105,12 @@
 		: (inputIndex == 2 ? self.item.referencesField2 : nil);
 	RptqDatabaseSchemaField *schema = field.databaseSchemaField;
 	if (schema == nil) return MADDataTypeUnknown;
-	return (MADDataType)schema.dataType;
+	MADDataType dataType = (MADDataType)schema.dataType;
+	if (dataType == MADDataTypeNumber) {
+		NSString *key = inputIndex == 1 ? self.fieldKey1 : (inputIndex == 2 ? self.fieldKey2 : nil);
+		return [self resolvedDataTypeForQueryField: field fieldKey: key];
+	}
+	return dataType;
 }
 
 - (NSInteger)inputDeclaredScale:(NSInteger)inputIndex {

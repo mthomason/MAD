@@ -61,7 +61,7 @@
 													rowids:nil];
 	MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
 
-	XCTAssertEqualObjects([query getSql:NULL], @"SELECT SUM(main.tbl.amount) FROM main.tbl WHERE grp = ?");
+	XCTAssertEqualObjects([query getSql:NULL], @"SELECT SUM(main.tbl.amount) FROM main.tbl WHERE grp COLLATE LSASC = ?");
 	// One data binding is produced per predicate.
 	XCTAssertEqual(query.binaryBindings.count, (NSUInteger)1);
 	MADDatabaseDataBinding *binding = query.binaryBindings.firstObject;

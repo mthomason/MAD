@@ -37,3 +37,7 @@ Record the stable type and connection identifier, dialect, parameter capabilitie
 - `MAD/Source/MADOperationRefresh.m` — `closeConnection: dbconn`
 - `MADAPI/MADAPITests/MADDatabaseDriverRegistryTests.m` — `testASecondDriverForOneTypeRaises`
 - `MADPostgres/MADPostgresTests/MADPostgresLiveTests.m` — `testExecuteSQLErrorAfterPartialDeliveryFailsAndKeepsSessionHealthy`
+
+## Stage 3E.3B MySQL BIT boundary
+
+- `MYSQL_TYPE_BIT` wire bytes are big-endian `ceil(M/8)` (field length is bit width); validate width and buffer bounds before schema/rows. This build supports `BIT(1)` only (Boolean false/true/NULL); refuse wider widths with `MADMySQLFetch` 4535 naming the column and width without raw values, publish no rows/partial columns, and keep the connection usable for retry. Parameterized execution must enforce the same preflight.

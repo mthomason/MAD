@@ -319,6 +319,8 @@ wrote /tmp/copy.mad (16261 bytes, reproducible)
 同一份文档在那里写出相同字节（London fixture 上为 16,261 字节，
 `Linux/README.md`）。
 
+**精确值（`--exact`）。** `mad export --format json|json-report --exact` 写入附加的 `mad.report/2` 契约：每列声明 `encoding`（`decimal-string`、`integer`、`number`、`boolean`、`base64`、`string`）；精确小数是按其声明小数位的规范不变字符串；超出 ±9007199254740991（安全整数的连续范围；±2^53 虽然单独可精确表示但超出该范围，因此也将加引号；包括有符号 64 位极值）的整数为规范字符串，而安全整数仍为 JSON 数字；二进制为 base64（空 blob 为 `""`，SQL NULL 为 `null`）；布尔值为 JSON 布尔值；文本绝不会被重新解释为数字。不支持精确值的格式在写入前以 `E_UNSUPPORTED` 拒绝。不带 `--exact` 时，旧版 `mad.report/1` 字节保持不变，现有消费者可继续工作。`mad serve` 通过其 `exact-values` 能力协商同样的精确值；`node-result` 和 `export` 接受可选的布尔值 `exact`，精确节点结果增加 `valueEncoding: "exact"` 以及每列的 `encoding`。
+
 ### 3.8 本地化
 
 CLI 附带一个消息注册表 `CLI/Resources/Messages.json`，其中为每个已编目的面向人类的字符串提供 ID、英文文本、译者注和按语言的变体。没有目录条目的诊断细节回退为英文；机器通过稳定的错误代码和 `messageId` 识别它。`--locale` 优先于 `MAD_LOCALE`，后者优先于平台偏好，然后是 `en`；精确标签只回退到受支持的父标签。目录从 `MAD_CLI_MESSAGES`、可执行文件的 `Resources` 目录、`../share/mad/messages` 或构建树加载，英文注册表文本是最后的回退。显式不受支持的标签会在工作之前失败。`locales list` 报告已安装的内容。报表呈现标志（`--report-locale`、`--labels`、`--time-zone`）选择报表语言、已检查的标签目录和呈现时区；`export` 将它们应用到所渲染的固定生成。
@@ -362,6 +364,8 @@ $ mad diff before.mad after.mad --scope all --exit-code
 **现代持久化要么无损，要么拒绝。** 对于现代候选 2 程序，`madql save` 将支持的定义持久化为修订版本 5，`madql apply` 保留输出身份和布局；修订版本 5 架构无法精确表示的程序形状会以带代码的诊断（`E_UNREPRESENTABLE`/`E_UNSUPPORTED`）拒绝，且不写出任何输出。旧版 `MADQL 1;` 程序使用更窄的编辑配置：叶读取一张表并恰好一次投影每个捕获字段，组合查询在相等条件上联接存储的查询，拒绝聚合/`GROUP BY`/多重排序/多表叶节点/叶输出别名，拒绝存储的 `NATURAL`/`CROSS` 链接，`apply` 替换谓词和一个排序同时保留身份。被拒绝的命令不写出部分文件，无操作的 `emit`/`apply` 不改变任何内容。
 
 **输入文档绝不会被就地编辑。** 每个更改文档的编写命令都写出新文件；`--if-match` 固定预期的输入摘要，过期的计划或并发更改的输入在输出之前以 `E_CONFLICT` 失败。交换文件是严格的带版本 JSON：重复键、尾随数据、BOM 和未知字段都会被拒绝。
+
+**布局模型版本 2。** `mad layout emit` 写入版本 2，每个元素带有可选的 `numericFormat` 对象 `{enabled, decimalCount (0–38), locale?}` 或 `null`。`layout check` 和 `layout apply` 接受版本 1 和 2；显式对象设置格式，`null` 重置格式，遗留版本 1 载荷中省略该成员时保留现有元素已存储的格式。未知版本或成员在写入任何输出前被拒绝。数字格式仅改变渲染显示；原始结果、CSV 导出、排序和分组成员关系保持不变。
 
 ### 3.11 恢复与工作会话
 

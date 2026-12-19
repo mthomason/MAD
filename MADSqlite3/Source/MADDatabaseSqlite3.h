@@ -63,6 +63,13 @@ int compare_string_utf8_localized_asc_collation(void* data, int len1, const void
 + (NSString *)sortDescriptionForColumnType:(MADDataType)columnType
 								 ascending:(BOOL)ascending;
 
+/// The explicit SQL collation a cache predicate must carry for a column type, or
+/// nil when the column's storage class compares by plain type affinity.  Text
+/// types use the same LSASC order as their sort descriptor, and exact decimals
+/// use MAD_DECIMAL, so group-scoped equality agrees with the formatter and the
+/// cache index (docs/project/registers/BUGS.md, BUG-053).
++ (NSString * _Nullable)collationForColumnType:(MADDataType)columnType;
+
 // The table is narrowed to the write port: the row loop below fills it with
 // -removeAllObjects / -addColumn: / -addRowWithDataForFieldKeys: / -endBulkInsert
 // and reads nothing back, so a caller can hand over any <MADDataTableWriting>.

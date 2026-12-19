@@ -183,6 +183,19 @@
 	format.locale = (id)@"ja_JP";
 	format.decimalCount = 2;
 	XCTAssertEqualObjects([element formattedString: MADDataTypeDouble forValue: @(1234.5)], @"¥1,234.50");
+
+	// Exact decimals keep every digit under enabled currency formatting; the
+	// locale layout is learned from the formatter but the digits never pass
+	// through NSNumberFormatter's binary path (GNUstep rounded .5678 to .5700).
+	format.locale = (id)@"en_US";
+	format.decimalCount = 4;
+	NSDecimalNumber *exact = [NSDecimalNumber decimalNumberWithString: @"12345678901234.5678"];
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal forValue: exact decimals: 4],
+						  @"$12,345,678,901,234.5678");
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal forValue: @"12345678901234.5678" decimals: 4],
+						  @"$12,345,678,901,234.5678");
+	XCTAssertEqualObjects([element formattedString: MADDataTypeDecimal forValue: [NSDecimalNumber decimalNumberWithString: @"-1234.5"] decimals: 4],
+						  @"-$1,234.5000");
 }
 
 // A plain decimal data label has no currency format, and a document that never

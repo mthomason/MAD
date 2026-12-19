@@ -2866,6 +2866,13 @@ expect_contains p2-candidate-emit-bind 'WHERE i.id >= :p' p2-candidate.emitted.m
 
 no_temp_artifacts p2-no-temp-artifacts
 
+# ------------------------------------------- Stage 3E.3B data integrity ---
+if python3 -I "${SCRIPT_DIR}/run-data-integrity-3e3b-tests.py" --mad "${MAD}" >"${WORK}/data-integrity-3e3b.out" 2>&1; then
+	pass data-integrity-3e3b
+else
+	fail data-integrity-3e3b "$(tail -20 "${WORK}/data-integrity-3e3b.out" | tr '\n' ' ')"
+fi
+
 echo
 echo "MADAUTHOR $((${PASS})) passed, $((${FAIL})) failed"
 [[ ${FAIL} -eq 0 ]]

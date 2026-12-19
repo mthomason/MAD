@@ -537,6 +537,8 @@ Header、Group Headers、Detail、Group Footers、Page Footer、Report Footer）
 base64 PNG 存储的图片（没有时为空——§6k）。`fields[]` 列出查询字段（带存储 id）
 供侧栏浏览器和绑定弹出使用。
 
+**通过 `serve` 的精确值与数字格式。** `engine-info` 宣告 `exact-values` 和 `set-element-numeric-format`。`node-result` 和 `export` 接受可选的布尔值 `exact`；精确的 `node-result` 增加 `valueEncoding: "exact"`、每列的 `encoding` 及精确类型化值（按声明小数位的规范小数字符串、非安全整数为字符串、base64 二进制），而省略或为 false 的请求保留旧版响应。旧版序列化器无法编码的二进制列会以结构化错误明确失败。`set-element-numeric-format` 使用 `{handle, elements, numericFormat: {enabled, decimalCount, locale?} | null}` 设置或显式重置已存储格式；`layout-model` 包含每个元素的 `numericFormat`（或 null）。不带该能力的旧引擎对默认请求保持旧路径，而显式精确请求会被拒绝而不是降级。WPF 设计器只读显示已存储的数字格式，并在无关编辑和撤销删除时保留它。
+
 ## 6g. Phase 6d——Viewer 工作区（渲染、页面尺寸、导出、打印）
 
 Phase 6d 在 6a–6c shell 之上完成 MAD Viewer。Mac 查看器在 `PDFView` 中渲染

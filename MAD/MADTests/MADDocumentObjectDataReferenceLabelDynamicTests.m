@@ -28,6 +28,8 @@
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseField.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADDataColumn.h>
+#import <MADSqlite3/MADDataTableFast.h>
 
 #import "MADDocumentObjectDataReference.h"
 #import "MADDocumentObjectType.h"
@@ -586,4 +588,60 @@
 	XCTAssertEqualObjects(rawValue, @0);
 }
 
+
+#pragma mark - Exact decimal proof
+
+- (MADDataTableFast *)tableWithDecimalColumnNamed:(NSString *)identifier precision:(int32_t)precision {
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: 7711];
+	MADDataColumn *column = [[MADDataColumn alloc] initWithIdentifier: identifier];
+	column.fieldName = identifier;
+	column.type = MADDataTypeDecimal;
+	column.dataPercision = precision;
+	[table addColumn: column];
+	return table;
+}
+
+- (void)testResolvedDataTypeProvesExactDecimalFromResultColumnMetadata {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext: context];
+	RptqQueryField *field = [self queryFieldNamed: @"Amount" tableName: @"Invoice" context: context document: document];
+	field.databaseSchemaField.dataType = MADDataTypeNumber;
+	field.databaseSchemaField.decimals = 4;
+	MADDataReferenceLabelDynamicDatasourceDouble *datasource = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	datasource.dataTable = [self tableWithDecimalColumnNamed: @"Invoice0.Amount" precision: 4];
+	MADDocumentObjectDataReferenceLabelDynamic *reference = [self referenceForField: field context: context datasource: datasource];
+	XCTAssertEqualObjects(reference.fieldKey, @"Invoice0.Amount");
+	XCTAssertEqual([reference resolvedDataTypeForQueryField: field fieldKey: @"Invoice0.Amount"], MADDataTypeDecimal,
+				   @"a Decimal result column proves the stale legacy Number schema mapping");
+
+	// Scale is preserved, negatives keep their sign, and the final fractional digit survives.
+	XCTAssertEqualObjects([reference formattedStringForValue: @"12345678901234.5678"], @"12345678901234.5678");
+	XCTAssertEqualObjects([reference formattedStringForValue: @"-0.0001"], @"-0.0001");
+	XCTAssertEqualObjects([reference formattedStringForValue: @"0.0000"], @"0.0000");
+	XCTAssertEqualObjects([reference formattedStringForValue: @"1234567890123456789012345678901234.5678"],
+						 @"1234567890123456789012345678901234.5678");
+
+	// SQL NULL remains NULL at resolution, never zero or an empty string.
+	datasource.rowData = @{ @"Invoice0.Amount": [NSNull null] };
+	NSError *error = nil;
+	id raw = nil;
+	XCTAssertEqual([reference resolveValueWithError: &error value: &raw], MADValueResolutionStatusNull);
+	XCTAssertEqualObjects(raw, [NSNull null]);
+
+	// A Number result column is a legacy approximate value and stays Number.
+	MADDataTableFast *approximate = [[MADDataTableFast alloc] initWithId: 7712];
+	MADDataColumn *numberColumn = [[MADDataColumn alloc] initWithIdentifier: @"Invoice0.Amount"];
+	numberColumn.fieldName = numberColumn.identifier;
+	numberColumn.type = MADDataTypeNumber;
+	[approximate addColumn: numberColumn];
+	datasource.dataTable = approximate;
+	XCTAssertEqual([reference resolvedDataTypeForQueryField: field fieldKey: @"Invoice0.Amount"], MADDataTypeNumber);
+
+	// An explicit Decimal schema stays Decimal even with no result-table proof.
+	field.databaseSchemaField.dataType = MADDataTypeDecimal;
+	datasource.dataTable = nil;
+	XCTAssertEqual([reference resolvedDataTypeForQueryField: field fieldKey: @"Invoice0.Amount"], MADDataTypeDecimal);
+	XCTAssertEqual([reference resolvedDataTypeForQueryField: nil fieldKey: @"Invoice0.Amount"], MADDataTypeUnknown);
+}
 @end

@@ -2000,7 +2000,7 @@ static NSString *MADQLStableTypeNameForDataType(int16_t dataType) {
 static NSInteger MADQLDataTypeForValueKind(MADQueryValueKind kind) {
 	switch (kind) {
 		case MADQueryValueKindInteger: return (NSInteger)MADDataTypeInteger;
-		case MADQueryValueKindNumber: return (NSInteger)MADDataTypeNumber;
+		case MADQueryValueKindNumber: return (NSInteger)MADDataTypeDecimal;
 		case MADQueryValueKindText: return (NSInteger)MADDataTypeString;
 		case MADQueryValueKindBoolean: return (NSInteger)MADDataTypeBit;
 		case MADQueryValueKindDate: return (NSInteger)MADDataTypeDate;

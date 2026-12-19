@@ -1414,4 +1414,104 @@
 	[database closeConnection:session];
 }
 
+#pragma mark - BIT width safety
+
+// BIT(M) values arrive as a big-endian byte string of ceil(M/8) bytes.  The fetch
+// must preserve BIT(1) false, true and NULL distinctly and refuse wider widths from
+// the column metadata before any row or misleading Boolean is produced.
+// See docs/project/registers/BUGS.md, BUG-029.
+- (void)testBitOnePreservesFalseTrueAndNullAndRefusesWiderWidths {
+	[self requireServer];
+	MADMySQLConnection *connection = nil;
+	MADDatabaseMySQL *database = [self openDatabase:&connection];
+	if (database == nil) return;
+	NSString *table = [NSString stringWithFormat: @"mad_bit_probe_%@",
+		[[NSUUID UUID].UUIDString stringByReplacingOccurrencesOfString: @"-" withString: @""]];
+	NSString *create = [NSString stringWithFormat:
+		@"CREATE TEMPORARY TABLE `%@` (id INT PRIMARY KEY, "
+		 "b1 BIT(1), b8 BIT(8), b9 BIT(9), b16 BIT(16), b64 BIT(64));", table];
+	NSString *insert = [NSString stringWithFormat:
+		@"INSERT INTO `%@` VALUES "
+		 "(1, b'0', b'00000000', b'000000000', b'0000000000000000', "
+		 " b'0000000000000000000000000000000000000000000000000000000000000000'), "
+		 "(2, b'1', b'10000000', b'100000000', b'0000000000000001', "
+		 " b'0000000000000000000000000000000000000000000000000000000000000001'), "
+		 "(3, NULL, NULL, NULL, NULL, NULL)", table];
+	NSError *statementError = nil;
+	[self runStatement:create onConnection:connection error:&statementError];
+	XCTAssertNil(statementError, @"CREATE failed: %@", statementError);
+	[self runStatement:insert onConnection:connection error:&statementError];
+	XCTAssertNil(statementError, @"INSERT failed: %@", statementError);
+
+	NSString *oneBit = [NSString stringWithFormat: @"SELECT id, b1 FROM `%@` ORDER BY id;", table];
+	NSError *error = nil;
+	MADDataTable *bitOne = [self fetch:oneBit onConnection:connection error:&error];
+	XCTAssertNil(error, @"BIT(1) fetch failed: %@", error);
+	XCTAssertEqual([bitOne numberOfRows], 3u);
+	XCTAssertEqual([bitOne numberOfColumns], 2u);
+	MADDataColumn *b1Column = bitOne.columns[bitOne.columnKeys[1]];
+	XCTAssertEqual(b1Column.type, MADDataTypeBit);
+	XCTAssertEqual(b1Column.dataLength, 1, @"BIT(1) keeps its one-bit width metadata");
+	XCTAssertEqualObjects([bitOne objectAtRow:0 column:1], @NO, @"zero bit is false");
+	XCTAssertEqualObjects([bitOne objectAtRow:1 column:1], @YES, @"one bit is true");
+	XCTAssertEqualObjects([bitOne objectAtRow:2 column:1], [NSNull null], @"NULL stays distinct from false");
+
+	// Every wider width has no lossless representation in this build and must be
+	// refused before a Boolean collapse, a truncated pattern or a partial row.
+	NSArray<NSArray *> *wide = @[
+		@[@"b8", @"BIT(8)"], @[@"b9", @"BIT(9)"], @[@"b16", @"BIT(16)"], @[@"b64", @"BIT(64)"]
+	];
+	for (NSArray *pair in wide) {
+		NSString *column = pair[0];
+		NSString *widthText = pair[1];
+		NSString *sql = [NSString stringWithFormat: @"SELECT id, %@ FROM `%@` ORDER BY id;", column, table];
+		NSError *wideError = nil;
+		MADDataTable *refused = [self fetch:sql onConnection:connection error:&wideError];
+		XCTAssertNotNil(wideError, @"%@ must be refused", widthText);
+		XCTAssertEqualObjects(wideError.domain, @"MADMySQLFetch");
+		XCTAssertEqual(wideError.code, 4535);
+		NSString *description = wideError.localizedDescription ?: @"";
+		XCTAssertTrue([description containsString:column], @"The refusal names the column: %@", description);
+		XCTAssertTrue([description containsString:widthText], @"The refusal names the width: %@", description);
+		XCTAssertFalse([description containsString:@"255"], @"The refusal does not echo the row's value");
+		XCTAssertEqual([refused numberOfRows], 0u, @"A refused acquisition publishes no rows");
+		XCTAssertEqual([refused numberOfColumns], 0u, @"A refused acquisition publishes no partial schema");
+	}
+
+	// One unsupported column in a wider projection refuses the whole statement,
+	// even with the supported BIT(1) column before it.
+	NSError *mixedError = nil;
+	MADDataTable *mixed = [self fetch:[NSString stringWithFormat:
+		@"SELECT id, b1, b16 FROM `%@` ORDER BY id;", table] onConnection:connection error:&mixedError];
+	XCTAssertNotNil(mixedError);
+	XCTAssertEqual(mixedError.code, 4535);
+	XCTAssertEqual([mixed numberOfRows], 0u);
+
+	// The parameterized execution path re-prepares after execute and refuses the
+	// same width rather than falling through to a fetch.
+	MADDataTable *parameterized = [[MADDataTableVirtual alloc] initWithId: 1];
+	NSArray<MADDatabaseParameter *> *parameters = @[[MADDatabaseParameter integerParameterWithValue: 2]];
+	NSError *parameterError = nil;
+	BOOL parameterizedOK = [database executeSQL:[NSString stringWithFormat:
+		@"SELECT id, b16 FROM `%@` WHERE id = ?;", table]
+							   withParameters:parameters
+									fieldKeys:@[@"id", @"b16"]
+								 onConnection:connection
+						  intoResultTable:parameterized
+									withError:&parameterError];
+	XCTAssertFalse(parameterizedOK);
+	XCTAssertNotNil(parameterError);
+	XCTAssertEqual(parameterError.code, 4535);
+	XCTAssertEqual([parameterized numberOfRows], 0u);
+
+	// Failed acquisition leaves the session usable and the supported fetch
+	// succeeds again on retry.
+	NSError *retryError = nil;
+	MADDataTable *retry = [self fetch:oneBit onConnection:connection error:&retryError];
+	XCTAssertNil(retryError, @"Retry after refusal failed: %@", retryError);
+	XCTAssertEqual([retry numberOfRows], 3u);
+	XCTAssertEqualObjects([retry objectAtRow:1 column:1], @YES);
+	[database closeConnection:connection];
+}
+
 @end

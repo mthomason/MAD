@@ -2,6 +2,7 @@
 
 using System.IO;
 using System.Security.Cryptography;
+using Mad.Client;
 using Mad.Designer.Windows.Engine;
 using Mad.Designer.Windows.Infrastructure;
 using Mad.Designer.Windows.Models;
@@ -19,13 +20,25 @@ namespace Mad.Designer.Windows.Tests;
 [Collection("Engine")]
 public sealed class SmokeTests
 {
-    private static readonly (string Format, long Bytes, string Sha256)[] LondonPins =
+    private static readonly (string Format, long Bytes, string Sha256)[] LondonLegacyPins =
     {
         ("html", 73544, "02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03"),
         ("html-flow", 67983, "6fb696dc77d8f78b9d5d1fb326ba58c213ea9e8f3d8a55698b6d9beffe6db6ae"),
         ("csv", 12538, "773f6215a5447f72d499282d337a5916b11f0f3b06cb4c5aec134db6f493cb21"),
         ("json", 64595, "569c6ee25223c51ecffd15923dd897e75c8362d72f4ece72f8dbeee3e9c8cdbc"),
         ("json-report", 130026, "7f00e0f20a93ead57cc3440c855202dee2370d28e9eedf39e971a4cf1b2422c6"),
+        ("text", 40441, "7dcee96c45951fac0e0057094a6a142c90a88d6d88a1c03278b273f5140c6e49"),
+    };
+
+    /// <summary>On an engine advertising exact-values the JSON transports default to the
+    /// exact v2 representation; the rendered text formats keep their pinned bytes.</summary>
+    private static readonly (string Format, long Bytes, string Sha256)[] LondonExactPins =
+    {
+        ("html", 73544, "02162afe9c16ee9c298cec4ad2dc3d9e2ec8dcc414a46df34265b17d8fd34f03"),
+        ("html-flow", 67983, "6fb696dc77d8f78b9d5d1fb326ba58c213ea9e8f3d8a55698b6d9beffe6db6ae"),
+        ("csv", 12538, "773f6215a5447f72d499282d337a5916b11f0f3b06cb4c5aec134db6f493cb21"),
+        ("json", 65193, "62a65c0dd137ccbad6d4a7d520be5942b39c217a60ee14d0ba18d5a22ad8ebb8"),
+        ("json-report", 130624, "bb4c18965adc1811f85dd20807647169bd7ddf1700ce045d8ef9e872be815882"),
         ("text", 40441, "7dcee96c45951fac0e0057094a6a142c90a88d6d88a1c03278b273f5140c6e49"),
     };
 
@@ -43,6 +56,8 @@ public sealed class SmokeTests
     public async Task London_RefreshesAndExportsThePinnedBytes()
     {
         await using var engine = new EngineService();
+        EngineInfo? info = await engine.EngineInfoAsync();
+        var pins = info != null && info.Capabilities.Contains("exact-values") ? LondonExactPins : LondonLegacyPins;
         var document = new DocumentViewModel(engine);
         await document.OpenAsync(MadPathResolver.DefaultDocument());
         Assert.True(document.HasDocument);
@@ -52,7 +67,7 @@ public sealed class SmokeTests
         Assert.Equal(5, document.Viewer.PageCount);
         _output.WriteLine("PASS: Opened & refreshed London.portable.mad (76 rows, 5 pages)");
 
-        foreach ((string format, long expectedBytes, string expectedSha) in LondonPins)
+        foreach ((string format, long expectedBytes, string expectedSha) in pins)
         {
             string path = Path.Combine(Path.GetTempPath(), $"mad-smoke-{Guid.NewGuid():N}.{ExtensionFor(format)}");
             try

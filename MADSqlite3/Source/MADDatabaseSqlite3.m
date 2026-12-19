@@ -642,17 +642,24 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 	}
 }
 
++ (NSString *)collationForColumnType:(MADDataType)columnType {
+	if (columnType == MADDataTypeDecimal) {
+		return @"COLLATE MAD_DECIMAL";
+	}
+	NSString *nativeTypeDescription = [MADDatabaseSqlite3 sqlite3NativeType:columnType];
+	if ([nativeTypeDescription isEqualToString:@"TEXT"]) {
+		return @"COLLATE LSASC";
+	}
+	return nil;
+}
+
 + (NSString *)sortDescriptionForColumnType:(MADDataType)columnType
 								 ascending:(BOOL)ascending {
-	NSString *nativeTypeDescription = [MADDatabaseSqlite3 sqlite3NativeType:columnType];
-	if (columnType == MADDataTypeDecimal) {
-		return ascending ? @"COLLATE MAD_DECIMAL ASC" : @"COLLATE MAD_DECIMAL DESC";
+	NSString *collation = [MADDatabaseSqlite3 collationForColumnType:columnType];
+	if (collation != nil) {
+		return [NSString stringWithFormat:@"%@ %@", collation, ascending ? @"ASC" : @"DESC"];
 	}
-	if ([nativeTypeDescription isEqualToString:@"TEXT"]) {
-		return ascending ? @"COLLATE LSASC ASC" : @"COLLATE LSASC DESC";
-	} else {
-		return ascending ? @"ASC" : @"DESC";
-	}
+	return ascending ? @"ASC" : @"DESC";
 }
 
 + (MADDataType)dataTypeForNativeTypeNumeric:(MADDataType)dataType {

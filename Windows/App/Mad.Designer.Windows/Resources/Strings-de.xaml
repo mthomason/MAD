@@ -194,6 +194,12 @@
   <sys:String x:Key="Designer.Align.Bottom">Unten</sys:String>
   <sys:String x:Key="Designer.Border">Rahmen O/U/L/R</sys:String>
   <sys:String x:Key="Designer.PadMargin">Innenabstand / Rand</sys:String>
+  <sys:String x:Key="Designer.NumericFormat">ZAHLENFORMAT</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.None">Nicht festgelegt</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.Off">Deaktiviert</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.Decimals">{0} Dezimalstellen</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.WithLocale">{0} Dezimalstellen ({1})</sys:String>
+  <sys:String x:Key="Designer.NumericFormat.ReadOnly">Im Dokument gespeichert; diese Version kann es hier nicht bearbeiten.</sys:String>
   <sys:String x:Key="Designer.MLabel">M:</sys:String>
   <sys:String x:Key="Designer.Duplicate">Duplizieren</sys:String>
   <sys:String x:Key="Designer.Delete">Löschen</sys:String>

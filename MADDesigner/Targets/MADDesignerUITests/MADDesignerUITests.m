@@ -137,4 +137,72 @@
 	[self attachScreenshotNamed:@"viewer-scrub-05-up-settled"];
 }
 
+/// Stage 3E.3B Viewer acceptance on a synthetic ordinary report. Skipped unless a
+/// sample name is supplied; refreshes through the existing hook, then verifies
+/// visible page refresh, vertical page scroll, reopen, pinch zoom, and right-edge
+/// scrub with actual coordinate gestures and screenshots.
+- (void)testViewerStagedSyntheticReportRefreshScrollZoomAndScrub {
+	NSString *sample = NSProcessInfo.processInfo.environment[@"MAD_3E3B_VIEWER_SAMPLE"];
+	if (sample.length == 0) {
+		XCTSkip(@"Set MAD_3E3B_VIEWER_SAMPLE to a staged synthetic sample name.");
+	}
+	XCUIApplication *app = [[XCUIApplication alloc] init];
+	app.launchArguments = @[@"-UITestOpenSample", sample, @"-UITestSelectTab", @"Viewer", @"-UITestRefresh"];
+	[app launch];
+	[NSThread sleepForTimeInterval:2.0];
+	XCUIElement *dontAllow = app.alerts.buttons[@"Don’t Allow"];
+	if (dontAllow.exists) {
+		[dontAllow tap];
+	} else {
+		XCUIApplication *springboard = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.springboard"];
+		XCUIElement *systemDeny = springboard.buttons[@"Don’t Allow"];
+		if (systemDeny.exists) [systemDeny tap];
+	}
+	[NSThread sleepForTimeInterval:30.0];
+	XCTAssertEqual(app.state, XCUIApplicationStateRunningForeground);
+	[self attachScreenshotNamed:@"viewer-synthetic-01-refreshed"];
+
+	// Scroll the visible page to its bottom to reveal the report-footer total.
+	XCUICoordinate *scrollStart = [app coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.72)];
+	XCUICoordinate *scrollEnd = [app coordinateWithNormalizedOffset:CGVectorMake(0.5, 0.24)];
+	[scrollStart pressForDuration:0.05 thenDragToCoordinate:scrollEnd];
+	[NSThread sleepForTimeInterval:1.0];
+	[self attachScreenshotNamed:@"viewer-synthetic-02-scrolled-bottom"];
+
+	// Reopen without refresh; the published cache must display the saved report.
+	[app terminate];
+	app.launchArguments = @[@"-UITestOpenSample", sample, @"-UITestSelectTab", @"Viewer"];
+	[app launch];
+	[NSThread sleepForTimeInterval:2.0];
+	dontAllow = app.alerts.buttons[@"Don’t Allow"];
+	if (dontAllow.exists) {
+		[dontAllow tap];
+	} else {
+		XCUIApplication *springboard = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.springboard"];
+		XCUIElement *systemDeny = springboard.buttons[@"Don’t Allow"];
+		if (systemDeny.exists) [systemDeny tap];
+	}
+	[NSThread sleepForTimeInterval:12.0];
+	XCTAssertEqual(app.state, XCUIApplicationStateRunningForeground);
+	[self attachScreenshotNamed:@"viewer-synthetic-03-reopened"];
+
+	// Right-edge scrubber to a later page and back toward the start while the
+	// replacement page is still unzoomed and at its top.
+	XCUICoordinate *downStart = [app coordinateWithNormalizedOffset:CGVectorMake(0.955, 0.28)];
+	XCUICoordinate *downEnd = [app coordinateWithNormalizedOffset:CGVectorMake(0.955, 0.68)];
+	[downStart pressForDuration:0.05 thenDragToCoordinate:downEnd];
+	[NSThread sleepForTimeInterval:1.4];
+	[self attachScreenshotNamed:@"viewer-synthetic-04-scrubbed-later-page"];
+	XCUICoordinate *upStart = [app coordinateWithNormalizedOffset:CGVectorMake(0.955, 0.64)];
+	XCUICoordinate *upEnd = [app coordinateWithNormalizedOffset:CGVectorMake(0.955, 0.30)];
+	[upStart pressForDuration:0.05 thenDragToCoordinate:upEnd];
+	[NSThread sleepForTimeInterval:1.4];
+	[self attachScreenshotNamed:@"viewer-synthetic-05-scrubbed-back"];
+
+	[app pinchWithScale:2.0 velocity:1.0];
+	[NSThread sleepForTimeInterval:1.0];
+	[self attachScreenshotNamed:@"viewer-synthetic-06-zoomed"];
+	[app pinchWithScale:0.5 velocity:-1.0];
+	[NSThread sleepForTimeInterval:0.8];
+}
 @end

@@ -110,6 +110,156 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 @property (nonatomic, strong, nullable) MADPublicationPin *publicationPin;
 @end
 
+#pragma mark - Exact transport
+
+static const NSInteger MADReportExportExactValueError = 6;
+
+static NSError *MADReportExactValueError(NSString *columnKey, NSString *reason) {
+	NSString *description = [NSString stringWithFormat:
+		NSLocalizedString(@"The exact export could not represent a value in column '%@'.", @"Error when an exact export cannot encode a value. %@ is the column key."),
+		columnKey ?: @""];
+	NSMutableDictionary *info = [NSMutableDictionary dictionaryWithObject: description
+																	forKey: NSLocalizedDescriptionKey];
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	if (columnKey.length > 0) info[@"MADReportExportColumnKey"] = columnKey;
+	return [NSError errorWithDomain: @"MADReportExport"
+							   code: MADReportExportExactValueError
+						   userInfo: info];
+}
+
+static MADDataColumn *MADReportResultColumnForKey(MADDataTableFast *table, NSString *columnKey) {
+	if (table == nil || columnKey.length == 0) return nil;
+	NSString *physicalKey = [table columnKeyForColumnName: columnKey];
+	MADDataColumn *column = physicalKey != nil ? table.columns[physicalKey] : nil;
+	if (column != nil) return column;
+	for (NSString *candidateKey in table.columnKeys) {
+		MADDataColumn *candidate = table.columns[candidateKey];
+		if ([candidate.identifier isEqualToString: columnKey] ||
+			[candidate.fieldName isEqualToString: columnKey]) {
+			return candidate;
+		}
+	}
+	return nil;
+}
+
+static BOOL MADReportIntegerDataType(MADDataType dataType) {
+	switch (dataType) {
+		case MADDataTypeInteger:
+		case MADDataTypeInt24:
+		case MADDataTypeLong:
+		case MADDataTypeLongLong:
+		case MADDataTypeShort:
+		case MADDataTypeYear:
+			return YES;
+		default:
+			return NO;
+	}
+}
+
+static BOOL MADReportBinaryDataType(MADDataType dataType) {
+	return dataType == MADDataTypeBlob || dataType == MADDataTypeImage ||
+		dataType == MADDataTypeGeometry;
+}
+
+static BOOL MADReportExactIntegerDigitsAreSafe(NSString *digits) {
+	// The contiguous safe IEEE-754 integer range is ±(2^53 - 1).  ±2^53 are
+	// individually exact doubles, but 2^53 + 1 is not representable, so bare JSON
+	// integers stop at 9007199254740991 and ±2^53 are quoted like larger values.
+	if (digits.length == 0) return NO;
+	const char *text = digits.UTF8String;
+	if (text == NULL) return NO;
+	if (*text == '-') text++;
+	size_t length = strlen(text);
+	if (length < 16) return YES;
+	if (length > 16) return NO;
+	return strcmp(text, "9007199254740991") <= 0;
+}
+
+static NSString *MADReportExactIntegerDigits(id value, NSError **error) {
+	if ([value isKindOfClass: [NSDecimalNumber class]]) {
+		NSString *spelled = [(NSDecimalNumber *)value stringValue];
+		if (spelled == nil || MADDecimalStringIsNonFinite(spelled)) {
+			if (error != NULL) *error = MADReportExactValueError(nil, NSLocalizedString(@"The integer value is not finite.", @"Exact export failure when an integer value is non-finite."));
+			return nil;
+		}
+		NSString *canonical = MADDecimalCanonicalString(spelled);
+		if (canonical == nil || [canonical rangeOfString: @"."].location != NSNotFound) {
+			if (error != NULL) *error = MADReportExactValueError(nil, NSLocalizedString(@"The integer column received a value that is not an exact integer.", @"Exact export failure when an integer column holds a non-integer value."));
+			return nil;
+		}
+		return canonical;
+	}
+	if ([value isKindOfClass: [NSNumber class]]) {
+		NSNumber *number = (NSNumber *)value;
+		const char *type = number.objCType;
+		if (type == NULL) {
+			if (error != NULL) *error = MADReportExactValueError(nil, NSLocalizedString(@"The integer value cannot be represented exactly.", @"Exact export failure for an untyped number."));
+			return nil;
+		}
+		switch (type[0]) {
+			case 'c': case 's': case 'i': case 'l': case 'q':
+				return [NSString stringWithFormat: @"%lld", number.longLongValue];
+			case 'C': case 'S': case 'I': case 'L': case 'Q': {
+				unsigned long long unsignedValue = number.unsignedLongLongValue;
+				if (unsignedValue <= (unsigned long long)LLONG_MAX) {
+					return [NSString stringWithFormat: @"%lld", (long long)unsignedValue];
+				}
+				return [NSString stringWithFormat: @"%llu", unsignedValue];
+			}
+			case 'B':
+				return number.boolValue ? @"1" : @"0";
+			case 'f': case 'd': {
+				double numeric = number.doubleValue;
+				if (!isfinite(numeric) || trunc(numeric) != numeric ||
+					numeric < -9223372036854775808.0 || numeric >= 9223372036854775808.0) {
+					if (error != NULL) *error = MADReportExactValueError(nil, NSLocalizedString(@"The integer value is not an exact signed 64-bit integer.", @"Exact export failure when an integer column holds a non-integral or out-of-range value."));
+					return nil;
+				}
+				return [NSString stringWithFormat: @"%lld", (long long)numeric];
+			}
+			default:
+				break;
+		}
+	}
+	if ([value isKindOfClass: [NSString class]]) {
+		NSString *text = (NSString *)value;
+		NSString *canonical = MADDecimalStringIsNonFinite(text) ? nil : MADDecimalCanonicalString(text);
+		if (canonical == nil || [canonical rangeOfString: @"."].location != NSNotFound) {
+			if (error != NULL) *error = MADReportExactValueError(nil, NSLocalizedString(@"The integer text is not an exact integer.", @"Exact export failure when integer text is malformed."));
+			return nil;
+		}
+		return canonical;
+	}
+	if (error != NULL) *error = MADReportExactValueError(nil, NSLocalizedString(@"The value is not an exact integer.", @"Exact export failure for a non-integer value class."));
+	return nil;
+}
+
+static NSString *MADReportExactDecimalText(id value, NSInteger scale, NSString *columnKey, NSError **error) {
+	NSString *text = nil;
+	if ([value isKindOfClass: [NSDecimalNumber class]]) {
+		text = [(NSDecimalNumber *)value stringValue];
+	} else if ([value isKindOfClass: [NSString class]]) {
+		text = (NSString *)value;
+	} else if ([value isKindOfClass: [NSNumber class]]) {
+		text = [MADReportExportSource stringForNumber: (NSNumber *)value];
+	}
+	if (text == nil || MADDecimalStringIsNonFinite(text)) {
+		if (error != NULL) *error = MADReportExactValueError(columnKey, NSLocalizedString(@"The exact decimal value is not finite.", @"Exact export failure when a decimal value is non-finite."));
+		return nil;
+	}
+	NSString *canonical = MADDecimalCanonicalString(text);
+	if (canonical == nil) {
+		if (error != NULL) *error = MADReportExactValueError(columnKey, NSLocalizedString(@"The value is not a representable exact decimal.", @"Exact export failure when a decimal value is malformed or out of range."));
+		return nil;
+	}
+	if (scale > 38) {
+		if (error != NULL) *error = MADReportExactValueError(columnKey, NSLocalizedString(@"The declared decimal scale is outside the supported 38-digit contract.", @"Exact export failure when a column declares a scale above 38."));
+		return nil;
+	}
+	if (scale > 0) return MADQueryStringAtScale(canonical, (int16_t)scale);
+	return canonical;
+}
+
 @implementation MADReportExportSource
 
 - (void)dealloc {
@@ -378,6 +528,185 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 		}
 	}
 	return @"";
+}
+
+
+- (MADDataType)exactDataTypeForColumn:(NSString *)columnKey {
+	RptqDatabaseSchemaField *field = self.schemaFields[columnKey];
+	MADDataType schemaType = field != nil ? (MADDataType)field.dataType : MADDataTypeUnknown;
+	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
+	MADDataColumn *column = MADReportResultColumnForKey(table, columnKey);
+	MADDataType columnType = column != nil ? column.type : MADDataTypeUnknown;
+	// A verified result column that itself declares exact Decimal storage is the
+	// authoritative proof for an ambiguous Number schema field (revision-5 documents
+	// saved before the schema mapping was corrected).  A Number result column stays
+	// approximate Number.
+	if (columnType == MADDataTypeDecimal &&
+		(schemaType == MADDataTypeNumber || schemaType == MADDataTypeUnknown)) {
+		return MADDataTypeDecimal;
+	}
+	if (schemaType != MADDataTypeUnknown) return schemaType;
+	return columnType;
+}
+
+- (NSString *)exactColumnType:(NSString *)columnKey {
+	MADDataType dataType = [self exactDataTypeForColumn: columnKey];
+	if (dataType == MADDataTypeUnknown) return nil;
+	return MADReportExportTypeName(dataType);
+}
+
++ (NSString *)encodingNameForDataType:(MADDataType)dataType {
+	switch (dataType) {
+		case MADDataTypeDecimal:
+			return @"decimal-string";
+		case MADDataTypeBit:
+			return @"boolean";
+		case MADDataTypeBlob:
+		case MADDataTypeImage:
+		case MADDataTypeGeometry:
+			return @"base64";
+		case MADDataTypeInteger:
+		case MADDataTypeInt24:
+		case MADDataTypeLong:
+		case MADDataTypeLongLong:
+		case MADDataTypeShort:
+		case MADDataTypeYear:
+			return @"integer";
+		case MADDataTypeFloat:
+		case MADDataTypeDouble:
+		case MADDataTypeNumber:
+			return @"number";
+		default:
+			return @"string";
+	}
+}
+
+- (NSString *)columnEncoding:(NSString *)columnKey {
+	return [MADReportExportSource encodingNameForDataType: [self exactDataTypeForColumn: columnKey]];
+}
+
+- (NSInteger)columnScale:(NSString *)columnKey {
+	RptqDatabaseSchemaField *field = self.schemaFields[columnKey];
+	if (field != nil) {
+		return field.decimals > 0 ? (NSInteger)field.decimals : 0;
+	}
+	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
+	MADDataColumn *column = MADReportResultColumnForKey(table, columnKey);
+	if (column != nil && column.dataPercision > 0) return (NSInteger)column.dataPercision;
+	return 0;
+}
+
+- (NSString *)exactJSONTokenForValue:(id)value
+						   columnKey:(NSString *)columnKey
+							isQuoted:(BOOL *)outQuoted
+							   error:(NSError * __autoreleasing *)error {
+	if (outQuoted != NULL) *outQuoted = NO;
+	if (error != NULL) *error = nil;
+	if (value == nil || value == [NSNull null]) return @"null";
+	MADDataType dataType = [self exactDataTypeForColumn: columnKey];
+	if (dataType == MADDataTypeDecimal) {
+		NSString *text = MADReportExactDecimalText(value, [self columnScale: columnKey], columnKey, error);
+		if (text == nil) return nil;
+		if (outQuoted != NULL) *outQuoted = YES;
+		return text;
+	}
+	if (dataType == MADDataTypeBit) {
+		if (![value isKindOfClass: [NSNumber class]]) {
+			if (error != NULL) *error = MADReportExactValueError(columnKey, NSLocalizedString(@"The Boolean column received a non-Boolean value.", @"Exact export failure when a Boolean column holds another class."));
+			return nil;
+		}
+		NSNumber *number = (NSNumber *)value;
+		if (!MADNumberIsBoolean(number)) {
+			NSError *integerError = nil;
+			NSString *digits = MADReportExactIntegerDigits(number, &integerError);
+			if (digits != nil && ([digits isEqualToString: @"0"] || [digits isEqualToString: @"1"])) {
+				return [digits isEqualToString: @"1"] ? @"true" : @"false";
+			}
+			if (error != NULL) *error = MADReportExactValueError(columnKey, NSLocalizedString(@"The Boolean value is not 0 or 1.", @"Exact export failure when a Boolean column holds a value other than true/false."));
+			return nil;
+		}
+		return number.boolValue ? @"true" : @"false";
+	}
+	if (MADReportIntegerDataType(dataType)) {
+		NSError *integerError = nil;
+		NSString *digits = MADReportExactIntegerDigits(value, &integerError);
+		if (digits == nil) {
+			if (error != NULL) {
+				*error = MADReportExactValueError(columnKey, integerError.localizedFailureReason
+					?: NSLocalizedString(@"The value is not an exact integer.", @"Exact export failure when an integer column holds another value."));
+			}
+			return nil;
+		}
+		if (MADReportExactIntegerDigitsAreSafe(digits)) return digits;
+		if (outQuoted != NULL) *outQuoted = YES;
+		return digits;
+	}
+	if (dataType == MADDataTypeFloat || dataType == MADDataTypeDouble || dataType == MADDataTypeNumber) {
+		if (![value isKindOfClass: [NSNumber class]]) {
+			if (error != NULL) *error = MADReportExactValueError(columnKey, NSLocalizedString(@"The numeric column received a non-numeric value.", @"Exact export failure when a numeric column holds another class."));
+			return nil;
+		}
+		NSNumber *number = (NSNumber *)value;
+		if ([number isKindOfClass: [NSDecimalNumber class]]) {
+			NSString *spelled = [(NSDecimalNumber *)number stringValue];
+			NSString *canonical = spelled != nil && !MADDecimalStringIsNonFinite(spelled) ? MADDecimalCanonicalString(spelled) : nil;
+			if (canonical == nil) {
+				if (error != NULL) *error = MADReportExactValueError(columnKey, NSLocalizedString(@"The numeric value is not finite.", @"Exact export failure when an approximate number is non-finite."));
+				return nil;
+			}
+			return canonical;
+		}
+		const char *type = number.objCType;
+		if (type != NULL && (type[0] == 'f' || type[0] == 'd')) {
+			double numeric = number.doubleValue;
+			if (!isfinite(numeric)) {
+				if (error != NULL) *error = MADReportExactValueError(columnKey, NSLocalizedString(@"The numeric value is not finite.", @"Exact export failure when an approximate number is non-finite."));
+				return nil;
+			}
+		}
+		return [MADReportExportSource stringForNumber: number];
+	}
+	if (MADReportBinaryDataType(dataType)) {
+		if (![value isKindOfClass: [NSData class]]) {
+			if (error != NULL) *error = MADReportExactValueError(columnKey, NSLocalizedString(@"The binary column received a non-binary value.", @"Exact export failure when a binary column holds another class."));
+			return nil;
+		}
+		if (outQuoted != NULL) *outQuoted = YES;
+		return [value base64EncodedStringWithOptions: 0] ?: @"";
+	}
+	NSString *text = [self stringForValue: value columnKey: columnKey];
+	if (text == nil) text = @"";
+	if (outQuoted != NULL) *outQuoted = YES;
+	return text;
+}
+
+- (id)exactJSONValueForValue:(id)value
+				   columnKey:(NSString *)columnKey
+					   error:(NSError * __autoreleasing *)error {
+	BOOL quoted = NO;
+	NSString *token = [self exactJSONTokenForValue: value columnKey: columnKey isQuoted: &quoted error: error];
+	if (token == nil) return nil;
+	if (quoted) return token;
+	if ([token isEqualToString: @"null"]) return [NSNull null];
+	MADDataType dataType = [self exactDataTypeForColumn: columnKey];
+	if (dataType == MADDataTypeBit) {
+		return [token isEqualToString: @"true"] ? @YES : @NO;
+	}
+	if (MADReportIntegerDataType(dataType)) {
+		// An unsafe integer was quoted so JSON consumers that binary-collapse
+		// numbers cannot lose it; keep it a string in the protocol response too.
+		if (quoted) return token;
+		long long integer = 0;
+		const char *text = token.UTF8String;
+		if (text != NULL) {
+			char *end = NULL;
+			errno = 0;
+			integer = strtoll(text, &end, 10);
+			if (errno == 0 && end != NULL && *end == '\0') return @(integer);
+		}
+		return token;
+	}
+	return @([token doubleValue]);
 }
 
 #pragma mark - Columns

@@ -16,6 +16,8 @@
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseField.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADDataColumn.h>
+#import <MADSqlite3/MADDataTableFast.h>
 
 #import "MADDocumentObjectDataReference.h"
 #import "MADPrintPageRendererDataSource.h"
@@ -289,4 +291,45 @@
 	XCTAssertGreaterThan(error.localizedFailureReason.length, 0u);
 }
 
+
+#pragma mark - Exact decimal proof and refusal
+
+- (void)testExactDecimalAggregateFromResultProofScalesAndRefusesOverflow {
+	RptqStoreContext *context = [self inMemoryContext];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext: context];
+	RptqQueryField *field = [self queryFieldNamed: @"Total" tableName: @"Invoice" context: context document: document];
+	field.databaseSchemaField.dataType = MADDataTypeNumber;
+	field.databaseSchemaField.decimals = 4;
+	RptqDocumentElementAggregate *element = [self aggregateElementInContext: context field: field];
+	element.functionType = MTAggregateFunctionTypeSum;
+	MADDataReferenceAggregateDatasourceDouble *datasource = [[MADDataReferenceAggregateDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: 7721];
+	MADDataColumn *column = [[MADDataColumn alloc] initWithIdentifier: @"Invoice0.Total"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	column.dataPercision = 4;
+	[table addColumn: column];
+	datasource.dataTable = table;
+	MADDocumentObjectDataReferenceAggregate *reference = [self referenceForElement: element datasource: datasource];
+
+	NSError *error = nil;
+	// If the stale Number schema were used, the exact string would not be formatted at scale.
+	XCTAssertEqualObjects([reference formattedStringForValue: @"12345678901243.9478" error: &error],
+						 @"12345678901243.9478");
+	XCTAssertNil(error);
+	XCTAssertEqualObjects([reference formattedStringForValue: @"-0.0001" error: &error], @"-0.0001");
+	XCTAssertNil(error);
+	XCTAssertEqualObjects([reference formattedStringForValue: @"1234567890123456789012345678901234.5678" error: &error],
+						 @"1234567890123456789012345678901234.5678");
+	XCTAssertNil(error);
+
+	// A 39-digit result exceeds the exact decimal contract and is refused with context.
+	error = nil;
+	XCTAssertNil([reference formattedStringForValue: @"123456789012345678901234567890123456789" error: &error]);
+	XCTAssertEqualObjects(error.domain, MADReportRenderErrorDomain);
+	XCTAssertEqual(error.code, MADReportRenderErrorAggregateValueUnrepresentable);
+	XCTAssertEqualObjects(error.userInfo[MADReportRenderAggregateFieldErrorKey], @"Total");
+	XCTAssertGreaterThan(error.localizedFailureReason.length, 0u);
+}
 @end

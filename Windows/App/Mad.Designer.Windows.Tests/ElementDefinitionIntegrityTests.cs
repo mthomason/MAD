@@ -41,6 +41,7 @@ public sealed class ElementDefinitionIntegrityTests
 
             // Duplicate keeps the presentation and field binding with a fresh identity.
             await vm.DuplicateElementsAsync(new[] { image.Id });
+            Assert.False(vm.HasError, vm.ErrorText);
             var copy = vm.Elements.Single(e => e.IsImage && e.Id != image.Id);
             Assert.Equal(1, copy.Image!.Presentation);
             Assert.Equal(fieldId, copy.Image.Field);
@@ -50,6 +51,7 @@ public sealed class ElementDefinitionIntegrityTests
             await vm.RemoveElementsAsync(new[] { image.Id });
             Assert.DoesNotContain(vm.Elements, e => e.Id == image.Id);
             await vm.UndoAsync();
+            Assert.False(vm.HasError, vm.ErrorText);
             var restored = vm.Elements.Single(e => e.IsImage && !beforeRemove.Contains(e.Id));
             Assert.Equal(1, restored.Image!.Presentation);
             Assert.Equal(fieldId, restored.Image.Field);
@@ -98,6 +100,7 @@ public sealed class ElementDefinitionIntegrityTests
 
             // Duplicating a canonical barcode keeps canonical mode and both slots.
             await vm.DuplicateElementsAsync(new[] { barcode.Id });
+            Assert.False(vm.HasError, vm.ErrorText);
             var copy = vm.Elements.Single(e => e.IsBarcode && e.Id != barcode.Id);
             Assert.Equal(1, copy.Barcode!.PayloadMode);
             Assert.Equal(fieldId, copy.Barcode.Field);
@@ -117,6 +120,7 @@ public sealed class ElementDefinitionIntegrityTests
             var beforeRemove = vm.Elements.Select(e => e.Id).ToHashSet();
             await vm.RemoveElementsAsync(new[] { barcode.Id });
             await vm.UndoAsync();
+            Assert.False(vm.HasError, vm.ErrorText);
             var restored = vm.Elements.Single(e => e.IsBarcode && !beforeRemove.Contains(e.Id));
             Assert.Equal(0, restored.Barcode!.PayloadMode);
             Assert.True(restored.Barcode.UseStaticInput);
@@ -164,6 +168,7 @@ public sealed class ElementDefinitionIntegrityTests
 
             // Duplicate gets a fresh formula identity with the same definition.
             await vm.DuplicateElementsAsync(new[] { aggregate.Id });
+            Assert.False(vm.HasError, vm.ErrorText);
             var copy = vm.Elements.Single(e => e.IsAggregate && e.Id != aggregate.Id);
             Assert.Equal(AggregateInputType.Formula, copy.InputType);
             Assert.NotNull(copy.Formula);
@@ -179,6 +184,7 @@ public sealed class ElementDefinitionIntegrityTests
             var beforeRemove = vm.Elements.Select(e => e.Id).ToHashSet();
             await vm.RemoveElementsAsync(new[] { aggregate.Id });
             await vm.UndoAsync();
+            Assert.False(vm.HasError, vm.ErrorText);
             var restored = vm.Elements.Single(e => e.IsAggregate && !beforeRemove.Contains(e.Id));
             Assert.Equal(AggregateInputType.Formula, restored.InputType);
             Assert.NotNull(restored.Formula);

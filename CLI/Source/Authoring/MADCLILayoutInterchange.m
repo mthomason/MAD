@@ -45,6 +45,7 @@
 #import <MAD/RptqTextStyle.h>
 #import <MAD/RptqBorder.h>
 #import <MAD/RptqDirectionalAsymmetry.h>
+#import <MAD/RptqNumericFormat.h>
 #import <MAD/RptqRect.h>
 #import <MAD/RptqPoint.h>
 #import <MAD/RptqSize.h>
@@ -125,6 +126,50 @@ static CGRect MADCLIElementFrame(RptqDocumentElement *element) {
 		if (element.rect.size.height > 0.0) h = element.rect.size.height;
 	}
 	return CGRectMake(x, y, w, h);
+}
+
+static NSString *MADCLINumericFormatLocaleIdentifier(id locale) {
+	if ([locale isKindOfClass: [NSString class]]) return (NSString *)locale;
+	if ([locale isKindOfClass: [NSLocale class]]) return ((NSLocale *)locale).localeIdentifier;
+	return nil;
+}
+
+static BOOL MADCLINumericFormatLocaleIsValid(NSString *locale) {
+	if (locale.length == 0 || locale.length > 128) return NO;
+	NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+		@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@.-;="];
+	return [locale rangeOfCharacterFromSet: allowed.invertedSet].location == NSNotFound;
+}
+
+static NSDictionary *MADCLINumericFormatModel(RptqNumericFormat *format) {
+	if (format == nil) return nil;
+	NSMutableDictionary *object = [NSMutableDictionary dictionary];
+	object[@"enabled"] = @(format.enabled);
+	object[@"decimalCount"] = @(format.decimalCount);
+	NSString *locale = MADCLINumericFormatLocaleIdentifier(format.locale);
+	if (locale.length > 0) object[@"locale"] = locale;
+	return [object copy];
+}
+
+static void MADCLIApplyNumericFormatModel(RptqDocumentElement *element, id modelValue, RptqStoreContext *context) {
+	if (element == nil) return;
+	RptqNumericFormat *format = element.numericFormat;
+	if (format == nil) {
+		format = (RptqNumericFormat *)[context insertObjectForEntity:NSStringFromClass([RptqNumericFormat class]) identifier:0];
+		element.numericFormat = format;
+	}
+	if (modelValue == nil || modelValue == [NSNull null]) {
+		format.enabled = NO;
+		format.decimalCount = 0;
+		format.locale = nil;
+		return;
+	}
+	if (![modelValue isKindOfClass: [NSDictionary class]]) return;
+	NSDictionary *dictionary = modelValue;
+	format.enabled = [dictionary[@"enabled"] boolValue];
+	format.decimalCount = [dictionary[@"decimalCount"] longLongValue];
+	NSString *locale = [dictionary[@"locale"] isKindOfClass: [NSString class]] ? dictionary[@"locale"] : nil;
+	format.locale = locale.length > 0 ? (id)locale : nil;
 }
 
 static NSDictionary *MADCLIElementStyle(RptqDocumentElement *element) {
@@ -381,6 +426,8 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 					object[@"text"] = link.text ?: @"";
 					object[@"url"] = link.url ?: @"";
 				}
+				NSDictionary *numericFormat = MADCLINumericFormatModel(element.numericFormat);
+				if (numericFormat != nil) object[@"numericFormat"] = numericFormat;
 				[elements addObject: object];
 			}
 		}
@@ -388,7 +435,7 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 
 	NSString *digest = MADCLIFileDigest(document.fileURL);
 	return @{
-		@"version": @1,
+		@"version": @2,
 		@"document": @{ @"sha256": digest ?: @"", @"query": @(query.identifier),
 						@"paperSize": @(model.papersize) },
 		@"sections": sections,
@@ -500,8 +547,11 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 		if (identifier != nil) entry[@"element"] = identifier;
 		[diagnostics addObject: entry];
 	};
-	if (![model[@"version"] isKindOfClass: [NSNumber class]] || [model[@"version"] integerValue] != 1) {
-		issue(@"error", @"unsupported-version", @"The layout model version is not 1.", nil);
+	if (![model[@"version"] isKindOfClass: [NSNumber class]] ||
+		MADNumberIsBoolean((NSNumber *)model[@"version"]) ||
+		([model[@"version"] integerValue] != 1 && [model[@"version"] integerValue] != 2)) {
+		issue(@"error", @"unsupported-version",
+			  @"The layout model version is not 1 or 2.", nil);
 		return diagnostics;
 	}
 	RptqDocument *rptqModel = [RptqDocument newDocumentReadFromManagedObjectContext: document.storeContext];
@@ -638,6 +688,49 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 			}
 			if ([kind isEqualToString: @"data-field"] && (key == nil || key == [NSNull null])) {
 				issue(@"error", @"missing-field", @"A data field needs a field key.", identifier);
+			}
+			id numericFormatValue = element[@"numericFormat"];
+			if (numericFormatValue != nil && numericFormatValue != [NSNull null]) {
+				if (![numericFormatValue isKindOfClass: [NSDictionary class]]) {
+					issue(@"error", @"invalid-numeric-format",
+						  @"An element's numericFormat must be an object or null.", identifier);
+				} else {
+					NSDictionary *numericFormat = numericFormatValue;
+					NSSet *known = [NSSet setWithArray: @[ @"enabled", @"decimalCount", @"locale" ]];
+					for (NSString *member in numericFormat) {
+						if (![known containsObject: member]) {
+							issue(@"error", @"invalid-numeric-format",
+								  [NSString stringWithFormat: @"Unknown numericFormat member '%@'.", member], identifier);
+						}
+					}
+					id enabled = numericFormat[@"enabled"];
+					if (enabled == nil || ![enabled isKindOfClass: [NSNumber class]] ||
+						!MADNumberIsBoolean((NSNumber *)enabled)) {
+						issue(@"error", @"invalid-numeric-format",
+							  @"numericFormat.enabled must be a boolean.", identifier);
+					}
+					id decimalCount = numericFormat[@"decimalCount"];
+					if (decimalCount == nil || ![decimalCount isKindOfClass: [NSNumber class]] ||
+						MADNumberIsBoolean((NSNumber *)decimalCount)) {
+						issue(@"error", @"invalid-numeric-format",
+							  @"numericFormat.decimalCount must be an integer from 0 to 38.", identifier);
+					} else {
+						double countValue = [(NSNumber *)decimalCount doubleValue];
+						if (!isfinite(countValue) || countValue != floor(countValue) ||
+							countValue < 0.0 || countValue > 38.0) {
+							issue(@"error", @"invalid-numeric-format",
+								  @"numericFormat.decimalCount must be an integer from 0 to 38.", identifier);
+						}
+					}
+					id locale = numericFormat[@"locale"];
+					if (locale != nil) {
+						if (![locale isKindOfClass: [NSString class]] ||
+							!MADCLINumericFormatLocaleIsValid((NSString *)locale)) {
+							issue(@"error", @"invalid-numeric-format",
+								  @"numericFormat.locale must be a non-empty locale identifier.", identifier);
+						}
+					}
+				}
 			}
 			NSString *showAs = @"text";
 			if ([kind isEqualToString: @"data-field"]) {
@@ -791,6 +884,7 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 	// of silently upgrading the encoded payload; only genuinely new barcodes
 	// default to canonical.
 	NSMutableDictionary<NSNumber *, NSNumber *> *existingBarcodeModes = [NSMutableDictionary dictionary];
+	NSMutableDictionary<NSNumber *, id> *existingNumericFormats = [NSMutableDictionary dictionary];
 	void (^collectModes)(RptqDocumentSection *) = ^(RptqDocumentSection *section) {
 		for (RptqDocumentSectionRows *row in section.hasRows) {
 			for (RptqDocumentElement *element in row.hasObjects.array) {
@@ -798,6 +892,8 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 					existingBarcodeModes[@(element.identifier)] =
 						@(((RptqDocumentElementBarcode *)element).payloadMode);
 				}
+				NSDictionary *format = MADCLINumericFormatModel(element.numericFormat);
+				if (format != nil) existingNumericFormats[@(element.identifier)] = format;
 			}
 		}
 	};
@@ -1143,6 +1239,13 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 				if ([margin[@"right"] isKindOfClass: [NSNumber class]]) created.margin.right = [margin[@"right"] doubleValue];
 			}
 		}
+		NSNumber *elementID = [element[@"id"] isKindOfClass: [NSNumber class]] ? element[@"id"] : nil;
+		id numericFormatValue = element[@"numericFormat"];
+		if (numericFormatValue != nil) {
+			MADCLIApplyNumericFormatModel(created, numericFormatValue, context);
+		} else if (elementID != nil && existingNumericFormats[elementID] != nil) {
+			MADCLIApplyNumericFormatModel(created, existingNumericFormats[elementID], context);
+		}
 		CGRect rect = MADCLIElementFrame(created);
 		if (rect.origin.y + rect.size.height + 6.0 > section.layoutHeight) {
 			[section setInterfaceHeight: ceil(rect.origin.y + rect.size.height + 8.0)];
@@ -1261,11 +1364,11 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 	add(@"line", @"RptqDocumentElementLabel", YES, YES, YES,
 		@{ @"style.border": @"object" });
 	add(@"data-field", @"RptqDocumentElementLabelDataField", YES, YES, YES,
-		@{ @"field": @"field-key", @"showAs": @[ @"text", @"image-png" ], @"text": @"string", @"style": @"object" });
+		@{ @"field": @"field-key", @"showAs": @[ @"text", @"image-png" ], @"text": @"string", @"style": @"object", @"numericFormat": @"object-or-null" });
 	add(@"aggregate", @"RptqDocumentElementAggregate", YES, YES, YES,
 		@{ @"aggregate.function": @[ @"sum", @"mean", @"count", @"min", @"max", @"first", @"last" ],
 		   @"aggregate.scope": @[ @"report", @"page", @"group" ],
-		   @"aggregate.field": @"field-key?", @"aggregate.group": @"integer" });
+		   @"aggregate.field": @"field-key?", @"aggregate.group": @"integer", @"numericFormat": @"object-or-null" });
 	add(@"barcode", @"RptqDocumentElementBarcode", YES, YES, YES,
 		@{ @"barcode.type": @"integer", @"barcode.staticInput": @"string?",
 		   @"barcode.field": @"field-key?", @"barcode.staticInput2": @"string?",

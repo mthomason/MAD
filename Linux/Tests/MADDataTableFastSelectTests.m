@@ -440,6 +440,115 @@ static void testDecimalGroupKeyEqualityUsesCanonicalValue(void) {
 	MADSelectRemoveTempDirectory(directory);
 }
 
+static void testGroupKeyLookupUsesLSASCCollationForFoldedTextKeys(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *identifier = [[MADDataColumn alloc] initWithIdentifier:@"id"];
+	identifier.fieldName = identifier.identifier;
+	identifier.type = MADDataTypeInteger;
+	MADDataColumn *outer = [[MADDataColumn alloc] initWithIdentifier:@"outer"];
+	outer.fieldName = outer.identifier;
+	outer.type = MADDataTypeString;
+	MADDataColumn *inner = [[MADDataColumn alloc] initWithIdentifier:@"inner"];
+	inner.fieldName = inner.identifier;
+	inner.type = MADDataTypeString;
+	MADDataColumn *amount = [[MADDataColumn alloc] initWithIdentifier:@"amount"];
+	amount.fieldName = amount.identifier;
+	amount.type = MADDataTypeDecimal;
+	[table addColumn:identifier];
+	[table addColumn:outer];
+	[table addColumn:inner];
+	[table addColumn:amount];
+
+	NSArray<NSArray *> *rows = @[
+		@[@1, @"A", @"x", @"1.0000"],
+		@[@2, @"a", @"X", @"2.0000"],
+		@[@3, @"B", @"x", @"4.0000"],
+		@[@4, [NSNull null], @"x", @"6.0000"],
+		@[@5, @"", @"x", @"8.0000"],
+		@[@6, @"Á", @"x", @"10.0000"],
+		@[@7, @"á", @"X", @"20.0000"],
+	];
+	for (NSArray *row in rows) {
+		[table addRowWithDataForFieldKeys:@{
+			@"id": row[0], @"outer": row[1], @"inner": row[2],
+			@"amount": [NSDecimalNumber decimalNumberWithString:row[3]],
+		}];
+	}
+	[table sortUsingDescriptors:@[
+		[NSSortDescriptor sortDescriptorWithKey:@"outer" ascending:YES],
+		[NSSortDescriptor sortDescriptorWithKey:@"inner" ascending:YES],
+	]];
+	NSError *error = nil;
+	NSArray *folded = [table objectsForGroupKeys:@[@"a", @"x"] error:&error];
+	MAD_PASS(error == nil, "the folded lookup reports no error");
+	MAD_PASS(folded.count == (NSUInteger)2, "A/x and a/X belong to the displayed group");
+	NSArray *accented = [table objectsForGroupKeys:@[@"Á", @"x"] error:&error];
+	MAD_PASS(error == nil, "the accent lookup reports no error");
+	MAD_PASS(accented.count == (NSUInteger)2, "Á/x and á/X belong to the displayed group");
+	NSArray *nullGroup = [table objectsForGroupKeys:@[[NSNull null], @"x"] error:&error];
+	MAD_PASS(error == nil, "the null lookup reports no error");
+	MAD_PASS(nullGroup.count == (NSUInteger)1, "NULL is its own group");
+	MAD_PASS_EQUAL(nullGroup.firstObject[@"amount"], [NSDecimalNumber decimalNumberWithString:@"6.0000"], "NULL group carries its row");
+	NSArray *emptyGroup = [table objectsForGroupKeys:@[@"", @"x"] error:&error];
+	MAD_PASS(error == nil, "the empty lookup reports no error");
+	MAD_PASS(emptyGroup.count == (NSUInteger)1, "the empty string is distinct from NULL");
+	MAD_PASS_EQUAL(emptyGroup.firstObject[@"amount"], [NSDecimalNumber decimalNumberWithString:@"8.0000"], "empty group carries its row");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testGroupKeyLookupCombinesFoldedTextWithHighPrecisionDecimalKeys(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectFastTable(directory);
+	MADDataColumn *identifier = [[MADDataColumn alloc] initWithIdentifier:@"id"];
+	identifier.fieldName = identifier.identifier;
+	identifier.type = MADDataTypeInteger;
+	MADDataColumn *outer = [[MADDataColumn alloc] initWithIdentifier:@"outer"];
+	outer.fieldName = outer.identifier;
+	outer.type = MADDataTypeString;
+	MADDataColumn *price = [[MADDataColumn alloc] initWithIdentifier:@"price"];
+	price.fieldName = price.identifier;
+	price.type = MADDataTypeDecimal;
+	MADDataColumn *amount = [[MADDataColumn alloc] initWithIdentifier:@"amount"];
+	amount.fieldName = amount.identifier;
+	amount.type = MADDataTypeDecimal;
+	[table addColumn:identifier];
+	[table addColumn:outer];
+	[table addColumn:price];
+	[table addColumn:amount];
+
+	NSArray<NSArray *> *rows = @[
+		@[@1, @"A", @"12345678901234.5678", @"1.0000"],
+		@[@2, @"a", @"12345678901234.5678", @"2.0000"],
+		@[@3, @"a", @"12345678901234.5679", @"3.0000"],
+		@[@4, @"á", @"12345678901234.5678", @"4.0000"],
+		@[@5, @"Á", @"12345678901234.5678", @"5.0000"],
+	];
+	for (NSArray *row in rows) {
+		[table addRowWithDataForFieldKeys:@{
+			@"id": row[0], @"outer": row[1],
+			@"price": [NSDecimalNumber decimalNumberWithString:row[2]],
+			@"amount": [NSDecimalNumber decimalNumberWithString:row[3]],
+		}];
+	}
+	[table sortUsingDescriptors:@[
+		[NSSortDescriptor sortDescriptorWithKey:@"outer" ascending:YES],
+		[NSSortDescriptor sortDescriptorWithKey:@"price" ascending:YES],
+	]];
+	NSError *error = nil;
+	NSArray *exact = [table objectsForGroupKeys:@[@"a", @"12345678901234.5678"] error:&error];
+	MAD_PASS(error == nil, "the exact decimal group lookup reports no error");
+	MAD_PASS(exact.count == (NSUInteger)2, "folded A/a at the exact decimal key; the .5679 row stays separate");
+	NSArray *accented = [table objectsForGroupKeys:@[@"Á", @"12345678901234.5678"] error:&error];
+	MAD_PASS(error == nil, "the accent decimal lookup reports no error");
+	MAD_PASS(accented.count == (NSUInteger)2, "folded Á/á at the exact decimal key");
+	NSArray *neighbor = [table objectsForGroupKeys:@[@"a", @"12345678901234.5679"] error:&error];
+	MAD_PASS(error == nil, "the neighbor lookup reports no error");
+	MAD_PASS(neighbor.count == (NSUInteger)1, "the final fractional digit distinguishes the neighbor group");
+	MAD_PASS_EQUAL(neighbor.firstObject[@"amount"], [NSDecimalNumber decimalNumberWithString:@"3.0000"], "neighbor group carries its row");
+	MADSelectRemoveTempDirectory(directory);
+}
+
 static void testDecimalAggregateRejectsNonFiniteValue(void) {
 	NSURL *directory = MADSelectMakeTempDirectory();
 	MADDataTableFast *table = MADSelectFastTable(directory);
@@ -1006,6 +1115,8 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testDecimalColumnSortsNumerically),
 	MAD_TEST(testDecimalAggregatesAreExact),
 	MAD_TEST(testDecimalGroupKeyEqualityUsesCanonicalValue),
+	MAD_TEST(testGroupKeyLookupUsesLSASCCollationForFoldedTextKeys),
+	MAD_TEST(testGroupKeyLookupCombinesFoldedTextWithHighPrecisionDecimalKeys),
 	MAD_TEST(testDecimalAggregateRejectsNonFiniteValue),
 	MAD_TEST(testRunSelectQueryErrorDistinguishesEmptyNullZeroAndFailures),
 	MAD_TEST(testRunSelectQueryErrorReportsDecimalArithmeticAndValueFailures),

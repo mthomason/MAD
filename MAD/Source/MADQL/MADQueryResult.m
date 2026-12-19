@@ -42,8 +42,10 @@ NSString *MADQueryValueEncodingName(MADQueryValueKind kind) {
 	return @"string";
 }
 
-/// The largest integer a JSON consumer can hold exactly in a double.
-static const long long MADQuerySafeIntegerLimit = 9007199254740992LL;
+/// The largest integer in the contiguous safe IEEE-754 JSON-number range.
+/// ±2^53 are individually exact doubles but outside this contiguous range
+/// (2^53 + 1 is not representable), so they are emitted as canonical strings.
+static const long long MADQuerySafeIntegerLimit = 9007199254740991LL;
 
 
 /// Enforces a declared decimal scale on a numeric string.  Values with fewer

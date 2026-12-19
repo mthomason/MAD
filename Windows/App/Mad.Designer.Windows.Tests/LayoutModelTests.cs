@@ -382,4 +382,66 @@ public sealed class LayoutProtocolTests
         File.Copy(source, temp);
         return temp;
     }
+
+    [Fact]
+    public void Parse_ReadsNumericFormatObjectNullAndAbsent()
+    {
+        const string json = """
+        {
+          "paperSize": 2,
+          "sections": [],
+          "elements": [
+            {
+              "id": 1, "type": 0, "section": 1,
+              "x": 0, "y": 0, "w": 10, "h": 10, "text": "", "field": 0,
+              "table": "", "column": "", "function": 0, "scope": 0, "group": 0,
+              "fontname": "Helvetica", "fontsize": 12,
+              "bold": false, "italic": false, "underline": false, "strikethrough": false,
+              "hAlign": 0, "vAlign": 0,
+              "borderTop": 0, "borderBottom": 0, "borderLeft": 0, "borderRight": 0,
+              "padding": 0, "margin": 0,
+              "numericFormat": { "enabled": true, "decimalCount": 4, "locale": "en_US" }
+            },
+            {
+              "id": 2, "type": 0, "section": 1,
+              "x": 0, "y": 0, "w": 10, "h": 10, "text": "", "field": 0,
+              "table": "", "column": "", "function": 0, "scope": 0, "group": 0,
+              "fontname": "Helvetica", "fontsize": 12,
+              "bold": false, "italic": false, "underline": false, "strikethrough": false,
+              "hAlign": 0, "vAlign": 0,
+              "borderTop": 0, "borderBottom": 0, "borderLeft": 0, "borderRight": 0,
+              "padding": 0, "margin": 0,
+              "numericFormat": null
+            },
+            {
+              "id": 3, "type": 0, "section": 1,
+              "x": 0, "y": 0, "w": 10, "h": 10, "text": "", "field": 0,
+              "table": "", "column": "", "function": 0, "scope": 0, "group": 0,
+              "fontname": "Helvetica", "fontsize": 12,
+              "bold": false, "italic": false, "underline": false, "strikethrough": false,
+              "hAlign": 0, "vAlign": 0,
+              "borderTop": 0, "borderBottom": 0, "borderLeft": 0, "borderRight": 0,
+              "padding": 0, "margin": 0
+            },
+            {
+              "id": 4, "type": 5, "section": 1,
+              "x": 0, "y": 0, "w": 10, "h": 10, "text": "", "field": 0,
+              "table": "", "column": "", "function": 0, "scope": 0, "group": 0,
+              "fontname": "Helvetica", "fontsize": 12,
+              "bold": false, "italic": false, "underline": false, "strikethrough": false,
+              "hAlign": 0, "vAlign": 0,
+              "borderTop": 0, "borderBottom": 0, "borderLeft": 0, "borderRight": 0,
+              "padding": 0, "margin": 0,
+              "numericFormat": { "enabled": false, "decimalCount": 0, "locale": "de_DE" }
+            }
+          ],
+          "fields": []
+        }
+        """;
+        var model = LayoutModel.Parse(JsonDocument.Parse(json).RootElement);
+        Assert.Equal(new NumericFormatContent(true, 4, "en_US"), model.Elements[0].NumericFormat);
+        Assert.Null(model.Elements[1].NumericFormat);
+        Assert.Null(model.Elements[2].NumericFormat);
+        Assert.Equal(new NumericFormatContent(false, 0, "de_DE"), model.Elements[3].NumericFormat);
+    }
 }

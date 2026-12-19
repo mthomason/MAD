@@ -20,7 +20,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @protocol MADPrintPageRendererDataSourceProtocol, MADBarcodeProtocol;
-@class RptqDocumentElement, MADDocumentObjectDataReference, MADElementStylizedText, NSMutableDictionary;
+@class RptqDocumentElement, RptqQueryField, MADDocumentObjectDataReference, MADElementStylizedText, NSMutableDictionary;
 
 #if defined(__APPLE__) && TARGET_OS_OSX
 @class NSImage;
@@ -61,6 +61,16 @@ typedef NSData MADReferenceImage;
 /// nil when the delegate is gone; callers treat nil as "no attributes".
 - (nullable NSDictionary <NSString *, id> *)fontAttributes;
 - (NSString *)formattedString:(MADDataType)dataType forValue:(nullable id)value;
+
+/// The presentation data type for a query field.  The document schema field's
+/// declared type is authoritative for new and legacy documents; an ambiguous
+/// legacy Number field whose published result column is itself an exact Decimal
+/// (a revision-5 document whose schema was written before the mapping was
+/// corrected) is presented as Decimal so the exact stored value is not rounded
+/// through a double.  The result column metadata is the proof: a legacy Number
+/// column keeps the approximate Number presentation.
+- (MADDataType)resolvedDataTypeForQueryField:(nullable RptqQueryField *)field
+									fieldKey:(nullable NSString *)fieldKey;
 
 @end
 

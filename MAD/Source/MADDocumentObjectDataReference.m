@@ -10,6 +10,7 @@
 #import "MADImageResource.h"
 #import "MADValueProvider.h"
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADDataColumn.h>
 #include <math.h>
 #import "RptqDocumentElement+Extras.h"
 #import "RptqDocumentElementAggregate.h"
@@ -181,6 +182,38 @@
 	return result != nil ? result : @"";
 }
 
+- (MADDataType)resolvedDataTypeForQueryField:(RptqQueryField *)field
+									fieldKey:(NSString *)fieldKey {
+	if (field == nil) return MADDataTypeUnknown;
+	RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
+	// A nil schema field answered 0 (MADDataTypeBit) through messaging nil before
+	// this helper existed; keep that edge identical.
+	if (schemaField == nil) return (MADDataType)0;
+	MADDataType declared = (MADDataType)schemaField.dataType;
+	if (declared != MADDataTypeNumber) return declared;
+	NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = self.datasource;
+	if (datasource == nil) return declared;
+	NSString *key = fieldKey;
+	if (key.length == 0) key = field.outputKey;
+	if (key.length == 0) return declared;
+	MADDataTableFast *table = datasource.dataTable;
+	if (table == nil) return declared;
+	MADDataColumn *column = nil;
+	for (NSString *candidateKey in table.columnKeys) {
+		MADDataColumn *candidate = table.columns[candidateKey];
+		if ([candidate.identifier isEqualToString: key] ||
+			[candidate.fieldName isEqualToString: key]) {
+			column = candidate;
+			break;
+		}
+	}
+	// Only a result column that itself declares exact Decimal storage proves the
+	// schema's Number spelling is the stale revision-5 document mapping.  A Number
+	// column is a legacy approximate value and stays Number.
+	if (column != nil && column.type == MADDataTypeDecimal) return MADDataTypeDecimal;
+	return declared;
+}
+
 - (nullable MADDatabase *)databaseForQueryField:(nullable RptqQueryField *)field {
 	if (field == nil) return self.datasource.database;
 	RptqQuery *query = field.inQueryTable.inQuery;
@@ -273,8 +306,15 @@ MADValueResolutionStatus MADResolveRowValue(NSDictionary<NSString *, id> *rowDat
 }
 
 - (NSString *)formattedStringForValue:(id)value {
-	RptqDatabaseSchemaField *schemaField = self.item.referencesQueryField.databaseSchemaField;
-	return [self.item formattedString:schemaField.dataType
+	RptqQueryField *field = self.item.referencesQueryField;
+	RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
+	// Keep the per-cell hot path to the schema lookup; only an ambiguous legacy
+	// Number field consults the result column proof (which needs the field key).
+	MADDataType dataType = (MADDataType)schemaField.dataType;
+	if (schemaField != nil && dataType == MADDataTypeNumber) {
+		dataType = [self resolvedDataTypeForQueryField: field fieldKey: self.fieldKey];
+	}
+	return [self.item formattedString:dataType
 							 forValue:value
 							 decimals:schemaField.decimals];
 }
@@ -479,7 +519,12 @@ static NSError *MADAggregateDefinitionError(MADDocumentObjectDataReferenceAggreg
 		}
 		return nil;
 	}
-	if (schemaField.dataType == MADDataTypeDecimal && [value isKindOfClass:[NSString class]]) {
+	MADDataType dataType = (MADDataType)schemaField.dataType;
+	if (dataType == MADDataTypeNumber) {
+		dataType = [self resolvedDataTypeForQueryField: aggItem.aggregateField
+											  fieldKey: self.fieldKey];
+	}
+	if (dataType == MADDataTypeDecimal && [value isKindOfClass:[NSString class]]) {
 		if (MADDecimalNumberFromString((NSString *)value) == nil) {
 			if (error != NULL) {
 				*error = MADAggregateDefinitionErrorWithCode(self, aggItem, self.functionType,
@@ -489,6 +534,33 @@ static NSError *MADAggregateDefinitionError(MADDocumentObjectDataReferenceAggreg
 					MADReportRenderErrorAggregateValueUnrepresentable);
 			}
 			return nil;
+		}
+	} else if (dataType == MADDataTypeDecimal && [value isKindOfClass:[NSNumber class]] &&
+			   !MADNumberIsBoolean((NSNumber *)value)) {
+		if ([value isKindOfClass:[NSDecimalNumber class]]) {
+			NSDecimalNumber *decimal = (NSDecimalNumber *)value;
+			if ([decimal isEqualToNumber:[NSDecimalNumber notANumber]]) {
+				if (error != NULL) {
+					*error = MADAggregateDefinitionErrorWithCode(self, aggItem, self.functionType,
+						schemaField.name,
+						NSLocalizedString(@"The exact decimal aggregate is not representable.", @"Error when an exact decimal aggregate result cannot be represented."),
+						NSLocalizedString(@"The exact decimal result is not a finite number.", @"Failure reason when an exact decimal aggregate result is NaN."),
+						MADReportRenderErrorAggregateValueUnrepresentable);
+				}
+				return nil;
+			}
+		} else {
+			double numeric = [(NSNumber *)value doubleValue];
+			if (!isfinite(numeric)) {
+				if (error != NULL) {
+					*error = MADAggregateDefinitionErrorWithCode(self, aggItem, self.functionType,
+						schemaField.name,
+						NSLocalizedString(@"The exact decimal aggregate is not representable.", @"Error when an exact decimal aggregate result cannot be represented."),
+						NSLocalizedString(@"The exact decimal result is not finite.", @"Failure reason when an exact decimal aggregate result is not finite."),
+						MADReportRenderErrorAggregateValueUnrepresentable);
+				}
+				return nil;
+			}
 		}
 	} else if ([value isKindOfClass:[NSNumber class]] && !MADNumberIsBoolean((NSNumber *)value)) {
 		double numeric = [(NSNumber *)value doubleValue];
@@ -503,7 +575,7 @@ static NSError *MADAggregateDefinitionError(MADDocumentObjectDataReferenceAggreg
 			return nil;
 		}
 	}
-	return [aggItem formattedString:schemaField.dataType
+	return [aggItem formattedString:dataType
 							forValue:value
 							decimals:schemaField.decimals];
 }
@@ -585,11 +657,16 @@ static NSError *MADAggregateDefinitionError(MADDocumentObjectDataReferenceAggreg
 
 - (NSString *)formattedStringForValue:(id)value {
 	if (self.item == nil) return @"";
-	RptqDatabaseSchemaField *schemaField = [self groupField].databaseSchemaField;
+	RptqQueryField *field = [self groupField];
+	RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
 	if (schemaField == nil) {
 		return [super formattedString: MADDataTypeString forValue: value] ?: @"";
 	}
-	return [self.item formattedString: schemaField.dataType
+	MADDataType dataType = (MADDataType)schemaField.dataType;
+	if (dataType == MADDataTypeNumber) {
+		dataType = [self resolvedDataTypeForQueryField: field fieldKey: self.fieldKey];
+	}
+	return [self.item formattedString: dataType
 							 forValue: value
 							 decimals: schemaField.decimals] ?: @"";
 }

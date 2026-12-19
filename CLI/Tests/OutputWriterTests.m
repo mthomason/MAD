@@ -430,6 +430,39 @@ static void MADCTestJSONTypes(void) {
 						  @"envelope carries the result object");
 }
 
+
+static void MADCTestJSONIntegerSafeBoundary(void) {
+	NSArray<MADQueryColumn *> *columns = @[
+		MADCTestColumn(@"safe", MADQueryValueKindInteger),
+		MADCTestColumn(@"at53", MADQueryValueKindInteger),
+		MADCTestColumn(@"negsafe", MADQueryValueKindInteger),
+		MADCTestColumn(@"negat53", MADQueryValueKindInteger),
+	];
+	NSArray<NSArray *> *rows = @[ @[
+		@9007199254740991LL, @9007199254740992LL,
+		@-9007199254740991LL, @-9007199254740992LL,
+	] ];
+	MADQueryResult *result = MADCTestResult(columns, rows);
+	NSDictionary *object = [MADCLIRowWriter JSONObjectForResult: result];
+	NSArray *values = object[@"rows"][0];
+	MADCTestExpect([values[0] isKindOfClass: [NSNumber class]] &&
+		[values[0] longLongValue] == 9007199254740991LL,
+		@"the largest contiguous safe integer is a JSON number");
+	MADCTestEqualStrings(values[1], @"9007199254740992", @"+2^53 is a canonical string");
+	MADCTestExpect([values[2] isKindOfClass: [NSNumber class]] &&
+		[values[2] longLongValue] == -9007199254740991LL,
+		@"the negative largest contiguous safe integer is a JSON number");
+	MADCTestEqualStrings(values[3], @"-9007199254740992", @"-2^53 is a canonical string");
+	NSString *json = MADCTestOutput(result, ^(MADCLIRowOptions *options) {
+		options.format = MADCLIRowFormatJSON;
+	});
+	MADCTestExpect([json rangeOfString: @"9007199254740991"].location != NSNotFound &&
+		[json rangeOfString: @"\"9007199254740992\""].location != NSNotFound &&
+		[json rangeOfString: @"-9007199254740991"].location != NSNotFound &&
+		[json rangeOfString: @"\"-9007199254740992\""].location != NSNotFound,
+		[NSString stringWithFormat: @"serialized JSON preserves the safe boundary types: %@", json]);
+}
+
 static void MADCTestMachineJSONOverride(void) {
 	NSArray<MADQueryColumn *> *columns = @[ MADCTestColumn(@"n", MADQueryValueKindInteger) ];
 	NSMutableArray<NSArray *> *rows = [NSMutableArray arrayWithCapacity: 26];
@@ -865,6 +898,7 @@ int main(void) {
 		MADCTestVertical();
 		MADCTestCSV();
 		MADCTestJSONTypes();
+		MADCTestJSONIntegerSafeBoundary();
 		MADCTestMachineJSONOverride();
 		MADCTestNDJSON();
 		MADCTestColumnSelection();
