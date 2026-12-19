@@ -337,6 +337,15 @@ def make_fixture(db: Path) -> list[dict]:
     CREATE TABLE text_probe (
         id INTEGER PRIMARY KEY, label TEXT, amount TEXT MAD_DECIMAL(18,4), payload BLOB
     );
+    CREATE TABLE decimal_contract (
+        id INTEGER PRIMARY KEY, amount TEXT MAD_DECIMAL(18,4)
+    );
+    CREATE TABLE decimal_overflow (
+        id INTEGER PRIMARY KEY, amount TEXT MAD_DECIMAL(38,0)
+    );
+    CREATE TABLE decimal_overflow_fraction (
+        id INTEGER PRIMARY KEY, amount TEXT MAD_DECIMAL(38,38)
+    );
     """)
     staff = []
     idx = 0
@@ -355,6 +364,14 @@ def make_fixture(db: Path) -> list[dict]:
         (2, "alpha", "2.00", sqlite3.Binary(b"\x03")),
         (3, "gamma", "3.00", sqlite3.Binary(b"")),
     ])
+    conn.executemany("INSERT INTO decimal_contract VALUES (?,?)",
+                     [(i + 1, value) for i, value in enumerate(
+                         ["1.0000", "2.5000", "0.0010", "-0.0000", "7.8901", "-11.3911"])])
+    max38 = "9" * 38
+    conn.executemany("INSERT INTO decimal_overflow VALUES (?,?)",
+                     [(1, max38), (2, "1"), (3, "-" + max38)])
+    conn.executemany("INSERT INTO decimal_overflow_fraction VALUES (?,?)",
+                     [(1, "12345678901234567890123456789012345678"), (2, "0.1")])
     conn.commit()
     conn.close()
     return staff
@@ -1117,6 +1134,71 @@ def verify_refusals(mad: Path, work: Path, env: dict, text_doc: Path) -> None:
               payload.get("error", {}).get("code") == "E_LAYOUT", (proc.returncode, payload))
 
 
+def build_decimal_contract(mad: Path, work: Path, env: dict) -> None:
+    sql = ("SELECT d.id AS id, d.amount AS amount\nFROM decimal_contract AS d\nORDER BY d.id ASC;\n")
+    base = save_doc(mad, work, env, "decimal_contract_base", sql)
+    init = init_layout(mad, work, env, base)
+    keys = {name: field_key(init, name) for name in ["id", "amount"]}
+    b = Layout(init)
+    for sec in b.layout["sections"]:
+        if sec["type"] in ("report-header", "report-footer"):
+            sec["height"] = 60
+    for sec_type, prefix in (("report-header", "RH"), ("report-footer", "RF")):
+        sec = b.sections[sec_type]["id"]
+        x = 6.0
+        for label, fn in (("SUM", "sum"), ("MEAN", "mean"), ("MIN", "min"),
+                          ("MAX", "max"), ("COUNT", "count")):
+            b.add("static-label", sec, x, 4, 50, 16, text=prefix + label)
+            b.agg(sec, x + 50, 4, 120, 16, fn, keys["amount"], "report")
+            x += 176
+    doc = b.apply(mad, work, env, base, "decimal_contract")
+    proc, payload = run_json(mad, ["refresh", doc.name, "--json"], work, env)
+    check("decimal contract refresh", proc.returncode == 0 and payload.get("ok") is True,
+          proc.stdout + proc.stderr)
+    rc, _ = export(mad, work, env, doc.name, "json-report", "decimal_contract.json-report.json")
+    check("decimal contract json-report export", rc == 0)
+    records = report_records(json.loads((work / "decimal_contract.json-report.json").read_text()))
+    rows = ["1.0000", "2.5000", "0.0010", "-0.0000", "7.8901", "-11.3911"]
+    values = [dec(value) for value in rows]
+    expected = {
+        "SUM": fmt4(sum(values, decimal.Decimal(0))),
+        "MEAN": mean_display(values),
+        "MIN": fmt4(min(values)),
+        "MAX": fmt4(max(values)),
+        "COUNT": str(len(values)) + ".0000",
+    }
+    bad = []
+    for rec in records:
+        if rec["type"] in ("ReportHeader", "ReportFooter"):
+            prefix = "RH" if rec["type"] == "ReportHeader" else "RF"
+            pairs = section_pairs(rec)
+            for label, want in expected.items():
+                if pairs.get(prefix + label) != want:
+                    bad.append((rec["type"], label, pairs.get(prefix + label), want))
+    check("decimal contract rendered report header/footer match the independent Decimal oracle",
+          not bad, (bad[:8], expected))
+
+    # Refusal cases: individually valid rows, but the accumulation crosses the exact contract.
+    for table, name in (("decimal_overflow", "decimal_intermediate_overflow"),
+                        ("decimal_overflow_fraction", "decimal_significant_overflow")):
+        sql = f"SELECT d.id AS id, d.amount AS amount\nFROM {table} AS d\nORDER BY d.id ASC;\n"
+        base = save_doc(mad, work, env, name + "_base", sql)
+        init = init_layout(mad, work, env, base)
+        keys = {name: field_key(init, name) for name in ["id", "amount"]}
+        b = Layout(init)
+        rh = b.sections["report-header"]["id"]
+        b.add("static-label", rh, 6, 2, 50, 16, text="BAD")
+        b.agg(rh, 58, 2, 160, 16, "sum", keys["amount"], "report")
+        doc = b.apply(mad, work, env, base, name)
+        proc, payload = run_json(mad, ["refresh", doc.name, "--json"], work, env)
+        check(f"{name} refresh succeeds for individually representable inputs",
+              proc.returncode == 0, proc.stdout + proc.stderr)
+        out_name = f"{name}.json-report.json"
+        rc, failed = export(mad, work, env, doc.name, "json-report", out_name, expect=None)
+        check(f"{name} rendered export refuses instead of silently rounding/cancelling",
+              rc != 0 and not (work / out_name).exists(), (rc, failed))
+
+
 def verify_classic(mad: Path, work: Path, env: dict) -> None:
     source = REPO_ROOT / "Samples" / "Reports" / "Chinook-Grouped.mad"
     db_source = REPO_ROOT / "Samples" / "Reports" / "chinook.sqlite3"
@@ -1355,6 +1437,7 @@ def main() -> int:
     verify_empty(mad, work, env, empty_doc)
     text_doc = build_text_probe(mad, work, env)
     verify_refusals(mad, work, env, text_doc)
+    build_decimal_contract(mad, work, env)
     verify_classic(mad, work, env)
     if args.diag_mad:
         verify_diag_counts(Path(args.diag_mad).resolve(), work, env, staff_doc.name)

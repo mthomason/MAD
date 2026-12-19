@@ -1098,6 +1098,114 @@ static void testExactValueDecimalPathsPreserveExactAndScaleSensitiveValues(void)
 	MADSelectRemoveTempDirectory(directory);
 }
 
+
+static MADDataTableFast *MADSelectDecimalContractTable(NSURL *directory, NSUInteger tag, NSArray *rows) {
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:tag cacheDirectory:directory];
+	MADDataColumn *column = [[MADDataColumn alloc] initWithIdentifier:@"amount"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeDecimal;
+	[table addColumn:column];
+	for (id row in rows) {
+		id value = [row isKindOfClass:[NSString class]]
+			? [NSDecimalNumber decimalNumberWithString:row] : row;
+		[table addRowWithDataForFieldKeys:@{@"amount": value}];
+	}
+	return table;
+}
+
+static id MADSelectDecimalAggregate(MADDataTableFast *table, NSString *function, NSError **outError) {
+	NSString *sql = [NSString stringWithFormat:@"SELECT %@(%@) FROM %@",
+					 function, table.columnKeys[0], table.tableName];
+	MADFlatSelectQuery *query = [[MADFlatSelectQuery alloc] initWithObject:nil];
+	query.sql = sql;
+	query.binaryBindings = [NSMutableArray array];
+	query.resultDataType = MADDataTypeDecimal;
+	return [table runSelectQuery:query error:outError];
+}
+
+static void testDecimalAggregateContractBoundaries(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSUInteger tag = 7001;
+	MADDataTableFast *mixed = MADSelectDecimalContractTable(directory, tag++, @[@"1", @"0.2", @"0.03", @"0.004"]);
+	NSError *error = nil;
+	id sum = MADSelectDecimalAggregate(mixed, @"mad_decimal_sum", &error);
+	MAD_PASS(error == nil, "mixed-scale sum succeeds");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)sum stringValue]), @"1.234", "mixed-scale sum exact");
+	error = nil;
+	id avg = MADSelectDecimalAggregate(mixed, @"mad_decimal_avg", &error);
+	MAD_PASS(error == nil, "mixed-scale avg succeeds");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)avg stringValue]), @"0.3085", "mixed-scale avg exact");
+
+	MADDataTableFast *cancel = MADSelectDecimalContractTable(directory, tag++, @[@"100.10", @"-100.10", @"-0.0000"]);
+	error = nil;
+	sum = MADSelectDecimalAggregate(cancel, @"mad_decimal_sum", &error);
+	MAD_PASS(error == nil, "cancellation sum succeeds");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)sum stringValue]), @"0", "cancellation sum is zero");
+
+	MADDataTableFast *trailing = MADSelectDecimalContractTable(directory, tag++, @[@"1.2300", @"4.5600", @"-0.0000"]);
+	sum = MADSelectDecimalAggregate(trailing, @"mad_decimal_sum", nil);
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)sum stringValue]), @"5.79", "trailing zeros canonical");
+
+	MADDataTableFast *allNull = MADSelectDecimalContractTable(directory, tag++, @[[NSNull null], [NSNull null]]);
+	MAD_PASS_EQUAL(MADSelectDecimalAggregate(allNull, @"mad_decimal_sum", nil), [NSNull null], "all-NULL sum is NULL");
+	MAD_PASS_EQUAL(MADSelectDecimalAggregate(allNull, @"mad_decimal_avg", nil), [NSNull null], "all-NULL avg is NULL");
+	MAD_PASS_EQUAL(MADSelectDecimalAggregate(allNull, @"mad_decimal_min", nil), [NSNull null], "all-NULL min is NULL");
+	MAD_PASS_EQUAL(MADSelectDecimalAggregate(allNull, @"mad_decimal_max", nil), [NSNull null], "all-NULL max is NULL");
+
+	NSArray *avgCases = @[
+		@[@[@"1", @"0", @"0"], @"0.333333"],
+		@[@[@"2", @"0", @"0"], @"0.666667"],
+		@[@[@"-1", @"0", @"0"], @"-0.333333"],
+		@[@[@"-2", @"0", @"0"], @"-0.666667"],
+	];
+	for (NSArray *pair in avgCases) {
+		MADDataTableFast *table = MADSelectDecimalContractTable(directory, tag++, pair[0]);
+		id value = MADSelectDecimalAggregate(table, @"mad_decimal_avg", nil);
+		MAD_PASS_EQUAL(value, [NSDecimalNumber decimalNumberWithString:pair[1]], "repeating average rounds half away from zero");
+	}
+
+	NSString *max38 = @"99999999999999999999999999999999999999";
+	MADDataTableFast *nearLimit = MADSelectDecimalContractTable(directory, tag++, @[max38, @"-1"]);
+	sum = MADSelectDecimalAggregate(nearLimit, @"mad_decimal_sum", nil);
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)sum stringValue]),
+				   @"99999999999999999999999999999999999998", "38-digit near-limit sum exact");
+
+	MADDataTableFast *zeroCancel = MADSelectDecimalContractTable(directory, tag++, @[max38, [NSString stringWithFormat:@"-%@", max38]]);
+	sum = MADSelectDecimalAggregate(zeroCancel, @"mad_decimal_sum", nil);
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)sum stringValue]), @"0", "38-digit cancellation is zero");
+
+	MADDataTableFast *intermediate = MADSelectDecimalContractTable(directory, tag++, @[max38, @"1", [NSString stringWithFormat:@"-%@", max38]]);
+	error = nil;
+	id refused = MADSelectDecimalAggregate(intermediate, @"mad_decimal_sum", &error);
+	MAD_PASS(refused == nil && error != nil, "intermediate overflow is refused before later cancellation");
+
+	MADDataTableFast *sig39 = MADSelectDecimalContractTable(directory, tag++,
+		@[@"12345678901234567890123456789012345678", @"0.1"]);
+	error = nil;
+	refused = MADSelectDecimalAggregate(sig39, @"mad_decimal_sum", &error);
+	MAD_PASS(refused == nil && error != nil, "39 significant digits are refused");
+
+	MADDataTableFast *nearBoundary = MADSelectDecimalContractTable(directory, tag++,
+		@[@"9999999999999999999999999999999999.9999"]);
+	sum = MADSelectDecimalAggregate(nearBoundary, @"mad_decimal_sum", nil);
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)sum stringValue]),
+				   @"9999999999999999999999999999999999.9999", "exact-boundary 38-significant-digit sum accepted");
+
+	MADDataTableFast *roundUp = MADSelectDecimalContractTable(directory, tag++,
+		@[@"9999999999999999999999999999999999.9999", @"0.0001"]);
+	sum = MADSelectDecimalAggregate(roundUp, @"mad_decimal_sum", nil);
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)sum stringValue]),
+				   @"10000000000000000000000000000000000", "carry to power of ten remains exact");
+
+	MADDataTableFast *minmax = MADSelectDecimalContractTable(directory, tag++,
+		@[@"1.2300", @"-0.00", @"-15.2500", @"10"]);
+	MAD_PASS_EQUAL(MADSelectDecimalAggregate(minmax, @"mad_decimal_min", nil),
+				   [NSDecimalNumber decimalNumberWithString:@"-15.25"], "decimal MIN exact");
+	MAD_PASS_EQUAL(MADSelectDecimalAggregate(minmax, @"mad_decimal_max", nil),
+				   [NSDecimalNumber decimalNumberWithString:@"10"], "decimal MAX exact");
+	MADSelectRemoveTempDirectory(directory);
+}
+
 MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testGroupKeysProducePositionalColumnValuePairs),
 	MAD_TEST(testEmptyGroupKeysProduceAnEmptyClause),
@@ -1114,6 +1222,7 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testDecimalColumnRoundTripsExactValues),
 	MAD_TEST(testDecimalColumnSortsNumerically),
 	MAD_TEST(testDecimalAggregatesAreExact),
+	MAD_TEST(testDecimalAggregateContractBoundaries),
 	MAD_TEST(testDecimalGroupKeyEqualityUsesCanonicalValue),
 	MAD_TEST(testGroupKeyLookupUsesLSASCCollationForFoldedTextKeys),
 	MAD_TEST(testGroupKeyLookupCombinesFoldedTextWithHighPrecisionDecimalKeys),
