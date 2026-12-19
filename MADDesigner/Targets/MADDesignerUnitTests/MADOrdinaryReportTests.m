@@ -1060,6 +1060,34 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertEqualObjects([self manifestDataForDocument:document], manifestBefore,
 						  @"query edit rewrote the publication receipt");
 
+	// A newly created query field is not in the prior materialized columns: a
+	// label bound to it is incomplete and previews a placeholder, while the
+	// projection-only row semantics still allow safe design preview.
+	RptqDocumentElementLabelDataField *projectedLabel = (RptqDocumentElementLabelDataField *)[context insertObjectForEntity:@"RptqDocumentElementLabelDataField" identifier:0];
+	projectedLabel.type = MADPrintPageElementTypeLabelDynamic;
+	projectedLabel.referencesQueryField = projected;
+	projectedLabel.fieldID = @"id";
+	projectedLabel.tableID = @"items";
+	projectedLabel.text = @"Projected";
+	[projectedLabel setSizeWidth:120.0f height:20.0f];
+	[detail addDocumentObject:projectedLabel withDropPoint:CGPointMake(12.0, 6.0) managedObjectContext:context];
+	XCTAssertTrue(document.isCurrentResultStaleForQueryChange);
+	XCTAssertTrue([document isCurrentResultIncompleteForCurrentLayout],
+				  @"a newly created unmaterialized query field was reported complete");
+	XCTAssertTrue(document.isDesignPreviewMode);
+	XCTAssertFalse(document.resultVerified);
+	XCTAssertEqualObjects([self manifestDataForDocument:document], manifestBefore);
+	[document formatContentChange];
+	XCTAssertNil(document.reportFormatter.renderError, @"projection preview failed: %@", document.reportFormatter.renderError);
+	NSError *projectedError = nil;
+	NSArray<NSString *> *projectedTexts = [self renderedLineTextsForDocument:document pageIndex:0 error:&projectedError];
+	XCTAssertNotNil(projectedTexts, @"new-field preview page build failed: %@", projectedError);
+	BOOL sawProjectedPlaceholder = NO;
+	for (NSString *text in projectedTexts) {
+		if ([text containsString:@"Missing field"]) { sawProjectedPlaceholder = YES; break; }
+	}
+	XCTAssertTrue(sawProjectedPlaceholder, @"newly created field did not preview a placeholder: %@", projectedTexts);
+
 	// A source change alters row semantics: the preview is refused and the user
 	// must refresh; the prior files and receipt are untouched.
 	id credential = [[context objectsForEntity:@"RptqDatabaseCredentals"] firstObject];
