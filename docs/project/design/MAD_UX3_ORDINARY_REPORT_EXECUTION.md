@@ -410,6 +410,16 @@ The Viewer's right-edge navigation control was rebuilt in
   it and updates status and slider; invalid input is rejected.  Ordinary page
   swipes and page zoom remain the existing `UIPageViewController` and scroll
   view paths.
+* Page zoom survives page replacement during rapid scrubbing.
+  `MADViewerController -moveToPageAtIndex:` carries the visible scroller's
+  zoom and content offset; when a replacement controller has not loaded or
+  windowed its scroll view yet, it falls back to the previous page
+  controller's `pageViewAttributes` initial zoom/offset, and
+  `MADDocumentPageController -viewDidLoad` seeds a non-default initial zoom
+  before first layout.  The `scrubAfterZoom` scenario (60 frames/events,
+  57 moves, final index 5950) starts at 2× zoom and ends with
+  `initialZoomScale = finalZoomScale = 2.0` and `zoomPreserved = true`;
+  before this correction the same scenario ended at 1.0 (`BUG-050`).
 * Deterministic tests cover page counts 0, 1, 2, 3, 10, 100, 1000, 9212,
   200000, 331604 and 1000000; first/intermediate/final positions; rounding and
   clamping; zero-based index vs one-based display; grouped localized text;
@@ -441,7 +451,13 @@ were not reproduced by the later warm reruns or by the direct-view
 real-layout benchmark below.  The first preview/fingerprint check measured
 0.73 ms (fingerprint alone 0.18 ms), so the warm first-display comparison shows
 no reproducible slowdown; the earlier cold-state variance and its exact cause
-remain a disclosed limitation of this simulator harness.
+remain a disclosed limitation of this simulator harness.  The interactive
+harness's `warmFirstDisplayMs` (453.9–462.1 ms in the final passing reruns)
+includes a fixed 250 ms run-loop wait before waiting for pages and alert
+presentation effects, so it is not the same interval as the isolated
+first-display phase measurement in §10.3 (31.6–44.4 ms first visible
+settlement).  The final acceptance pass also adds strict visible-page
+instrumentation and a coordinate gesture test; see §10.2.
 
 | Scenario | Baseline `64482231c` | Corrected `dabecfdc8` | Notes |
 | --- | --- | --- | --- |
@@ -587,3 +603,196 @@ headers and 112 literal anchors.
   Windows isolated checkout of pre-rebase commit `486c091ed` (content-equivalent
   to rebased `3dfac0b3a`) producing 135 executables and `Mad.Client.Tests`
   25/25, `Mad.Designer.Windows.Tests` 229/229.
+
+## 10. Final acceptance and lifecycle correction (2026-12-19)
+
+Starting revision `40651b3b0`; final restorative code commit `361b85650` on
+`feat/ios-ux3-ordinary-report`. Production changes are confined to UIKit files
+(`MADViewerController`, `MADOperationRefreshReload`,
+`MADRefreshOperationReload`, `MADDocumentPageController`). Shared publication
+and verified-result code, field availability/design preview/export refusal,
+cache indexes and transactions, `MADDataTableFast` synchronization/ownership,
+Designer nested scrolling/pinch/tap zoom/section scrolling/auto-resize/element
+manipulation, page chooser appearance/accessibility and all cross-platform
+sources are unchanged in this pass.
+
+### 10.1 Operation ownership and queued UI delivery
+
+Defects in `40651b3b0` were reproduced red with deterministic tests before the
+fix. On `40651b3b0`, 8 of 9 new tests failed (25 assertion failures plus one
+unexpected `No documents found` exception in the dismissal case); only the
+success-path `completedSuccessfully` test passed. The confirmed interleavings:
+
+| Case | Interleaving | Defect on `40651b3b0` | Correction and regression |
+| --- | --- | --- | --- |
+| A | A completes on a background thread while main delivery is delayed; B takes ownership first | Queued `operationDidFinish:errors:`/`setDisplayActive:` mutated the page slider (0 pages), cleared B's `refreshing` state and displayed A's error | Deliver on main, re-check ownership at mutation; `testQueuedFinishAndDisplayActiveRejectedAfterNewOwnership` |
+| B | A queues an error, then the Viewer replaces its document before delivery | Queued refresh error appeared in the replacement document's label | Capture errors, deliver on main, require the same document/ownership; `testQueuedRefreshErrorRejectedAfterOwnershipOrDocumentChange` |
+| C | A is cancelled or superseded while formatting with queued progress/page updates | Cancelled/superseded progress reached the label and changed page counts | Reject cancelled operations and revalidate on main at each status/page mutation; `testQueuedProgressRejectedAfterCancellationOrSupersession` |
+| D | A completed refresh has a pending terminal callback when a standalone reload takes ownership, and vice versa | A finished refresh's callback overwrote the reload's page count and progress after the reload took ownership | One ownership family at a time: clear the other family's terminal grace on new ownership, only the most recent finished operation in the owning family may deliver; `testTerminalGraceRejectedAcrossOperationFamilies` |
+| E | The Viewer is removed/dismissed or its document replaced before a queued completion executes | A superseded reload still installed a page controller and print renderer, then failed with `No documents found` | Invalidate ownership on `willMoveToParentViewController:nil` and `setDocument:`; validate document identity and ownership before main-only `finishReload:`; `testQueuedFinishReloadRejectedAfterOwnershipChangeOrDismissal` |
+
+Ownership state (`activeRefreshOperation`, `activeReloadOperation`,
+`lastFinishedRefreshOperation`, `lastFinishedReloadOperation`) is main-thread
+confined. `operationDidFinish:errors:`, row/page progress, formatting start,
+`setDisplayActive:`, `finishReload:`, `operationDidStart:` and the render-failure
+alert dispatch to main and re-check ownership (and cancellation for progress,
+control state and page installation) immediately before the actual UI mutation.
+`finishReload:` is main-only and additionally requires the same document
+identity. Cancellation drops the operation's pending progress and clears all
+last-finished terminal grace; document replacement and controller removal do
+the same. A just-finished operation retains eligibility only for its queued
+terminal callbacks until a newer operation of either family takes ownership;
+otherwise valid terminal delivery with no newer owner is preserved. Callbacks
+use weak Viewer/operation captures; no blocking main-thread waits or locks are
+introduced, and queued blocks retain a completed operation only until main
+executes them.
+
+`completedSuccessfully` is documented and enforced as YES only after an
+error-free, non-cancelled completion. `40651b3b0` reported YES for a refresh
+error, for cancellation, and for a reload error; a reload error was logged and
+the operation finished without an error (`errors.count == 0`). The ordinary
+and MADQL finishing paths now set NO first, propagate refresh errors, then
+reload errors, then a localized `MADOperationRefreshErrorCancelled` cancellation
+error, and set YES only on success. No production consumer of
+`completedSuccessfully` exists in the repository outside tests; the contract
+is now tested for success, refresh error, cancellation and reload error
+(`testCompletedSuccessfullyIsYesOnlyAfterSuccessfulRefresh`,
+`...IsNoOnRefreshError`, `...IsNoOnCancellation`, `...IsNoOnReloadError`) and
+asserted in live phases A and C. `BUG-047`–`BUG-049` record these defects.
+
+### 10.2 Visible-page acceptance
+
+Fixture: staged verified offline publication, **331,603 rows / 9,212 pages**,
+iOS Simulator iPhone 17 Pro (`iPhone18,1`), not a physical device. Test-only
+instrumentation records the requested index before `moveToPageAtIndex:` and the
+delivered navigation index/return after the original call; the installed
+visible page controller's page number and identity; the windowed
+`MADReportPageView -drawRect:` page, controller and view identities,
+windowed/render-success flags; the final status-label page line, slider index
+and page count; and post-drain stability (250 ms after settlement) of visible
+controller identity, slider index, status line and draw identity. Production
+contains no added logging or database reads. Display-link cadence, requests,
+completed navigation, drawing and visible settlement are reported separately.
+
+Two full passing runs (`interactive-final-visible.plist` and
+`interactive-final-visible-run2.plist`, final test/source state) all passed
+strict assertions: requested event index = requested navigation index =
+delivered navigation index = visible controller index = last drawn page index;
+visible page number = index + 1; rendered page matches the visible controller
+and view with windowed = render-success = true; final status line matches the
+expected localized page line and agrees with the slider; the final state is
+stable after the 250 ms drain; no older delivery replaced it. The `drawEvents`
+count includes multiple draws of a page during replacement/animation.
+
+| Scenario | Final index (1-based page) | Final input → visible settlement ms (run 1 / run 2) | Moves / draw events (run 1; run 2) | Notes |
+| --- | --- | --- | --- | --- |
+| Slow scrub (120 frames, 120 events) | 2152 (2,153) | 7.39 / 6.67 | 113/112; 113/112 | incremental requests, final exact |
+| Rapid scrub (180 random frames/events) | 7886 (7,887) | 6.79 / 6.72 | 169/168; 170/169 | coalesced, final exact |
+| Near-end scrub (120 frames/events) | 9211 (9,212) | 4.56 / 4.27 | 113/112; 113/112 | exact last page |
+| Burst scrub (120 frames × 4 = 480 events) | 4958 (4,959) | 6.66 / 6.54 | 112/111; 113/112 | events coalesced; final exact |
+| Reverse scrub (120 frames/events) | 2620 (2,621) | 6.45 / 6.16 | 113/112; 113/112 | opposite direction after prior moves |
+| Ordinary page turns (60) | 4665 (4,666) | 6.67 / 6.81 | 60/60; 60/60 | `moveToPageAtIndex:` + production `didFinishAnimating` status/slider sync |
+| Direct page entry `"1,234"` | 1233 (1,234) | 19.93 / 18.58 | 1/1; 1/1 | production `goToPageNumberText:`, one move |
+| Scrub after page zoom (60 frames, 60 events, 2×) | 5950 (5,951) | 6.77 / 6.43 | 57/56; 57/56 | `initialZoomScale = finalZoomScale = 2.0`, `zoomPreserved = true` |
+
+For scrubs, final input-to-navigation-call latency was 0.060–0.112 ms and
+final-event-to-navigation-call latency 0.126–0.459 ms (single run-2 direct
+entry delivery 0.204 ms); navigation returns were all YES. Display-link
+intervals were p50 ≈ 16.67 ms, p95 16.70–17.50 ms, worst 17.46–33.43 ms with
+0–2 intervals >33 ms per scenario, and post-scenario footprint was
+58.4–64.3 MB. These are simulator display-link and synthetic-event
+measurements, not a physical-device frame-rate claim.
+
+A real coordinate-driven gesture test (`MADDesignerUITests
+testViewerCoordinateScrubStagedDocument`) was run against the same staged
+fixture using the production right-edge `MADSliderPageVertical` control:
+coordinate drags at x = 0.955 of the screen, down y = 0.30 → 0.68 then reverse
+0.64 → 0.36, with screenshots and a private simulator recording. Observed
+progression in the recording: initial Page 1 of 9,212; during the down-drag the
+floating pill previewed Page 2,027 while the committed status/render remained
+Page 1; on release it settled at Page 7,150 of 9,212 with the status card and
+rendered page matching; during the reverse drag the pill previewed Page 6,610
+while the committed status/render remained Page 7,150; on release it settled at
+Page 2,835 of 9,212 with status card, pill and rendered page matching. The
+mid-drag pill is the target preview; the committed page, rendered content and
+status update on release. The test passed in 23.209 s. Sanitized pill/status
+crops (no row data) are published with the verification artifact; the raw
+recording remains private.
+
+### 10.3 First-display variance
+
+Five comparable fresh-process runs of
+`testLiveEmployeesFirstDisplayPhaseMeasurement` on the same simulator and
+verified offline fixture (one test per process, no staging changes) are
+recorded in the private `final-first-display-run1..5.plist` files:
+
+| Phase (ms) | Min | Median | Max |
+| --- | --- | --- | --- |
+| Process age at test start | 930.57 | 944.49 | 1018.40 |
+| Document open (`initWithFileURL:` + open; includes open's own receipt verification) | 48.83 | 52.42 | 92.22 |
+| Explicit `verifyCurrentResultForExportWithError:` | 1.95 | 2.09 | 2.15 |
+| Viewer controller construction | 1.16 | 1.23 | 1.72 |
+| View load | 0.91 | 0.93 | 1.71 |
+| Layout pages available | 15.65 | 25.29 | 26.52 |
+| Pages ready in slider | 17.27 | 25.29 | 26.52 |
+| First recorded page draw | 12.83 | 22.17 | 23.55 |
+| First visible settlement | 31.62 | 42.76 | 44.35 |
+| Stable after 250 ms drain | 290.10 | 301.49 | 303.46 |
+
+All five runs reported 9,212 pages, `finalStable = true` and did not need the
+manual appearance fallback. Open time was bimodal (48.8–52.4 ms in three runs,
+90.2–92.2 ms in two); the source of that ~40 ms spread was not isolated.
+Process age at test start includes app/test-runner startup before the measured
+method and is not further decomposed by this harness. No reproducible material
+regression was found, so no production change was made for first display; the
+earlier interactive harness's 455–462 ms warm value is dominated by its fixed
+wait rather than visible-page settlement (see §8).
+
+### 10.4 Final acceptance verification
+
+* Hosted `MAD Designer` unit suite at `361b85650`: 170 tests, 0 failures,
+  7 skipped (the seven private live-fixture tests when simulator staging is
+  absent); `MADStatusLabelRefreshTests` 42 tests (7 skipped, 0 failures) and
+  `MADOrdinaryReportTests` 20 tests pass.
+* Live private three-process workflow rerun at `361b85650`: phase A passed
+  (28.034 s; two verified refreshes of 331,603 rows / 9,212 pages, layout edit
+  and save, `completedSuccessfully` true; proxy accepts 1 and 2); phase B
+  passed (0.720 s; fresh process offline verification with no proxy accept
+  between phases); phase C passed (9.622 s; endpoint disabled, retry refused
+  with the prior verified generation and page retained, `completedSuccessfully`
+  false, then re-enabled retry accepted as generation 3; proxy log shows
+  `control down`, `reject_disabled`, `control up`, `accept 3`).
+* Visible interactive benchmark: two passing runs with all eight scenarios
+  strict-verified; first-display phase measurement: five passing runs;
+  coordinate scrub UI test: passed (23.209 s).
+* `MAD Viewer` target built successfully at `361b85650`; macOS
+  `./Mac/build.sh --smoke-test` completed with exit 0 (63 PASS checks).
+* Static checks at final HEAD passed: `scripts/dev/check_mad_skills.py` (17
+  guide headers, 119 literal anchors), `scripts/docs/check_links.py` (0
+  broken), `scripts/docs/check_site_facts.py` (0 mismatches/banned/moved/leaks),
+  `scripts/docs/check_registers.py` and `check_registers_test.py` (19 tests),
+  `scripts/localization/audit.py`, `scripts/localization/sync_catalog.py
+  --check` (1383 literal keys, 30 constants, 0 unresolved),
+  `scripts/localization/check_translations.py --require-complete`,
+  `scripts/dev/check_source_lists.py` (12 frameworks, 397 files) and
+  `scripts/dev/versions.py check`.
+* Impact routing: only UIKit app production files changed, so Linux/Windows
+  headless source builds were not rerun; the prior branch Linux 135/135 suites,
+  Windows 134 engine suites plus `Mad.Client.Tests` 25/25 and
+  `Mad.Designer.Windows.Tests` 229/229 from `dabecfdc8`/`8ce87306a` remain the
+  cross-platform evidence. The 331,604-page disposable variant and
+  real-layout paging benchmark were not rerun in this final pass; their
+  earlier branch results in §6 are unchanged by this UIKit-only diff.
+
+### 10.5 Limitations
+
+* Simulator measurements only; physical-device touch smoothness and frame
+  presentation remain unverified.
+* During a scrub drag the floating pill previews the target page before the
+  committed page, rendered content and status update on release; acceptance
+  checks the final settled state and post-drain stability.
+* First-display open-time variance (~40 ms) and startup decomposition below
+  process age are not resolved.
+* The live phase workflow, coordinate recording and raw logs use private
+  fixtures/content and remain outside the repository and public artifacts;
+  published evidence contains sanitized summaries and pill/status crops only.
