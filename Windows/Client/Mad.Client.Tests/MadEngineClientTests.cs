@@ -609,4 +609,57 @@ public sealed class MadEngineClientTests
 			client.Dispose();
 		}
 	}
+
+	[Fact]
+	public void ResponseParse_RejectsMalformedJson_WithAPayloadFreeStructuredError()
+	{
+		const string secret = "private-row-value-9f4c2b";
+		string line = "{\"id\":1,\"ok\":true,\"result\":[{\"v\":\"" + secret + "\"}],}";
+		MadEngineException error = Assert.Throws<MadEngineException>(() => MadEngineResponse.Parse(line));
+		Assert.Equal(-1, error.Code);
+		Assert.Contains("malformed protocol response", error.Message);
+		Assert.DoesNotContain(secret, error.Message);
+		Assert.DoesNotContain("LineNumber", error.Message);
+		Assert.DoesNotContain("BytePositionInLine", error.Message);
+	}
+
+	[Theory]
+	[InlineData("")]
+	[InlineData("[]")]
+	[InlineData("\"ok\"")]
+	[InlineData("{\"id\":1,\"ok\":\"true\",\"result\":{}}")]
+	[InlineData("{\"id\":[1],\"ok\":true,\"result\":{}}")]
+	[InlineData("{\"id\":1,\"ok\":true}")]
+	[InlineData("{\"id\":1,\"ok\":false}")]
+	[InlineData("{\"id\":1,\"ok\":false,\"error\":1}")]
+	[InlineData("{\"id\":1,\"ok\":false,\"error\":{\"code\":\"1\",\"message\":\"x\"}}")]
+	[InlineData("{\"id\":1,\"ok\":false,\"error\":{\"code\":1}}")]
+	[InlineData("{\"id\":1,\"ok\":false,\"error\":{\"code\":1,\"message\":1}}")]
+	[InlineData("{\"id\":1,\"ok\":true,\"result\":{},\"ok\":true}")]
+	[InlineData("{\"id\":1,\"ok\":true,\"result\":{},\"id\":2}")]
+	[InlineData("{\"id\":1,\"ok\":true,\"result\":{}} trailing")]
+	public void ResponseParse_RejectsMalformedProtocolShapes(string line)
+	{
+		MadEngineException error = Assert.Throws<MadEngineException>(() => MadEngineResponse.Parse(line));
+		Assert.Equal(-1, error.Code);
+		Assert.Contains("malformed protocol response", error.Message);
+	}
+
+	[Fact]
+	public void ResponseParse_AcceptsValidSuccessAndErrorShapes()
+	{
+		var success = MadEngineResponse.Parse("{\"id\":3,\"ok\":true,\"result\":{\"value\":1}}");
+		Assert.True(success.Ok);
+		Assert.Equal(3, success.Id.GetInt32());
+		Assert.Equal(1, success.Result.GetProperty("value").GetInt32());
+
+		var failure = MadEngineResponse.Parse(
+			"{\"id\":4,\"ok\":false,\"error\":{\"code\":2,\"message\":\"bad document\",\"source\":{\"name\":\"leaf\",\"queryId\":7}}}");
+		Assert.False(failure.Ok);
+		Assert.Equal(2, failure.Error!.Code);
+		Assert.Equal("bad document", failure.Error.Message);
+		Assert.Equal("leaf", failure.Error.Source!.Name);
+		Assert.Equal(7, failure.Error.Source.QueryId);
+	}
+
 }

@@ -111,6 +111,89 @@ public sealed class ExactDecimal : IComparable, IComparable<ExactDecimal>, IEqua
         return new ExactDecimal(text, negative, digits, scale);
     }
 
+    private static readonly BigInteger MaxDecimalCoefficient = (BigInteger.One << 96) - BigInteger.One;
+
+    /// <summary>Parses the canonical plain decimal text used by the exact transport
+    /// (<c>decimal-string</c>): no exponent, no leading plus, no leading zeroes in the
+    /// integer part, a fractional part only after a leading digit, and no negative zero.
+    /// Whitespace and grouping separators are refused.</summary>
+    public static ExactDecimal ParseCanonical(string text)
+    {
+        if (string.IsNullOrEmpty(text)) throw new FormatException("An exact decimal requires digits.");
+        if (text.Length > 8192) throw new FormatException("The exact decimal token is too long.");
+        int i = 0;
+        bool negative = false;
+        if (text[i] == '-')
+        {
+            negative = true;
+            i++;
+        }
+        if (i >= text.Length) throw new FormatException("An exact decimal requires digits.");
+        int integerStart = i;
+        while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
+        int integerDigits = i - integerStart;
+        if (integerDigits == 0) throw new FormatException("An exact decimal requires an integer digit.");
+        if (integerDigits > 1 && text[integerStart] == '0')
+            throw new FormatException("The exact decimal has a leading zero.");
+        int fractionDigits = 0;
+        if (i < text.Length && text[i] == '.')
+        {
+            i++;
+            int fractionStart = i;
+            while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
+            fractionDigits = i - fractionStart;
+            if (fractionDigits == 0) throw new FormatException("The decimal fraction has no digits.");
+        }
+        if (i != text.Length) throw new FormatException("The exact decimal token contains unsupported characters.");
+        bool allZeroDigits = true;
+        for (int k = integerStart; k < text.Length; k++)
+        {
+            if (text[k] != '.' && text[k] != '0') { allZeroDigits = false; break; }
+        }
+        if (negative && allZeroDigits)
+            throw new FormatException("The canonical exact decimal cannot be negative zero.");
+        return Parse(text);
+    }
+
+    /// <summary>True when this value has an exact <see cref="decimal"/> representation
+    /// preserving both its numeric value and its applicable non-negative scale (0..28).
+    /// Values outside the 96-bit coefficient, beyond scale 28, or requiring a negative
+    /// scale with a coefficient that overflows remain <see cref="ExactDecimal"/>.
+    /// </summary>
+    public bool TryGetDecimal(out decimal value)
+    {
+        value = 0m;
+        BigInteger coefficient = _digits;
+        int targetScale = _scale;
+        if (coefficient.IsZero)
+        {
+            if (targetScale > 28) return false;
+            if (targetScale < 0) targetScale = 0;
+            value = new decimal(0, 0, 0, false, (byte)targetScale);
+            return true;
+        }
+        if (targetScale > 28) return false;
+        if (targetScale < 0)
+        {
+            int shift = -targetScale;
+            if (shift > 28) return false;
+            coefficient *= BigInteger.Pow(10, shift);
+            targetScale = 0;
+        }
+        if (coefficient > MaxDecimalCoefficient) return false;
+        byte[] littleEndian = coefficient.ToByteArray(isUnsigned: true, isBigEndian: false);
+        int lo = 0, mid = 0, hi = 0;
+        for (int i = 0; i < littleEndian.Length && i < 12; i++)
+        {
+            int part = littleEndian[i] << ((i % 4) * 8);
+            if (i < 4) lo |= part;
+            else if (i < 8) mid |= part;
+            else hi |= part;
+        }
+        value = new decimal(lo, mid, hi, _negative, (byte)targetScale);
+        return true;
+    }
+
     public int CompareTo(ExactDecimal? other)
     {
         if (other is null) return 1;
@@ -138,14 +221,24 @@ public sealed class ExactDecimal : IComparable, IComparable<ExactDecimal>, IEqua
 
     public override int GetHashCode()
     {
-        // Hash the numeric value: normalize away trailing fractional zeros.
+        // Hash the numeric value, not the spelling: normalize a negative scale into
+        // the integer coefficient first (1e2, 10e1 and 0.1e3 all have coefficient 100,
+        // scale 0), then strip trailing fractional zeros (100.00 also becomes 100, 0).
         BigInteger digits = _digits;
         int scale = _scale;
         if (digits.IsZero) return 0;
-        while (scale > 0 && (digits % 10).IsZero)
+        if (scale < 0)
         {
-            digits /= 10;
-            scale--;
+            digits *= BigInteger.Pow(10, -scale);
+            scale = 0;
+        }
+        else
+        {
+            while (scale > 0 && (digits % 10).IsZero)
+            {
+                digits /= 10;
+                scale--;
+            }
         }
         return HashCode.Combine(_negative, digits, scale);
     }

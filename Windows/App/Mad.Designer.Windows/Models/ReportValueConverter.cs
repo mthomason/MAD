@@ -14,8 +14,10 @@ namespace Mad.Designer.Windows.Models;
 /// conversion so older engines and clients remain interoperable.</summary>
 public static class ReportValueConverter
 {
-    /// <summary>The largest integer the legacy JSON-number contract treats as safe.</summary>
-    public const long SafeIntegerLimit = 9007199254740992L;
+    /// <summary>The largest integer in the contiguous safe JSON-number range.
+    /// ±2^53 are individually exact doubles, but 2^53+1 is not, so exact transport
+    /// quotes values outside ±(2^53-1) as canonical strings.</summary>
+    public const long SafeIntegerLimit = 9007199254740991L;
 
     private static readonly HashSet<string> KnownEncodings = new(StringComparer.Ordinal)
     {
@@ -56,12 +58,44 @@ public static class ReportValueConverter
         };
     }
 
+    /// <summary>Validates that a declared exact column type is compatible with its
+    /// encoding.  The type names are the engine's stable MADDataType tails.</summary>
+    public static void ValidateTypeEncoding(string? type, string encoding, string columnKey)
+    {
+        if (type == null)
+        {
+            if (encoding != "string")
+                throw new FormatException(
+                    $"Exact column '{columnKey}' declares no type but encoding '{encoding}' requires one.");
+            return;
+        }
+        string expected = type switch
+        {
+            "Decimal" => "decimal-string",
+            "Integer" or "Long" or "LongLong" or "Short" or "Int24" or "Year" => "integer",
+            "Float" or "Double" or "Number" => "number",
+            "Bit" => "boolean",
+            "Blob" or "Image" or "Geometry" => "base64",
+            "String" or "VarChar" or "Date" or "Time" or "DateTime" or "TimeStamp"
+                or "Set" or "Enum" or "Unknown" or "Null" => "string",
+            _ => throw new FormatException($"Exact column '{columnKey}' declares unsupported type '{type}'."),
+        };
+        if (!string.Equals(expected, encoding, StringComparison.Ordinal))
+            throw new FormatException(
+                $"Exact column '{columnKey}' declares type '{type}' with incompatible encoding '{encoding}'.");
+    }
+
     private static object? LegacyNumber(JsonElement element)
     {
-        // The historical client used GetDecimal(); keep that for values it represents,
-        // and keep the raw token exactly when decimal would round or overflow.
-        if (element.TryGetDecimal(out decimal value)) return value;
-        return ExactDecimal.Parse(element.GetRawText());
+        // TryGetDecimal succeeds through rounded values on some inputs (a 38-digit
+        // token inside decimal magnitude but beyond its 28-29 significant digits).
+        // Accept decimal only when the parsed value reproduces the token's exact
+        // numeric value and applicable scale; otherwise preserve the raw token in
+        // ExactDecimal.  This cannot recover digits an older engine already lost
+        // before serialization.
+        ExactDecimal exact = ExactDecimal.Parse(element.GetRawText());
+        if (exact.TryGetDecimal(out decimal value)) return value;
+        return exact;
     }
 
     private static string ExactString(JsonElement element, string columnKey)
@@ -82,7 +116,8 @@ public static class ReportValueConverter
         byte[] buffer = ArrayPool<byte>.Shared.Rent((text.Length / 4) * 3);
         try
         {
-            if (!Convert.TryFromBase64String(text, buffer, out _))
+            if (!Convert.TryFromBase64String(text, buffer, out int written) ||
+                Convert.ToBase64String(buffer, 0, written) != text)
                 throw new FormatException($"Column '{columnKey}' contains malformed base64 data.");
         }
         finally
@@ -106,10 +141,30 @@ public static class ReportValueConverter
     {
         if (element.ValueKind != JsonValueKind.Number)
             throw new FormatException($"Column '{columnKey}' declares numeric encoding but the cell is not a JSON number.");
-        double value = element.GetDouble();
+        double value;
+        try
+        {
+            value = element.GetDouble();
+        }
+        catch (FormatException exception)
+        {
+            throw new FormatException($"Column '{columnKey}' contains a malformed numeric value.", exception);
+        }
         if (!double.IsFinite(value))
             throw new FormatException($"Column '{columnKey}' contains a non-finite number.");
+        if (value == 0.0 && RawNumberHasNonzeroDigit(element.GetRawText()))
+            throw new FormatException($"Column '{columnKey}' contains a numeric value outside the supported double range.");
         return value;
+    }
+
+    private static bool RawNumberHasNonzeroDigit(string raw)
+    {
+        foreach (char c in raw)
+        {
+            if (c == 'e' || c == 'E') break;
+            if (c >= '1' && c <= '9') return true;
+        }
+        return false;
     }
 
     private static object ExactInteger(JsonElement element, string columnKey)
@@ -142,7 +197,7 @@ public static class ReportValueConverter
         string text = element.GetString() ?? "";
         try
         {
-            return ExactDecimal.Parse(text);
+            return ExactDecimal.ParseCanonical(text);
         }
         catch (FormatException exception)
         {
@@ -156,6 +211,7 @@ public static class ReportValueConverter
         int i = text[0] == '-' ? 1 : 0;
         if (i == text.Length) return false;
         if (text.Length - i > 1 && text[i] == '0') return false;
+        if (text[0] == '-' && text.Length - i == 1 && text[i] == '0') return false;
         for (; i < text.Length; i++)
         {
             if (!char.IsAsciiDigit(text[i])) return false;

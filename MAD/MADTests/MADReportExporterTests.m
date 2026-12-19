@@ -5948,11 +5948,13 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 - (void)testExactJSONExportDeclaresEncodingsAndPreservesValues {
 	NSString *directory = MADTestTextTemporaryDirectory();
 	NSArray<NSString *> *keys = @[
-		@"id", @"unsafe", @"i64max", @"i64min", @"amount", @"big", @"neg",
+		@"id", @"unsafe", @"i64max", @"i64min", @"safe", @"at53", @"negsafe", @"negat53",
+		@"amount", @"big", @"neg",
 		@"flag", @"text", @"nultext", @"emptytext", @"blob", @"emptyblob", @"nothing",
 	];
 	NSArray<NSNumber *> *types = @[
 		@(MADDataTypeInteger), @(MADDataTypeLongLong), @(MADDataTypeLongLong), @(MADDataTypeLongLong),
+		@(MADDataTypeLongLong), @(MADDataTypeLongLong), @(MADDataTypeLongLong), @(MADDataTypeLongLong),
 		@(MADDataTypeDecimal), @(MADDataTypeDecimal), @(MADDataTypeDecimal),
 		@(MADDataTypeBit), @(MADDataTypeString), @(MADDataTypeString), @(MADDataTypeString),
 		@(MADDataTypeBlob), @(MADDataTypeBlob), @(MADDataTypeString),
@@ -5971,6 +5973,14 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 	maxField.testDataType = MADDataTypeLongLong;
 	MADTestTypedSchemaField *minField = [[MADTestTypedSchemaField alloc] init];
 	minField.testDataType = MADDataTypeLongLong;
+	MADTestTypedSchemaField *safeField = [[MADTestTypedSchemaField alloc] init];
+	safeField.testDataType = MADDataTypeLongLong;
+	MADTestTypedSchemaField *at53Field = [[MADTestTypedSchemaField alloc] init];
+	at53Field.testDataType = MADDataTypeLongLong;
+	MADTestTypedSchemaField *negSafeField = [[MADTestTypedSchemaField alloc] init];
+	negSafeField.testDataType = MADDataTypeLongLong;
+	MADTestTypedSchemaField *negAt53Field = [[MADTestTypedSchemaField alloc] init];
+	negAt53Field.testDataType = MADDataTypeLongLong;
 	MADTestTypedSchemaField *flagField = [[MADTestTypedSchemaField alloc] init];
 	flagField.testDataType = MADDataTypeBit;
 	MADTestTypedSchemaField *textField = [[MADTestTypedSchemaField alloc] init];
@@ -5987,6 +5997,7 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 	nothingField.testDataType = MADDataTypeString;
 	NSDictionary *fields = @{
 		@"id": idField, @"unsafe": unsafeField, @"i64max": maxField, @"i64min": minField,
+		@"safe": safeField, @"at53": at53Field, @"negsafe": negSafeField, @"negat53": negAt53Field,
 		@"amount": amount, @"big": big, @"neg": neg, @"flag": flagField,
 		@"text": textField, @"nultext": nulTextField, @"emptytext": emptyTextField,
 		@"blob": blobField, @"emptyblob": emptyBlobField, @"nothing": nothingField,
@@ -5998,6 +6009,10 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 		@"unsafe": @9007199254740993LL,
 		@"i64max": @(LLONG_MAX),
 		@"i64min": @(LLONG_MIN),
+		@"safe": @9007199254740991LL,
+		@"at53": @9007199254740992LL,
+		@"negsafe": @-9007199254740991LL,
+		@"negat53": @-9007199254740992LL,
 		@"amount": [NSDecimalNumber decimalNumberWithString: @"12345678901234.5678"],
 		@"big": [NSDecimalNumber decimalNumberWithString: @"1234567890123456789012345678.1234567891"],
 		@"neg": [NSDecimalNumber decimalNumberWithString: @"-0.0001"],
@@ -6022,6 +6037,10 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 	XCTAssertTrue([text rangeOfString: @"\"encoding\": \"decimal-string\""].location != NSNotFound);
 	XCTAssertTrue([text rangeOfString: @"\"unsafe\": \"9007199254740993\""].location != NSNotFound);
 	XCTAssertTrue([text rangeOfString: @"\"i64min\": \"-9223372036854775808\""].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"safe\": 9007199254740991"].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"at53\": \"9007199254740992\""].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"negsafe\": -9007199254740991"].location != NSNotFound);
+	XCTAssertTrue([text rangeOfString: @"\"negat53\": \"-9007199254740992\""].location != NSNotFound);
 	XCTAssertTrue([text rangeOfString: @"\"amount\": \"12345678901234.5678\""].location != NSNotFound);
 	XCTAssertTrue([text rangeOfString: @"\"big\": \"1234567890123456789012345678.1234567891\""].location != NSNotFound);
 	XCTAssertTrue([text rangeOfString: @"\"text\": \"00123\""].location != NSNotFound);
@@ -6033,6 +6052,10 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 	XCTAssertEqualObjects(row[@"unsafe"], @"9007199254740993");
 	XCTAssertEqualObjects(row[@"i64max"], @"9223372036854775807");
 	XCTAssertEqualObjects(row[@"i64min"], @"-9223372036854775808");
+	XCTAssertEqualObjects(row[@"safe"], @9007199254740991LL);
+	XCTAssertEqualObjects(row[@"at53"], @"9007199254740992");
+	XCTAssertEqualObjects(row[@"negsafe"], @-9007199254740991LL);
+	XCTAssertEqualObjects(row[@"negat53"], @"-9007199254740992");
 	XCTAssertEqualObjects(row[@"amount"], @"12345678901234.5678");
 	XCTAssertEqualObjects(row[@"big"], @"1234567890123456789012345678.1234567891");
 	XCTAssertEqualObjects(row[@"neg"], @"-0.0001");

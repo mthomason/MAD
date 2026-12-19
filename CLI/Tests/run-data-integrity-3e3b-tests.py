@@ -154,6 +154,10 @@ def make_fixture(db: Path) -> None:
         i64_max INTEGER,
         i64_min INTEGER,
         above_safe INTEGER,
+        safe_max INTEGER,
+        at_two53 INTEGER,
+        neg_safe_max INTEGER,
+        neg_at_two53 INTEGER,
         dec_38_10 TEXT MAD_DECIMAL(38,10),
         dec_18_4 TEXT MAD_DECIMAL(18,4),
         flag INTEGER,
@@ -200,13 +204,14 @@ def make_fixture(db: Path) -> None:
         (6, None, "2024-03-10", "2024-03-10 00:00:00", None, None, "1.0000", "2.0000", 0, "plain", None),
     ])
     conn.execute(
-        "INSERT INTO exact_types VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO exact_types VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (1, 9223372036854775807, -9223372036854775808, 9007199254740993,
+         9007199254740991, 9007199254740992, -9007199254740991, -9007199254740992,
          "1234567890123456789012345678.1234567891", "12345678901234.5678",
          0, "", "a" + chr(0) + "b", b"\x00\xff\x10opaque", b"", None))
     conn.execute(
-        "INSERT INTO exact_types VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        (2, None, None, None, None, None, 1, "00123", "", None, None, b"\x01\x02"))
+        "INSERT INTO exact_types VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (2, None, None, None, None, None, None, None, None, None, 1, "00123", "", None, None, b"\x01\x02"))
     # Insert the nested fixture in reverse acquisition order; the query ORDER BY
     # decides detail order, never the insert order.
     conn.executemany("INSERT INTO nested VALUES (?,?,?,?,?,?)", list(reversed(ROWS_NESTED)))
@@ -911,7 +916,9 @@ def main() -> int:
     # ---------------------------------------------------------------- BUG-052
     exact_sql = (
         "SELECT x.id AS id, x.i64_max AS i64_max, x.i64_min AS i64_min,\n"
-        "       x.above_safe AS above_safe, x.dec_38_10 AS dec_38_10, x.dec_18_4 AS dec_18_4,\n"
+        "       x.above_safe AS above_safe, x.safe_max AS safe_max, x.at_two53 AS at_two53,\n"
+        "       x.neg_safe_max AS neg_safe_max, x.neg_at_two53 AS neg_at_two53,\n"
+        "       x.dec_38_10 AS dec_38_10, x.dec_18_4 AS dec_18_4,\n"
         "       x.flag AS flag, x.text_empty AS text_empty, x.text_nul AS text_nul,\n"
         "       x.blob_opaque AS blob_opaque, x.blob_empty AS blob_empty, x.payload AS payload\n"
         "FROM src.exact_types AS x\nORDER BY x.id ASC;\n")
@@ -932,6 +939,10 @@ def main() -> int:
           '"i64_max": "9223372036854775807"' in exact_text and
           '"i64_min": "-9223372036854775808"' in exact_text and
           '"above_safe": "9007199254740993"' in exact_text and
+          '"safe_max": 9007199254740991' in exact_text and
+          '"at_two53": "9007199254740992"' in exact_text and
+          '"neg_safe_max": -9007199254740991' in exact_text and
+          '"neg_at_two53": "-9007199254740992"' in exact_text and
           '"dec_38_10": "1234567890123456789012345678.1234567891"' in exact_text and
           '"dec_18_4": "12345678901234.5678"' in exact_text,
           exact_text[:1800])
@@ -998,6 +1009,8 @@ def main() -> int:
           "12345678901234.5678" in exact_row and "9223372036854775807" in exact_row and
           "-9223372036854775808" in exact_row and "9007199254740993" in exact_row and
           "1234567890123456789012345678.1234567891" in exact_row and
+          9007199254740991 in exact_row and "9007199254740992" in exact_row and
+          -9007199254740991 in exact_row and "-9007199254740992" in exact_row and
           "a" + chr(0) + "b" in exact_row and base64_bytes(b"\x00\xff\x10opaque") in exact_row and
           "" in exact_row and None in exact_row, (exact_node.get("columns"), exact_row))
     check("serve rejects a non-boolean exact parameter",
@@ -1018,6 +1031,8 @@ def main() -> int:
             "const checks=[d.format==='mad.report/2',"
             "r0.i64_max==='9223372036854775807', r0.i64_min==='-9223372036854775808',"
             "r0.above_safe==='9007199254740993',"
+            "r0.safe_max===9007199254740991, r0.at_two53==='9007199254740992',"
+            "r0.neg_safe_max===-9007199254740991, r0.neg_at_two53==='-9007199254740992',"
             "r0.dec_38_10==='1234567890123456789012345678.1234567891',"
             "r0.dec_18_4==='12345678901234.5678', r0.text_empty==='',"
             "r0.text_nul==='a\\u0000b', r0.blob_empty==='', r0.payload===null,"

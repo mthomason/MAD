@@ -56,36 +56,135 @@ public sealed class MadEngineResponse
 	public JsonElement Result { get; set; }
 	public MadEngineError? Error { get; set; }
 
-	public static MadEngineResponse Parse(string line)
+	public static MadEngineResponse Parse(string line) => Parse(line, null);
+
+	internal static MadEngineResponse Parse(string line, string? method)
 	{
-		using var document = JsonDocument.Parse(line);
-		var root = document.RootElement;
-		var response = new MadEngineResponse();
-		if (root.TryGetProperty("id", out var id)) response.Id = id.Clone();
-		if (root.TryGetProperty("ok", out var ok)) response.Ok = ok.GetBoolean();
-		if (root.TryGetProperty("result", out var result)) response.Result = result.Clone();
-		if (root.TryGetProperty("error", out var error))
+		if (string.IsNullOrWhiteSpace(line))
 		{
-			response.Error = new MadEngineError
-			{
-				Code = error.GetProperty("code").GetInt32(),
-				Message = error.GetProperty("message").GetString() ?? "",
-			};
-			if (error.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object)
-			{
-				response.Error.Source = new MadEngineErrorSource
-				{
-					Name = source.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String
-						? name.GetString() ?? "" : "",
-					QueryId = source.TryGetProperty("queryId", out var queryId) && queryId.ValueKind == JsonValueKind.Number
-						? queryId.GetInt64() : 0,
-					ConnectionString = source.TryGetProperty("connectionString", out var connectionString)
-						&& connectionString.ValueKind == JsonValueKind.String
-						? connectionString.GetString() ?? "" : "",
-				};
-			}
+			throw MalformedResponse(method, "the response line was empty");
 		}
-		return response;
+		JsonDocument document;
+		try
+		{
+			document = JsonDocument.Parse(line);
+		}
+		catch (JsonException)
+		{
+			// Do not include the raw line or its parser exception text here: a
+			// malformed legacy response can carry row values that must not reach
+			// errors, logs or the WPF UI.
+			throw MalformedResponse(method, "the response was not valid JSON");
+		}
+		using (document)
+		{
+			var root = document.RootElement;
+			if (root.ValueKind != JsonValueKind.Object)
+			{
+				throw MalformedResponse(method, "the response was not a JSON object");
+			}
+			var response = new MadEngineResponse();
+			var seen = new HashSet<string>(StringComparer.Ordinal);
+			bool sawOk = false;
+			bool sawError = false;
+			foreach (var property in root.EnumerateObject())
+			{
+				if (!seen.Add(property.Name))
+				{
+					throw MalformedResponse(method, "the response repeated a member");
+				}
+				switch (property.Name)
+				{
+					case "id":
+						if (property.Value.ValueKind != JsonValueKind.Number &&
+							property.Value.ValueKind != JsonValueKind.String &&
+							property.Value.ValueKind != JsonValueKind.Null)
+						{
+							throw MalformedResponse(method, "the response id had an unsupported type");
+						}
+						response.Id = property.Value.Clone();
+						break;
+					case "ok":
+						if (property.Value.ValueKind != JsonValueKind.True &&
+							property.Value.ValueKind != JsonValueKind.False)
+						{
+							throw MalformedResponse(method, "the response ok member was not a boolean");
+						}
+						response.Ok = property.Value.GetBoolean();
+						sawOk = true;
+						break;
+					case "result":
+						response.Result = property.Value.Clone();
+						break;
+					case "error":
+						sawError = true;
+						response.Error = ParseError(property.Value, method);
+						break;
+				}
+			}
+			if (!sawOk)
+			{
+				throw MalformedResponse(method, "the response had no ok member");
+			}
+			if (response.Ok)
+			{
+				if (!seen.Contains("result"))
+				{
+					throw MalformedResponse(method, "the successful response had no result member");
+				}
+			}
+			else if (!sawError || response.Error == null)
+			{
+				throw MalformedResponse(method, "the error response had no error member");
+			}
+			return response;
+		}
+	}
+
+	private static MadEngineError ParseError(JsonElement error, string? method)
+	{
+		if (error.ValueKind != JsonValueKind.Object)
+		{
+			throw MalformedResponse(method, "the error member was not a JSON object");
+		}
+		int code;
+		if (!error.TryGetProperty("code", out var codeValue) ||
+			codeValue.ValueKind != JsonValueKind.Number ||
+			!codeValue.TryGetInt32(out code))
+		{
+			throw MalformedResponse(method, "the error member had no integer code");
+		}
+		string message;
+		if (!error.TryGetProperty("message", out var messageValue) ||
+			messageValue.ValueKind != JsonValueKind.String)
+		{
+			throw MalformedResponse(method, "the error member had no string message");
+		}
+		message = messageValue.GetString() ?? "";
+		var parsed = new MadEngineError { Code = code, Message = message };
+		if (error.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object)
+		{
+			parsed.Source = new MadEngineErrorSource
+			{
+				Name = source.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String
+					? name.GetString() ?? "" : "",
+				QueryId = source.TryGetProperty("queryId", out var queryId) && queryId.ValueKind == JsonValueKind.Number
+					? queryId.GetInt64() : 0,
+				ConnectionString = source.TryGetProperty("connectionString", out var connectionString)
+					&& connectionString.ValueKind == JsonValueKind.String
+					? connectionString.GetString() ?? "" : "",
+			};
+		}
+		return parsed;
+	}
+
+	private static MadEngineException MalformedResponse(string? method, string detail)
+	{
+		string target = string.IsNullOrEmpty(method)
+			? "the engine request"
+			: $"the engine request '{method}'";
+		return new MadEngineException(-1,
+			$"the engine returned a malformed protocol response for {target}: {detail}. No response value was accepted; the engine session remains available for subsequent requests.");
 	}
 
 	/// <summary>Throws a <see cref="MadEngineException"/> when the response is not `ok`.</summary>
@@ -223,7 +322,14 @@ public sealed class MadEngineClient : IDisposable
 		{
 			throw new MadEngineException(-1, "the engine closed its standard output before answering");
 		}
-		return MadEngineResponse.Parse(line);
+		MadEngineResponse response = MadEngineResponse.Parse(line, method);
+		if (response.Id.ValueKind != JsonValueKind.Number ||
+			!response.Id.TryGetInt32(out int responseId) || responseId != id)
+		{
+			throw new MadEngineException(-1,
+				$"the engine answered a different request while handling '{method}'; the response stream is out of order and no value was accepted.");
+		}
+		return response;
 	}
 
 	/// <summary>Sends a request and returns its `result` member, throwing on `ok: false`.</summary>
@@ -246,7 +352,7 @@ public sealed class MadEngineClient : IDisposable
 		{
 			throw new MadEngineException(-1, "the engine closed its standard output before answering");
 		}
-		return MadEngineResponse.Parse(reply);
+		return MadEngineResponse.Parse(reply, "raw request");
 	}
 
 	/// <summary>`engine-info` -- the running engine's identity.  An engine older than

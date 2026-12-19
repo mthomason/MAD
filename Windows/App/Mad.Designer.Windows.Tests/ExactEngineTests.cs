@@ -20,7 +20,9 @@ public sealed class ExactEngineTests
 {
     private const string Madql = """
 SELECT x.id AS id, x.i64_max AS i64_max, x.i64_min AS i64_min,
-       x.above_safe AS above_safe, x.dec_38_10 AS dec_38_10, x.dec_18_4 AS dec_18_4,
+       x.above_safe AS above_safe, x.safe_max AS safe_max, x.at_two53 AS at_two53,
+       x.neg_safe_max AS neg_safe_max, x.neg_at_two53 AS neg_at_two53,
+       x.dec_38_10 AS dec_38_10, x.dec_18_4 AS dec_18_4,
        x.flag AS flag, x.text_empty AS text_empty, x.text_nul AS text_nul,
        x.blob_opaque AS blob_opaque, x.blob_empty AS blob_empty, x.payload AS payload
 FROM src.exact_types AS x
@@ -120,6 +122,10 @@ ORDER BY x.id ASC;
                 Assert.Equal(long.MaxValue, row["i64_max"]);
                 Assert.Equal(long.MinValue, row["i64_min"]);
                 Assert.Equal(9007199254740993L, row["above_safe"]);
+                Assert.Equal(9007199254740991L, row["safe_max"]);
+                Assert.Equal(9007199254740992L, row["at_two53"]);
+                Assert.Equal(-9007199254740991L, row["neg_safe_max"]);
+                Assert.Equal(-9007199254740992L, row["neg_at_two53"]);
                 Assert.Equal("1234567890123456789012345678.1234567891", Decimal(row["dec_38_10"]).Text);
                 Assert.Equal("12345678901234.5678", Decimal(row["dec_18_4"]).Text);
                 Assert.Equal(0L, row["flag"]);
@@ -154,14 +160,18 @@ ORDER BY x.id ASC;
                 Assert.Equal(long.MaxValue, positional[1]);
                 Assert.Equal(long.MinValue, positional[2]);
                 Assert.Equal(9007199254740993L, positional[3]);
-                Assert.Equal("1234567890123456789012345678.1234567891", Decimal(positional[4]).Text);
-                Assert.Equal("12345678901234.5678", Decimal(positional[5]).Text);
-                Assert.Equal(0L, positional[6]);
-                Assert.Equal("", positional[7]);
-                Assert.Equal("a\0b", positional[8]);
-                Assert.Equal("AP8Qb3BhcXVl", positional[9]);
-                Assert.Equal("", positional[10]);
-                Assert.Null(positional[11]);
+                Assert.Equal(9007199254740991L, positional[4]);
+                Assert.Equal(9007199254740992L, positional[5]);
+                Assert.Equal(-9007199254740991L, positional[6]);
+                Assert.Equal(-9007199254740992L, positional[7]);
+                Assert.Equal("1234567890123456789012345678.1234567891", Decimal(positional[8]).Text);
+                Assert.Equal("12345678901234.5678", Decimal(positional[9]).Text);
+                Assert.Equal(0L, positional[10]);
+                Assert.Equal("", positional[11]);
+                Assert.Equal("a\0b", positional[12]);
+                Assert.Equal("AP8Qb3BhcXVl", positional[13]);
+                Assert.Equal("", positional[14]);
+                Assert.Null(positional[15]);
                 var summary = await service.NodeResultAsync(open.Handle, summary: true);
                 Assert.False(string.IsNullOrEmpty(node.Generation));
                 Assert.Equal(node.Generation, summary.Generation);
@@ -172,14 +182,28 @@ ORDER BY x.id ASC;
                 Assert.Equal("mad.report/1", legacy.Format);
                 await Assert.ThrowsAsync<NotSupportedException>(
                     () => service.ExportAsync(open.Handle, "csv", exact: true));
-                // The legacy node-result transport cannot encode the binary column; it fails explicitly.
-                await Assert.ThrowsAsync<MadEngineException>(
-                    () => service.NodeResultAsync(open.Handle, exact: false));
+                await Assert.ThrowsAsync<NotSupportedException>(
+                    () => service.ExportToPathAsync(open.Handle, "csv", Path.Combine(work, "exact-refused.csv"), exact: true));
 
                 string outPath = Path.Combine(work, "exact-out.json");
                 long bytes = await service.ExportToPathAsync(open.Handle, "json", outPath);
                 Assert.True(bytes > 0);
                 Assert.Equal("mad.report/2", MadReport.Parse(File.ReadAllText(outPath)).Format);
+                string explicitOutPath = Path.Combine(work, "exact-explicit.json");
+                Assert.True(await service.ExportToPathAsync(open.Handle, "json", explicitOutPath, exact: true) > 0);
+                Assert.Equal("mad.report/2", MadReport.Parse(File.ReadAllText(explicitOutPath)).Format);
+                string legacyOutPath = Path.Combine(work, "legacy-out.json");
+                Assert.True(await service.ExportToPathAsync(open.Handle, "json", legacyOutPath, exact: false) > 0);
+                Assert.Equal("mad.report/1", MadReport.Parse(File.ReadAllText(legacyOutPath)).Format);
+
+                // The legacy node-result transport cannot encode the binary column; it fails explicitly.
+                await Assert.ThrowsAsync<MadEngineException>(
+                    () => service.NodeResultAsync(open.Handle, exact: false));
+                // A refused legacy request does not corrupt or desynchronize the session.
+                NodeResult afterRefusal = await service.NodeResultAsync(open.Handle);
+                Assert.Equal("exact", afterRefusal.ValueEncoding);
+                Assert.Equal(2, afterRefusal.RowCount);
+                Assert.Equal(2, (await service.NodeResultAsync(open.Handle, exact: true)).RowCount);
             }
             else
             {
@@ -190,9 +214,29 @@ ORDER BY x.id ASC;
                 await Assert.ThrowsAsync<MadEngineException>(
                     () => service.ExportAsync(open.Handle, "json", exact: true));
                 await Assert.ThrowsAsync<MadEngineException>(
-                    () => service.NodeResultAsync(open.Handle, exact: true));
+                    () => service.ExportToPathAsync(open.Handle, "json", Path.Combine(work, "exact-refused.json"), exact: true));
                 await Assert.ThrowsAsync<MadEngineException>(
+                    () => service.NodeResultAsync(open.Handle, exact: true));
+                string legacyOutPath = Path.Combine(work, "pinned-legacy-out.json");
+                Assert.True(await service.ExportToPathAsync(open.Handle, "json", legacyOutPath, exact: false) > 0);
+                Assert.Equal("mad.report/1", MadReport.Parse(File.ReadAllText(legacyOutPath)).Format);
+
+                // The pinned Windows CI engine (f645c14d) emits malformed JSON for a legacy
+                // node-result containing binary.  The production boundary must report a
+                // structured, payload-free error of the exact contract type, and the
+                // session must remain usable for the next request.
+                MadEngineException malformed = await Assert.ThrowsAsync<MadEngineException>(
                     () => service.NodeResultAsync(open.Handle));
+                Assert.Equal(-1, malformed.Code);
+                Assert.Contains("malformed protocol response", malformed.Message);
+                Assert.DoesNotContain("AP8Qb3BhcXVl", malformed.Message);
+                Assert.DoesNotContain("12345678901234.5678", malformed.Message);
+                NodeResult summaryAfter = await service.NodeResultAsync(open.Handle, summary: true, exact: false);
+                Assert.Equal(2, summaryAfter.RowCount);
+                Assert.Empty(summaryAfter.Rows);
+                Assert.NotNull(await service.EngineInfoAsync());
+                Assert.Equal("mad.report/1",
+                    MadReport.Parse(await service.ExportAsync(open.Handle, "json", exact: false)).Format);
             }
         }
         finally

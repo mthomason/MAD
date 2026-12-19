@@ -162,6 +162,9 @@ static BOOL MADReportBinaryDataType(MADDataType dataType) {
 }
 
 static BOOL MADReportExactIntegerDigitsAreSafe(NSString *digits) {
+	// The contiguous safe IEEE-754 integer range is ±(2^53 - 1).  ±2^53 are
+	// individually exact doubles, but 2^53 + 1 is not representable, so bare JSON
+	// integers stop at 9007199254740991 and ±2^53 are quoted like larger values.
 	if (digits.length == 0) return NO;
 	const char *text = digits.UTF8String;
 	if (text == NULL) return NO;
@@ -169,7 +172,7 @@ static BOOL MADReportExactIntegerDigitsAreSafe(NSString *digits) {
 	size_t length = strlen(text);
 	if (length < 16) return YES;
 	if (length > 16) return NO;
-	return strcmp(text, "9007199254740992") <= 0;
+	return strcmp(text, "9007199254740991") <= 0;
 }
 
 static NSString *MADReportExactIntegerDigits(id value, NSError **error) {

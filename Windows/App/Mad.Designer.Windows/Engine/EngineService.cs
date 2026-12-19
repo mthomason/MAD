@@ -543,6 +543,72 @@ public sealed class EngineService : IAsyncDisposable
 
     private static bool ExactExporterFormat(string format) => format == "json" || format == "json-report";
 
+    /// <summary>Verifies the prefix of an exact report written through the engine's
+    /// file path.  The JSON exporter emits the schema identifier first, so reading a
+    /// bounded prefix distinguishes exact <c>mad.report/2</c> from a downgraded
+    /// <c>mad.report/1</c> without loading a large report into memory.</summary>
+    internal static void ValidateExactReportFile(string path)
+    {
+        try
+        {
+            using FileStream stream = File.OpenRead(path);
+            byte[] buffer = new byte[65536];
+            int length = 0;
+            while (length < buffer.Length)
+            {
+                int read = stream.Read(buffer, length, buffer.Length - length);
+                if (read == 0) break;
+                length += read;
+            }
+            if (length == 0)
+            {
+                throw new MadEngineException(-1,
+                    "the engine reported an exact report file that is empty; no exported file was accepted.");
+            }
+            bool complete = length < buffer.Length;
+            var reader = new Utf8JsonReader(buffer.AsSpan(0, length), isFinalBlock: complete, state: default);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                throw new MadEngineException(-1,
+                    "the engine did not write an exact report object; no exported file was accepted.");
+            }
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.EndObject) break;
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                {
+                    throw new MadEngineException(-1,
+                        "the engine wrote a malformed exact report object; no exported file was accepted.");
+                }
+                bool isFormat = reader.ValueTextEquals("format");
+                if (!reader.Read())
+                {
+                    throw new MadEngineException(-1,
+                        "the engine wrote an incomplete exact report object; no exported file was accepted.");
+                }
+                if (isFormat)
+                {
+                    if (reader.TokenType == JsonTokenType.String && reader.GetString() == "mad.report/2")
+                        return;
+                    throw new MadEngineException(-1,
+                        "the engine did not honor the exact report request for the exported file; no lossy result was accepted.");
+                }
+                reader.Skip();
+            }
+            throw new MadEngineException(-1,
+                "the engine did not write the exact report schema identifier; no exported file was accepted.");
+        }
+        catch (MadEngineException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or NotSupportedException or InvalidOperationException)
+        {
+            throw new MadEngineException(-1,
+                "the exact report file could not be verified; no exported file was accepted.");
+        }
+    }
+
     /// <summary>Decides whether an export asks for the exact typed transport.  Omitted
     /// (<paramref name="exact"/> null) opts in when the running engine advertises
     /// <c>exact-values</c>, so older engines keep working; an explicit true refuses an
@@ -572,13 +638,21 @@ public sealed class EngineService : IAsyncDisposable
         string data = result.GetProperty("data").GetString() ?? "";
         if (exactValues)
         {
-            using var document = JsonDocument.Parse(data);
-            if (!document.RootElement.TryGetProperty("format", out var formatElement) ||
-                formatElement.ValueKind != JsonValueKind.String ||
-                formatElement.GetString() != "mad.report/2")
+            try
+            {
+                using var document = JsonDocument.Parse(data);
+                if (!document.RootElement.TryGetProperty("format", out var formatElement) ||
+                    formatElement.ValueKind != JsonValueKind.String ||
+                    formatElement.GetString() != "mad.report/2")
+                {
+                    throw new MadEngineException(-1,
+                        "the engine did not honor the exact report request; no lossy result was accepted.");
+                }
+            }
+            catch (JsonException)
             {
                 throw new MadEngineException(-1,
-                    "the engine did not honor the exact report request; no lossy result was accepted.");
+                    "the engine returned malformed exact report JSON; no result was accepted.");
             }
         }
         return data;
@@ -602,7 +676,9 @@ public sealed class EngineService : IAsyncDisposable
         if (exactValues) parameters["exact"] = true;
         if (!string.IsNullOrEmpty(generation)) parameters["generation"] = generation;
         var result = await CallAsync("export", parameters).ConfigureAwait(false);
-        return result.GetProperty("bytes").GetInt64();
+        long bytes = result.GetProperty("bytes").GetInt64();
+        if (exactValues) ValidateExactReportFile(path);
+        return bytes;
     }
 
     /// <summary>Reads one node's materialized rows — the query-scoped result read. Omitted,
@@ -641,7 +717,7 @@ public sealed class EngineService : IAsyncDisposable
                     "the engine did not honor the exact node-result request; no lossy result was accepted.");
             }
         }
-        return NodeResult.Parse(result);
+        return NodeResult.Parse(result, summary);
     }
 
     /// <summary>Lists durable recovery sessions.  A null path lists them all.</summary>
