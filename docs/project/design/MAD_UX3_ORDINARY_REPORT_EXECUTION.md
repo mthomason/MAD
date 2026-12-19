@@ -305,6 +305,10 @@ physical-device results.
   passed 58 verify items and MADSERVE 493/493.
 * iOS apps: `MAD Designer` hosted unit suite 147 tests passed (5 live-fixture
   tests skipped without private staging) and `MAD Viewer` built successfully.
-* Windows: source inventory updated for `MADDocumentExecution.m` and
-  `MADProgressTracker.m`; cross-platform verification status is recorded in the
-  branch handoff (isolated checkout, not `C:\dev\MAD`).
+* Windows: isolated checkout of `486c091ed` (shared/engine source identical
+  through `dc2cc2638`) under `C:\dev\MAD-ux3-486c091ed`, leaving `C:\dev\MAD`
+  untouched; `Windows/Engine/build.ps1 -SkipToolchain` built 135 executables
+  with 0 failures, including `MADPublicationIntegrityTests` (5/5);
+  `dotnet test` passed `Mad.Client.Tests` 25/25 and
+  `Mad.Designer.Windows.Tests` 229/229.  Evidence logs stay in the private run
+  directory.
