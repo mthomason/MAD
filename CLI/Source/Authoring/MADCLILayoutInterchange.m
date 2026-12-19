@@ -371,19 +371,40 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 					}
 				} else if ([element isKindOfClass: [RptqDocumentElementAggregate class]]) {
 					RptqDocumentElementAggregate *aggregate = (RptqDocumentElementAggregate *)element;
-					NSString *function = @"sum";
+					NSString *function = nil;
 					switch (aggregate.functionType) {
+						case MTAggregateFunctionTypeSum: function = @"sum"; break;
 						case MTAggregateFunctionTypeMean: function = @"mean"; break;
 						case MTAggregateFunctionTypeCount: function = @"count"; break;
 						case MTAggregateFunctionTypeMin: function = @"min"; break;
 						case MTAggregateFunctionTypeMax: function = @"max"; break;
 						case MTAggregateFunctionTypeFirst: function = @"first"; break;
 						case MTAggregateFunctionTypeLast: function = @"last"; break;
-						default: break;
+						default: {
+							if (error != NULL) {
+								*error = MADCLIAuthoringError(@"E_LAYOUT",
+									[NSString stringWithFormat: @"The aggregate element %lld names unsupported function type %d.",
+									 (long long)element.identifier, (int)aggregate.functionType],
+									@"layout");
+							}
+							return nil;
+						}
 					}
-					NSString *scope = @"report";
-					if (aggregate.groupType == MTAggregateGroupByTypePage) scope = @"page";
-					else if (aggregate.groupType == MTAggregateGroupByTypeSection) scope = @"group";
+					NSString *scope = nil;
+					switch (aggregate.groupType) {
+						case MTAggregateGroupByTypeReport: scope = @"report"; break;
+						case MTAggregateGroupByTypePage: scope = @"page"; break;
+						case MTAggregateGroupByTypeSection: scope = @"group"; break;
+						default: {
+							if (error != NULL) {
+								*error = MADCLIAuthoringError(@"E_LAYOUT",
+									[NSString stringWithFormat: @"The aggregate element %lld names unsupported group-by type %d.",
+									 (long long)element.identifier, (int)aggregate.groupType],
+									@"layout");
+							}
+							return nil;
+						}
+					}
 					// The renderer's group level is 0-based; the layout model's group
 					// index is 1-based.
 					NSInteger groupIndex = aggregate.groupType == MTAggregateGroupByTypeSection

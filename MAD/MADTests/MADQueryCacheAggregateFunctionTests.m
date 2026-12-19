@@ -101,9 +101,6 @@
 		@(MTAggregateFunctionTypeMean): @"AVG",
 		@(MTAggregateFunctionTypeMin): @"MIN",
 		@(MTAggregateFunctionTypeSum): @"SUM",
-		// Unknown and unset fall through to the SUM default.
-		@(MTAggregateFunctionTypeUnknown): @"SUM",
-		@(MTAggregateFunctionTypeNotSet): @"SUM",
 	};
 
 	[expected enumerateKeysAndObjectsUsingBlock:^(NSNumber *type, NSString *name, BOOL *stop) {
@@ -115,6 +112,103 @@
 		NSString *prefix = [[NSString alloc] initWithFormat:@"SELECT %@(", name];
 		XCTAssertTrue([[query getSql:NULL] hasPrefix:prefix], @"%@ should map to %@", type, name);
 	}];
+}
+
+#pragma mark - Invalid function, scope and field type
+
+- (NSDictionary *)parametersWithColumnType:(MADDataType)type
+									function:(MTAggregateFunctionType)function
+									 groupBy:(MTAggregateGroupByType)groupBy {
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"main.tbl.amount"];
+	column.type = type;
+	return @{
+		@(MADParametersQueryCacheAggregateTableName): @"main.tbl",
+		@(MADParametersQueryCacheAggregateGroupByType): @(groupBy),
+		@(MADParametersQueryCacheAggregateAggregateFunctionType): @(function),
+		@(MADParametersQueryCacheAggregateFieldKey): @"main.tbl.amount",
+		@(MADParametersQueryCacheAggregatePredicates): @[],
+		@(MADParametersQueryCacheAggregateFieldDescriptors): @{ @"main.tbl.amount": column },
+		@(MADParametersQueryCacheAggregateRowids): @[ @1 ],
+	};
+}
+
+- (void)testUnknownAndUnsetAggregateFunctionsAreRefused {
+	MTAggregateFunctionType invalid[] = {
+		MTAggregateFunctionTypeUnknown,
+		MTAggregateFunctionTypeNotSet,
+		(MTAggregateFunctionType)1,
+		(MTAggregateFunctionType)99,
+	};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		NSDictionary *parameters = [self parametersWithGroupBy:MTAggregateGroupByTypePage
+													  function:invalid[i] predicates:nil rowids:@[ @1 ]];
+		MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
+		NSError *error = nil;
+		NSString *sql = [query getSql:&error];
+		XCTAssertNil(sql, @"unsupported function %d must not become SQL", (int)invalid[i]);
+		XCTAssertNotNil(error);
+		XCTAssertEqualObjects(error.domain, NSStringFromClass([MADQueryCacheAggregateFunction class]));
+	}
+}
+
+- (void)testUnsupportedAggregateScopeIsRefused {
+	NSDictionary *parameters = [self parametersWithGroupBy:MTAggregateGroupByUnknown
+												  function:MTAggregateFunctionTypeSum
+												predicates:nil rowids:nil];
+	MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
+	NSError *error = nil;
+	XCTAssertNil([query getSql:&error], @"an unknown scope must not become an unfiltered report aggregate");
+	XCTAssertNotNil(error);
+}
+
+- (void)testArithmeticAggregatesRequireNumericField {
+	MADDataType unsupported[] = { MADDataTypeString, MADDataTypeBlob, MADDataTypeDate, MADDataTypeUnknown };
+	for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
+		for (int f = 0; f < 2; f++) {
+			MTAggregateFunctionType function = f == 0 ? MTAggregateFunctionTypeSum : MTAggregateFunctionTypeMean;
+			NSDictionary *parameters = [self parametersWithColumnType:unsupported[i]
+															 function:function
+															  groupBy:MTAggregateGroupByTypePage];
+			MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
+			NSError *error = nil;
+			XCTAssertNil([query getSql:&error], @"%d over %@ must be refused", (int)function, NSStringFromMADDataType(unsupported[i]));
+			XCTAssertNotNil(error);
+		}
+		NSDictionary *countParameters = [self parametersWithColumnType:unsupported[i]
+															  function:MTAggregateFunctionTypeCount
+															   groupBy:MTAggregateGroupByTypePage];
+		MADQueryCacheAggregateFunction *countQuery = [[MADQueryCacheAggregateFunction alloc] initWithObject:countParameters];
+		XCTAssertNotNil([countQuery getSql:NULL], @"COUNT supports %@", NSStringFromMADDataType(unsupported[i]));
+	}
+	MADDataType supported[] = { MADDataTypeInteger, MADDataTypeDouble, MADDataTypeDecimal };
+	for (size_t i = 0; i < sizeof(supported) / sizeof(supported[0]); i++) {
+		NSDictionary *parameters = [self parametersWithColumnType:supported[i]
+														 function:MTAggregateFunctionTypeSum
+														  groupBy:MTAggregateGroupByTypePage];
+		MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
+		XCTAssertNotNil([query getSql:NULL], @"SUM supports %@", NSStringFromMADDataType(supported[i]));
+	}
+}
+
+- (void)testTextMinMaxUseReportCollation {
+	NSDictionary *minParameters = [self parametersWithColumnType:MADDataTypeString
+														function:MTAggregateFunctionTypeMin
+														 groupBy:MTAggregateGroupByTypePage];
+	MADQueryCacheAggregateFunction *minQuery = [[MADQueryCacheAggregateFunction alloc] initWithObject:minParameters];
+	XCTAssertEqualObjects([minQuery getSql:NULL],
+		@"SELECT MIN(main.tbl.amount COLLATE LSASC) FROM main.tbl WHERE rowid = 1");
+	NSDictionary *maxParameters = [self parametersWithColumnType:MADDataTypeString
+														function:MTAggregateFunctionTypeMax
+														 groupBy:MTAggregateGroupByTypePage];
+	MADQueryCacheAggregateFunction *maxQuery = [[MADQueryCacheAggregateFunction alloc] initWithObject:maxParameters];
+	XCTAssertEqualObjects([maxQuery getSql:NULL],
+		@"SELECT MAX(main.tbl.amount COLLATE LSASC) FROM main.tbl WHERE rowid = 1");
+	NSDictionary *numericParameters = [self parametersWithColumnType:MADDataTypeInteger
+															function:MTAggregateFunctionTypeMin
+															 groupBy:MTAggregateGroupByTypePage];
+	MADQueryCacheAggregateFunction *numericQuery = [[MADQueryCacheAggregateFunction alloc] initWithObject:numericParameters];
+	XCTAssertEqualObjects([numericQuery getSql:NULL],
+		@"SELECT MIN(main.tbl.amount) FROM main.tbl WHERE rowid = 1");
 }
 
 - (void)testAggregateQueryType {

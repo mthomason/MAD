@@ -14,6 +14,7 @@
 #import <MAD/RptqDocumentElementAggregate+Extras.h>
 #import <MAD/MADQueryCacheAggregateFunctionParamaters.h>
 #import <MADSqlite3/MADQuery+Sqlite3.h>
+#import <MADSqlite3/MADDatabaseSqlite3.h>
 
 #import <Foundation/NSException.h>
 #import <Foundation/NSBundle.h>
@@ -37,8 +38,47 @@ static inline NSString *NSStringForAggregateFunctionType(MTAggregateFunctionType
 		case MTAggregateFunctionTypeSum:
 			return @"SUM";
 		default:
-			return @"SUM";
+			return nil;
 	}
+}
+
+static BOOL MADAggregateFunctionSupportsArithmetic(MADDataType type) {
+	switch (type) {
+		case MADDataTypeBit:
+		case MADDataTypeInteger:
+		case MADDataTypeShort:
+		case MADDataTypeLong:
+		case MADDataTypeLongLong:
+		case MADDataTypeInt24:
+		case MADDataTypeFloat:
+		case MADDataTypeDouble:
+		case MADDataTypeNumber:
+		case MADDataTypeDecimal:
+			return YES;
+		default:
+			return NO;
+	}
+}
+
+static NSString *MADAggregateFunctionDisplayNameForError(MTAggregateFunctionType functionType) {
+	switch (functionType) {
+		case MTAggregateFunctionTypeSum: return @"SUM";
+		case MTAggregateFunctionTypeMean: return @"AVG";
+		case MTAggregateFunctionTypeFirst: return @"FIRST";
+		case MTAggregateFunctionTypeLast: return @"LAST";
+		case MTAggregateFunctionTypeCount: return @"COUNT";
+		case MTAggregateFunctionTypeMin: return @"MIN";
+		case MTAggregateFunctionTypeMax: return @"MAX";
+		default: return @"aggregate";
+	}
+}
+
+static NSError *MADAggregateFunctionError(NSString *description, NSString *reason) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = description;
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	return [NSError errorWithDomain:NSStringFromClass([MADQueryCacheAggregateFunction class])
+							   code:0 userInfo:info];
 }
 
 
@@ -102,8 +142,41 @@ static inline NSString *NSStringForAggregateFunctionType(MTAggregateFunctionType
 
 - (NSString *)getSql:(NSError * __autoreleasing *)error {
 	MADDataColumn *column = self.columns[self.columnKey];
-	BOOL exactDecimal = column != nil && column.type == MADDataTypeDecimal;
 	NSString *functionName = NSStringForAggregateFunctionType(self.functionType);
+	if (functionName == nil) {
+		if (error != NULL) {
+			*error = MADAggregateFunctionError(
+				NSLocalizedString(@"The aggregate function is not supported.", @"Error when an aggregate element names an unknown function."),
+				[NSString stringWithFormat: NSLocalizedString(@"The aggregate function type %d is not one of SUM, AVG, COUNT, MIN, MAX, FIRST or LAST.", @"Failure reason naming an unsupported aggregate function type."),
+				 (int)self.functionType]);
+		}
+		return nil;
+	}
+	if (self.groupByType != MTAggregateGroupByTypeReport &&
+		self.groupByType != MTAggregateGroupByTypePage &&
+		self.groupByType != MTAggregateGroupByTypeSection) {
+		if (error != NULL) {
+			*error = MADAggregateFunctionError(
+				NSLocalizedString(@"The aggregate scope is not supported.", @"Error when an aggregate element names an unknown scope."),
+				[NSString stringWithFormat: NSLocalizedString(@"The aggregate group-by type %d is not report, page or group.", @"Failure reason naming an unsupported aggregate scope."),
+				 (int)self.groupByType]);
+		}
+		return nil;
+	}
+	BOOL arithmetic = self.functionType == MTAggregateFunctionTypeSum ||
+					  self.functionType == MTAggregateFunctionTypeMean;
+	if (column != nil && arithmetic && !MADAggregateFunctionSupportsArithmetic(column.type)) {
+		if (error != NULL) {
+			*error = MADAggregateFunctionError(
+				[NSString stringWithFormat: NSLocalizedString(@"The aggregate %@ requires a numeric field.", @"Error when SUM or AVG is used on a non-numeric field; %@ is the function name."),
+				 MADAggregateFunctionDisplayNameForError(self.functionType)],
+				[NSString stringWithFormat: NSLocalizedString(@"The field '%1$@' has type %2$@; %3$@ supports only numeric fields.", @"Failure reason when an aggregate function is applied to an incompatible field type; %1$@ is the field key, %2$@ the type, %3$@ the function."),
+				 self.columnKey ?: @"", NSStringFromMADDataType(column.type),
+				 MADAggregateFunctionDisplayNameForError(self.functionType)]);
+		}
+		return nil;
+	}
+	BOOL exactDecimal = column != nil && column.type == MADDataTypeDecimal;
 	if (exactDecimal) {
 		switch (self.functionType) {
 			case MTAggregateFunctionTypeSum:
@@ -122,10 +195,18 @@ static inline NSString *NSStringForAggregateFunctionType(MTAggregateFunctionType
 				break;
 		}
 	}
+	NSString *columnExpression = self.columnKey;
+	if (column != nil && !exactDecimal &&
+		(self.functionType == MTAggregateFunctionTypeMin || self.functionType == MTAggregateFunctionTypeMax)) {
+		NSString *collation = [MADDatabaseSqlite3 collationForColumnType:column.type];
+		if (collation.length > 0) {
+			columnExpression = [NSString stringWithFormat:@"%@ %@", self.columnKey, collation];
+		}
+	}
 	NSMutableString *sql = [[NSMutableString alloc] initWithString:@"SELECT "];
 	[sql appendString:functionName];
 	[sql appendString:@"("];
-	[sql appendString:self.columnKey];
+	[sql appendString:columnExpression];
 	[sql appendString:@")"];
 	[sql appendString:@" FROM "];
 	[sql appendString:self.tableName];
@@ -137,10 +218,10 @@ static inline NSString *NSStringForAggregateFunctionType(MTAggregateFunctionType
 		[sql appendString:whereClause];
 	} else {
 		if (error != nil) {
-			*error = [NSError errorWithDomain:NSStringFromClass([self class])
-										 code:0
-									 userInfo:@{NSLocalizedDescriptionKey: NSLocalizedString(@"No where clause.", @"Error when an aggregate query has no WHERE clause.")}];
+			*error = MADAggregateFunctionError(
+				NSLocalizedString(@"No where clause.", @"Error when an aggregate query has no WHERE clause."), nil);
 		}
+		return nil;
 	}
 	return sql;
 }
