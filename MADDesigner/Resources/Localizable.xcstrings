@@ -55114,6 +55114,762 @@
           }
         }
       }
+    },
+    "The Boolean column received a non-Boolean value.": {
+      "comment": "Exact export failure when a Boolean column holds another class.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Boolean-Spalte hat einen Wert erhalten, der kein Boolean ist."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La columna booleana recibió un valor que no es booleano."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Boolean 列に Boolean 以外の値が入りました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A coluna booleana recebeu um valor que não é booleano."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "布尔列收到了非布尔值。"
+          }
+        }
+      }
+    },
+    "The Boolean value is not 0 or 1.": {
+      "comment": "Exact export failure when a Boolean column holds a value other than true/false.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Boolean-Wert ist weder 0 noch 1."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor booleano no es 0 ni 1."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Boolean 値が 0 でも 1 でもありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor booleano não é 0 nem 1."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "布尔值不是 0 或 1。"
+          }
+        }
+      }
+    },
+    "The MySQL BIT(1) value in column '%@' is not a Boolean 0 or 1.": {
+      "comment": "Error when a MySQL BIT(1) result column delivers a byte other than 0 or 1. %@ is the column name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der MySQL-BIT(1)-Wert in Spalte '%@' ist kein Boolean 0 oder 1."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor MySQL BIT(1) de la columna '%@' no es un booleano 0 ni 1."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列 '%@' の MySQL BIT(1) 値が Boolean の 0 または 1 ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor MySQL BIT(1) na coluna '%@' não é um booleano 0 ou 1."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列 '%@' 中的 MySQL BIT(1) 值不是布尔值 0 或 1。"
+          }
+        }
+      }
+    },
+    "The MySQL BIT(1) value in column '%@' is not a single byte this build can read.": {
+      "comment": "Error when a MySQL BIT(1) result column delivers a truncated or unexpected payload. %@ is the column name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der MySQL-BIT(1)-Wert in Spalte '%@' ist kein einzelnes Byte, das diese Build lesen kann."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor MySQL BIT(1) de la columna '%@' no es un solo byte que esta compilación pueda leer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列 '%@' の MySQL BIT(1) 値は、このビルドが読み取れる単一バイトではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor MySQL BIT(1) na coluna '%@' não é um único byte que esta compilação possa ler."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列 '%@' 中的 MySQL BIT(1) 值不是此版本可读取的单字节。"
+          }
+        }
+      }
+    },
+    "The MySQL column '%1$@' is BIT(%2$lu). This build reads only BIT(1) as Boolean; a wider BIT value has no lossless representation.": {
+      "comment": "Error when a MySQL fetch meets a BIT column wider than one bit. %@ is the column name, %lu the bit width.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die MySQL-Spalte '%1$@' ist BIT(%2$lu). Diese Build liest nur BIT(1) als Boolean; ein breiterer BIT-Wert hat keine verlustfreie Darstellung."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La columna MySQL '%1$@' es BIT(%2$lu). Esta compilación solo lee BIT(1) como booleano; un valor BIT más ancho no tiene representación sin pérdida."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MySQL 列 '%1$@' は BIT(%2$lu) です。このビルドは BIT(1) のみを Boolean として読み取ります。より幅の広い BIT 値にはロスレス表現がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A coluna MySQL '%1$@' é BIT(%2$lu). Esta compilação lê apenas BIT(1) como booleano; um valor BIT mais largo não tem representação sem perdas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MySQL 列 '%1$@' 为 BIT(%2$lu)。此版本仅将 BIT(1) 读取为布尔值；更宽的 BIT 值没有无损表示。"
+          }
+        }
+      }
+    },
+    "The binary column received a non-binary value.": {
+      "comment": "Exact export failure when a binary column holds another class.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Binärspalte hat einen Wert erhalten, der keine Binärdaten sind."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La columna binaria recibió un valor que no es binario."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バイナリ列にバイナリ以外の値が入りました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A coluna binária recebeu um valor que não é binário."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二进制列收到了非二进制值。"
+          }
+        }
+      }
+    },
+    "The declared decimal scale is outside the supported 38-digit contract.": {
+      "comment": "Exact export failure when a column declares a scale above 38.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die deklarierte Dezimalskala liegt außerhalb des unterstützten 38-stelligen Vertrags."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La escala decimal declarada está fuera del contrato compatible de 38 dígitos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "宣言された小数スケールは、サポートされる 38 桁の契約範囲外です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A escala decimal declarada está fora do contrato suportado de 38 dígitos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "声明的小数位超出支持的 38 位契约范围。"
+          }
+        }
+      }
+    },
+    "The exact decimal result is not a finite number.": {
+      "comment": "Failure reason when an exact decimal aggregate result is NaN.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das exakte Dezimalergebnis ist keine endliche Zahl."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado decimal exacto no es un número finito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正確な小数の結果が有限数ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado decimal exato não é um número finito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精确小数结果不是有限数。"
+          }
+        }
+      }
+    },
+    "The exact decimal result is not finite.": {
+      "comment": "Failure reason when an exact decimal aggregate result is not finite.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das exakte Dezimalergebnis ist nicht endlich."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado decimal exacto no es finito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正確な小数の結果が有限ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado decimal exato não é finito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精确小数结果不是有限的。"
+          }
+        }
+      }
+    },
+    "The exact decimal value is not finite.": {
+      "comment": "Exact export failure when a decimal value is non-finite.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der exakte Dezimalwert ist nicht endlich."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor decimal exacto no es finito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正確な小数値が有限ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor decimal exato não é finito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精确小数值不是有限的。"
+          }
+        }
+      }
+    },
+    "The exact export could not represent a value in column '%@'.": {
+      "comment": "Error when an exact export cannot encode a value. %@ is the column key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der exakte Export konnte einen Wert in Spalte '%@' nicht darstellen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La exportación exacta no pudo representar un valor en la columna '%@'."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正確なエクスポートは列 '%@' の値を表現できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A exportação exata não pôde representar um valor na coluna '%@'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精确导出无法表示列 '%@' 中的值。"
+          }
+        }
+      }
+    },
+    "The exact export could not represent a value.": {
+      "comment": "Error when an exact JSON export cannot encode a cell.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der exakte Export konnte einen Wert nicht darstellen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La exportación exacta no pudo representar un valor."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正確なエクスポートは値を表現できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A exportação exata não pôde representar um valor."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精确导出无法表示一个值。"
+          }
+        }
+      }
+    },
+    "The integer column received a value that is not an exact integer.": {
+      "comment": "Exact export failure when an integer column holds a non-integer value.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ganzzahlspalte hat einen Wert erhalten, der keine exakte Ganzzahl ist."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La columna entera recibió un valor que no es un entero exacto."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整数列に正確な整数ではない値が入りました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A coluna inteira recebeu um valor que não é um inteiro exato."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整数列收到了非精确整数的值。"
+          }
+        }
+      }
+    },
+    "The integer text is not an exact integer.": {
+      "comment": "Exact export failure when integer text is malformed.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Ganzzahltext ist keine exakte Ganzzahl."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El texto entero no es un entero exacto."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整数テキストが正確な整数ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O texto inteiro não é um inteiro exato."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整数字符串不是精确整数。"
+          }
+        }
+      }
+    },
+    "The integer value cannot be represented exactly.": {
+      "comment": "Exact export failure for an untyped number.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Ganzzahlwert kann nicht exakt dargestellt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor entero no se puede representar exactamente."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整数値を正確に表現できません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor inteiro não pode ser representado exatamente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整数值无法精确表示。"
+          }
+        }
+      }
+    },
+    "The integer value is not an exact signed 64-bit integer.": {
+      "comment": "Exact export failure when an integer column holds a non-integral or out-of-range value.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Ganzzahlwert ist keine exakte vorzeichenbehaftete 64-Bit-Ganzzahl."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor entero no es un entero con signo de 64 bits exacto."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整数値が正確な符号付き 64 ビット整数ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor inteiro não é um inteiro com sinal de 64 bits exato."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整数值不是精确的带符号 64 位整数。"
+          }
+        }
+      }
+    },
+    "The integer value is not finite.": {
+      "comment": "Exact export failure when an integer value is non-finite.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Ganzzahlwert ist nicht endlich."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor entero no es finito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整数値が有限ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor inteiro não é finito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整数值不是有限的。"
+          }
+        }
+      }
+    },
+    "The numeric column received a non-numeric value.": {
+      "comment": "Exact export failure when a numeric column holds another class.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die numerische Spalte hat einen Wert erhalten, der keine Zahl ist."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La columna numérica recibió un valor que no es numérico."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数値列に数値以外の値が入りました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A coluna numérica recebeu um valor que não é numérico."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数值列收到了非数值。"
+          }
+        }
+      }
+    },
+    "The numeric value is not finite.": {
+      "comment": "Exact export failure when an approximate number is non-finite.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der numerische Wert ist nicht endlich."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor numérico no es finito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数値が有限ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor numérico não é finito."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数值不是有限的。"
+          }
+        }
+      }
+    },
+    "The value is not a representable exact decimal.": {
+      "comment": "Exact export failure when a decimal value is malformed or out of range.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Wert ist keine darstellbare exakte Dezimalzahl."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor no es un decimal exacto representable."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "値は表現可能な正確な小数ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor não é um decimal exato representável."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该值不是可表示的精确小数。"
+          }
+        }
+      }
+    },
+    "The value is not an exact integer.": {
+      "comment": "Exact export failure when an integer column holds another value.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Wert ist keine exakte Ganzzahl."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor no es un entero exacto."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "値が正確な整数ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor não é um inteiro exato."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该值不是精确整数。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

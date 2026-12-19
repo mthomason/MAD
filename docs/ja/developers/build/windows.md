@@ -269,6 +269,8 @@ Phase 6cは`serve`をDesignerワークスペースが編集するレポートレ
 
 スナップショットはセクションをデザイナの正規順（Report Header、Page Header、Group Headers、Detail、Group Footers、Page Footer、Report Footer）で運び、それぞれ`id`、`type`（`MADocumentSectionType`）、`title`、`height`（インターフェース高`layoutHeight`）、`visible`、`pageBreak`、`groupField`を持ちます。各要素は`id`、`type`（`MADPrintPageElementType`）、`section`、`x/y/w/h`、`text`、`field`（バインドされたクエリフィールドID）、`table`/`column`、`function`/`scope`/`group`（集計）、`fontname`/`fontsize`、`bold`/`italic`/`underline`/`strikethrough`、`hAlign`/`vAlign`、`borderTop`/`borderBottom`/`borderLeft`/`borderRight`、`padding`、`margin`を持ちます。バーコード要素はさらにネストされた`barcode`オブジェクト（§6j）を運び、画像要素は`image{data}`、保存されたピクチャをbase64 PNGとして運びます（持たない場合は空——§6k）。`fields[]`はサイドバーブラウザとバインディングポップオーバーのためにクエリフィールド（ストアID付き）を一覧します。
 
+**`serve` 経由の厳密値と数値書式。** `engine-info` は `exact-values` と `set-element-numeric-format` を広告します。`node-result` と `export` は任意の真偽値 `exact` を受け付け、厳密な `node-result` は `valueEncoding: "exact"`、列ごとの `encoding`、厳密な型付き値（宣言スケールの正規小数文字列、安全でない整数は文字列、base64 バイナリ）を追加し、省略または false の要求は従来の応答を維持します。従来のシリアライザーがエンコードできないバイナリ列は、構造化されたエラーで明示的に失敗します。`set-element-numeric-format` は `{handle, elements, numericFormat: {enabled, decimalCount, locale?} | null}` で保存された形式を設定または明示的にリセットし、`layout-model` は各要素の `numericFormat`（または null）を含みます。機能を持たない古いエンジンは既定の要求で従来経路を維持しますが、明示的な厳密要求はダウングレードされず拒否されます。WPF デザイナーは保存された数値書式を読み取り専用で表示し、無関係な編集や削除の元に戻しでも保持します。
+
 ## 6g. Phase 6d — Viewerワークスペース（レンダリング、ページサイズ、エクスポート、印刷）
 
 Phase 6dは6a〜6cのシェルの上にMAD Viewerを完成させます。Macビューアはページ分割PDFを`PDFView`でレンダリングしますが、WindowsにはPDFKitがないため、プレビューはエンジンのHTMLファクシミリをレンダリングし、PDF自体はエクスポート時にエンジン自身のエクスポーターが書きます（§6l）。

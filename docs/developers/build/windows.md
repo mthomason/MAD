@@ -612,6 +612,8 @@ nested `barcode` object (§6j); an image element carries `image{data}`, the stor
 base64 PNG (empty when it has none — §6k). `fields[]` lists the query fields (with store ids)
 for the sidebar browser and the binding popup.
 
+**Exact values and numeric format over `serve`.** `engine-info` advertises `exact-values` and `set-element-numeric-format`. `node-result` and `export` accept an optional boolean `exact`; an exact `node-result` adds `valueEncoding: "exact"`, per-column `encoding` and exact typed values (canonical decimal strings at declared scale, unsafe integers as strings, base64 binary), while an omitted or false request keeps the legacy response. A binary column the legacy serializer cannot encode fails explicitly with a structured error. `set-element-numeric-format` with `{handle, elements, numericFormat: {enabled, decimalCount, locale?} | null}` sets or explicitly resets the stored format; `layout-model` includes each element's `numericFormat` (or null). An older engine without the capability keeps the legacy path for default requests, while an explicit exact request is refused rather than downgraded. The WPF Designer displays the stored numeric format read-only and preserves it across unrelated edits and delete-undo.
+
 ## 6g. Phase 6d — the Viewer workspace (render, page size, export, print)
 
 Phase 6d finishes the MAD Viewer on top of the 6a–6c shell. The Mac viewer renders a

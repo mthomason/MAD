@@ -25,3 +25,8 @@ description: "Use for MAD command dispatch, JSON contracts, help, stdout, serve 
 - `CLI/Source/MADCLIServe.m` — `MADCLIServeRefreshMADQLDocument`
 - `CLI/Tests/run-cli-tests.sh` — `contract-run-name`
 - `CLI/serve-protocol.py` — `client.request("node-result"`
+
+## Stage 3E.3B contract additions
+
+- `mad export --exact` is valid only for `json`/`json-report`; unsupported formats refuse with `E_UNSUPPORTED` before writing. Exact output is `mad.report/2` with per-column `encoding`; omitted `--exact` keeps legacy `mad.report/1` bytes. `mad serve` advertises `exact-values` and accepts optional boolean `exact` on `node-result` and `export`; exact node results add `valueEncoding: "exact"` and column `encoding`s, while malformed/non-boolean values are usage errors. Serve protocol versioning stays separate from `mad.report/1`/`2`.
+- Layout model emitted by `mad layout emit` is version 2: optional `numericFormat` `{enabled, decimalCount 0..38, locale?}` or `null` per element. `layout check`/`apply` accept 1 and 2; present object sets, present `null` resets, omitted member on legacy v1 preserves an existing element's stored format by id; unknown versions/members refuse with `E_LAYOUT` before replacing outputs. `set-element-numeric-format` (serve capability also advertised) sets or explicitly resets the stored format; layout-model includes the stored `numericFormat` (or null).

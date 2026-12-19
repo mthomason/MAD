@@ -38,3 +38,9 @@ For new expressions check both integer limits, very large digit counts for ROUND
 - `MADSqlite3/Source/MADDatabaseSqlite3.m` — `mad_decimal_compare`
 - `MADSqlite3/MADSqlite3Tests/MADDataTableFastSelectTests.m` — `testOptimizedAndReferenceDecimalPathsPreserveExactAndScaleSensitiveValues`
 - `MAD/MADTests/MADQLTests.m` — `testExactDecimalAverageRoundsSixPlacesHalfAway`
+
+## Stage 3E.3B verified contract
+
+- Revision-5 `madql save` maps exact numeric value kinds to `MADDataTypeDecimal`; existing documents whose schema still says `Number` are recovered as Decimal only when the materialized/cached result column itself declares Decimal. A `Number` result column remains approximate; do not infer from captions, samples or a refresh rewrite during open/export. Explicit `mad refresh`/`mad madql save` is the repair path (`BUG-051`).
+- `mad.report/2` and exact `node-result` declare per-column `encoding` (`decimal-string`, `integer`, `number`, `boolean`, `base64`, `string`). Exact decimals are canonical strings at declared scale; integers outside ±9007199254740992 are canonical strings; binary is base64 (`""` vs `null`); text is never parsed as a number. Legacy `mad.report/1` bytes remain unchanged and the exact feature is capability-negotiated (`exact-values`); never silently downgrade an explicit exact request.
+- MySQL `BIT(1)` preserves false/true/NULL; wider `BIT(M)` widths are refused before rows/schema with `MADMySQLFetch` code 4535 naming column and width (without raw values), while `BIT(1)` bad bytes use 4536. A refusal keeps the session usable for retry. Unsigned/temporal mappings remain open (`BUG-029`).
