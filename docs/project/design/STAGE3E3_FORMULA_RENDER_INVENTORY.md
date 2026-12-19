@@ -370,7 +370,14 @@ First/Last goes through one optional typed datasource selector
 (`firstLastAggregateValueForField:...`) that preserves the legacy in-memory
 `dataForGroups:`/page/report traversal and the legacy per-placement fallback for
 test doubles. Validation refuses unknown/unset functions and scopes, nonnumeric
-SUM/AVG, and text MIN/MAX now uses the report collation (`BUG-056`–`BUG-058`).
+SUM/AVG (integer-backed Enum remains accepted), and text MIN/MAX now uses the
+report collation (`BUG-056`–`BUG-058`, `BUG-061`). The review pass adds ordered
+group-column identity and exact floating round-trip key spellings (`BUG-059`,
+`BUG-060`), protects report-scope entries within the 256-entry bound, isolates
+diagnostic counters per operation/worker with compile-time removal, and cuts
+per-row exact-decimal allocations while keeping exact validation and the
+declared scale-six AVG rounding on GNUstep as well as Apple (`DEBT-014`,
+`BUG-062`, `BUG-063`).
 Measured evidence lives in the private Stage 3E.3B.1 package and the open register
 entries (`DEBT-007`, `DEBT-013`, `DEBT-014`).
 

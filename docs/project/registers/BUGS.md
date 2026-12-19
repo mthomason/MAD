@@ -78,6 +78,30 @@ the fix; only then is the complete entry moved to `BUGS_FIXED.md`.
 - **Next decision / missing proof:** Fix is on branch `fix/3e3b1-aggregates` (commit `449bcb9f5`), pending review/merge; keep open until merged. SQLite's tie result among fold-equal distinct spellings remains SQLite's choice; the selected value is a row value from the extremal folded key.
 - **Test:** `MADQueryCacheAggregateFunctionTests testTextMinMaxUseReportCollation` (Apple/Linux/Windows copies); `CLI/Tests/run-aggregate-render-tests.py` text-probe `MINLABEL`/`MAXLABEL`/`COUNTLABEL`.
 
+### BUG-059 — Render aggregate cache key omitted group-column identity and order, reusing results across different group memberships
+- **Component:** MAD render data source / render-local aggregate result cache
+- **Status:** Confirmed (reproduced by unit tests against PR head `f9ceec5f6`; fixed on PR branch `fix/3e3b1-aggregates`, pending review/merge)
+- **Where:** `MAD/Source/MADDocumentRenderDataSource.m` (`-cacheKeyForColumnKey:...`, `MADRenderAggregateCacheKey`).
+- **Reproducer:** The incoming cache key for section-scope aggregates held the normalized ancestor key values and their types, but not the table sort-descriptor columns that `MADDataTableFast -whereClauseForGroupKeys:` pairs positionally with those values. In `MADRenderAggregateDataSourceTests testSectionSumTracksGroupFieldMembership` (rows with `(g1,g2,amount)` = `(A,B,1),(A,C,10),(D,A,100),(E,A,1000)`), grouping by `g1` and then changing the table sort to `g2` with the same group label `A` returned 11 instead of 1100; `testSectionSumTracksReversedGroupOrder` returned 10 instead of 20 when `(g1,g2)` was reversed. The cache key now includes the ordered group column keys as well as types and normalized values, and both tests pass.
+- **Impact:** Changing a group field or group-level order within one pinned generation could reuse a sum/mean/count/min/max computed for a different row set, silently producing a wrong report value. Section membership is now keyed by the same positional columns the SQL predicate evaluates.
+- **Next decision / missing proof:** Fix is on branch `fix/3e3b1-aggregates`, pending review/merge; keep open until merged. Regression tests: `MADRenderAggregateDataSourceTests testSectionSumTracksGroupFieldMembership`, `testSectionSumTracksReversedGroupOrder`, plus folded/NULL/empty and decimal-scale key tests.
+
+### BUG-060 — Render aggregate cache key collapsed adjacent floating-point group keys through NSNumber.stringValue
+- **Component:** MAD render data source / render-local aggregate result cache
+- **Status:** Confirmed (reproduced against PR head `f9ceec5f6`; fixed on PR branch `fix/3e3b1-aggregates`, pending review/merge)
+- **Where:** `MAD/Source/MADDocumentRenderDataSource.m` (`MADRenderNormalizeAggregateGroupValue`).
+- **Reproducer:** Floating group values were normalized through `NSNumber -stringValue`, which keeps about 16 significant digits: `@(1.0000000000000002).stringValue` and `@(1.0000000000000004).stringValue` both equal `"1"`, while SQLite's `column = ?` predicate binds the exact doubles and distinguishes them. A Double group column with rows `(1.0000000000000002, 10)` and `(1.0000000000000004, 20)` returned 10 for the second group from the cache (`testSectionSumDistinguishesCloselySpacedDoubleGroupKeys` before correction). Floating/Number column values now normalize with a round-trip (`%.17g`) spelling before canonicalization; integer and NSDecimalNumber spellings are unchanged.
+- **Impact:** Distinct floating group keys could silently share one cached aggregate result. The corrected key matches the exact predicate equality while retaining canonical decimal reuse for equal numeric values.
+- **Next decision / missing proof:** Fix is on branch `fix/3e3b1-aggregates`, pending review/merge; keep open until merged. Regression test: `MADRenderAggregateDataSourceTests testSectionSumDistinguishesCloselySpacedDoubleGroupKeys`.
+
+### BUG-061 — Enum-backed integer columns were refused by the numeric SUM/AVG field-type check
+- **Component:** MAD aggregate query generation (`MADQueryCacheAggregateFunction`)
+- **Status:** Confirmed (introduced by the PR head's BUG-057 numeric check; fixed on PR branch `fix/3e3b1-aggregates`, pending review/merge)
+- **Where:** `MAD/Source/MADQueryCacheAggregateFunction.m` (`MADAggregateFunctionSupportsArithmetic`).
+- **Reproducer:** `MADDataTypeEnum` is stored as SQLite `INTEGER` (`+[MADDatabaseSqlite3 sqlite3NativeType:]`) and maps to `MADDataTypeInteger` in `MADDataType`/data binding, but the new arithmetic allow-list omitted it, so `SUM`/`AVG` over an Enum field returned the "requires a numeric field" refusal while `Integer`/`Short`/`Bit` passed. `MADRenderAggregateDataSourceTests testEnumArithmeticAggregateIsAccepted` asserts `SUM(main.tbl.status)` is generated for `MADDataTypeEnum`; it passed after adding Enum to the allow-list.
+- **Impact:** Existing reports with integer-backed enum fields could no longer compute SUM or AVG after the BUG-057 validation was added. Non-numeric String/Blob/Date/Unknown types remain refused.
+- **Next decision / missing proof:** Fix is on branch `fix/3e3b1-aggregates`, pending review/merge; keep open until merged. Regression test: `MADRenderAggregateDataSourceTests testEnumArithmeticAggregateIsAccepted`.
+
 ### BUG-040 — Normal text rendering collapses absent fields with SQL NULL and empty text
 - **Component:** MAD report element text rendering / design-preview value resolution
 - **Status:** Quirk (characterized behavior; design-preview distinction added on PR branch `feat/ios-ux3-ordinary-report`, pending review/merge)
@@ -1011,6 +1035,22 @@ inventorying the static-library build for the CLI work, and is the only one here
 that changed a file the application writes. The fifth took the application down and
 was found from a crash log; it is the one entry here that is a crash rather than a
 wrong answer.
+
+### BUG-062 — Exact decimal AVG at the 38-digit limit can lose digits instead of refusing
+- **Component:** MADSqlite3 exact-decimal aggregate UDF (`mad_decimal_avg`)
+- **Status:** Confirmed (exists on base `a28e3afaf` and PR head `f9ceec5f6`; not changed by this review)
+- **Where:** `MADSqlite3/Source/MADDatabaseSqlite3.m` (`MADSQLiteDecimalAvgFinal`).
+- **Reproducer:** With two rows `9999999999999999999999999999999999.9999` and `0.0000`, the exact half is `4999999999999999999999999999999999.99995` (39 significant digits), but `mad_decimal_avg` returns `4999999999999999999999999999999999.9999`; the handler divides within the 38-digit NSDecimal precision and the final `MADDecimalCanonicalString` check accepts the already-truncated 38-digit result. The oracle case is runnable against the synthetic exact-decimal harness (`scripts/decimal_oracle.py` style); both incoming and candidate builds return the same value.
+- **Impact:** A near-limit average can silently differ from the exact rounded at scale six value rather than refusing as unrepresentable; SUM correctly refuses 39-significant-digit/intermediate overflow results. Fixing this changes division/precision policy for AVG, which is outside the narrow allocation-reduction authorization; recorded for an owner decision.
+- **Next decision / missing proof:** Owner decides whether `mad_decimal_avg` should refuse when exact division cannot be rounded at scale six within the 38-digit contract (and verify equivalent behavior on Apple and GNUstep); no AVG precision change was made in this review.
+
+### BUG-063 — GNUstep exact-decimal AVG ignored the declared scale-six NSRoundPlain rounding
+- **Component:** MADSqlite3 exact-decimal aggregate UDF (`mad_decimal_avg`) on GNUstep/Linux/Windows
+- **Status:** Confirmed on GNUstep with the portable boundary test against incoming-head `MADSQLiteDecimalAvgFinal` (identical code on base/PR head); fixed on PR branch `fix/3e3b1-aggregates` commit `d94970932`, pending review/merge.
+- **Where:** `MADSqlite3/Source/MADDatabaseSqlite3.m` (`MADSQLiteDecimalAvgFinal`).
+- **Reproducer:** The new portable `MADDataTableFastSelectTests` boundary cases for AVG of `1,0,0`, `2,0,0`, `-1,0,0` and `-2,0,0` passed on Apple (returning `0.333333`, `0.666667`, `-0.333333`, `-0.666667`) but failed in the first GNUstep Linux build: GNUstep's `decimalNumberByDividingBy:withBehavior:` returned the raw repeating quotient `3.3333333333333333333333333333333333E-1` (and corresponding raw values) instead of applying the handler's scale-six rounding. The finalizer now applies `NSDecimalRound(..., 6, NSRoundPlain)` to the quotient explicitly after division; Apple's handler result is already at that scale, and the Linux boundary suite now exercises the same rounded results.
+- **Impact:** AVG values on GNUstep/Linux/Windows could carry an unrounded repeating quotient (38-ish significant digits) while Apple and the CLI/rendered contract expected the scale-six rounded value. This is a cross-platform implementation discrepancy, not a new rounding policy; near-limit 38-digit AVG loss remains separately recorded in `BUG-062`.
+- **Next decision / missing proof:** Fix is on branch `fix/3e3b1-aggregates`, pending review/merge; keep open until merged. Verify Windows GNUstep portable tests at the final candidate.
 
 ### `MADDatabaseSqlite3 +databaseResultValueCast:…` frees sqlite's own text pointer
 - **Status:** Confirmed (latent -- no callers in-tree)
