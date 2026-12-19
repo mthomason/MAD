@@ -19,6 +19,27 @@ Start with a known query node, generation, paper selection and fixture. Compare 
 
 Use mad-verify for the relevant suite. Include first, boundary and final pages, a group spanning pages, a child without layout and a competing refresh. Compare actual page content and totals. Distinguish a UI screenshot from a headless render.
 
+## Ordering, formatting and interchange pitfalls (Stage 3E.3A)
+
+- Query order and report order can differ: MADQL source-local `ORDER BY` uses `COLLATE BINARY`
+  and `NULLS LAST`, while report band grouping uses the cache `LSASC` (ASCII case-fold) index and
+  SQLite NULL-first placement (`BUG-053`). Verify NULL/empty groups, case/accent order (`A`/`a`,
+  `Á`/`á`), ties across pages and both SQL/result and printed group order. Empty and NULL are
+  distinct groups that render blank. Require an explicit tie-break for paged output; month/year
+  grouping is a semantic operation, not a display side effect.
+- Trace document schema type separately from cache receipt/source type. A revision-5 document
+  schema `Number` field makes rendered detail/aggregates lose exact Decimal digits even though
+  `mad result`/CSV are exact (`BUG-051`); test detail, group and report totals against an exact
+  oracle on both ordinary and saved revision-5 documents.
+- Presentation persists in `.mad` (`numericFormat`) across native save/reopen, but
+  `layout emit`/`apply` currently drops it (`BUG-054`); the existing boolean Numeric checkbox
+  selects currency style and `decimalCount` clamps to 0–6. Display must never alter stored values,
+  ordering, grouping or canonical export. Zone-dependent date display uses process `TZ`; the
+  renderer ignores `--time-zone UTC`, and CSV stays host-zone independent.
+- When changing presentation, verify AppKit, UIKit and WPF share field default/override/reset and
+  that older clients refuse unsupported capabilities before writing (see
+  `docs/project/design/STAGE3E3A_OWNER_DECISIONS.md`; no approval implied).
+
 ## Source anchors
 
 - `MAD/Source/MADReportFormatter.m` — `layoutForPage:`
