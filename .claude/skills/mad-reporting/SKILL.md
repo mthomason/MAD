@@ -21,12 +21,29 @@ Use mad-verify for the relevant suite. Include first, boundary and final pages, 
 
 ## Ordering, formatting and interchange pitfalls (Stage 3E.3A)
 
-- Query order and report order can differ: MADQL source-local `ORDER BY` uses `COLLATE BINARY`
-  and `NULLS LAST`, while report band grouping uses the cache `LSASC` (ASCII case-fold) index and
-  SQLite NULL-first placement (`BUG-053`). Verify NULL/empty groups, case/accent order (`A`/`a`,
-  `Á`/`á`), ties across pages and both SQL/result and printed group order. Empty and NULL are
-  distinct groups that render blank. Require an explicit tie-break for paged output; month/year
-  grouping is a semantic operation, not a display side effect.
+- Report grouping is intentional local presentation: Query Designer creates `RptqQueryGroup` rows
+  (field, direction, weight, header/footer sections) over materialized detail rows; legacy
+  provider SQL `MADQueryFull` emits no `GROUP BY`/`ORDER BY`; `RptqQuery -sortDescriptorsForDatabase:`
+  maps groups sorted by weight to cache sort descriptors; `MADDataTableFast` indexes/orders the
+  cache and `MADReportFormatter` walks rows comparing per-level keys with the same
+  `MADStringOrderedCompareUTF8`/typed comparators. Relational `GROUP BY`, relational `ORDER BY`,
+  report hierarchy, detail ordering, group-boundary equality, joins and formatting are independent.
+  A difference between query result order and report traversal order is **not** a defect
+  (`DESIGN-011`). NULL and empty are distinct groups that both render blank; case/accent-folded
+  keys stay contiguous (no reopened groups within a parent). `RptqQuerySort`/`hasQuerySort` is
+  persisted/hashed but unused by sorting; explicit detail order relies on acquisition rowid/index
+  tie order today (proposed default: outer groups, nested groups, explicit detail order, stable
+  rowid tie-break — see `docs/project/design/STAGE3E3A_OWNER_DECISIONS.md`).
+- **Confirmed grouping defect (`BUG-053`):** group-scoped aggregate/lookup predicates built by
+  `MADDataTableFast -whereClauseForGroupKeys:` / `MADQueryCacheAggregateFunction` use `column = ?`
+  with SQLite default BINARY equality and the last row's exact key bytes, while the formatter
+  groups by `LSASC`/`MAD_DECIMAL`. Case/accent variants masked as one group are omitted from
+  SUM/AVG/MIN/MAX/COUNT/FIRST/LAST and group-key reads (`A/a` sum 22 vs 24; `B/b` 22 vs 42; `Á/á`
+  10 vs 21 in the nested probe). Test case/accent/NULL/empty/duplicate keys and compare group
+  totals with the displayed rows. `MADQL REPORT GROUP BY` metadata is persisted/emitted but not
+  bridged to `RptqQueryGroup` bands today; `MADPublicationRowSemanticsFingerprint` includes groups
+  and `hasQuerySort`, so group edits currently require refresh/revalidation even though rows are
+  local — decide local-ordering semantics in `DESIGN-011`.
 - Trace document schema type separately from cache receipt/source type. A revision-5 document
   schema `Number` field makes rendered detail/aggregates lose exact Decimal digits even though
   `mad result`/CSV are exact (`BUG-051`); test detail, group and report totals against an exact

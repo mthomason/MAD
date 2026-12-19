@@ -53,8 +53,12 @@ Add a targeted regression test or reproducible benchmark for a diagnosed issue w
   receipt/column map, document store and the temporary MADQL workspace (`journal_mode=OFF`,
   `temp_store=FILE`, `cache_size=-8000`, lazy row source, operation-owned cleanup). Check `dbstat`,
   `EXPLAIN QUERY PLAN`, rowid seeks and generation retention sizes. One sort descriptor currently
-  creates two identical single-column indexes (`i0`/`i1`: 4.59 MB each = 36% of a 331,603-row
-  report cache; `DEBT-012`), so size/build changes must account for or explicitly remove that.
+  creates two identical single-column indexes (`i0`/`i1`: 4,587,520 B each = **15.50%** of a
+  29,605,888 B/331,603-row report cache; both = **30.99%** combined; one potentially redundant copy
+  = 15.50% / 4.59 MB / 560 pages; potential savings not realized savings; `DEBT-012`). The helper
+  `sortDescriptorIndexGroupsForSortDescriptors:` emits the full descriptor list plus one single-key
+  list per descriptor; no consumer names the indexes and `EXPLAIN` uses `i1` only. Size/build
+  changes must account for or explicitly measure removal.
 - Base benchmark (clean base `6002a15e1` CLI, 331,603 rows, 64 groups, macOS arm64; one run each,
   not a precision budget): cold/warm refresh 2.54/2.61 s, RSS 37.6/43.5 MB; result CSV 3.94 s;
   export CSV 4.64 s; json-report 118.03 s, RSS 165.5 MB, 343 MB output, 11,848 pages; composed
@@ -63,12 +67,17 @@ Add a targeted regression test or reproducible benchmark for a diagnosed issue w
   counts/totals when measuring export. Historical UX.3 iOS page-layout cache numbers (331,603
   rows ~63.6 MB, random lookup p50 0.22 ms; 331,604 pages ~270.6 MiB) are from another app and
   platform; do not mix them with headless CLI measurements.
-- Candidate typed encodings trade storage/order/lookup: fixed-6 UTC instant text ~2× epoch int64
-  (7.24 vs 3.39 MB per 100k table+index) but exact/orderable/equal; epoch REAL/trimmed fractions/
-  offset text misorder or lose exactness; decimal `TEXT COLLATE MAD_DECIMAL` is exact+ordered at
-  higher collation build/lookup cost than BINARY/REAL; raw `DDMMYYYY` misorders. Full numbers and
-  commands: `docs/project/design/STAGE3E3A_TYPED_FIELD_JOURNEY.md` and the Stage 3E.3A evidence
-  package (`REPORT.md` §7, `measurements/`). No production cache format change is approved.
+- Candidate typed encodings trade storage/order/lookup: for 100 ns precision (100k rows), fixed7
+  UTC text is exact/orderable/equal at 7.43 MB table+index (range p50 ~0.0067 ms); fixed6 is lossy
+  (only 9,937/100,000 exact) and must not be chosen; int64 100 ns ticks are exact/orderable/equal
+  at 3.39 MB (range p50 ~0.0065 ms) and cover 0001–9999 but not full PG range; split day+intraday
+  ticks cover wide range at 3.79 MB with composite index; preserving `datetimeoffset` needs a
+  separate offset column with UTC instant order/equality (fixed7+offset 7.69 MB or ticks+offset
+  3.65 MB; verbatim offset text misorders/equality 5/10). Signed duration int64 ticks 2.99 MB.
+  Decimal `TEXT COLLATE MAD_DECIMAL` is exact+ordered at higher collation cost than BINARY/REAL;
+  raw `DDMMYYYY` misorders. Full numbers/commands: `docs/project/design/STAGE3E3A_TYPED_FIELD_JOURNEY.md`
+  and the Stage 3E.3A evidence package (`REPORT.md` §7, `measurements/`, `probes/`). No production
+  cache format change is approved.
 
 ## Evidence report
 
