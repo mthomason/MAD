@@ -56,7 +56,7 @@ static void testAggregateSqlWithPredicates(void) {
 													 nil);
 	MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
 
-	MAD_PASS_EQUAL([query getSql:NULL], @"SELECT SUM(main.tbl.amount) FROM main.tbl WHERE grp = ?", "the predicate-scoped aggregate SQL");
+	MAD_PASS_EQUAL([query getSql:NULL], @"SELECT SUM(main.tbl.amount) FROM main.tbl WHERE grp COLLATE LSASC = ?", "the predicate-scoped aggregate SQL");
 	// One data binding is produced per predicate.
 	MAD_PASS(query.binaryBindings.count == (NSUInteger)1, "one binding per predicate");
 	MADDatabaseDataBinding *binding = query.binaryBindings.firstObject;

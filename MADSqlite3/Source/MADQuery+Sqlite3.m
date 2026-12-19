@@ -68,14 +68,25 @@
 				counter++;
 				continue;
 			}
+			MADDataType columnType = [self columnTypeForColumnHandle:columnHandle];
 			MADDatabaseDataBinding *databinding =
-				[[MADDatabaseDataBinding alloc] initWithDataType: [self columnTypeForColumnHandle:columnHandle]
+				[[MADDatabaseDataBinding alloc] initWithDataType: columnType
 													fieldIndex: counterBinings
 														 value: columnValue];
 			if ([self conformsToProtocol:@protocol(MADQueryDataBindingProtocol)]) {
 				[((MADQuery <MADQueryDataBindingProtocol> *)self).binaryBindings addObject:databinding];
 			}
-			[sql appendFormat:@"%@ = ?", columnHandle];
+			// Group-scoped predicates must use the same equality the report formatter
+			// and the cache index use for the key's declared type: LSASC for text
+			// (case/accent folding), MAD_DECIMAL for exact decimals.  Plain "=" is
+			// SQLite's binary collation and omits rows whose spelling folds into the
+			// displayed group (docs/project/registers/BUGS.md, BUG-053).
+			NSString *collation = [MADDatabaseSqlite3 collationForColumnType: columnType];
+			if (collation.length > 0) {
+				[sql appendFormat:@"%@ %@ = ?", columnHandle, collation];
+			} else {
+				[sql appendFormat:@"%@ = ?", columnHandle];
+			}
 			counterBinings++;
 			counter++;
 		}

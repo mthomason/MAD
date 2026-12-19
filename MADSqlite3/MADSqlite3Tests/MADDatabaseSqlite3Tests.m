@@ -624,7 +624,7 @@
 		@(MADQuerySelectPredicates): @[@{MADQueryKeyPredicateColumn: @"name", MADQueryKeyPredicateValue: @"Alice"}],
 	};
 	MADQuerySelectItemsForGroup *query = [[MADQuerySelectItemsForGroup alloc] initWithObject:object];
-	XCTAssertEqualObjects([query getSql:nil], @"SELECT \"name\", \"ROWID\" FROM tbl WHERE name = ?");
+	XCTAssertEqualObjects([query getSql:nil], @"SELECT \"name\", \"ROWID\" FROM tbl WHERE name COLLATE LSASC = ?");
 	XCTAssertEqual(query.binaryBindings.count, (NSUInteger)1);
 }
 
@@ -666,7 +666,7 @@
 	NSArray *whereClause = @[@{MADQueryKeyPredicateColumn: @"name", MADQueryKeyPredicateValue: @"Alice"}];
 	NSString *sql = [query whereClauseWithParameters:whereClause];
 
-	XCTAssertEqualObjects(sql, @" WHERE name = ?");
+	XCTAssertEqualObjects(sql, @" WHERE name COLLATE LSASC = ?");
 	XCTAssertEqual(query.binaryBindings.count, (NSUInteger)1);
 
 	MADDatabaseDataBinding *binding = query.binaryBindings.firstObject;
@@ -692,11 +692,59 @@
 
 	// NULL is tested with IS NULL and does not consume a binding position, so
 	// the following predicate still binds at index zero.
-	XCTAssertEqualObjects(sql, @" WHERE name IS NULL AND other = ?");
+	XCTAssertEqualObjects(sql, @" WHERE name IS NULL AND other COLLATE LSASC = ?");
 	XCTAssertEqual(query.binaryBindings.count, (NSUInteger)1);
 	MADDatabaseDataBinding *binding = query.binaryBindings.firstObject;
 	XCTAssertEqual(binding.datatype, MADDataTypeString);
 	XCTAssertEqualObjects(binding.value, @"x");
+}
+
+- (void)testCollationForColumnTypeMatchesSortDescriptors {
+	XCTAssertEqualObjects([MADDatabaseSqlite3 collationForColumnType:MADDataTypeString], @"COLLATE LSASC");
+	XCTAssertEqualObjects([MADDatabaseSqlite3 collationForColumnType:MADDataTypeVarChar], @"COLLATE LSASC");
+	XCTAssertEqualObjects([MADDatabaseSqlite3 collationForColumnType:MADDataTypeDate], @"COLLATE LSASC");
+	XCTAssertEqualObjects([MADDatabaseSqlite3 collationForColumnType:MADDataTypeDecimal], @"COLLATE MAD_DECIMAL");
+	XCTAssertNil([MADDatabaseSqlite3 collationForColumnType:MADDataTypeInteger]);
+	XCTAssertNil([MADDatabaseSqlite3 collationForColumnType:MADDataTypeDouble]);
+	XCTAssertNil([MADDatabaseSqlite3 collationForColumnType:MADDataTypeBlob]);
+}
+
+- (void)testWhereClauseWithParametersUsesEachColumnsGroupCollation {
+	NSDictionary<NSString *, NSNumber *> *types = @{
+		@"s": @(MADDataTypeString),
+		@"v": @(MADDataTypeVarChar),
+		@"d": @(MADDataTypeDecimal),
+		@"i": @(MADDataTypeInteger),
+		@"n": @(MADDataTypeDouble),
+		@"b": @(MADDataTypeBlob),
+	};
+	NSDictionary<NSString *, NSString *> *expected = @{
+		@"s": @"s COLLATE LSASC = ?",
+		@"v": @"v COLLATE LSASC = ?",
+		@"d": @"d COLLATE MAD_DECIMAL = ?",
+		@"i": @"i = ?",
+		@"n": @"n = ?",
+		@"b": @"b = ?",
+	};
+	NSDictionary<NSString *, id> *values = @{
+		@"s": @"A",
+		@"v": @"B",
+		@"d": [NSDecimalNumber decimalNumberWithString:@"1.50"],
+		@"i": @3,
+		@"n": @2.5,
+		@"b": [@"bye" dataUsingEncoding:NSUTF8StringEncoding],
+	};
+	[types enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSNumber *type, BOOL *stop) {
+		MADDataColumn *column = [[MADDataColumn alloc] initWithIdentifier:key];
+		column.type = (MADDataType)type.intValue;
+		MADQuerySqlite3ColumnDouble *query = [[MADQuerySqlite3ColumnDouble alloc] init];
+		query.columns = @{key: column};
+		query.binaryBindings = [[NSMutableArray alloc] init];
+		NSArray *clause = @[@{MADQueryKeyPredicateColumn: key, MADQueryKeyPredicateValue: values[key]}];
+		NSString *sql = [query whereClauseWithParameters:clause];
+		XCTAssertEqualObjects(sql, [@" WHERE " stringByAppendingString: expected[key]], @"%@", key);
+		XCTAssertEqual(query.binaryBindings.count, (NSUInteger)1, @"%@", key);
+	}];
 }
 
 @end

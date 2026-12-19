@@ -451,6 +451,113 @@ static BOOL MADSelectRawSetTextValue(MADDataTableFast *table, const char *bytes,
 	XCTAssertEqual(checked.count, (NSUInteger)1);
 }
 
+- (void)testGroupKeyLookupUsesLSASCCollationForFoldedTextKeys {
+	MADDataTableFast *table = [self fastTable];
+	MADDataColumn *outer = [MADDataColumn newDataColumnWithIdentifier:@"outer"];
+	outer.fieldName = outer.identifier;
+	outer.type = MADDataTypeString;
+	MADDataColumn *inner = [MADDataColumn newDataColumnWithIdentifier:@"inner"];
+	inner.fieldName = inner.identifier;
+	inner.type = MADDataTypeString;
+	MADDataColumn *amount = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	amount.fieldName = amount.identifier;
+	amount.type = MADDataTypeDecimal;
+	[table addColumn:outer];
+	[table addColumn:inner];
+	[table addColumn:amount];
+
+	NSArray<NSArray *> *rows = @[
+		@[@"A", @"x", @"1.0000"],
+		@[@"a", @"X", @"2.0000"],
+		@[@"B", @"x", @"4.0000"],
+		@[[NSNull null], @"x", @"6.0000"],
+		@[@"", @"x", @"8.0000"],
+		@[@"Á", @"x", @"10.0000"],
+		@[@"á", @"X", @"20.0000"],
+	];
+	for (NSArray *row in rows) {
+		[table addRowWithDataForFieldKeys:@{
+			@"outer": row[0], @"inner": row[1],
+			@"amount": [NSDecimalNumber decimalNumberWithString:row[2]],
+		}];
+	}
+	[table sortUsingDescriptors:@[
+		[NSSortDescriptor sortDescriptorWithKey:@"outer" ascending:YES],
+		[NSSortDescriptor sortDescriptorWithKey:@"inner" ascending:YES],
+	]];
+
+	NSError *error = nil;
+	// Case variants of the outer key fold into one group under LSASC.
+	NSArray *folded = [table objectsForGroupKeys:@[@"a", @"x"] error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqual(folded.count, (NSUInteger)2, @"A/x and a/X belong to the displayed group");
+	// Accent variants fold the same way.
+	NSArray *accented = [table objectsForGroupKeys:@[@"Á", @"x"] error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqual(accented.count, (NSUInteger)2, @"Á/x and á/X belong to the displayed group");
+	// NULL is a distinct group from the empty string even though both render blank.
+	NSArray *nullGroup = [table objectsForGroupKeys:@[[NSNull null], @"x"] error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqual(nullGroup.count, (NSUInteger)1);
+	XCTAssertEqualObjects(nullGroup.firstObject[@"amount"], [NSDecimalNumber decimalNumberWithString:@"6.0000"]);
+	NSArray *emptyGroup = [table objectsForGroupKeys:@[@"", @"x"] error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqual(emptyGroup.count, (NSUInteger)1);
+	XCTAssertEqualObjects(emptyGroup.firstObject[@"amount"], [NSDecimalNumber decimalNumberWithString:@"8.0000"]);
+}
+
+- (void)testGroupKeyLookupCombinesFoldedTextWithHighPrecisionDecimalKeys {
+	MADDataTableFast *table = [self fastTable];
+	MADDataColumn *identifier = [[MADDataColumn alloc] initWithIdentifier:@"id"];
+	identifier.fieldName = identifier.identifier;
+	identifier.type = MADDataTypeInteger;
+	MADDataColumn *outer = [[MADDataColumn alloc] initWithIdentifier:@"outer"];
+	outer.fieldName = outer.identifier;
+	outer.type = MADDataTypeString;
+	MADDataColumn *price = [[MADDataColumn alloc] initWithIdentifier:@"price"];
+	price.fieldName = price.identifier;
+	price.type = MADDataTypeDecimal;
+	MADDataColumn *amount = [[MADDataColumn alloc] initWithIdentifier:@"amount"];
+	amount.fieldName = amount.identifier;
+	amount.type = MADDataTypeDecimal;
+	[table addColumn:identifier];
+	[table addColumn:outer];
+	[table addColumn:price];
+	[table addColumn:amount];
+
+	NSArray<NSArray *> *rows = @[
+		@[@1, @"A", @"12345678901234.5678", @"1.0000"],
+		@[@2, @"a", @"12345678901234.5678", @"2.0000"],
+		@[@3, @"a", @"12345678901234.5679", @"3.0000"],
+		@[@4, @"á", @"12345678901234.5678", @"4.0000"],
+		@[@5, @"Á", @"12345678901234.5678", @"5.0000"],
+	];
+	for (NSArray *row in rows) {
+		[table addRowWithDataForFieldKeys:@{
+			@"id": row[0],
+			@"outer": row[1],
+			@"price": [NSDecimalNumber decimalNumberWithString:row[2]],
+			@"amount": [NSDecimalNumber decimalNumberWithString:row[3]],
+		}];
+	}
+	[table sortUsingDescriptors:@[
+		[NSSortDescriptor sortDescriptorWithKey:@"outer" ascending:YES],
+		[NSSortDescriptor sortDescriptorWithKey:@"price" ascending:YES],
+	]];
+
+	NSError *error = nil;
+	NSArray *exact = [table objectsForGroupKeys:@[@"a", @"12345678901234.5678"] error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqual(exact.count, (NSUInteger)2, @"folded A/a at the exact decimal key; the .5679 row stays separate");
+	NSArray *accented = [table objectsForGroupKeys:@[@"Á", @"12345678901234.5678"] error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqual(accented.count, (NSUInteger)2, @"folded Á/á at the exact decimal key");
+	NSArray *neighbor = [table objectsForGroupKeys:@[@"a", @"12345678901234.5679"] error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqual(neighbor.count, (NSUInteger)1);
+	XCTAssertEqualObjects(neighbor.firstObject[@"amount"], [NSDecimalNumber decimalNumberWithString:@"3.0000"]);
+}
+
 - (void)testDecimalAggregateRejectsNonFiniteValue {
 	MADDataTableFast *table = [self fastTable];
 	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"amount"];

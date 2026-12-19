@@ -625,7 +625,7 @@ static void testSelectItemsForGroupWithPredicate(void) {
 		@(MADQuerySelectPredicates): @[@{MADQueryKeyPredicateColumn: @"name", MADQueryKeyPredicateValue: @"Alice"}],
 	};
 	MADQuerySelectItemsForGroup *query = [[MADQuerySelectItemsForGroup alloc] initWithObject:object];
-	MAD_PASS_EQUAL([query getSql:nil], @"SELECT \"name\", \"ROWID\" FROM tbl WHERE name = ?", "the group-items SQL with a predicate");
+	MAD_PASS_EQUAL([query getSql:nil], @"SELECT \"name\", \"ROWID\" FROM tbl WHERE name COLLATE LSASC = ?", "the group-items SQL with a predicate");
 	MAD_PASS(query.binaryBindings.count == (NSUInteger)1, "the predicate binds one value");
 }
 
@@ -667,7 +667,7 @@ static void testWhereClauseWithParameters(void) {
 	NSArray *whereClause = @[@{MADQueryKeyPredicateColumn: @"name", MADQueryKeyPredicateValue: @"Alice"}];
 	NSString *sql = [query whereClauseWithParameters:whereClause];
 
-	MAD_PASS_EQUAL(sql, @" WHERE name = ?", "the parameter where clause");
+	MAD_PASS_EQUAL(sql, @" WHERE name COLLATE LSASC = ?", "the parameter where clause");
 	MAD_PASS(query.binaryBindings.count == (NSUInteger)1, "the parameter where clause binds one value");
 
 	MADDatabaseDataBinding *binding = query.binaryBindings.firstObject;
@@ -693,11 +693,44 @@ static void testWhereClauseWithNullParameterUsesIsNull(void) {
 
 	// NULL is tested with IS NULL and does not consume a binding position, so
 	// the following predicate still binds at index zero.
-	MAD_PASS_EQUAL(sql, @" WHERE name IS NULL AND other = ?", "a null parameter uses IS NULL");
+	MAD_PASS_EQUAL(sql, @" WHERE name IS NULL AND other COLLATE LSASC = ?", "a null parameter uses IS NULL");
 	MAD_PASS(query.binaryBindings.count == (NSUInteger)1, "the null parameter does not bind a value");
 	MADDatabaseDataBinding *binding = query.binaryBindings.firstObject;
 	MAD_PASS(binding.datatype == MADDataTypeString, "the remaining binding is a string");
 	MAD_PASS_EQUAL(binding.value, @"x", "the remaining binding carries its value");
+}
+
+static void testCollationForColumnTypeMatchesSortDescriptors(void) {
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 collationForColumnType:MADDataTypeString], @"COLLATE LSASC", "text uses LSASC equality");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 collationForColumnType:MADDataTypeVarChar], @"COLLATE LSASC", "var char uses LSASC equality");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 collationForColumnType:MADDataTypeDecimal], @"COLLATE MAD_DECIMAL", "decimal uses MAD_DECIMAL equality");
+	MAD_PASS([MADDatabaseSqlite3 collationForColumnType:MADDataTypeInteger] == nil, "integer equality has no collation");
+	MAD_PASS([MADDatabaseSqlite3 collationForColumnType:MADDataTypeDouble] == nil, "double equality has no collation");
+	MAD_PASS([MADDatabaseSqlite3 collationForColumnType:MADDataTypeBlob] == nil, "blob equality has no collation");
+}
+
+static void testWhereClauseWithParametersUsesEachColumnsGroupCollation(void) {
+	MADDataColumn *text = [[MADDataColumn alloc] initWithIdentifier:@"text"];
+	text.type = MADDataTypeString;
+	MADDataColumn *amount = [[MADDataColumn alloc] initWithIdentifier:@"amount"];
+	amount.type = MADDataTypeDecimal;
+	MADDataColumn *count = [[MADDataColumn alloc] initWithIdentifier:@"count"];
+	count.type = MADDataTypeInteger;
+
+	MADQuerySqlite3ColumnDouble *query = [[MADQuerySqlite3ColumnDouble alloc] init];
+	query.columns = @{@"text": text, @"amount": amount, @"count": count};
+	query.binaryBindings = [[NSMutableArray alloc] init];
+	NSArray *whereClause = @[
+		@{MADQueryKeyPredicateColumn: @"text", MADQueryKeyPredicateValue: @"A"},
+		@{MADQueryKeyPredicateColumn: @"amount", MADQueryKeyPredicateValue: @"12345678901234.5679"},
+		@{MADQueryKeyPredicateColumn: @"count", MADQueryKeyPredicateValue: @7},
+	];
+	NSString *sql = [query whereClauseWithParameters:whereClause];
+	MAD_PASS_EQUAL(sql, @" WHERE text COLLATE LSASC = ? AND amount COLLATE MAD_DECIMAL = ? AND count = ?",
+				   "each column gets its declared group equality collation");
+	MAD_PASS(query.binaryBindings.count == (NSUInteger)3, "every non-null predicate binds one value");
+	MAD_PASS(((MADDatabaseDataBinding *)query.binaryBindings[1]).datatype == MADDataTypeDecimal,
+			 "the exact decimal predicate binds as Decimal");
 }
 
 MAD_TEST_MAIN("MADDatabaseSqlite3Tests",
@@ -750,4 +783,6 @@ MAD_TEST_MAIN("MADDatabaseSqlite3Tests",
 	MAD_TEST(testOrderByClauseWithNoSortDescriptors),
 	MAD_TEST(testWhereClauseWithRowIds),
 	MAD_TEST(testWhereClauseWithParameters),
-	MAD_TEST(testWhereClauseWithNullParameterUsesIsNull));
+	MAD_TEST(testWhereClauseWithNullParameterUsesIsNull),
+	MAD_TEST(testCollationForColumnTypeMatchesSortDescriptors),
+	MAD_TEST(testWhereClauseWithParametersUsesEachColumnsGroupCollation));
