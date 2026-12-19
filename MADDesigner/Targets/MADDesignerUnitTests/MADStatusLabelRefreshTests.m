@@ -653,6 +653,9 @@ static NSDictionary *MADUxB1FooterSummary(NSArray<NSDictionary *> *sections) {
 @property (readonly) NSUInteger lastDeliveredRowCount;
 - (void)reportDocumentDidReadRows:(NSNotification *)sender;
 - (void)finishRowProgressWithValue:(NSUInteger)value success:(BOOL)success;
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+- (MADAggregateDiagnosticCounters)diagnosticCounters;
+#endif
 @end
 
 @interface MADProgressProgressDocument : MADocument
