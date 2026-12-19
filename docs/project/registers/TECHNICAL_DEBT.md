@@ -93,6 +93,14 @@ material. Search existing IDs and run `python3 -I scripts/docs/check_registers.p
 - **Impact:** The tight loop pays a serial-queue hop and multiple ObjC allocations per row/cell in addition to SQLite calls, which directly affects large-report refresh time and autoreleased memory. The fast paths reduce but do not remove per-row/per-cell overhead. No benchmark was run in this review.
 - **Next decision / missing proof:** Decide whether to measure and reduce per-row queue/cell allocations (for example a bulk-insert ownership protocol that avoids per-row `dispatch_sync`, reused row buffers, or fewer per-cell pools) while preserving the teardown race protection and validation semantics. No remediation is authorized by this record.
 
+### DEBT-012 — Report sort/group index creation emits two identical single-column indexes for one sort descriptor
+- **Component:** `MADQueryCacheIndexCreate` / `MADDataTableFast` sort index groups / report cache schema
+- **Status:** Open
+- **Where:** `MADDataTableFast -createIndex` and `sortDescriptorIndexGroupsForSortDescriptors:`/`indexNameForGroupLevel:andIndex:` (observed in `MADDatabase`/`MADQueryCacheIndexCreate.m` path).
+- **Evidence:** Stage 3E.3A large synthetic report at base `6002a15e1` (331,603 rows, one sort descriptor on `region`) produced `.maddb` 29,605,888 B with `dbstat`: table 20,422,656 B (2,493 pages), `i0` 4,587,520 B (560 pages) and `i1` 4,587,520 B (560 pages), identical SQL index definitions on the single LSASC column (`measurements/large-cache-analysis.json`, `REPORT.md` §7). Query plans use `i1` for `region = ? COLLATE LSASC` and rowid for row lookups; `EXPLAIN` shows the second index adds no distinct ordered access path for one sort key. The same duplicate would be built/persisted per generation (two generations retained in the probe).
+- **Impact:** Roughly 36% of this report cache (9.18 MB, 1,120 pages for 331,603 rows) and comparable build time/space are spent on a redundant index copy; a cache encoding change/regression budget must account for it before optimization.
+- **Next decision / missing proof:** Owner decides whether to remove the duplicate index creation in a separate performance change, confirming the distinct purpose (if any) of the two index groups across multi-key sorts/grouping and reporting-page row-id queries and measuring cache size/build/query parity before/after. No index or cache change is authorized here. Related: `BUG-053`.
+
 ## Resolved
 
 ### DEBT-004 — Cyclic LRU working sets beyond 32 entries re-decode per placement while byte budgets sit far below their ceilings
