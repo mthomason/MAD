@@ -16,6 +16,7 @@
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import "MADPrintPageRendererDataSource.h"
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 
 #import <Foundation/NSString.h>
 #import <Foundation/NSDictionary.h>
@@ -488,6 +489,10 @@ static NSError *MADAggregateElementEnrichedError(NSError *source,
 @implementation MADPrintPageElementAggregate
 
 - (instancetype)initWithDefinition:(MADDocumentObjectDataReferenceAggregate *)definition {
+	if (definition != nil) {
+		MAD_AGGREGATE_DIAG_INC(MADAggregateDiagnosticSlot(MADDiag_construction_report_sum,
+			(int)definition.groupType, (int)definition.functionType));
+	}
 	if (!definition) {
 		os_log_error(GetMadLog(), "MADPrintPageElementAggregate (self: %p): initWithDefinition: - definition object is NIL. Cannot proceed.", self);
 	} else {

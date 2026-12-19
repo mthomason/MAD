@@ -17,6 +17,7 @@
 #import "MADDataTableFast.h"
 
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 #import <MADFoundation/NSString+Comparison.h>
 
 #import <MADSqlite3/sqlite3.h>
@@ -223,6 +224,7 @@ static BOOL MADSQLiteDecimalAggregateValue(sqlite3_value *value,
 }
 
 static void MADSQLiteDecimalCompareFunc(sqlite3_context *context, int count, sqlite3_value **values) {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_decimal_compare_calls);
 	if (count < 2 || sqlite3_value_type(values[0]) == SQLITE_NULL ||
 		sqlite3_value_type(values[1]) == SQLITE_NULL) {
 		sqlite3_result_null(context);
@@ -260,7 +262,9 @@ static void MADSQLiteDecimalAggregateFail(NSMutableDictionary *state, NSString *
 }
 
 static void MADSQLiteDecimalSumStep(sqlite3_context *context, int count, sqlite3_value **values) {
-	if (count < 1 || sqlite3_value_type(values[0]) == SQLITE_NULL) return;
+	if (count < 1) return;
+	if (sqlite3_value_type(values[0]) == SQLITE_NULL) { MAD_AGGREGATE_DIAG_INC(MADDiag_decimal_sum_nulls); return; }
+	MAD_AGGREGATE_DIAG_INC(MADDiag_decimal_sum_steps);
 	NSMutableDictionary *state = MADSQLiteDecimalAggregateState(context);
 	if (state == nil || state[@"error"] != nil) return;
 	NSString *canonical = nil;
@@ -306,6 +310,7 @@ static void MADSQLiteDecimalSumStep(sqlite3_context *context, int count, sqlite3
 }
 
 static void MADSQLiteDecimalSumFinal(sqlite3_context *context) {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_decimal_sum_final_calls);
 	void **slot = sqlite3_aggregate_context(context, 0);
 	if (slot == NULL || *slot == NULL) {
 		sqlite3_result_null(context);
@@ -332,6 +337,7 @@ static void MADSQLiteDecimalSumFinal(sqlite3_context *context) {
 }
 
 static void MADSQLiteDecimalAvgFinal(sqlite3_context *context) {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_decimal_avg_final_calls);
 	void **slot = sqlite3_aggregate_context(context, 0);
 	if (slot == NULL || *slot == NULL) {
 		sqlite3_result_null(context);
@@ -384,7 +390,9 @@ static void MADSQLiteDecimalAvgFinal(sqlite3_context *context) {
 }
 
 static void MADSQLiteDecimalMinMaxStep(sqlite3_context *context, int count, sqlite3_value **values) {
-	if (count < 1 || sqlite3_value_type(values[0]) == SQLITE_NULL) return;
+	if (count < 1) return;
+	if (sqlite3_value_type(values[0]) == SQLITE_NULL) { MAD_AGGREGATE_DIAG_INC(MADDiag_decimal_minmax_nulls); return; }
+	MAD_AGGREGATE_DIAG_INC(MADDiag_decimal_minmax_steps);
 	NSMutableDictionary *state = MADSQLiteDecimalAggregateState(context);
 	if (state == nil || state[@"error"] != nil) return;
 	NSString *canonical = nil;
@@ -407,6 +415,7 @@ static void MADSQLiteDecimalMinMaxStep(sqlite3_context *context, int count, sqli
 }
 
 static void MADSQLiteDecimalMinMaxFinal(sqlite3_context *context) {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_decimal_minmax_final_calls);
 	void **slot = sqlite3_aggregate_context(context, 0);
 	if (slot == NULL || *slot == NULL) {
 		sqlite3_result_null(context);

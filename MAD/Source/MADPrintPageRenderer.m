@@ -86,6 +86,7 @@ static inline CGContextRef MADRendererGetCurrentContext(void) {
 #endif
 
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 
 static os_log_t log_print;
 
@@ -295,8 +296,10 @@ static NSString * const MTCachedSizeVertical = @"MTCachedSizeVertical";
 				 inRect:(CGRect)pageRect
 withTransparentBackground:(BOOL)transparentBackground
 				  error:(NSError * __autoreleasing *)error {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_renderer_draws);
 	CGContextRef ctx = MADRendererGetCurrentContext();
 	if (ctx == NULL) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_renderer_draw_failures);
 		NSError *contextError = [NSError errorWithDomain:MADReportRenderErrorDomain
 													 code:MADReportRenderErrorPageBuildFailed
 												 userInfo:@{ NSLocalizedDescriptionKey:
@@ -311,6 +314,7 @@ withTransparentBackground:(BOOL)transparentBackground
 	NSError *buildError = nil;
 	MADReportPageRepresentation *page = [self buildPageAtIndex:index context:ctx inPageRect:pageRect error:&buildError];
 	if (page == nil && buildError != nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_renderer_draw_failures);
 		[self recordRenderError:buildError];
 		if (error != NULL) *error = buildError;
 		return NO;

@@ -7,6 +7,7 @@
 //
 
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 #import <MADFoundation/NSData+Comparison.h>
 #import <MADFoundation/NSString+Comparison.h>
 #import <Foundation/NSString.h>
@@ -552,3 +553,50 @@ SEL MADDataTypeSelectorForSorting(MADDataType dataType) {
 			break;
 	}
 }
+
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+
+uint64_t MADAggregateDiagnosticCounters[MADDiag_counter_count];
+
+static const char * const MADAggregateDiagnosticCounterNames[MADDiag_counter_count] = {
+#define MAD_AGGREGATE_DIAG_NAME(name) #name,
+	MAD_AGGREGATE_DIAGNOSTIC_COUNTERS(MAD_AGGREGATE_DIAG_NAME)
+#undef MAD_AGGREGATE_DIAG_NAME
+};
+
+void MADAggregateDiagnosticsReset(void) {
+	for (size_t index = 0; index < (size_t)MADDiag_counter_count; index++) {
+		MADAggregateDiagnosticCounters[index] = 0;
+	}
+}
+
+size_t MADAggregateDiagnosticsFormatSummary(char *buffer, size_t capacity, const char *tag) {
+	if (buffer == NULL || capacity == 0) return 0;
+	size_t used = 0;
+	int written = snprintf(buffer, capacity, "MAD_AGG_DIAG tag=%s", tag != NULL && tag[0] != '\0' ? tag : "run");
+	if (written < 0) { buffer[0] = '\0'; return 0; }
+	used = (size_t)written < capacity ? (size_t)written : capacity - 1;
+	for (size_t index = 0; index < (size_t)MADDiag_counter_count; index++) {
+		uint64_t value = MADAggregateDiagnosticCounters[index];
+		if (value == 0) continue;
+		if (used + 3 >= capacity) break;
+		written = snprintf(buffer + used, capacity - used, " %s=%llu",
+						   MADAggregateDiagnosticCounterNames[index], (unsigned long long)value);
+		if (written < 0) break;
+		size_t step = (size_t)written;
+		if (used + step >= capacity) { used = capacity - 1; break; }
+		used += step;
+	}
+	buffer[used] = '\0';
+	return used;
+}
+
+void MADAggregateDiagnosticsWriteSummary(FILE *stream, const char *tag) {
+	if (stream == NULL) return;
+	char buffer[8192];
+	MADAggregateDiagnosticsFormatSummary(buffer, sizeof(buffer), tag);
+	fprintf(stream, "%s\n", buffer);
+	fflush(stream);
+}
+
+#endif

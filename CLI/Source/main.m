@@ -7,6 +7,9 @@
 
 #import <Foundation/Foundation.h>
 #import "MADCLIParser.h"
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+#import <MADFoundation/MADAggregateDiagnostics.h>
+#endif
 
 #if defined(_WIN32)
 #include <fcntl.h>
@@ -52,6 +55,10 @@ int main(int argc, const char *argv[]) {
 		}
 #endif
 
-		return MADCLIMain(arguments);
+		int status = MADCLIMain(arguments);
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+		MADAggregateDiagnosticsWriteSummary(stderr, "cli");
+#endif
+		return status;
 	}
 }

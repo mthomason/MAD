@@ -45,6 +45,7 @@
 #import <MAD/MADSectionRepresentation.h>
 #import <MAD/RptqDocumentSection.h>
 #import <MADFoundation/MADKeyChain.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseConnection.h>
@@ -81,6 +82,15 @@
 #import <UIKit/UIWindowScene.h>
 #import <QuartzCore/CADisplayLink.h>
 #import <objc/runtime.h>
+
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+static NSString *MADAggregateDiagTake(NSString *tag) {
+	char buffer[16384];
+	size_t written = MADAggregateDiagnosticsFormatSummary(buffer, sizeof(buffer), tag.UTF8String);
+	MADAggregateDiagnosticsReset();
+	return [[NSString alloc] initWithBytes:buffer length:written encoding:NSUTF8StringEncoding] ?: @"";
+}
+#endif
 
 #pragma mark - App interfaces (reached through the host)
 
@@ -3946,6 +3956,10 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	if (![[NSFileManager defaultManager] fileExistsAtPath:madURL.path]) {
 		XCTSkip(@"Stage the synthetic document in the app-group Documents/MADUX3LiveEmployees directory.");
 	}
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	MADAggregateDiagnosticsReset();
+	NSMutableDictionary<NSString *, NSString *> *diagSummaries = [NSMutableDictionary dictionary];
+#endif
 	NSError *error = nil;
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
 	XCTAssertTrue([self liveOpenDocument:document], @"open failed: %@", error);
@@ -3976,6 +3990,10 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	NSLog(@"UX3 SYNTHETIC phase refresh-done rows=%lu pages=%lu", (unsigned long)rows, (unsigned long)pages);
 	XCTAssertFalse(viewer.labelStatus.isDisplayingErrorStatus,
 				   @"benchmark viewer error: %@", viewer.labelStatus.attributedText.string);
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	diagSummaries[@"refresh"] = MADAggregateDiagTake(@"ios-large-refresh");
+	NSLog(@"UX3 DIAG %@", diagSummaries[@"refresh"]);
+#endif
 
 	// Indexed page-layout lookup, controller/view lookup and visible bitmap draw.
 	MADReportFormatter *formatter = document.reportFormatter;
@@ -4037,6 +4055,11 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 			@"controllerLookup": MADLiveLatencyStats(controllerLookupSamples),
 			@"visibleDraw": MADLiveLatencyStats(drawSamples),
 		}];
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+		NSString *diagKey = [NSString stringWithFormat:@"layoutPass%lu", (unsigned long)pass];
+		diagSummaries[diagKey] = MADAggregateDiagTake(diagKey);
+		NSLog(@"UX3 DIAG %@", diagSummaries[diagKey]);
+#endif
 	}
 	NSLog(@"UX3 SYNTHETIC phase layout-passes-done");
 	// Sequential 10-page draw near the middle.
@@ -4060,6 +4083,10 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 		[sequentialSamples addObject:@(MADLiveUptimeMs() - t0)];
 	}
 	NSLog(@"UX3 SYNTHETIC phase sequential-done");
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	diagSummaries[@"sequential"] = MADAggregateDiagTake(@"ios-large-sequential");
+	NSLog(@"UX3 DIAG %@", diagSummaries[@"sequential"]);
+#endif
 	// Visible page navigation settlement through the real viewer window.
 	NSMutableArray<NSNumber *> *settlementSamples = [NSMutableArray arrayWithCapacity:10];
 	NSUInteger settlementCorrect = 0;
@@ -4111,9 +4138,13 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	NSLog(@"UX3 SYNTHETIC phase settlement-done correct=%lu failures=%lu", (unsigned long)settlementCorrect, (unsigned long)settlementFailures);
 	XCTAssertEqual(settlementFailures, (NSUInteger)0, @"visible page navigation did not settle correctly");
 	XCTAssertEqual(settlementCorrect, (NSUInteger)10);
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	diagSummaries[@"settlement"] = MADAggregateDiagTake(@"ios-large-settlement");
+	NSLog(@"UX3 DIAG %@", diagSummaries[@"settlement"]);
+#endif
 
 	NSString *tag = NSProcessInfo.processInfo.environment[@"MAD_3E3B_UX3_TAG"] ?: @"run";
-	NSDictionary *results = @{
+	NSMutableDictionary *results = [@{
 		@"platform": @"iOS Simulator (not physical device)",
 		@"simulatorDevice": NSProcessInfo.processInfo.environment[@"SIMULATOR_MODEL_IDENTIFIER"] ?: @"unknown",
 		@"tag": tag,
@@ -4132,7 +4163,10 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 		},
 		@"sourceActivity": @"synthetic refresh published verified cache; page measurement reads cache only",
 		@"memoryMB": @(MADLivePhysFootprintMB()),
-	};
+	} mutableCopy];
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	results[@"diagnostics"] = [diagSummaries copy];
+#endif
 	NSURL *outputURL = [directory URLByAppendingPathComponent:
 		[NSString stringWithFormat:@"ux3-synthetic-%@.plist", tag]];
 	XCTAssertTrue([results writeToURL:outputURL atomically:YES]);

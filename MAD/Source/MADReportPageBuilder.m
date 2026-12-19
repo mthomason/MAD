@@ -39,6 +39,7 @@
 #import "RptqQuery+Extras.h"
 
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 
 #import <MADSqlite3/MADDataTableFast.h>
 
@@ -323,9 +324,11 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 											 draw:(MADReportPageElementDrawBlock)draw
 											error:(NSError * __autoreleasing *)error {
 
+	MAD_AGGREGATE_DIAG_INC(MADDiag_page_builds);
 	NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = _dataSource;
 	MADReportFormatter *reportFormatter = datasource.reportFormatter;
 	if (pageIndex >= reportFormatter.numberOfPages) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_page_build_failures);
 		return nil;
 	}
 
@@ -386,6 +389,7 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 																			  draw: draw
 																			 error: &sectionError];
 		if (sectionRepresentation == nil) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_page_build_failures);
 			[datasource commitReadTransaction];
 			if (error != NULL) *error = sectionError;
 			return nil;

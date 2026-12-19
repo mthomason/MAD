@@ -20,6 +20,7 @@
 
 #import <MADAPI/MADQuery.h>
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 #import <MADFoundation/madlog.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADArrayCaching.h>
@@ -245,6 +246,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 - (NSDictionary *)dataForRow:(NSUInteger)rowID
 					  column:(NSString *)columnKey
 					   error:(NSError * __autoreleasing *)error {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_cell_value_requests);
 	MADDataTableFast *table = self.dataTable;
 	if (table == nil) {
 		NSError *renderError = MADRenderDataError(columnKey, nil);
@@ -317,6 +319,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 - (NSArray <__kindof NSDictionary *> *)dataForGroups:(NSArray *)groupKeys
 											 groupID:(int64_t)groupID
 											   error:(NSError * __autoreleasing *)error {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_inmemory_group_evaluations);
 	MADDataTableFast *table = self.dataTable;
 	if (!table) {
 		if (error != NULL) {
@@ -340,6 +343,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 	NSError *queryError = nil;
 	NSArray <__kindof NSDictionary *> *dataForGroup = [table objectsForGroupKeys:groupKeysInRange error:&queryError];
 	if (queryError != nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
 		if (error != NULL) {
 			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
 				NSLocalizedString(@"The aggregate could not read its group rows.", @"Error when the in-memory First/Last aggregate cannot read its group rows."),
@@ -348,12 +352,14 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		}
 		return nil;
 	}
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_inmemory_group_rows_materialized, dataForGroup.count);
 	return dataForGroup;
 }
 
 - (NSArray <MADResult *> *)groupKeys:(int64_t)rowID
 						 groupNumber:(int64_t)groupNumber
 							   error:(NSError * __autoreleasing *)error {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_group_key_requests);
 	MADReportFormatter *formatter = self.reportFormatter;
 	MADDataTableFast *table = self.dataTable;
 	if (!table) {
@@ -412,6 +418,8 @@ static NSError *MADRenderAggregateError(NSInteger code,
 - (MADResult *)dataForRows:(NSArray *)rowIDs column:(NSString *)columnKey groups:(NSArray *)groupKeys
 				  function:(MTAggregateFunctionType)function groupBy:(MTAggregateGroupByType)groupBy
 					 error:(NSError * __autoreleasing *)error {
+	MAD_AGGREGATE_DIAG_INC(MADAggregateDiagnosticSlot(MADDiag_request_report_sum,
+		(int)groupBy, (int)function));
 	NSString *functionName = MADRenderAggregateFunctionName(function);
 	MADDataTableFast *table = self.dataTable;
 	if (!table) {
@@ -468,8 +476,11 @@ static NSError *MADRenderAggregateError(NSInteger code,
 	__kindof MADQuery *query = [[MADQuery alloc] initWithQueryType: MADQueryTypeCacheAggregateFunction
 															object: parameters];
 	NSError *queryError = nil;
+	MAD_AGGREGATE_DIAG_INC(MADAggregateDiagnosticSlot(MADDiag_evaluation_report_sum,
+		(int)groupBy, (int)function));
 	MADResult *result = [table runSelectQuery:query error:&queryError];
 	if (queryError != nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
 		if (error != NULL) {
 			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
 				[NSString stringWithFormat: NSLocalizedString(@"The aggregate %1$@ for field '%2$@' could not be calculated.", @"Error when an aggregate calculation fails; %1$@ is the function name, %2$@ the field key."), functionName, columnKey],
@@ -479,6 +490,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		return nil;
 	}
 	if (result == nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
 		if (error != NULL) {
 			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
 				[NSString stringWithFormat: NSLocalizedString(@"The aggregate %1$@ for field '%2$@' returned no row.", @"Error when an aggregate query completes without a row; %1$@ is the function name, %2$@ the field key."), functionName, columnKey],
@@ -567,6 +579,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 }
 
 - (NSDictionary *)dataForRowReportFirst:(NSError * __autoreleasing *)error {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_inmemory_report_first_evaluations);
 	MADDataTableFast *table = self.dataTable;
 	if (table == nil) {
 		if (error != NULL) {
@@ -591,6 +604,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		return nil;
 	}
 	if (row == nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
 		if (error != NULL) {
 			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
 				NSLocalizedString(@"The FIRST aggregate could not read the first row of the report.", @"Error when an in-memory First aggregate cannot read the report row."),
@@ -598,10 +612,12 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		}
 		return nil;
 	}
+	MAD_AGGREGATE_DIAG_INC(MADDiag_first_last_rows_fetched);
 	return row;
 }
 
 - (NSDictionary *)dataForRowReportLast:(NSError * __autoreleasing *)error {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_inmemory_report_last_evaluations);
 	MADDataTableFast *table = self.dataTable;
 	if (table == nil) {
 		if (error != NULL) {
@@ -626,6 +642,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		return nil;
 	}
 	if (row == nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
 		if (error != NULL) {
 			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
 				NSLocalizedString(@"The LAST aggregate could not read the last row of the report.", @"Error when an in-memory Last aggregate cannot read the report row."),
@@ -633,6 +650,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		}
 		return nil;
 	}
+	MAD_AGGREGATE_DIAG_INC(MADDiag_first_last_rows_fetched);
 	return row;
 }
 
@@ -644,6 +662,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 }
 
 - (NSDictionary *)dataForRowPageFirst:(NSUInteger)pageIndex error:(NSError * __autoreleasing *)error {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_inmemory_page_first_evaluations);
 	MADDataTableFast *table = self.dataTable;
 	if (table == nil) {
 		if (error != NULL) {
@@ -668,6 +687,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		return nil;
 	}
 	if (row == nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
 		if (error != NULL) {
 			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
 				NSLocalizedString(@"The FIRST aggregate could not read the first row of the page.", @"Error when an in-memory First aggregate cannot read the page row."),
@@ -675,6 +695,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		}
 		return nil;
 	}
+	MAD_AGGREGATE_DIAG_INC(MADDiag_first_last_rows_fetched);
 	return row;
 }
 
@@ -686,6 +707,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 }
 
 - (NSDictionary *)dataForRowPageLast:(NSUInteger)pageIndex error:(NSError * __autoreleasing *)error {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_inmemory_page_last_evaluations);
 	MADDataTableFast *table = self.dataTable;
 	if (table == nil) {
 		if (error != NULL) {
@@ -710,6 +732,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		return nil;
 	}
 	if (row == nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
 		if (error != NULL) {
 			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
 				NSLocalizedString(@"The LAST aggregate could not read the last row of the page.", @"Error when an in-memory Last aggregate cannot read the page row."),
@@ -717,10 +740,12 @@ static NSError *MADRenderAggregateError(NSInteger code,
 		}
 		return nil;
 	}
+	MAD_AGGREGATE_DIAG_INC(MADDiag_first_last_rows_fetched);
 	return row;
 }
 
 - (NSArray <NSNumber *> *)rowIDsForPage:(NSUInteger)pageIndex {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_page_rowid_requests);
 	return [self.reportFormatter rowIDsForPage:pageIndex];
 }
 
@@ -745,6 +770,7 @@ static NSError *MADRenderAggregateError(NSInteger code,
 }
 
 - (NSDictionary *)dataForRow:(NSUInteger)rowID error:(NSError *__autoreleasing *)outError {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_row_dictionary_reads);
 	NSError *error = nil;
 	NSDictionary *result = [self.dataTable dataForRow:rowID error:&error];
 	if (error != nil) {
