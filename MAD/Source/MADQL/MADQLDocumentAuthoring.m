@@ -120,7 +120,11 @@ static MADDataType MADQLDataTypeForStableTypeName(NSString *typeName) {
 static MADDataType MADQLDataTypeForValueKind(MADQueryValueKind kind) {
 	switch (kind) {
 		case MADQueryValueKindInteger: return MADDataTypeInteger;
-		case MADQueryValueKindNumber: return MADDataTypeNumber;
+		// MADQL's Number kind is canonical decimal-string storage (see
+		// MADQueryValueEncodingName and MADQLRefreshCacheDataType); the document
+		// schema must declare it as exact Decimal, not legacy approximate Number
+		// (docs/project/registers/BUGS.md, BUG-051).
+		case MADQueryValueKindNumber: return MADDataTypeDecimal;
 		case MADQueryValueKindText: return MADDataTypeString;
 		case MADQueryValueKindBoolean: return MADDataTypeBit;
 		case MADQueryValueKindDate: return MADDataTypeDate;

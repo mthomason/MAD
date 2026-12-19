@@ -23,6 +23,8 @@
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseField.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADDataColumn.h>
+#import <MADSqlite3/MADDataTableFast.h>
 
 #import "MADMock.h"
 #import <MAD/MADDocumentObjectDataReference.h>
@@ -310,10 +312,68 @@ static void testDynamicValueProviderMissingKeyNeverReachesStrictDatasource(void)
 			 "an empty resolved key never reaches a strict datasource");
 }
 
+
+#pragma mark - Exact decimal proof
+
+static MADDataTableFast *MADExactProofTable(NSString *columnIdentifier, MADDataType columnType, int32_t precision) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:NULL];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7711 cacheDirectory:[NSURL fileURLWithPath:directory]];
+	MADDataColumn *column = [[MADDataColumn alloc] initWithIdentifier:columnIdentifier];
+	column.fieldName = columnIdentifier;
+	column.type = columnType;
+	column.dataPercision = precision;
+	[table addColumn:column];
+	return table;
+}
+
+static void testResolvedDataTypeProvesExactDecimalFromResultColumnMetadata(void) {
+	RptqStoreContext *context = inMemoryContext();
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+	RptqQueryField *field = queryFieldNamed(@"Amount", @"Invoice", context, document);
+	field.databaseSchemaField.dataType = MADDataTypeNumber;
+	field.databaseSchemaField.decimals = 4;
+	MADDataReferenceLabelDynamicDatasourceDouble *datasource = [[MADDataReferenceLabelDynamicDatasourceDouble alloc] init];
+	datasource.database = [MADMock mockDatabase];
+	datasource.dataTable = MADExactProofTable(@"Invoice0.Amount", MADDataTypeDecimal, 4);
+	MADDocumentObjectDataReferenceLabelDynamic *reference = referenceForField(field, context, datasource);
+	MAD_PASS_EQUAL(reference.fieldKey, @"Invoice0.Amount", "the field key names the result column");
+	MAD_PASS([reference resolvedDataTypeForQueryField:field fieldKey:@"Invoice0.Amount"] == MADDataTypeDecimal,
+			 "a Decimal result column proves the stale legacy Number schema mapping");
+
+	// Scale is preserved, negatives keep their sign, and the final fractional digit survives.
+	MAD_PASS_EQUAL([reference formattedStringForValue:@"12345678901234.5678"], @"12345678901234.5678", "exact decimal scale is preserved");
+	MAD_PASS_EQUAL([reference formattedStringForValue:@"-0.0001"], @"-0.0001", "negative exact decimal keeps its sign");
+	MAD_PASS_EQUAL([reference formattedStringForValue:@"0.0000"], @"0.0000", "zero preserves its declared scale");
+	MAD_PASS_EQUAL([reference formattedStringForValue:@"1234567890123456789012345678901234.5678"], @"1234567890123456789012345678901234.5678",
+				   "the 38-significant-digit precision limit survives");
+
+	// SQL NULL remains NULL at resolution, never zero or an empty string.
+	datasource.rowData = @{@"Invoice0.Amount": [NSNull null]};
+	NSError *error = nil;
+	id raw = nil;
+	MAD_PASS([reference resolveValueWithError:&error value:&raw] == MADValueResolutionStatusNull, "a NULL decimal resolves as NULL");
+	MAD_PASS_EQUAL(raw, [NSNull null], "NULL resolution carries NSNull");
+
+	// A Number result column is a legacy approximate value and stays Number.
+	datasource.dataTable = MADExactProofTable(@"Invoice0.Amount", MADDataTypeNumber, 0);
+	MAD_PASS([reference resolvedDataTypeForQueryField:field fieldKey:@"Invoice0.Amount"] == MADDataTypeNumber,
+			 "a Number result column keeps approximate Number presentation");
+
+	// An explicit Decimal schema stays Decimal even with no result-table proof.
+	field.databaseSchemaField.dataType = MADDataTypeDecimal;
+	datasource.dataTable = nil;
+	MAD_PASS([reference resolvedDataTypeForQueryField:field fieldKey:@"Invoice0.Amount"] == MADDataTypeDecimal,
+			 "an explicit Decimal schema needs no result proof");
+	MAD_PASS([reference resolvedDataTypeForQueryField:nil fieldKey:@"Invoice0.Amount"] == MADDataTypeUnknown,
+			 "a nil query field resolves as Unknown");
+}
+
 MAD_TEST_MAIN("MADDocumentObjectDataReferenceLabelDynamicTests",
 	MAD_TEST(testFactoryReturnsLabelDynamicReference),
 	MAD_TEST(testFieldKeyQualifiesTheFieldWithTheTableAlias),
 	MAD_TEST(testFieldKeyIsNilWithoutADatasource),
 	MAD_TEST(testFormattedStringUsesTheSchemaFieldType),
 	MAD_TEST(testDynamicValueProviderResolvesTypedValuesOutputKeysAndErrors),
-	MAD_TEST(testDynamicValueProviderMissingKeyNeverReachesStrictDatasource));
+	MAD_TEST(testDynamicValueProviderMissingKeyNeverReachesStrictDatasource),
+	MAD_TEST(testResolvedDataTypeProvesExactDecimalFromResultColumnMetadata));
