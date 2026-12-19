@@ -108,6 +108,10 @@
 @property (nonatomic, copy) NSString *lastRenderErrorSignature;
 
 @property (nonatomic, strong) MADOperationQueue *refreshQueue;
+/// UI operation ownership is main-thread confined.  Delivery methods validate
+/// again on main immediately before mutating Viewer state; a just-finished
+/// operation remains eligible for queued terminal callbacks until a newer
+/// operation of either family, cancellation, document change or dismissal.
 @property (nonatomic, weak, nullable) MADOperationRefreshReload *activeRefreshOperation;
 @property (nonatomic, weak, nullable) MADRefreshOperationReload *activeReloadOperation;
 @property (nonatomic, weak, nullable) MADOperationRefreshReload *lastFinishedRefreshOperation;

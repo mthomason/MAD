@@ -93,4 +93,48 @@
 	[self attachScreenshotNamed:@"designer-08-double-tap-cycle"];
 }
 
+
+/// Actual coordinate-driven Viewer scrub on a staged sample specified by the
+/// owner-private environment variable.  Skipped when no sample is requested.
+- (void)testViewerCoordinateScrubStagedDocument {
+	NSString *sample = NSProcessInfo.processInfo.environment[@"MAD_UX3_VIEWER_SCRUB_SAMPLE"];
+	if (sample.length == 0) {
+		XCTSkip(@"Set MAD_UX3_VIEWER_SCRUB_SAMPLE to a staged sample name.");
+	}
+	XCUIApplication *app = [[XCUIApplication alloc] init];
+	app.launchArguments = @[@"-UITestOpenSample", sample, @"-UITestSelectTab", @"Viewer"];
+	[app launch];
+	[NSThread sleepForTimeInterval:2.0];
+	XCUIElement *dontAllow = app.alerts.buttons[@"Don’t Allow"];
+	if (dontAllow.exists) {
+		[dontAllow tap];
+	} else {
+		XCUIApplication *springboard = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.springboard"];
+		XCUIElement *systemDeny = springboard.buttons[@"Don’t Allow"];
+		if (systemDeny.exists) [systemDeny tap];
+	}
+	[NSThread sleepForTimeInterval:12.0];
+	XCTAssertEqual(app.state, XCUIApplicationStateRunningForeground);
+	[self attachScreenshotNamed:@"viewer-scrub-01-open"];
+
+	// The production right-edge scrubber occupies the 44-point strip at the
+	// trailing edge.  Drag down from the upper track toward the lower track.
+	XCUICoordinate *downStart = [app coordinateWithNormalizedOffset:CGVectorMake(0.955, 0.30)];
+	XCUICoordinate *downEnd = [app coordinateWithNormalizedOffset:CGVectorMake(0.955, 0.68)];
+	[downStart pressForDuration:0.05 thenDragToCoordinate:downEnd];
+	[NSThread sleepForTimeInterval:0.12];
+	[self attachScreenshotNamed:@"viewer-scrub-02-down"];
+	[NSThread sleepForTimeInterval:1.2];
+	[self attachScreenshotNamed:@"viewer-scrub-03-down-settled"];
+
+	// Reverse direction: drag upward from the lower track toward the upper track.
+	XCUICoordinate *upStart = [app coordinateWithNormalizedOffset:CGVectorMake(0.955, 0.64)];
+	XCUICoordinate *upEnd = [app coordinateWithNormalizedOffset:CGVectorMake(0.955, 0.36)];
+	[upStart pressForDuration:0.05 thenDragToCoordinate:upEnd];
+	[NSThread sleepForTimeInterval:0.12];
+	[self attachScreenshotNamed:@"viewer-scrub-04-up"];
+	[NSThread sleepForTimeInterval:1.2];
+	[self attachScreenshotNamed:@"viewer-scrub-05-up-settled"];
+}
+
 @end

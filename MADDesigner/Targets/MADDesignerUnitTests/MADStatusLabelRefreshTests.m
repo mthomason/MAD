@@ -53,6 +53,8 @@
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <mach/mach.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
 #import <MADFoundation/MADOperationQueue.h>
 #import <MADFoundation/MADGroupOperation.h>
 #import <MAD/MADocument.h>
@@ -99,12 +101,17 @@
 @interface MADViewerController : UIPageViewController
 @property (nonatomic, weak) MADLabelStatus *labelStatus;
 @property (nonatomic, strong) id pageSlider;
+@property (nonatomic, strong) id printPageRendererReport;
 - (instancetype)initWithCoder:(NSCoder *)aDecoder;
 + (instancetype)newViewerController:(MADocument *)document;
 - (void)setDocument:(MADocument *)document;
 - (void)operationDidFinish:(MADOperation *)operation errors:(NSArray<NSError *> *)errors;
 - (void)operation:(MADOperation *)operation updateRecordsRead:(NSUInteger)records;
 - (void)operation:(MADOperation *)operation updatePages:(NSUInteger)numberOfPages;
+- (void)operation:(MADOperation *)operation didFormatPage:(NSNotification *)sender;
+- (void)operation:(MADOperation *)operation setDisplayActive:(BOOL)active;
+- (void)operation:(MADOperation *)operation finishReload:(MADocument *)document;
+- (void)operationDidBeginFormatting:(MADOperation *)operation;
 - (void)documentPageController:(id)pageController
 			didFailToRenderPage:(NSUInteger)pageNumber
 						  error:(NSError *)error;
@@ -136,6 +143,13 @@
 - (BOOL)goToPageNumberText:(nullable NSString *)text;
 - (BOOL)moveToPageAtIndex:(NSUInteger)index;
 - (void)cancelActiveRefresh;
+- (void)setDisplayInactive;
+- (void)setDisplayActive;
+- (nullable id)visiblePageViewController;
+- (void)pageViewController:(UIPageViewController *)pageViewController didFinishAnimating:(BOOL)finished previousViewControllers:(nullable NSArray *)previousViewControllers transitionCompleted:(BOOL)completed;
+- (void)viewDidDisappear:(BOOL)animated;
+- (void)willMoveToParentViewController:(nullable UIViewController *)parent;
+- (void)didMoveToParentViewController:(nullable UIViewController *)parent;
 @end
 
 @protocol MADPageSliderProtocol <NSObject>
@@ -209,6 +223,8 @@
 @interface MADDocumentPageController : UIViewController
 @property (nonatomic, weak) id delegate;
 @property (readonly, nonatomic, weak) UIView *documentView;
+@property (readonly, nonatomic, weak) UIScrollView *documentScroller;
+- (NSUInteger)pageNumber;
 + (instancetype)newDocumentPageController:(MADocument *)document
 						   pageAttributes:(MADPageViewAttributes *)pageAttributes;
 @end
@@ -327,6 +343,7 @@
 @interface MADRefreshOperationReload : NSOperation
 - (instancetype)initWithDocument:(MADocument *)document
 				  viewController:(id)viewController;
+@property (nonatomic, weak) NSOperation *groupOperation;
 @end
 
 // MADViewerController's half of MADOperationRefreshReloadProtocol.  The protocol header is
@@ -413,6 +430,18 @@
 
 - (NSUInteger)numberOfPages { return self.testNumberOfPages; }
 - (NSUInteger)numberOfResults { return self.testNumberOfResults; }
+
+@end
+
+// Refresh chain double: no store/database, so the ordinary refresh pipeline can be
+// driven with swizzled child executes to exercise completion semantics.
+@interface MADTestRefreshReloadDocument : MADTestReloadDocument
+@end
+
+@implementation MADTestRefreshReloadDocument
+
+- (MADDatabase *)database { return nil; }
+- (RptqStoreContext *)storeContext { return nil; }
 
 @end
 
@@ -520,6 +549,7 @@
 - (instancetype)initWithDocument:(MADocument *)document
 				  viewController:(id)viewController
 			  databaseConnection:(id)databaseConnection;
+@property (readonly) BOOL completedSuccessfully;
 @property (readonly) NSUInteger rowsReceivedCount;
 @property (readonly) NSUInteger rowDeliveriesScheduled;
 @property (readonly) NSUInteger rowDeliveriesCompleted;
@@ -617,6 +647,47 @@ static NSMutableArray<NSNumber *> *gMADBenchMoveTimesMs;
 static NSMutableArray<NSNumber *> *gMADBenchMovePages;
 static NSMutableArray<NSNumber *> *gMADBenchEventTimesMs;
 static NSMutableArray<NSNumber *> *gMADBenchEventPages;
+static NSMutableArray<NSNumber *> *gMADBenchDeliveredNavigationPages;
+static NSMutableArray<NSNumber *> *gMADBenchNavigationReturns;
+static NSMutableArray<NSString *> *gMADBenchVisibleControllerIdentities;
+static NSMutableArray<NSNumber *> *gMADBenchDrawnPageNumbers;
+static NSMutableArray<NSNumber *> *gMADBenchDrawnControllerAddresses;
+static NSMutableArray<NSNumber *> *gMADBenchDrawnViewAddresses;
+static NSMutableArray<NSNumber *> *gMADBenchDrawnWindowed;
+static NSMutableArray<NSNumber *> *gMADBenchDrawnRenderOK;
+static NSMutableArray<NSNumber *> *gMADBenchDrawnTimesMs;
+
+static void MADBenchResetVisibilityRecorders(void) {
+	gMADBenchMoveTimesMs = [NSMutableArray array];
+	gMADBenchMovePages = [NSMutableArray array];
+	gMADBenchEventTimesMs = [NSMutableArray array];
+	gMADBenchEventPages = [NSMutableArray array];
+	gMADBenchDeliveredNavigationPages = [NSMutableArray array];
+	gMADBenchNavigationReturns = [NSMutableArray array];
+	gMADBenchVisibleControllerIdentities = [NSMutableArray array];
+	gMADBenchDrawnPageNumbers = [NSMutableArray array];
+	gMADBenchDrawnControllerAddresses = [NSMutableArray array];
+	gMADBenchDrawnViewAddresses = [NSMutableArray array];
+	gMADBenchDrawnWindowed = [NSMutableArray array];
+	gMADBenchDrawnRenderOK = [NSMutableArray array];
+	gMADBenchDrawnTimesMs = [NSMutableArray array];
+}
+
+static void MADBenchClearVisibilityRecorders(void) {
+	gMADBenchMoveTimesMs = nil;
+	gMADBenchMovePages = nil;
+	gMADBenchEventTimesMs = nil;
+	gMADBenchEventPages = nil;
+	gMADBenchDeliveredNavigationPages = nil;
+	gMADBenchNavigationReturns = nil;
+	gMADBenchVisibleControllerIdentities = nil;
+	gMADBenchDrawnPageNumbers = nil;
+	gMADBenchDrawnControllerAddresses = nil;
+	gMADBenchDrawnViewAddresses = nil;
+	gMADBenchDrawnWindowed = nil;
+	gMADBenchDrawnRenderOK = nil;
+	gMADBenchDrawnTimesMs = nil;
+}
 
 @interface MADViewerController (MADInteractiveBench)
 - (BOOL)madbench_moveToPageAtIndex:(NSUInteger)index;
@@ -625,11 +696,46 @@ static NSMutableArray<NSNumber *> *gMADBenchEventPages;
 @implementation MADViewerController (MADInteractiveBench)
 
 - (BOOL)madbench_moveToPageAtIndex:(NSUInteger)index {
-	if (gMADBenchMoveTimesMs != nil) {
+	BOOL recording = (gMADBenchMoveTimesMs != nil);
+	if (recording) {
 		[gMADBenchMoveTimesMs addObject:@([NSProcessInfo processInfo].systemUptime * 1000.0)];
 		[gMADBenchMovePages addObject:@(index)];
 	}
-	return [self madbench_moveToPageAtIndex:index];
+	BOOL moved = [self madbench_moveToPageAtIndex:index];
+	if (recording) {
+		id visible = [self visiblePageViewController];
+		NSUInteger visibleIndex = NSNotFound;
+		if ([visible isKindOfClass:[MADDocumentPageController class]]) {
+			NSUInteger pageNumber = [(MADDocumentPageController *)visible pageNumber];
+			if (pageNumber > 0) visibleIndex = pageNumber - 1;
+		}
+		[gMADBenchDeliveredNavigationPages addObject:@(visibleIndex)];
+		[gMADBenchNavigationReturns addObject:@(moved)];
+		[gMADBenchVisibleControllerIdentities addObject:visible != nil ? [NSString stringWithFormat:@"%p", visible] : @""];
+	}
+	return moved;
+}
+
+@end
+
+@interface MADReportPageView (MADVisibleBench)
+- (void)madbench_drawRect:(CGRect)rect;
+@end
+
+@implementation MADReportPageView (MADVisibleBench)
+
+- (void)madbench_drawRect:(CGRect)rect {
+	[self madbench_drawRect:rect];
+	if (gMADBenchDrawnPageNumbers == nil) return;
+	id delegate = self.delegatePage;
+	if (![delegate isKindOfClass:[MADDocumentPageController class]]) return;
+	NSUInteger pageNumber = [(MADDocumentPageController *)delegate pageNumber];
+	[gMADBenchDrawnPageNumbers addObject:@(pageNumber)];
+	[gMADBenchDrawnControllerAddresses addObject:@((unsigned long long)(uintptr_t)(__bridge void *)delegate)];
+	[gMADBenchDrawnViewAddresses addObject:@((unsigned long long)(uintptr_t)(__bridge void *)self)];
+	[gMADBenchDrawnWindowed addObject:@(self.window != nil)];
+	[gMADBenchDrawnRenderOK addObject:@(self.renderError == nil)];
+	[gMADBenchDrawnTimesMs addObject:@([NSProcessInfo processInfo].systemUptime * 1000.0)];
 }
 
 @end
@@ -2111,6 +2217,7 @@ static NSString *MADLiveColumnKeyEnding(NSArray<NSString *> *keys, NSString *fie
 	NSArray<NSError *> *errors = nil;
 	MADOperationRefreshReload *first = [self liveRefreshDocument:document viewer:viewer timeout:240.0 errorsOut:&errors];
 	XCTAssertTrue(first.isFinished, @"first refresh did not finish");
+	XCTAssertTrue(first.completedSuccessfully, @"successful refresh did not report completion");
 	XCTAssertEqual(errors.count, (NSUInteger)0, @"first refresh failed: %@", errors.firstObject);
 	NSLog(@"LIVE first refresh: verified=%d stale=%d loadState=%ld hasChanges=%d queryRev=%lu",
 		  document.resultVerified ? 1 : 0, document.isCurrentResultStaleForQueryChange ? 1 : 0,
@@ -2162,6 +2269,7 @@ static NSString *MADLiveColumnKeyEnding(NSArray<NSString *> *keys, NSString *fie
 	errors = nil;
 	MADOperationRefreshReload *second = [self liveRefreshDocument:document viewer:viewer timeout:240.0 errorsOut:&errors];
 	XCTAssertTrue(second.isFinished);
+	XCTAssertTrue(second.completedSuccessfully, @"successful second refresh did not report completion");
 	XCTAssertEqual(errors.count, (NSUInteger)0, @"second refresh failed: %@", errors.firstObject);
 	XCTAssertTrue(document.resultVerified);
 	XCTAssertNotEqualObjects(document.currentResult.identifier, firstGeneration);
@@ -2310,6 +2418,7 @@ static NSString *MADLiveColumnKeyEnding(NSArray<NSString *> *keys, NSString *fie
 	NSArray<NSError *> *errors = nil;
 	MADOperationRefreshReload *failed = [self liveRefreshDocument:document viewer:viewer timeout:120.0 errorsOut:&errors];
 	XCTAssertTrue(failed.isFinished);
+	XCTAssertFalse(failed.completedSuccessfully, @"failed refresh reported completion");
 	XCTAssertGreaterThan(errors.count, (NSUInteger)0, @"refresh succeeded with the source endpoint down");
 	XCTAssertEqual(document.currentResult.identifier, baselineGeneration, @"failed refresh replaced the retained result");
 	XCTAssertEqual(document.currentResult.numberOfRows, baselineRows);
@@ -2337,6 +2446,7 @@ static NSString *MADLiveColumnKeyEnding(NSArray<NSString *> *keys, NSString *fie
 	errors = nil;
 	MADOperationRefreshReload *retry = [self liveRefreshDocument:document viewer:viewer timeout:240.0 errorsOut:&errors];
 	XCTAssertTrue(retry.isFinished);
+	XCTAssertTrue(retry.completedSuccessfully, @"successful retry did not report completion");
 	XCTAssertEqual(errors.count, (NSUInteger)0, @"retry refresh failed: %@", errors.firstObject);
 	XCTAssertTrue(document.resultVerified);
 	XCTAssertNotEqualObjects(document.currentResult.identifier, baselineGeneration,
@@ -2370,6 +2480,19 @@ static NSString *MADLiveColumnKeyEnding(NSArray<NSString *> *keys, NSString *fie
 
 static double MADLiveUptimeMs(void) {
 	return [NSProcessInfo processInfo].systemUptime * 1000.0;
+}
+
+static double MADLiveProcessAgeMs(void) {
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+	struct kinfo_proc info;
+	size_t size = sizeof(info);
+	memset(&info, 0, sizeof(info));
+	if (sysctl(mib, 4, &info, &size, NULL, 0) != 0 || size == 0) return -1.0;
+	struct timeval now;
+	gettimeofday(&now, NULL);
+	double start = (double)info.kp_proc.p_starttime.tv_sec + (double)info.kp_proc.p_starttime.tv_usec / 1000000.0;
+	double current = (double)now.tv_sec + (double)now.tv_usec / 1000000.0;
+	return MAX(0.0, (current - start) * 1000.0);
 }
 
 static double MADLivePhysFootprintMB(void) {
@@ -2421,6 +2544,146 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	[self runMainLoopFor:0.2];
 }
 
+- (NSString *)livePageStatusLineForIndex:(NSUInteger)index pages:(NSUInteger)pages {
+	MADRecordingLabelStatus *reference = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectZero];
+	[reference updatePageStatus:MADReportPositionMake(index, pages)];
+	NSString *text = reference.attributedText.string ?: @"";
+	return [text componentsSeparatedByString:@"\n"].lastObject ?: @"";
+}
+
+- (BOOL)liveVisibleSettlementMatchesViewer:(MADViewerController *)viewer
+								finalIndex:(NSUInteger)finalIndex
+									 pages:(NSUInteger)pages {
+	id visible = [viewer visiblePageViewController];
+	if (![visible isKindOfClass:[MADDocumentPageController class]]) return NO;
+	MADDocumentPageController *page = (MADDocumentPageController *)visible;
+	if (viewer.viewControllers.firstObject != page) return NO;
+	if ([page pageNumber] != finalIndex + 1) return NO;
+	MADPageSlider *slider = (MADPageSlider *)viewer.pageSlider;
+	if (slider.currentPageIndex != finalIndex || slider.numberOfPages != pages) return NO;
+	MADLabelStatus *label = viewer.labelStatus;
+	if (label == nil) return NO;
+	NSString *actualLine = [label.attributedText.string componentsSeparatedByString:@"\n"].lastObject ?: @"";
+	NSString *expectedLine = [self livePageStatusLineForIndex:finalIndex pages:pages];
+	if (![actualLine isEqualToString:expectedLine]) return NO;
+	if (gMADBenchDrawnPageNumbers.count == 0) return NO;
+	if (gMADBenchDrawnPageNumbers.lastObject.unsignedIntegerValue != finalIndex + 1) return NO;
+	if (gMADBenchDrawnControllerAddresses.lastObject.unsignedLongLongValue !=
+		(unsigned long long)(uintptr_t)(__bridge void *)page) return NO;
+	if (gMADBenchDrawnViewAddresses.lastObject.unsignedLongLongValue !=
+		(unsigned long long)(uintptr_t)(__bridge void *)page.documentView) return NO;
+	if (!gMADBenchDrawnWindowed.lastObject.boolValue) return NO;
+	if (!gMADBenchDrawnRenderOK.lastObject.boolValue) return NO;
+	return YES;
+}
+
+- (NSMutableDictionary *)liveFinalStateDictionaryForViewer:(MADViewerController *)viewer
+												finalIndex:(NSUInteger)finalIndex
+													 pages:(NSUInteger)pages
+											  finalInputMs:(NSTimeInterval)finalInputMs {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
+	BOOL matched = NO;
+	double settledAt = 0;
+	id matchedVisible = nil;
+	NSString *matchedStatusLine = nil;
+	NSUInteger matchedSliderIndex = NSNotFound;
+	while (deadline.timeIntervalSinceNow > 0) {
+		if ([self liveVisibleSettlementMatchesViewer:viewer finalIndex:finalIndex pages:pages]) {
+			matched = YES;
+			settledAt = MADLiveUptimeMs();
+			matchedVisible = [viewer visiblePageViewController];
+			NSString *matchedFullStatus = [(MADLabelStatus *)viewer.labelStatus attributedText].string;
+			matchedStatusLine = [[matchedFullStatus componentsSeparatedByString:@"\n"].lastObject copy];
+			matchedSliderIndex = ((MADPageSlider *)viewer.pageSlider).currentPageIndex;
+			break;
+		}
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+	}
+	if (matched) {
+		[self runMainLoopFor:0.25];
+	}
+	id visible = [viewer visiblePageViewController];
+	NSString *postDrainFullStatus = [(MADLabelStatus *)viewer.labelStatus attributedText].string;
+	NSString *postDrainStatusLine = [[postDrainFullStatus componentsSeparatedByString:@"\n"].lastObject copy];
+	NSUInteger postDrainSliderIndex = ((MADPageSlider *)viewer.pageSlider).currentPageIndex;
+	BOOL stable = matched && [self liveVisibleSettlementMatchesViewer:viewer finalIndex:finalIndex pages:pages] &&
+		visible == matchedVisible && postDrainSliderIndex == matchedSliderIndex &&
+		[postDrainStatusLine isEqualToString:matchedStatusLine];
+	MADDocumentPageController *page = [visible isKindOfClass:[MADDocumentPageController class]]
+		? (MADDocumentPageController *)visible : nil;
+	NSUInteger visibleIndex = NSNotFound;
+	NSUInteger visiblePageNumber = 0;
+	if (page != nil) {
+		visiblePageNumber = [page pageNumber];
+		if (visiblePageNumber > 0) visibleIndex = visiblePageNumber - 1;
+	}
+	MADPageSlider *slider = (MADPageSlider *)viewer.pageSlider;
+	MADLabelStatus *label = viewer.labelStatus;
+	NSString *actualLine = [label.attributedText.string componentsSeparatedByString:@"\n"].lastObject ?: @"";
+	NSString *expectedLine = [self livePageStatusLineForIndex:finalIndex pages:pages];
+	NSNumber *requestedNavigation = gMADBenchMovePages.lastObject;
+	NSNumber *deliveredNavigation = gMADBenchDeliveredNavigationPages.lastObject;
+	NSUInteger requestedNavigationIndex = requestedNavigation != nil ? requestedNavigation.unsignedIntegerValue : NSNotFound;
+	NSUInteger deliveredNavigationIndex = deliveredNavigation != nil ? deliveredNavigation.unsignedIntegerValue : NSNotFound;
+	NSNumber *drawnPageNumber = gMADBenchDrawnPageNumbers.lastObject;
+	NSUInteger renderedPageNumber = drawnPageNumber != nil ? drawnPageNumber.unsignedIntegerValue : 0;
+	NSUInteger renderedPageIndex = renderedPageNumber > 0 ? renderedPageNumber - 1 : NSNotFound;
+	unsigned long long drawnController = gMADBenchDrawnControllerAddresses.lastObject.unsignedLongLongValue;
+	unsigned long long drawnView = gMADBenchDrawnViewAddresses.lastObject.unsignedLongLongValue;
+	unsigned long long visibleAddress = page != nil ? (unsigned long long)(uintptr_t)(__bridge void *)page : 0;
+	unsigned long long visibleViewAddress = (page != nil && page.documentView != nil)
+		? (unsigned long long)(uintptr_t)(__bridge void *)page.documentView : 0;
+	BOOL renderedMatchesVisible = page != nil && drawnController == visibleAddress &&
+		drawnView == visibleViewAddress && renderedPageNumber == visiblePageNumber &&
+		gMADBenchDrawnWindowed.lastObject.boolValue && gMADBenchDrawnRenderOK.lastObject.boolValue;
+	BOOL statusSliderAgree = page != nil && visibleIndex == finalIndex &&
+		slider.currentPageIndex == finalIndex && slider.numberOfPages == pages &&
+		[actualLine isEqualToString:expectedLine];
+	NSUInteger navigationCount = gMADBenchMovePages.count;
+	NSArray<NSNumber *> *navigationReturns = [gMADBenchNavigationReturns copy] ?: @[];
+	NSArray<NSNumber *> *deliveredNavigationPages = [gMADBenchDeliveredNavigationPages copy] ?: @[];
+	NSArray<NSString *> *visibleIdentities = [gMADBenchVisibleControllerIdentities copy] ?: @[];
+	NSArray<NSNumber *> *renderedPageNumbers = [gMADBenchDrawnPageNumbers copy] ?: @[];
+	double settlementMs = matched ? MAX(0.0, settledAt - finalInputMs) : -1.0;
+	BOOL strictCorrect = matched && stable && finalIndex == requestedNavigationIndex &&
+		finalIndex == deliveredNavigationIndex && statusSliderAgree && renderedMatchesVisible;
+	return [@{
+		@"finalRequestedIndex": @(finalIndex),
+		@"finalRequestedNavigationIndex": @(requestedNavigationIndex),
+		@"finalDeliveredIndex": @(deliveredNavigationIndex),
+		@"finalDeliveredNavigationIndex": @(deliveredNavigationIndex),
+		@"finalVisibleControllerIndex": @(visibleIndex),
+		@"finalVisibleControllerPageNumber": @(visiblePageNumber),
+		@"finalVisibleControllerIdentity": page != nil ? [NSString stringWithFormat:@"%p", page] : @"",
+		@"finalSliderIndex": @(slider.currentPageIndex),
+		@"finalSliderNumberOfPages": @(slider.numberOfPages),
+		@"finalStatusLine": actualLine,
+		@"expectedStatusLine": expectedLine,
+		@"finalStatusLineMatches": @([actualLine isEqualToString:expectedLine]),
+		@"finalStatusSliderAgree": @(statusSliderAgree),
+		@"finalRenderedPageIndex": @(renderedPageIndex),
+		@"finalRenderedPageNumber": @(renderedPageNumber),
+		@"finalRenderedControllerIdentity": drawnController != 0
+			? [NSString stringWithFormat:@"0x%llx", drawnController] : @"",
+		@"finalRenderedViewIdentity": drawnView != 0 ? [NSString stringWithFormat:@"0x%llx", drawnView] : @"",
+		@"finalRenderedPageMatchesVisible": @(renderedMatchesVisible),
+		@"finalRenderedPageWindowed": @(gMADBenchDrawnWindowed.lastObject.boolValue),
+		@"finalRenderedPageRenderOK": @(gMADBenchDrawnRenderOK.lastObject.boolValue),
+		@"finalStableAfterDrain": @(stable),
+		@"finalVisibleControllerStable": @(visible == matchedVisible),
+		@"settlementLatencyMs": @(settlementMs),
+		@"finalPageCorrect": @(strictCorrect),
+		@"finalRequestedNavigationCorrect": @(finalIndex == requestedNavigationIndex),
+		@"finalDeliveredNavigationCorrect": @(finalIndex == deliveredNavigationIndex),
+		@"navigationDeliveredIndexes": deliveredNavigationPages,
+		@"navigationReturns": navigationReturns,
+		@"visibleControllerIdentities": visibleIdentities,
+		@"renderedPageNumbers": renderedPageNumbers,
+		@"drawEvents": @(renderedPageNumbers.count),
+	} mutableCopy];
+}
+
 - (nullable NSDictionary *)liveRunInteractiveScenarioNamed:(NSString *)name
 													viewer:(MADViewerController *)viewer
 													 pages:(NSUInteger)pages
@@ -2431,15 +2694,13 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	id track = [slider valueForKey:@"slider"];
 	if (track == nil || pages == 0) return nil;
 	if (eventsPerFrame == 0) eventsPerFrame = 1;
-	gMADBenchMoveTimesMs = [NSMutableArray array];
-	gMADBenchMovePages = [NSMutableArray array];
-	gMADBenchEventTimesMs = [NSMutableArray array];
-	gMADBenchEventPages = [NSMutableArray array];
+	MADBenchResetVisibilityRecorders();
 	NSMutableArray<NSNumber *> *frameTimes = [NSMutableArray array];
 	__block NSUInteger frame = 0;
 	__block BOOL finished = NO;
 	__block NSUInteger finalIndex = 0;
 	__block NSTimeInterval finalEventTimeMs = 0;
+	__block NSTimeInterval finalInputTimeMs = 0;
 	double memoryBefore = MADLivePhysFootprintMB();
 	__weak NSMutableArray<NSNumber *> *weakFrameTimes = frameTimes;
 	MADDisplayLinkBlockTarget *target = [[MADDisplayLinkBlockTarget alloc] init];
@@ -2462,6 +2723,7 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 		if (last) {
 			finalIndex = requested;
 			finalEventTimeMs = eventTime;
+			finalInputTimeMs = MADLiveUptimeMs();
 			[track sendActionsForControlEvents:UIControlEventTouchUpInside];
 			finished = YES;
 			[link invalidate];
@@ -2476,15 +2738,18 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
 	}
 	[link invalidate];
-	[self runMainLoopFor:0.25];
+	NSMutableDictionary *result = [NSMutableDictionary dictionary];
+	[result addEntriesFromDictionary:[self liveFinalStateDictionaryForViewer:viewer
+																 finalIndex:finalIndex
+																	  pages:pages
+															   finalInputMs:finalInputTimeMs]];
 	NSTimeInterval lastMoveTime = gMADBenchMoveTimesMs.lastObject.doubleValue;
-	NSUInteger finalDelivered = gMADBenchMovePages.lastObject.unsignedIntegerValue;
 	NSMutableArray<NSNumber *> *intervals = [NSMutableArray array];
 	for (NSUInteger i = 1; i < frameTimes.count; i++) {
 		[intervals addObject:@((frameTimes[i].doubleValue - frameTimes[i - 1].doubleValue) * 1000.0)];
 	}
 	double memoryAfter = MADLivePhysFootprintMB();
-	NSDictionary *result = @{
+	[result addEntriesFromDictionary:@{
 		@"name": name,
 		@"pages": @(pages),
 		@"frameCount": @(frameCount),
@@ -2492,22 +2757,44 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 		@"framesDelivered": @(frameTimes.count),
 		@"eventsIssued": @(gMADBenchEventTimesMs.count),
 		@"movePageCalls": @(gMADBenchMovePages.count),
-		@"finalRequestedIndex": @(finalIndex),
-		@"finalDeliveredIndex": @(finalDelivered),
-		@"finalPageCorrect": @(finalDelivered == finalIndex),
 		@"finalDeliveryLatencyMs": @(MAX(0.0, lastMoveTime - finalEventTimeMs)),
+		@"finalInputToNavigationMs": @(MAX(0.0, lastMoveTime - finalInputTimeMs)),
 		@"frameInterval": MADBenchLatencyStatsDetailed(intervals),
 		@"frameIntervalsMs": intervals,
-		@"movePageTimestampsMs": gMADBenchMoveTimesMs,
-		@"movePageIndexes": gMADBenchMovePages,
+		@"movePageTimestampsMs": [gMADBenchMoveTimesMs copy],
+		@"movePageIndexes": [gMADBenchMovePages copy],
 		@"memoryBeforeMB": @(memoryBefore),
 		@"memoryAfterMB": @(memoryAfter),
-	};
-	gMADBenchMoveTimesMs = nil;
-	gMADBenchMovePages = nil;
-	gMADBenchEventTimesMs = nil;
-	gMADBenchEventPages = nil;
-	return result;
+	}];
+	MADBenchClearVisibilityRecorders();
+	return [result copy];
+}
+
+- (nullable NSDictionary *)liveRunDirectPageEntryForViewer:(MADViewerController *)viewer
+													  pages:(NSUInteger)pages
+													   text:(NSString *)text
+											  expectedIndex:(NSUInteger)expectedIndex {
+	if (viewer == nil || pages == 0) return nil;
+	MADBenchResetVisibilityRecorders();
+	NSTimeInterval inputMs = MADLiveUptimeMs();
+	BOOL accepted = [viewer goToPageNumberText:text];
+	NSMutableDictionary *result = [NSMutableDictionary dictionary];
+	[result addEntriesFromDictionary:[self liveFinalStateDictionaryForViewer:viewer
+																 finalIndex:expectedIndex
+																	  pages:pages
+															   finalInputMs:inputMs]];
+	[result addEntriesFromDictionary:@{
+		@"name": @"directPageEntry",
+		@"pages": @(pages),
+		@"inputText": text ?: @"",
+		@"inputAccepted": @(accepted),
+		@"movePageCalls": @(gMADBenchMovePages.count),
+		@"finalDeliveryLatencyMs": @(gMADBenchMoveTimesMs.count > 0 ? MAX(0.0, gMADBenchMoveTimesMs.lastObject.doubleValue - inputMs) : -1.0),
+		@"movePageTimestampsMs": [gMADBenchMoveTimesMs copy],
+		@"movePageIndexes": [gMADBenchMovePages copy],
+	}];
+	MADBenchClearVisibilityRecorders();
+	return [result copy];
 }
 
 - (void)testLiveEmployeesInteractiveNavigationBaselineAndCorrected {
@@ -2544,115 +2831,194 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 
 	Method original = class_getInstanceMethod([MADViewerController class], @selector(moveToPageAtIndex:));
 	Method replacement = class_getInstanceMethod([MADViewerController class], @selector(madbench_moveToPageAtIndex:));
+	Method drawOriginal = class_getInstanceMethod([MADReportPageView class], @selector(drawRect:));
+	Method drawReplacement = class_getInstanceMethod([MADReportPageView class], @selector(madbench_drawRect:));
 	XCTAssertTrue(original != NULL && replacement != NULL);
+	XCTAssertTrue(drawOriginal != NULL && drawReplacement != NULL);
 	BOOL swizzled = NO;
+	BOOL drawSwizzled = NO;
 	if (original != NULL && replacement != NULL) {
 		method_exchangeImplementations(original, replacement);
 		swizzled = YES;
 	}
+	if (drawOriginal != NULL && drawReplacement != NULL) {
+		method_exchangeImplementations(drawOriginal, drawReplacement);
+		drawSwizzled = YES;
+	}
 
 	NSMutableDictionary<NSString *, id> *scenarios = [NSMutableDictionary dictionary];
-	__block uint64_t randomState = 0x9E3779B97F4A7C15ULL;
-	NSUInteger (^randomIndex)(NSUInteger, NSUInteger) = ^NSUInteger(NSUInteger lower, NSUInteger span) {
-		randomState = randomState * 6364136223846793005ULL + 1442695040888963407ULL;
-		uint64_t r = randomState >> 33;
-		return span > 0 ? lower + (NSUInteger)(r % (uint64_t)span) : lower;
-	};
-	scenarios[@"slowScrub"] = [self liveRunInteractiveScenarioNamed:@"slowScrub"
-																 viewer:viewer
-																  pages:pages
-															 frameCount:120
-														 eventsPerFrame:1
-														  indexProvider:^NSUInteger(NSUInteger frameIndex) {
-		NSUInteger start = MIN((NSUInteger)1200, pages - 1);
-		return MIN(start + frameIndex * 8, pages - 1);
-	}] ?: @{};
-	randomState = 0x12345ULL;
-	scenarios[@"rapidScrub"] = [self liveRunInteractiveScenarioNamed:@"rapidScrub"
-																  viewer:viewer
-																   pages:pages
-															  frameCount:180
-														 eventsPerFrame:1
-														   indexProvider:^NSUInteger(NSUInteger __unused frameIndex) {
-		return randomIndex(0, pages);
-	}] ?: @{};
-	randomState = 0xABCDEFULL;
-	scenarios[@"nearEndScrub"] = [self liveRunInteractiveScenarioNamed:@"nearEndScrub"
-																	viewer:viewer
-																	 pages:pages
-																frameCount:120
-														 eventsPerFrame:1
-															 indexProvider:^NSUInteger(NSUInteger frameIndex) {
-		NSUInteger lower = pages > 500 ? pages - 500 : 0;
-		if (frameIndex + 1 == 120) return pages - 1;
-		return randomIndex(lower, pages - lower);
-	}] ?: @{};
-	randomState = 0x777777ULL;
-	scenarios[@"burstScrub"] = [self liveRunInteractiveScenarioNamed:@"burstScrub"
-																   viewer:viewer
-																	pages:pages
-															   frameCount:120
-														  eventsPerFrame:4
-															indexProvider:^NSUInteger(NSUInteger event) {
-		NSUInteger start = MIN((NSUInteger)4000, pages - 1);
-		return MIN(start + event * 2, pages - 1);
-	}] ?: @{};
-
-	// Ordinary page turns through the same controller path a swipe completion uses.
-	NSMutableDictionary<NSString *, id> *pageTurnScenario = nil;
-	if (swizzled) {
-		NSUInteger turnStart = pages > 200 ? pages / 2 : 0;
-		NSUInteger turnCount = 60;
-		gMADBenchMoveTimesMs = [NSMutableArray array];
-		gMADBenchMovePages = [NSMutableArray array];
-		NSMutableArray<NSNumber *> *frameTimes = [NSMutableArray array];
-		__block NSUInteger frame = 0;
-		__block BOOL finished = NO;
-		double memoryBefore = MADLivePhysFootprintMB();
-		MADDisplayLinkBlockTarget *turnTarget = [[MADDisplayLinkBlockTarget alloc] init];
-		turnTarget.block = ^(CADisplayLink *link) {
-			[frameTimes addObject:@(CACurrentMediaTime())];
-			NSUInteger page = MIN(turnStart + frame, pages - 1);
-			[viewer moveToPageAtIndex:page];
-			if (frame + 1 >= turnCount) {
-				finished = YES;
-				[link invalidate];
-			}
-			frame++;
+	@try {
+		__block uint64_t randomState = 0x9E3779B97F4A7C15ULL;
+		NSUInteger (^randomIndex)(NSUInteger, NSUInteger) = ^NSUInteger(NSUInteger lower, NSUInteger span) {
+			randomState = randomState * 6364136223846793005ULL + 1442695040888963407ULL;
+			uint64_t r = randomState >> 33;
+			return span > 0 ? lower + (NSUInteger)(r % (uint64_t)span) : lower;
 		};
-		CADisplayLink *turnLink = [CADisplayLink displayLinkWithTarget:turnTarget selector:@selector(fire:)];
-		[turnLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
-		while (!finished && deadline.timeIntervalSinceNow > 0) {
-			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+		scenarios[@"slowScrub"] = [self liveRunInteractiveScenarioNamed:@"slowScrub"
+																	 viewer:viewer
+																	  pages:pages
+																 frameCount:120
+															 eventsPerFrame:1
+															  indexProvider:^NSUInteger(NSUInteger frameIndex) {
+			NSUInteger start = MIN((NSUInteger)1200, pages - 1);
+			return MIN(start + frameIndex * 8, pages - 1);
+		}] ?: @{};
+		randomState = 0x12345ULL;
+		scenarios[@"rapidScrub"] = [self liveRunInteractiveScenarioNamed:@"rapidScrub"
+																	  viewer:viewer
+																	   pages:pages
+																  frameCount:180
+															 eventsPerFrame:1
+															   indexProvider:^NSUInteger(NSUInteger __unused frameIndex) {
+			return randomIndex(0, pages);
+		}] ?: @{};
+		randomState = 0xABCDEFULL;
+		scenarios[@"nearEndScrub"] = [self liveRunInteractiveScenarioNamed:@"nearEndScrub"
+																		viewer:viewer
+																		 pages:pages
+																	frameCount:120
+																eventsPerFrame:1
+																 indexProvider:^NSUInteger(NSUInteger frameIndex) {
+			NSUInteger lower = pages > 500 ? pages - 500 : 0;
+			if (frameIndex + 1 == 120) return pages - 1;
+			return randomIndex(lower, pages - lower);
+		}] ?: @{};
+		randomState = 0x777777ULL;
+		scenarios[@"burstScrub"] = [self liveRunInteractiveScenarioNamed:@"burstScrub"
+																	   viewer:viewer
+																		pages:pages
+																   frameCount:120
+															  eventsPerFrame:4
+																indexProvider:^NSUInteger(NSUInteger event) {
+			NSUInteger start = MIN((NSUInteger)4000, pages - 1);
+			return MIN(start + event * 2, pages - 1);
+		}] ?: @{};
+		scenarios[@"reverseScrub"] = [self liveRunInteractiveScenarioNamed:@"reverseScrub"
+																	  viewer:viewer
+																	   pages:pages
+																  frameCount:120
+															 eventsPerFrame:1
+															   indexProvider:^NSUInteger(NSUInteger frameIndex) {
+			NSUInteger start = MIN((NSUInteger)5000, pages - 1);
+			NSUInteger step = MIN((NSUInteger)20, start);
+			NSUInteger offset = frameIndex * step;
+			return offset >= start ? 0 : start - offset;
+		}] ?: @{};
+
+		// Ordinary page turns through the same controller path a swipe completion uses.
+		NSMutableDictionary<NSString *, id> *pageTurnScenario = nil;
+		if (swizzled) {
+			NSUInteger turnStart = pages > 200 ? pages / 2 : 0;
+			NSUInteger turnCount = 60;
+			NSUInteger finalTurnIndex = MIN(turnStart + turnCount - 1, pages - 1);
+			MADBenchResetVisibilityRecorders();
+			NSMutableArray<NSNumber *> *frameTimes = [NSMutableArray array];
+			__block NSUInteger frame = 0;
+			__block BOOL finished = NO;
+			__block NSTimeInterval finalTurnInputMs = 0;
+			double memoryBefore = MADLivePhysFootprintMB();
+			MADDisplayLinkBlockTarget *turnTarget = [[MADDisplayLinkBlockTarget alloc] init];
+			turnTarget.block = ^(CADisplayLink *link) {
+				[frameTimes addObject:@(CACurrentMediaTime())];
+				NSUInteger page = MIN(turnStart + frame, pages - 1);
+				if (frame + 1 >= turnCount) finalTurnInputMs = MADLiveUptimeMs();
+				[viewer moveToPageAtIndex:page];
+				[viewer pageViewController:viewer didFinishAnimating:YES previousViewControllers:@[] transitionCompleted:YES];
+				if (frame + 1 >= turnCount) {
+					finished = YES;
+					[link invalidate];
+				}
+				frame++;
+			};
+			CADisplayLink *turnLink = [CADisplayLink displayLinkWithTarget:turnTarget selector:@selector(fire:)];
+			[turnLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+			NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
+			while (!finished && deadline.timeIntervalSinceNow > 0) {
+				[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+										 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+			}
+			[turnLink invalidate];
+			NSMutableDictionary *turnFinal = [self liveFinalStateDictionaryForViewer:viewer
+																		 finalIndex:finalTurnIndex
+																			  pages:pages
+																	   finalInputMs:finalTurnInputMs];
+			NSMutableArray<NSNumber *> *intervals = [NSMutableArray array];
+			for (NSUInteger i = 1; i < frameTimes.count; i++) {
+				[intervals addObject:@((frameTimes[i].doubleValue - frameTimes[i - 1].doubleValue) * 1000.0)];
+			}
+			pageTurnScenario = [NSMutableDictionary dictionary];
+			[pageTurnScenario addEntriesFromDictionary:turnFinal];
+			[pageTurnScenario addEntriesFromDictionary:@{
+				@"name": @"ordinaryPageTurns",
+				@"pages": @(pages),
+				@"turnCount": @(turnCount),
+				@"framesDelivered": @(frameTimes.count),
+				@"movePageCalls": @(gMADBenchMovePages.count),
+				@"firstPage": gMADBenchMovePages.firstObject ?: @0,
+				@"lastPage": gMADBenchMovePages.lastObject ?: @0,
+				@"frameInterval": MADBenchLatencyStatsDetailed(intervals),
+				@"frameIntervalsMs": intervals,
+				@"memoryBeforeMB": @(memoryBefore),
+				@"memoryAfterMB": @(MADLivePhysFootprintMB()),
+			}];
+			MADBenchClearVisibilityRecorders();
 		}
-		[turnLink invalidate];
-		[self runMainLoopFor:0.2];
-		NSMutableArray<NSNumber *> *intervals = [NSMutableArray array];
-		for (NSUInteger i = 1; i < frameTimes.count; i++) {
-			[intervals addObject:@((frameTimes[i].doubleValue - frameTimes[i - 1].doubleValue) * 1000.0)];
+		scenarios[@"ordinaryPageTurns"] = pageTurnScenario ?: @{};
+
+		scenarios[@"directPageEntry"] = [self liveRunDirectPageEntryForViewer:viewer
+																	   pages:pages
+																		text:@"1,234"
+															   expectedIndex:MIN((NSUInteger)1233, pages - 1)] ?: @{};
+
+		// Scrub following page zoom: the navigation copies the visible scroller's
+		// zoom into each replacement page controller.
+		id preZoomVisible = [viewer visiblePageViewController];
+		UIScrollView *preZoomScroller = [preZoomVisible isKindOfClass:[MADDocumentPageController class]]
+			? [(MADDocumentPageController *)preZoomVisible documentScroller] : nil;
+		[self runMainLoopFor:0.1];
+		if (preZoomScroller == nil && [preZoomVisible isKindOfClass:[MADDocumentPageController class]]) {
+			preZoomScroller = [(MADDocumentPageController *)preZoomVisible documentScroller];
 		}
-		pageTurnScenario = [@{
-			@"name": @"ordinaryPageTurns",
-			@"pages": @(pages),
-			@"turnCount": @(turnCount),
-			@"framesDelivered": @(frameTimes.count),
-			@"movePageCalls": @(gMADBenchMovePages.count),
-			@"firstPage": gMADBenchMovePages.firstObject ?: @0,
-			@"lastPage": gMADBenchMovePages.lastObject ?: @0,
-			@"frameInterval": MADBenchLatencyStatsDetailed(intervals),
-			@"frameIntervalsMs": intervals,
-			@"memoryBeforeMB": @(memoryBefore),
-			@"memoryAfterMB": @(MADLivePhysFootprintMB()),
-		} mutableCopy];
-		gMADBenchMoveTimesMs = nil;
-		gMADBenchMovePages = nil;
+		[preZoomScroller setZoomScale:2.0 animated:NO];
+		[self runMainLoopFor:0.1];
+		double initialZoomScale = preZoomScroller.zoomScale;
+		NSMutableDictionary *zoomScenario = [[self liveRunInteractiveScenarioNamed:@"scrubAfterZoom"
+																				viewer:viewer
+																				 pages:pages
+																			frameCount:60
+																	   eventsPerFrame:1
+																		 indexProvider:^NSUInteger(NSUInteger frameIndex) {
+			NSUInteger start = MIN((NSUInteger)3000, pages - 1);
+			return MIN(start + frameIndex * 50, pages - 1);
+		}] mutableCopy] ?: [NSMutableDictionary dictionary];
+		id postZoomVisible = [viewer visiblePageViewController];
+		UIScrollView *postZoomScroller = [postZoomVisible isKindOfClass:[MADDocumentPageController class]]
+			? [(MADDocumentPageController *)postZoomVisible documentScroller] : nil;
+		double finalZoomScale = postZoomScroller.zoomScale;
+		zoomScenario[@"initialZoomScale"] = @(initialZoomScale);
+		zoomScenario[@"finalZoomScale"] = @(finalZoomScale);
+		zoomScenario[@"zoomPreserved"] = @(initialZoomScale >= 1.99 && fabs(finalZoomScale - 2.0) < 0.05);
+		scenarios[@"scrubAfterZoom"] = zoomScenario;
+
+		for (NSString *name in @[@"slowScrub", @"rapidScrub", @"nearEndScrub", @"burstScrub",
+								 @"reverseScrub", @"ordinaryPageTurns", @"directPageEntry", @"scrubAfterZoom"]) {
+			NSDictionary *scenario = scenarios[name];
+			XCTAssertGreaterThan(scenario.count, 0u, @"missing scenario %@", name);
+			XCTAssertEqualObjects(scenario[@"finalPageCorrect"], @YES,
+								  @"%@ did not settle on the requested visible/rendered page: %@", name, scenario);
+			XCTAssertEqualObjects(scenario[@"finalStatusSliderAgree"], @YES, @"%@ status/slider disagree", name);
+			XCTAssertEqualObjects(scenario[@"finalRenderedPageMatchesVisible"], @YES, @"%@ final rendered page mismatch", name);
+			XCTAssertEqualObjects(scenario[@"finalStableAfterDrain"], @YES, @"%@ final page not stable after drain", name);
+			XCTAssertEqualObjects(scenario[@"finalStatusLine"], scenario[@"expectedStatusLine"], @"%@ status line mismatch", name);
+			XCTAssertGreaterThanOrEqual([scenario[@"settlementLatencyMs"] doubleValue], 0.0, @"%@ missing settlement time", name);
+		}
+		XCTAssertEqualObjects(scenarios[@"scrubAfterZoom"][@"zoomPreserved"], @YES,
+							  @"scrub following page zoom did not preserve zoom: %@", scenarios[@"scrubAfterZoom"]);
+	} @finally {
+		if (drawSwizzled) method_exchangeImplementations(drawReplacement, drawOriginal);
+		if (swizzled) method_exchangeImplementations(replacement, original);
+		MADBenchClearVisibilityRecorders();
 	}
-	if (swizzled) {
-		method_exchangeImplementations(replacement, original);
-	}
-	scenarios[@"ordinaryPageTurns"] = pageTurnScenario ?: @{};
 
 	NSString *tag = config[@"benchTag"] ?: @"run";
 	NSDictionary *results = @{
@@ -2672,6 +3038,120 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	NSLog(@"UX3 INTERACTIVE %@: pages=%lu firstDisplay=%.1fms output=%@",
 		  tag, (unsigned long)pages, firstDisplayMs, outputURL.path);
 	window.hidden = YES;
+	[self liveCloseDocument:document];
+}
+
+- (void)testLiveEmployeesFirstDisplayPhaseMeasurement {
+	double processAgeStartMs = MADLiveProcessAgeMs();
+	NSDictionary *config = [self liveWorkflowConfig];
+	NSURL *directory = [self liveWorkflowDirectory];
+	if (config == nil) {
+		XCTSkip(@"Stage the private live fixture/config in MADUX3LiveEmployees first.");
+	}
+	NSURL *madURL = [directory URLByAppendingPathComponent:config[@"filename"] ?: @"Employees.mad"];
+	NSError *error = nil;
+	double openStart = MADLiveUptimeMs();
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	BOOL opened = [self liveOpenDocument:document];
+	double openMs = MADLiveUptimeMs() - openStart;
+	XCTAssertTrue(opened, @"open failed: %@", error);
+	XCTAssertTrue(document.resultVerified, @"phase measurement requires a verified offline publication");
+	double verifyStart = MADLiveUptimeMs();
+	NSError *verifyError = nil;
+	BOOL verified = [document verifyCurrentResultForExportWithError:&verifyError];
+	double verificationMs = MADLiveUptimeMs() - verifyStart;
+	XCTAssertTrue(verified, @"%@", verifyError);
+
+	double viewerStart = MADLiveUptimeMs();
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	double controllerConstructMs = MADLiveUptimeMs() - viewerStart;
+	double viewLoadStart = MADLiveUptimeMs();
+	[viewer loadViewIfNeeded];
+	double viewLoadMs = MADLiveUptimeMs() - viewLoadStart;
+
+	Method drawOriginal = class_getInstanceMethod([MADReportPageView class], @selector(drawRect:));
+	Method drawReplacement = class_getInstanceMethod([MADReportPageView class], @selector(madbench_drawRect:));
+	if (drawOriginal != NULL && drawReplacement != NULL) {
+		method_exchangeImplementations(drawOriginal, drawReplacement);
+	}
+	MADBenchResetVisibilityRecorders();
+	UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+	UIWindow *window = scene != nil ? [[UIWindow alloc] initWithWindowScene:scene]
+									: [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+	window.frame = CGRectMake(0, 0, 402, 874);
+	window.rootViewController = viewer;
+	double displayStart = MADLiveUptimeMs();
+	[window makeKeyAndVisible];
+	BOOL manualAppear = NO;
+	double pagesReadyMs = -1.0;
+	double layoutPagesAvailableMs = -1.0;
+	double firstDrawMs = -1.0;
+	double firstVisibleSettlementMs = -1.0;
+	double settleStart = displayStart;
+	NSDate *manualAppearWindow = [NSDate dateWithTimeIntervalSinceNow:0.25];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+	NSUInteger pages = 0;
+	while (deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.002]];
+		double elapsed = MADLiveUptimeMs() - displayStart;
+		if (layoutPagesAvailableMs < 0 && document.numberOfPages > 0) {
+			layoutPagesAvailableMs = elapsed;
+		}
+		if (!manualAppear && pages == 0 && elapsed >= 250.0) {
+			manualAppear = YES;
+			[viewer viewDidAppear:NO];
+		}
+		pages = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+		if (pagesReadyMs < 0 && pages > 0) pagesReadyMs = elapsed;
+		if (firstDrawMs < 0 && gMADBenchDrawnPageNumbers.count > 0) firstDrawMs = elapsed;
+		if (pages > 0 && firstVisibleSettlementMs < 0 &&
+			[self liveVisibleSettlementMatchesViewer:viewer finalIndex:0 pages:pages]) {
+			firstVisibleSettlementMs = elapsed;
+			settleStart = MADLiveUptimeMs();
+			break;
+		}
+	}
+	(void)manualAppearWindow;
+	id settledVisible = [viewer visiblePageViewController];
+	NSString *settledStatus = [[(MADLabelStatus *)viewer.labelStatus attributedText].string copy];
+	NSUInteger settledSlider = ((MADPageSlider *)viewer.pageSlider).currentPageIndex;
+	[self runMainLoopFor:0.25];
+	BOOL stable = pages > 0 && firstVisibleSettlementMs >= 0 &&
+		[self liveVisibleSettlementMatchesViewer:viewer finalIndex:0 pages:pages] &&
+		[viewer visiblePageViewController] == settledVisible &&
+		((MADPageSlider *)viewer.pageSlider).currentPageIndex == settledSlider &&
+		[[[(MADLabelStatus *)viewer.labelStatus attributedText].string copy] isEqualToString:settledStatus];
+	double stableAfterMs = MADLiveUptimeMs() - displayStart;
+	if (drawOriginal != NULL && drawReplacement != NULL) {
+		method_exchangeImplementations(drawReplacement, drawOriginal);
+	}
+	NSString *tag = config[@"benchTag"] ?: @"run";
+	NSDictionary *result = @{
+		@"platform": @"iOS Simulator (not physical device)",
+		@"simulatorDevice": NSProcessInfo.processInfo.environment[@"SIMULATOR_MODEL_IDENTIFIER"] ?: @"unknown",
+		@"benchTag": tag,
+		@"pages": @(pages),
+		@"processAgeAtTestStartMs": @(processAgeStartMs),
+		@"openMs": @(openMs),
+		@"verificationMs": @(verificationMs),
+		@"controllerConstructMs": @(controllerConstructMs),
+		@"viewLoadMs": @(viewLoadMs),
+		@"manualViewDidAppearCalled": @(manualAppear),
+		@"layoutPagesAvailableMs": @(layoutPagesAvailableMs),
+		@"pagesReadyMs": @(pagesReadyMs),
+		@"firstDrawMs": @(firstDrawMs),
+		@"firstVisibleSettlementMs": @(firstVisibleSettlementMs),
+		@"stableAfterDrainMs": @(stableAfterMs),
+		@"finalStable": @(stable),
+		@"warmFirstDisplayMs": @(firstVisibleSettlementMs >= 0 ? firstVisibleSettlementMs : (MADLiveUptimeMs() - displayStart)),
+	};
+	NSString *outputName = [NSString stringWithFormat:@"first-display-%@.plist", tag];
+	NSURL *outputURL = [directory URLByAppendingPathComponent:outputName];
+	XCTAssertTrue([result writeToURL:outputURL atomically:YES]);
+	NSLog(@"UX3 FIRST DISPLAY %@: %@", tag, result);
+	window.hidden = YES;
+	MADBenchClearVisibilityRecorders();
 	[self liveCloseDocument:document];
 }
 
@@ -2955,6 +3435,494 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 							   @"disposable variant did not reach 200,000 actual pages");
 	[self liveRemoveCredentialsForDocument:document];
 	// Deliberately do not close/save: the variant layout is disposable and in-memory only.
+}
+
+
+#pragma mark - Final acceptance operation ownership
+
+- (void)runOffMainAndWaitForDispatch:(dispatch_block_t)block {
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		block();
+		dispatch_semaphore_signal(done);
+	});
+	long timedOut = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+	XCTAssertEqual(timedOut, 0L, @"background fixture did not return");
+}
+
+- (NSError *)acceptanceRefreshFailure {
+	return [NSError errorWithDomain:@"MADTest" code:77 userInfo:@{
+		NSLocalizedDescriptionKey: @"Acceptance failure",
+		NSLocalizedFailureReasonErrorKey: @"Synthetic failure reason"
+	}];
+}
+
+- (MADViewerController *)acceptanceViewerWithDocument:(MADocument *)document
+												  label:(MADRecordingLabelStatus **)outLabel {
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	[viewer loadViewIfNeeded];
+	MADRecordingLabelStatus *label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
+	viewer.labelStatus = label;
+	if (outLabel) *outLabel = label;
+	return viewer;
+}
+
+- (void)testQueuedFinishAndDisplayActiveRejectedAfterNewOwnership {
+	MADocument *document = [[MADocument alloc] initWithFileURL:
+		[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"ownership-a.mad"]]];
+	[document.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADRecordingLabelStatus *label = nil;
+	MADViewerController *viewer = [self acceptanceViewerWithDocument:document label:&label];
+	MADOperationRefreshReload *opA = [[MADOperationRefreshReload alloc] initWithDocument:document viewController:viewer databaseConnection:nil];
+	MADOperationRefreshReload *opB = [[MADOperationRefreshReload alloc] initWithDocument:document viewController:viewer databaseConnection:nil];
+	MADPageSlider *slider = (MADPageSlider *)viewer.pageSlider;
+	slider.numberOfPages = 50;
+	[viewer setDisplayInactive];
+	viewer.activeRefreshOperation = opA;
+	[label clearErrorStatus];
+	[label updateRecordsReadStatusWithNumberOfRecordsRead:@11];
+	NSString *before = [label.attributedText.string copy];
+
+	[self runOffMainAndWaitForDispatch:^{
+		[viewer operationDidFinish:opA errors:@[[self acceptanceRefreshFailure]]];
+	}];
+	viewer.activeRefreshOperation = opB;
+	[self runMainLoopFor:0.05];
+
+	XCTAssertEqual(viewer.activeRefreshOperation, opB);
+	XCTAssertNil(viewer.lastFinishedRefreshOperation, @"a superseded finish became the terminal grace owner");
+	XCTAssertFalse(label.isDisplayingErrorStatus, @"a superseded operation displayed an obsolete error");
+	XCTAssertEqualObjects(label.attributedText.string, before, @"a superseded finish replaced the label");
+	XCTAssertEqual(slider.numberOfPages, (NSUInteger)50, @"a superseded finish replaced the page count");
+	XCTAssertTrue([[viewer valueForKey:@"refreshing"] boolValue], @"a superseded finish cleared a replacement refreshing state");
+	XCTAssertFalse(slider.isEnabled, @"a superseded finish re-enabled controls for a replacement operation");
+
+	[self runOffMainAndWaitForDispatch:^{
+		[viewer operation:opA setDisplayActive:YES];
+	}];
+	[self runMainLoopFor:0.05];
+	XCTAssertTrue([[viewer valueForKey:@"refreshing"] boolValue], @"a stale setDisplayActive cleared refreshing");
+	XCTAssertFalse(slider.isEnabled, @"a stale setDisplayActive enabled replacement controls");
+	XCTAssertEqualObjects(label.attributedText.string, before);
+
+	// A current operation's setDisplayActive still applies on main.
+	[viewer operation:opB setDisplayActive:YES];
+	XCTAssertFalse([[viewer valueForKey:@"refreshing"] boolValue]);
+	[viewer cancelActiveRefresh];
+}
+
+- (void)testQueuedRefreshErrorRejectedAfterOwnershipOrDocumentChange {
+	MADocument *docA = [[MADocument alloc] initWithFileURL:
+		[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"ownership-error-a.mad"]]];
+	[docA.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADocument *docB = [[MADocument alloc] initWithFileURL:
+		[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"ownership-error-b.mad"]]];
+	[docB.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADRecordingLabelStatus *label = nil;
+	MADViewerController *viewer = [self acceptanceViewerWithDocument:docA label:&label];
+	MADOperationRefreshReload *opA = [[MADOperationRefreshReload alloc] initWithDocument:docA viewController:viewer databaseConnection:nil];
+	MADOperationRefreshReload *opB = [[MADOperationRefreshReload alloc] initWithDocument:docA viewController:viewer databaseConnection:nil];
+	NSError *failure = [self acceptanceRefreshFailure];
+
+	viewer.activeRefreshOperation = opA;
+	[label clearErrorStatus];
+	[label updateRecordsReadStatusWithNumberOfRecordsRead:@21];
+	NSString *before = [label.attributedText.string copy];
+	[self runOffMainAndWaitForDispatch:^{
+		[viewer operationDidFinish:opA errors:@[failure]];
+	}];
+	viewer.activeRefreshOperation = opB;
+	[self runMainLoopFor:0.05];
+	XCTAssertFalse(label.isDisplayingErrorStatus);
+	XCTAssertEqualObjects(label.attributedText.string, before);
+	XCTAssertNil(viewer.presentedViewController);
+
+	// A refreshed ownership change after the error was queued but before a
+	// document switch: neither the old error nor the old render-error alert may land.
+	viewer.activeRefreshOperation = opA;
+	[self runOffMainAndWaitForDispatch:^{
+		[viewer operationDidFinish:opA errors:@[failure]];
+	}];
+	[viewer setDocument:docB];
+	[self runMainLoopFor:0.05];
+	XCTAssertFalse(label.isDisplayingErrorStatus);
+	XCTAssertNil(viewer.presentedViewController);
+	XCTAssertNil(viewer.activeRefreshOperation);
+	XCTAssertNil(viewer.lastFinishedRefreshOperation);
+
+	// Render-failure alerts dispatch again on main after the label update.  Changing
+	// ownership before that block runs must cancel the alert.
+	NSError *render = [NSError errorWithDomain:MADReportRenderErrorDomain
+										   code:MADReportRenderErrorPageBuildFailed
+									   userInfo:@{ NSLocalizedDescriptionKey: @"Stale render failure" }];
+	viewer.activeRefreshOperation = opA;
+	[viewer operationDidFinish:opA errors:@[render]];
+	viewer.activeRefreshOperation = opB;
+	[self runMainLoopFor:0.1];
+	XCTAssertNil(viewer.presentedViewController, @"a superseded operation presented an obsolete error alert");
+	[viewer cancelActiveRefresh];
+}
+
+- (void)testQueuedProgressRejectedAfterCancellationOrSupersession {
+	MADocument *document = [[MADocument alloc] initWithFileURL:
+		[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"ownership-progress.mad"]]];
+	[document.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADRecordingLabelStatus *label = nil;
+	MADViewerController *viewer = [self acceptanceViewerWithDocument:document label:&label];
+	MADOperationRefreshReload *opA = [[MADOperationRefreshReload alloc] initWithDocument:document viewController:viewer databaseConnection:nil];
+	MADOperationRefreshReload *opB = [[MADOperationRefreshReload alloc] initWithDocument:document viewController:viewer databaseConnection:nil];
+	MADPageSlider *slider = (MADPageSlider *)viewer.pageSlider;
+	slider.numberOfPages = 7;
+	viewer.activeRefreshOperation = opA;
+	[label clearErrorStatus];
+	[label updateRecordsReadStatusWithNumberOfRecordsRead:@42];
+	NSUInteger historyBefore = label.displayHistory.count;
+	NSString *before = [label.attributedText.string copy];
+	NSNotification *pageNote = [NSNotification notificationWithName:@"MADTestFormatPage" object:nil
+														  userInfo:@{ MTDatabaseNumberOfPagesFormattedKey: @99 }];
+
+	[self runOffMainAndWaitForDispatch:^{
+		[viewer operation:opA updateRecordsRead:999];
+		[viewer operation:opA updatePages:123];
+		[viewer operation:opA didFormatPage:pageNote];
+		[viewer operationDidBeginFormatting:opA];
+	}];
+	[viewer cancelActiveRefresh];
+	[self runMainLoopFor:0.05];
+	XCTAssertEqual(slider.numberOfPages, (NSUInteger)7);
+	XCTAssertFalse(label.isDisplayingErrorStatus);
+	XCTAssertEqualObjects(label.attributedText.string, before);
+	XCTAssertEqual(label.displayHistory.count, historyBefore, @"a cancelled operation's queued progress reached the label");
+
+	// Supersession while formatting leaves the same queued status/page updates stale.
+	viewer.activeRefreshOperation = opA;
+	[self runOffMainAndWaitForDispatch:^{
+		[viewer operation:opA updateRecordsRead:888];
+		[viewer operation:opA updatePages:222];
+	}];
+	viewer.activeRefreshOperation = opB;
+	[self runMainLoopFor:0.05];
+	XCTAssertEqual(slider.numberOfPages, (NSUInteger)7);
+	XCTAssertEqualObjects(label.attributedText.string, before);
+	XCTAssertEqual(label.displayHistory.count, historyBefore);
+
+	// Even before the finish callback clears ownership, a cancelled operation's
+	// progress cannot mutate the UI.
+	viewer.activeRefreshOperation = opA;
+	[opA cancel];
+	[viewer operation:opA updateRecordsRead:777];
+	[viewer operation:opA updatePages:333];
+	XCTAssertEqual(slider.numberOfPages, (NSUInteger)7);
+	XCTAssertEqual(label.displayHistory.count, historyBefore);
+	[viewer cancelActiveRefresh];
+}
+
+- (void)testTerminalGraceRejectedAcrossOperationFamilies {
+	MADocument *document = [[MADocument alloc] initWithFileURL:
+		[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"ownership-families.mad"]]];
+	[document.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADRecordingLabelStatus *label = nil;
+	MADViewerController *viewer = [self acceptanceViewerWithDocument:document label:&label];
+	MADOperationRefreshReload *refreshA = [[MADOperationRefreshReload alloc] initWithDocument:document viewController:viewer databaseConnection:nil];
+	MADOperationRefreshReload *refreshB = [[MADOperationRefreshReload alloc] initWithDocument:document viewController:viewer databaseConnection:nil];
+	MADRefreshOperationReload *refreshChild = [[MADRefreshOperationReload alloc] initWithDocument:document viewController:viewer];
+	refreshChild.groupOperation = refreshA;
+	MADRefreshOperationReload *reloadA = [[MADRefreshOperationReload alloc] initWithDocument:document viewController:viewer];
+	MADRefreshOperationReload *reloadB = [[MADRefreshOperationReload alloc] initWithDocument:document viewController:viewer];
+	MADPageSlider *slider = (MADPageSlider *)viewer.pageSlider;
+
+	// A completed refresh's terminal grace ends when a standalone reload owns the UI.
+	viewer.activeRefreshOperation = refreshA;
+	[viewer operationDidFinish:refreshA errors:@[]];
+	XCTAssertEqual(viewer.lastFinishedRefreshOperation, refreshA);
+	slider.numberOfPages = 9;
+	viewer.activeReloadOperation = reloadB;
+	[label clearErrorStatus];
+	[label updateRecordsReadStatusWithNumberOfRecordsRead:@31];
+	NSString *before = [label.attributedText.string copy];
+	NSUInteger historyBefore = label.displayHistory.count;
+	[viewer operation:refreshA updateRecordsRead:700];
+	[viewer operation:refreshChild updatePages:44];
+	[self runMainLoopFor:0.05];
+	XCTAssertEqual(slider.numberOfPages, (NSUInteger)9, @"completed refresh replaced the reload's page count");
+	XCTAssertEqual(label.displayHistory.count, historyBefore, @"completed refresh progress landed after reload took ownership");
+	XCTAssertEqualObjects(label.attributedText.string, before);
+
+	// A completed standalone reload's terminal grace ends when a refresh owns the UI.
+	[viewer cancelActiveRefresh];
+	viewer.activeReloadOperation = reloadA;
+	[viewer operationDidFinish:reloadA errors:@[]];
+	XCTAssertEqual(viewer.lastFinishedReloadOperation, reloadA);
+	slider.numberOfPages = 11;
+	viewer.activeRefreshOperation = refreshB;
+	[label clearErrorStatus];
+	[label updateRecordsReadStatusWithNumberOfRecordsRead:@32];
+	before = [label.attributedText.string copy];
+	historyBefore = label.displayHistory.count;
+	[viewer operation:reloadA updateRecordsRead:800];
+	[viewer operation:reloadA updatePages:55];
+	[viewer operation:reloadA didFormatPage:[NSNotification notificationWithName:@"MADTestFormatPage" object:nil userInfo:@{ MTDatabaseNumberOfPagesFormattedKey: @98 }]];
+	[self runMainLoopFor:0.05];
+	XCTAssertEqual(slider.numberOfPages, (NSUInteger)11, @"completed reload replaced the refresh's page count");
+	XCTAssertEqual(label.displayHistory.count, historyBefore, @"completed reload progress landed after refresh took ownership");
+	XCTAssertEqualObjects(label.attributedText.string, before);
+	[viewer cancelActiveRefresh];
+}
+
+- (void)testQueuedFinishReloadRejectedAfterOwnershipChangeOrDismissal {
+	MADocument *document = [[MADocument alloc] initWithFileURL:
+		[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"ownership-finish.mad"]]];
+	[document.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADRecordingLabelStatus *label = nil;
+	MADViewerController *viewer = [self acceptanceViewerWithDocument:document label:&label];
+	MADRefreshOperationReload *reloadA = [[MADRefreshOperationReload alloc] initWithDocument:document viewController:viewer];
+	MADRefreshOperationReload *reloadB = [[MADRefreshOperationReload alloc] initWithDocument:document viewController:viewer];
+	MADPageSlider *slider = (MADPageSlider *)viewer.pageSlider;
+	slider.numberOfPages = 12;
+	viewer.activeReloadOperation = reloadA;
+
+	[self runOffMainAndWaitForDispatch:^{
+		[viewer operation:reloadA finishReload:document];
+	}];
+	viewer.activeReloadOperation = reloadB;
+	[self runMainLoopFor:0.05];
+	XCTAssertNil(viewer.printPageRendererReport, @"a superseded reload installed a page controller");
+	XCTAssertEqual(viewer.viewControllers.count, (NSUInteger)0);
+	XCTAssertEqual(viewer.activeReloadOperation, reloadB);
+	XCTAssertNil(viewer.lastFinishedReloadOperation);
+
+	MADocument *otherDocument = [[MADocument alloc] initWithFileURL:
+		[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"ownership-other.mad"]]];
+	viewer.activeReloadOperation = reloadA;
+	[viewer operation:reloadA finishReload:otherDocument];
+	XCTAssertNil(viewer.printPageRendererReport, @"a reload for a different document installed a page controller");
+	[viewer cancelActiveRefresh];
+
+	// Dismissal before queued completion work executes clears ownership and prevents
+	// the old operation from replacing the visible page or status.
+	MADocument *doc2 = [[MADocument alloc] initWithFileURL:
+		[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"ownership-dismiss.mad"]]];
+	[doc2.storeContext insertObjectForEntity:@"RptqDocument" identifier:1];
+	MADRecordingLabelStatus *label2 = nil;
+	MADViewerController *viewer2 = [self acceptanceViewerWithDocument:doc2 label:&label2];
+	MADTestHostController *parent = [[MADTestHostController alloc] init];
+	[parent loadViewIfNeeded];
+	[parent addChildViewController:viewer2];
+	viewer2.view.frame = parent.view.bounds;
+	[parent.view addSubview:viewer2.view];
+	[viewer2 didMoveToParentViewController:parent];
+	MADOperationRefreshReload *opA = [[MADOperationRefreshReload alloc] initWithDocument:doc2 viewController:viewer2 databaseConnection:nil];
+	MADPageSlider *slider2 = (MADPageSlider *)viewer2.pageSlider;
+	slider2.numberOfPages = 33;
+	viewer2.activeRefreshOperation = opA;
+	[label2 clearErrorStatus];
+	[label2 updateRecordsReadStatusWithNumberOfRecordsRead:@41];
+	NSString *before2 = [label2.attributedText.string copy];
+	[self runOffMainAndWaitForDispatch:^{
+		[viewer2 operationDidFinish:opA errors:@[]];
+	}];
+	[viewer2 willMoveToParentViewController:nil];
+	[viewer2 viewDidDisappear:NO];
+	[viewer2 removeFromParentViewController];
+	[self runMainLoopFor:0.05];
+	XCTAssertNil(viewer2.activeRefreshOperation);
+	XCTAssertNil(viewer2.lastFinishedRefreshOperation);
+	XCTAssertEqual(slider2.numberOfPages, (NSUInteger)33, @"dismissal ignored queued completion replaced page count");
+	XCTAssertEqualObjects(label2.attributedText.string, before2, @"dismissal ignored queued completion replaced status");
+}
+
+
+#pragma mark - Final acceptance completedSuccessfully
+
+- (MADOperationRefreshReload *)acceptanceRefreshWithDocument:(MADTestReloadDocument *)document
+													   viewer:(MADRecordingStatusViewController *)viewer {
+	return [[MADOperationRefreshReload alloc] initWithDocument:document
+												viewController:viewer
+											databaseConnection:nil];
+}
+
+- (MADTestRefreshReloadDocument *)acceptanceRefreshDocumentWithPages:(NSUInteger)pages results:(NSUInteger)results {
+	MADTestRefreshReloadDocument *document = [[MADTestRefreshReloadDocument alloc]
+		initWithFileURL:[NSURL fileURLWithPath:
+			[NSTemporaryDirectory() stringByAppendingPathComponent:
+				[NSString stringWithFormat:@"refresh-completion-%@.mad", NSUUID.UUID.UUIDString]]]];
+	document.testNumberOfPages = pages;
+	document.testNumberOfResults = results;
+	return document;
+}
+
+- (void)testCompletedSuccessfullyIsYesOnlyAfterSuccessfulRefresh {
+	MADTestRefreshReloadDocument *document = [self acceptanceRefreshDocumentWithPages:3 results:12];
+	MADRecordingStatusViewController *viewer = [[MADRecordingStatusViewController alloc] init];
+	viewer.label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
+	MADOperationRefreshReload *operation = [self acceptanceRefreshWithDocument:document viewer:viewer];
+
+	Class initMainClass = NSClassFromString(@"MADOperationRefreshInitializeMainDataTable");
+	Class initClass = NSClassFromString(@"MADOperationRefreshInitialize");
+	Class refreshClass = NSClassFromString(@"MADOperationRefresh");
+	Method initMainMethod = class_getInstanceMethod(initMainClass, @selector(execute));
+	Method initMethod = class_getInstanceMethod(initClass, @selector(execute));
+	Method refreshMethod = class_getInstanceMethod(refreshClass, @selector(execute));
+	IMP origInitMain = method_setImplementation(initMainMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finish];
+	}));
+	IMP origInit = method_setImplementation(initMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finish];
+	}));
+	IMP origRefresh = method_setImplementation(refreshMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finish];
+	}));
+	@try {
+		MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+		queue.maxConcurrentOperationCount = 1;
+		[queue addOperation:operation];
+		[self waitForOperation:operation timeout:10.0];
+		[self runMainLoopFor:0.2];
+		XCTAssertTrue(operation.isFinished);
+		XCTAssertEqual(operation.errors.count, (NSUInteger)0);
+		XCTAssertTrue(operation.completedSuccessfully,
+					  @"successful refresh did not report completedSuccessfully");
+	} @finally {
+		method_setImplementation(initMainMethod, origInitMain);
+		method_setImplementation(initMethod, origInit);
+		method_setImplementation(refreshMethod, origRefresh);
+	}
+}
+
+- (void)testCompletedSuccessfullyIsNoOnRefreshError {
+	MADTestRefreshReloadDocument *document = [self acceptanceRefreshDocumentWithPages:3 results:0];
+	MADRecordingStatusViewController *viewer = [[MADRecordingStatusViewController alloc] init];
+	viewer.label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
+	MADOperationRefreshReload *operation = [self acceptanceRefreshWithDocument:document viewer:viewer];
+	NSError *failure = [self acceptanceRefreshFailure];
+
+	Class initMainClass = NSClassFromString(@"MADOperationRefreshInitializeMainDataTable");
+	Class initClass = NSClassFromString(@"MADOperationRefreshInitialize");
+	Class refreshClass = NSClassFromString(@"MADOperationRefresh");
+	Method initMainMethod = class_getInstanceMethod(initMainClass, @selector(execute));
+	Method initMethod = class_getInstanceMethod(initClass, @selector(execute));
+	Method refreshMethod = class_getInstanceMethod(refreshClass, @selector(execute));
+	IMP origInitMain = method_setImplementation(initMainMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finish];
+	}));
+	IMP origInit = method_setImplementation(initMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finish];
+	}));
+	IMP origRefresh = method_setImplementation(refreshMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finishWithError:failure];
+	}));
+	@try {
+		MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+		queue.maxConcurrentOperationCount = 1;
+		[queue addOperation:operation];
+		[self waitForOperation:operation timeout:10.0];
+		[self runMainLoopFor:0.2];
+		XCTAssertTrue(operation.isFinished);
+		XCTAssertGreaterThan(operation.errors.count, (NSUInteger)0);
+		XCTAssertFalse(operation.completedSuccessfully,
+					   @"failed refresh reported completedSuccessfully");
+	} @finally {
+		method_setImplementation(initMainMethod, origInitMain);
+		method_setImplementation(initMethod, origInit);
+		method_setImplementation(refreshMethod, origRefresh);
+	}
+}
+
+- (void)testCompletedSuccessfullyIsNoOnCancellation {
+	MADTestRefreshReloadDocument *document = [self acceptanceRefreshDocumentWithPages:3 results:0];
+	MADRecordingStatusViewController *viewer = [[MADRecordingStatusViewController alloc] init];
+	viewer.label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
+	MADOperationRefreshReload *operation = [self acceptanceRefreshWithDocument:document viewer:viewer];
+	dispatch_semaphore_t release = dispatch_semaphore_create(0);
+	__block BOOL enteredRefresh = NO;
+
+	Class initMainClass = NSClassFromString(@"MADOperationRefreshInitializeMainDataTable");
+	Class initClass = NSClassFromString(@"MADOperationRefreshInitialize");
+	Class refreshClass = NSClassFromString(@"MADOperationRefresh");
+	Method initMainMethod = class_getInstanceMethod(initMainClass, @selector(execute));
+	Method initMethod = class_getInstanceMethod(initClass, @selector(execute));
+	Method refreshMethod = class_getInstanceMethod(refreshClass, @selector(execute));
+	IMP origInitMain = method_setImplementation(initMainMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finish];
+	}));
+	IMP origInit = method_setImplementation(initMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finish];
+	}));
+	IMP origRefresh = method_setImplementation(refreshMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		enteredRefresh = YES;
+		dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+		[op finish];
+	}));
+	@try {
+		MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+		queue.maxConcurrentOperationCount = 1;
+		[queue addOperation:operation];
+		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+		while (!enteredRefresh && deadline.timeIntervalSinceNow > 0) {
+			[self runMainLoopFor:0.01];
+		}
+		XCTAssertTrue(enteredRefresh, @"refresh did not enter the gated stage");
+		[operation cancel];
+		dispatch_semaphore_signal(release);
+		[self waitForOperation:operation timeout:10.0];
+		[self runMainLoopFor:0.2];
+		XCTAssertTrue(operation.isFinished);
+		XCTAssertTrue(operation.isCancelled);
+		XCTAssertFalse(operation.completedSuccessfully,
+					   @"cancelled refresh reported completedSuccessfully");
+	} @finally {
+		dispatch_semaphore_signal(release);
+		method_setImplementation(initMainMethod, origInitMain);
+		method_setImplementation(initMethod, origInit);
+		method_setImplementation(refreshMethod, origRefresh);
+	}
+}
+
+
+- (void)testCompletedSuccessfullyIsNoOnReloadError {
+	MADTestRefreshReloadDocument *document = [self acceptanceRefreshDocumentWithPages:3 results:0];
+	MADRecordingStatusViewController *viewer = [[MADRecordingStatusViewController alloc] init];
+	viewer.label = [[MADRecordingLabelStatus alloc] initWithFrame:CGRectMake(0, 0, 230, 44)];
+	MADOperationRefreshReload *operation = [self acceptanceRefreshWithDocument:document viewer:viewer];
+	NSError *reloadFailure = [NSError errorWithDomain:@"MADTestReload" code:91 userInfo:@{
+		NSLocalizedDescriptionKey: @"Synthetic layout failure"
+	}];
+	Class initMainClass = NSClassFromString(@"MADOperationRefreshInitializeMainDataTable");
+	Class initClass = NSClassFromString(@"MADOperationRefreshInitialize");
+	Class refreshClass = NSClassFromString(@"MADOperationRefresh");
+	Class reloadClass = NSClassFromString(@"MADRefreshOperationReload");
+	Method initMainMethod = class_getInstanceMethod(initMainClass, @selector(execute));
+	Method initMethod = class_getInstanceMethod(initClass, @selector(execute));
+	Method refreshMethod = class_getInstanceMethod(refreshClass, @selector(execute));
+	Method reloadMethod = class_getInstanceMethod(reloadClass, @selector(execute));
+	IMP origInitMain = method_setImplementation(initMainMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finish];
+	}));
+	IMP origInit = method_setImplementation(initMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finish];
+	}));
+	IMP origRefresh = method_setImplementation(refreshMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finish];
+	}));
+	IMP origReload = method_setImplementation(reloadMethod, imp_implementationWithBlock(^(MADOperation *op, SEL __unused cmd) {
+		[op finishWithError:reloadFailure];
+	}));
+	@try {
+		MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+		queue.maxConcurrentOperationCount = 1;
+		[queue addOperation:operation];
+		[self waitForOperation:operation timeout:10.0];
+		[self runMainLoopFor:0.2];
+		XCTAssertTrue(operation.isFinished);
+		XCTAssertGreaterThan(operation.errors.count, (NSUInteger)0);
+		XCTAssertFalse(operation.completedSuccessfully,
+					   @"reload error reported completedSuccessfully");
+	} @finally {
+		method_setImplementation(initMainMethod, origInitMain);
+		method_setImplementation(initMethod, origInit);
+		method_setImplementation(refreshMethod, origRefresh);
+		method_setImplementation(reloadMethod, origReload);
+	}
 }
 
 @end

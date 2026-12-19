@@ -77,7 +77,7 @@ static void MADRefreshOperationReloadRunOnMain(dispatch_block_t block) {
 	
 	NSBlockOperation *updateRecordsRead = [NSBlockOperation blockOperationWithBlock:^{
 		MADRefreshOperationReload * __strong sself = weakself;
-		if (sself) {
+		if (sself && !sself.cancelled) {
 			[sself.viewController operation:sself updateRecordsRead:document.numberOfResults];
 		}
 	}];
@@ -144,6 +144,7 @@ static void MADRefreshOperationReloadRunOnMain(dispatch_block_t block) {
 	MADRefreshOperationReload * __strong sself = weakself;
 	if (sself) {
 		dispatch_async(dispatch_get_main_queue(), ^{
+			if (sself.cancelled) return;
 			// The flush comes first, in this same dispatch: the label's own hop puts the
 			// "Formatting page N." write ahead of the page position -updatePages: queues,
 			// so the position is still the last word.

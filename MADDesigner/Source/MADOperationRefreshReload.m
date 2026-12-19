@@ -36,6 +36,18 @@
 
 #import <Foundation/NSArray.h>
 
+static NSError *MADRefreshReloadCancelledError(void) {
+	return [NSError errorWithDomain:MADOperationRefreshErrorDomain
+							   code:MADOperationRefreshErrorCancelled
+						   userInfo:@{
+		NSLocalizedDescriptionKey: NSLocalizedString(@"The refresh was cancelled before publication.",
+			@"Refresh cancelled before publication."),
+		NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Cancellation took effect before the new result was committed; the previous result was left unchanged.",
+			@"Refresh cancellation reason."),
+		@"code": @"E_CANCELLED"
+	}];
+}
+
 @interface MADOperationRefreshReload ()
 
 	@property (nonatomic, readwrite, weak) MADocument *document;
@@ -198,25 +210,35 @@
 		if (sself == nil) return;
 		MADocument *sdocument = sself.document;
 		[sself ignoreDatabase:sdocument.database];
-		BOOL refreshSucceeded = [refresh.errors count] == 0 && !refresh.isCancelled;
+		NSArray<NSError *> *refreshErrors = refresh.errors ?: @[];
+		NSArray<NSError *> *reloadErrors = reload.errors ?: @[];
+		BOOL cancelled = sself.isCancelled || refresh.isCancelled || reload.isCancelled ||
+			sself.finishingOperation.isCancelled;
+		BOOL refreshSucceeded = refreshErrors.count == 0 && !refresh.isCancelled;
 		[sself finishRowProgressWithValue:(sdocument != nil ? sdocument.numberOfResults : 0)
 									success:refreshSucceeded];
 		sself.databaseConnection = nil;
-		sself.completedSuccessfully = YES;
-		
-		if ([refresh.errors count] > 0) {
-			for (NSError *error in refresh.errors) {
+		sself.completedSuccessfully = NO;
+
+		if (refreshErrors.count > 0) {
+			for (NSError *error in refreshErrors) {
 				os_log_info(GetDesignerLog(), "%s: Finish error: %@", __PRETTY_FUNCTION__, error);
 			}
-			[sself finishWithError:[[refresh.errors firstObject] copy]];
+			[sself finishWithError:[refreshErrors.firstObject copy]];
 			return;
 		}
-		if ([reload.errors count] > 0) {
-			for (NSError *error in reload.errors) {
+		if (reloadErrors.count > 0) {
+			for (NSError *error in reloadErrors) {
 				os_log_info(GetDesignerLog(), "%s: Finish error: %@", __PRETTY_FUNCTION__, error);
 			}
+			[sself finishWithError:[reloadErrors.firstObject copy]];
+			return;
 		}
-
+		if (cancelled) {
+			[sself finishWithError:MADRefreshReloadCancelledError()];
+			return;
+		}
+		sself.completedSuccessfully = YES;
 		[sself finish];
 	}];
 	
@@ -354,9 +376,11 @@
 		MADocument *sdocument = sself.document;
 		[sself ignoreDatabase: sdocument.database];
 		sself.databaseConnection = nil;
-		if (refreshError != nil) {
+		sself.completedSuccessfully = NO;
+		if (refreshError != nil || sself.isCancelled || refresh.isCancelled) {
+			NSError *error = refreshError ?: MADRefreshReloadCancelledError();
 			[sself finishRowProgressWithValue:0 success:NO];
-			[sself finishWithError: refreshError];
+			[sself finishWithError:error];
 			return;
 		}
 		[sself finishRowProgressWithValue:(sdocument != nil ? sdocument.numberOfResults : 0) success:YES];

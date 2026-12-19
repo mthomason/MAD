@@ -379,6 +379,13 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	[self.refreshQueue addOperation:reload];
 }
 
+- (void)willMoveToParentViewController:(nullable UIViewController *)parent {
+	[super willMoveToParentViewController:parent];
+	if (parent == nil) {
+		[self cancelActiveRefresh];
+	}
+}
+
 - (void)viewDidDisappear:(BOOL)animated {
 	[super viewDidDisappear:animated];
 	self.pageSlider.sliderDelegate = nil;
@@ -533,8 +540,22 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 		MADDocumentScroller *documentScroller = visiblePageViewController.documentScroller;
 		MADPageViewAttributes *pageAttributes = [[MADPageViewAttributes alloc] initWithPosition: _currentLocation
 																						   size: self.document.paperSize];
-		pageAttributes.zoomScaleInital = documentScroller.zoomScale;
-		pageAttributes.contentOffsetInital = documentScroller.contentOffset;
+		CGFloat zoomScale = documentScroller.zoomScale;
+		CGPoint contentOffset = documentScroller.contentOffset;
+		if (documentScroller == nil || documentScroller.window == nil) {
+			// Rapid scrubbing can replace a page controller before its scroll view
+			// has laid out.  Carry the intended viewport from the page attributes so
+			// zoom survives the page swap instead of collapsing to default scale.
+			MADPageViewAttributes *previousAttributes = visiblePageViewController.pageViewAttributes;
+			if (previousAttributes.zoomScaleInital > 0.0) {
+				zoomScale = (CGFloat)previousAttributes.zoomScaleInital;
+			}
+			contentOffset = previousAttributes.contentOffsetInital;
+		}
+		if (zoomScale > 0.0) {
+			pageAttributes.zoomScaleInital = zoomScale;
+		}
+		pageAttributes.contentOffsetInital = contentOffset;
 		pageAttributes.contentScaleFactor = visiblePageViewController.documentView.contentScaleFactor;
 		
 		MADDocumentPageController *pageOne = [[MADDocumentPageController alloc] initWithDocument: self.document
@@ -547,7 +568,9 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 		[self.view bringSubviewToFront: self.pageSlider];
  
 		_updatingOfTimerIsPaused = NO;
-		_refreshing = NO;
+		if (self.activeRefreshOperation == nil && self.activeReloadOperation == nil) {
+			_refreshing = NO;
+		}
 		NSArray <MADDocumentPageController *> *pages = @[pageOne];
 		[self setViewControllers: pages
 					   direction: UIPageViewControllerNavigationDirectionForward
@@ -679,6 +702,7 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 		[self.document setPaperType:_renderedPaperType];
 
 		[self setDisplayInactive];
+		[self timerDealloc];
 
 		self.lastRenderErrorSignature = nil;
 		MADLabelStatus *labelStatus = self.labelStatus;
@@ -689,18 +713,35 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 		MADOperationRefreshReload *refresh = [[MADOperationRefreshReload alloc] initWithDocument: document
 																				  viewController: self
 																			  databaseConnection: document.database.databaseConnection];
-		[refresh addObserver:self];
+		MADRefreshOperationReload *previousReload = self.activeReloadOperation;
+		self.activeReloadOperation = nil;
+		[previousReload cancel];
+		self.lastFinishedRefreshOperation = nil;
+		self.lastFinishedReloadOperation = nil;
 		self.activeRefreshOperation = refresh;
+		[refresh addObserver:self];
 
 		__weak MADViewerController *weakSelf = self;
 		__weak MADOperationRefreshReload *weakRefresh = refresh;
 		refresh.completionBlock = ^{
-			__strong MADViewerController *strongSelf = weakSelf;
+			__weak MADViewerController *weakViewer = weakSelf;
 			MADOperationRefreshReload *strongRefresh = weakRefresh;
-			if (strongSelf && strongRefresh != nil && strongSelf.activeRefreshOperation == strongRefresh) {
-				strongSelf->_refreshing = NO;
-				strongSelf.lastFinishedRefreshOperation = strongRefresh;
-				strongSelf.activeRefreshOperation = nil;
+			if (strongRefresh != nil) {
+				dispatch_block_t finish = ^{
+					MADViewerController *strongSelf = weakViewer;
+					if (strongSelf == nil) return;
+					if (strongSelf.activeRefreshOperation == strongRefresh) {
+						strongSelf->_refreshing = NO;
+						strongSelf.lastFinishedRefreshOperation = strongRefresh;
+						strongSelf.lastFinishedReloadOperation = nil;
+						strongSelf.activeRefreshOperation = nil;
+					}
+				};
+				if ([NSThread isMainThread]) {
+					finish();
+				} else {
+					dispatch_async(dispatch_get_main_queue(), finish);
+				}
 			}
 			[MADBarcodeCache.sharedCache flush];
 		};
@@ -994,17 +1035,14 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 
 - (void)operationDidStart:(MADOperation *)operation {
 	if ([operation isKindOfClass:[MADOperationRefreshReload class]]) {
-		
 		__weak MADViewerController *weakSelf = self;
-		void (^updateUIBlock)(void) = ^{
-			__strong MADViewerController *strongSelf = weakSelf;
-			if (strongSelf) {
-				[strongSelf.pageSlider setEnabled:NO];
-				[strongSelf.pageSlider setNeedsLayout];
-				[strongSelf.pageSlider setNeedsDisplay];
-			}
+		dispatch_block_t updateUIBlock = ^{
+			MADViewerController *strongSelf = weakSelf;
+			if (strongSelf == nil || ![strongSelf isCurrentDeliveryOperation:operation]) return;
+			[strongSelf.pageSlider setEnabled:NO];
+			[strongSelf.pageSlider setNeedsLayout];
+			[strongSelf.pageSlider setNeedsDisplay];
 		};
-		
 		if ([NSThread isMainThread]) {
 			updateUIBlock();
 		} else {
@@ -1072,7 +1110,9 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	[self.labelStatus displayErrorStatus:status detail:nil];
 }
 
-- (void)showRenderFailureWithError:(nullable NSError *)error alert:(BOOL)presentAlert {
+- (void)showRenderFailureWithError:(nullable NSError *)error
+							  alert:(BOOL)presentAlert
+					   forOperation:(nullable MADOperation *)operation {
 	if (self.document == nil) return;
 	NSString *message = [self.class renderFailureStatusMessage];
 	NSError *failure = error ?: [NSError errorWithDomain:MADReportRenderErrorDomain
@@ -1091,13 +1131,14 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		MADViewerController *strongSelf = weakSelf;
 		if (!strongSelf || strongSelf.document == nil) return;
+		if (operation != nil && ![strongSelf isCurrentOperation:operation]) return;
 		if (![strongSelf.lastRenderErrorSignature isEqualToString:signature]) return;
 		NSString *alertMessage = [detail isEqualToString:message] ? nil : detail;
 		[strongSelf presentAlertWithTitle:message message:alertMessage];
 	});
 }
 
-- (void)presentOperationErrors:(NSArray<NSError *> *)errors {
+- (void)presentOperationErrors:(NSArray<NSError *> *)errors forOperation:(nullable MADOperation *)operation {
 	if (self.document == nil) return;
 	NSError *cancellation = nil;
 	NSError *failure = nil;
@@ -1110,7 +1151,7 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	}
 	if (failure != nil) {
 		if ([failure.domain isEqualToString:MADReportRenderErrorDomain]) {
-			[self showRenderFailureWithError:failure alert:YES];
+			[self showRenderFailureWithError:failure alert:YES forOperation:operation];
 		} else {
 			[self showRefreshFailureWithError:failure];
 		}
@@ -1124,13 +1165,14 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 - (void)documentPageController:(MADDocumentPageController * __unused)pageController
 			 didFailToRenderPage:(NSUInteger)pageNumber
 						   error:(NSError *)error {
-	if (self.document == nil) return;
+	MADocument *document = self.document;
+	if (document == nil) return;
 	os_log_error(GetDesignerLog(), "Could not render report page %lu: %@", (unsigned long)pageNumber, error);
 	__weak MADViewerController *weakSelf = self;
 	void (^showFailure)(void) = ^{
 		MADViewerController *strongSelf = weakSelf;
-		if (strongSelf == nil) return;
-		[strongSelf showRenderFailureWithError:error alert:YES];
+		if (strongSelf == nil || strongSelf.document != document) return;
+		[strongSelf showRenderFailureWithError:error alert:YES forOperation:nil];
 	};
 	if ([NSThread isMainThread]) {
 		showFailure();
@@ -1140,33 +1182,65 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 }
 
 - (BOOL)isCurrentOperation:(nullable MADOperation *)operation {
-	// A direct or unattributed callback (tests, legacy notification-only paths)
-	// has no competing operation identity; attributed callbacks must match the
-	// operation this viewer currently owns.  A just-finished operation is still
-	// accepted for its queued terminal progress delivery until a newer operation
-	// takes ownership, so clearing the active operation cannot drop the final
-	// row count or page position.
-	if (operation == nil) return YES;
+	// UI ownership properties are main-thread confined.  A direct or unattributed
+	// callback (tests, legacy notification-only paths) has no competing operation
+	// identity; attributed callbacks must match the operation this viewer currently
+	// owns.  A just-finished operation is still accepted for its queued terminal
+	// progress delivery until a newer operation of either family or a document
+	// change takes ownership, so clearing the active operation cannot drop the final
+	// row count or page position.  Callers must evaluate this on the main thread and
+	// re-check at the point of the actual UI mutation.
+	if (operation == nil) {
+		// Unattributed callbacks are legacy/test-only paths; they remain valid only
+		// while no operation owns the Viewer.
+		return self.activeRefreshOperation == nil && self.activeReloadOperation == nil;
+	}
+	BOOL refreshOwns = self.activeRefreshOperation != nil;
+	BOOL reloadOwns = self.activeReloadOperation != nil;
 	if ([operation isKindOfClass:[MADOperationRefreshReload class]]) {
-		if (operation == self.activeRefreshOperation) return YES;
-		if (self.activeRefreshOperation != nil) return NO;
+		if (refreshOwns) return operation == self.activeRefreshOperation;
+		if (reloadOwns) return NO;
 		return operation == self.lastFinishedRefreshOperation;
 	}
 	if ([operation isKindOfClass:[MADRefreshOperationReload class]]) {
 		NSOperation *owner = ((MADRefreshOperationReload *)operation).groupOperation;
 		if (owner != nil) {
-			if (owner == self.activeRefreshOperation) return YES;
-			if (self.activeRefreshOperation != nil) return NO;
+			if (refreshOwns) return owner == self.activeRefreshOperation;
+			if (reloadOwns) return NO;
 			return owner == self.lastFinishedRefreshOperation;
 		}
-		if (operation == self.activeReloadOperation) return YES;
-		if (self.activeReloadOperation != nil || self.activeRefreshOperation != nil) return NO;
+		if (refreshOwns) return NO;
+		if (reloadOwns) return operation == self.activeReloadOperation;
 		return operation == self.lastFinishedReloadOperation;
 	}
 	return NO;
 }
 
+- (BOOL)isCurrentDeliveryOperation:(nullable MADOperation *)operation {
+	// Progress, control-state and page-controller deliveries from a cancelled
+	// operation are stale even if its finish callback has not cleared ownership yet.
+	if (![self isCurrentOperation:operation]) return NO;
+	if (operation == nil) return YES;
+	if (operation.isCancelled) return NO;
+	if ([operation isKindOfClass:[MADRefreshOperationReload class]]) {
+		NSOperation *owner = ((MADRefreshOperationReload *)operation).groupOperation;
+		if (owner != nil && owner.isCancelled) return NO;
+	}
+	return YES;
+}
+
 - (void)cancelActiveRefresh {
+	if (![NSThread isMainThread]) {
+		MADOperationRefreshReload *refresh = self.activeRefreshOperation;
+		MADRefreshOperationReload *reload = self.activeReloadOperation;
+		[refresh cancel];
+		[reload cancel];
+		__weak MADViewerController *weakSelf = self;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			[weakSelf cancelActiveRefresh];
+		});
+		return;
+	}
 	MADOperationRefreshReload *refresh = self.activeRefreshOperation;
 	MADRefreshOperationReload *reload = self.activeReloadOperation;
 	self.activeRefreshOperation = nil;
@@ -1175,6 +1249,7 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	self.lastFinishedReloadOperation = nil;
 	[refresh cancel];
 	[reload cancel];
+	[self timerDealloc];
 	@synchronized (self) {
 		_refreshing = NO;
 		_startedRefresh = NO;
@@ -1197,64 +1272,48 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 }
 
 - (void)operationDidFinish:(MADOperation *)operation errors:(NSArray<NSError *> *)errors {
-	if (![self isCurrentOperation:operation]) {
-		return;
-	}
-	BOOL hadErrors = errors != nil && errors.count > 0;
-	if (hadErrors) {
-		for (NSError *error in errors) {
-			os_log_error(GetDesignerLog(), "Error: %@", error);
-		}
-		__weak MADViewerController *weakSelf = self;
-		void (^handleErrors)(void) = ^{
-			MADViewerController *strongSelf = weakSelf;
-			if (strongSelf != nil) {
-				[strongSelf presentOperationErrors:errors];
+	NSArray<NSError *> *errorsCopy = [errors copy];
+	__weak MADViewerController *weakSelf = self;
+	dispatch_block_t deliver = ^{
+		MADViewerController *strongSelf = weakSelf;
+		if (strongSelf == nil) return;
+		if (![strongSelf isCurrentOperation:operation]) return;
+		BOOL hadErrors = errorsCopy.count > 0;
+		BOOL reloadDisplayUpdate = [operation isKindOfClass:[MADOperationRefreshReload class]] ||
+			([operation isKindOfClass:[MADRefreshOperationReload class]] && !strongSelf->_refreshing);
+		if (hadErrors) {
+			for (NSError *error in errorsCopy) {
+				os_log_error(GetDesignerLog(), "Error: %@", error);
 			}
-		};
-		if ([NSThread isMainThread]) {
-			handleErrors();
-		} else {
-			dispatch_async(dispatch_get_main_queue(), handleErrors);
+			[strongSelf presentOperationErrors:errorsCopy forOperation:operation];
 		}
-	}
-
-	self.pageSlider.enabled = YES;
-
-	BOOL reloadDisplayUpdate = [operation isKindOfClass:[MADOperationRefreshReload class]] ||
-		([operation isKindOfClass:[MADRefreshOperationReload class]] && !_refreshing);
-	if (reloadDisplayUpdate) {
-
-		_lastCacheDate = nil;
-
-		__weak MADViewerController *weakSelf = self;
-		void (^updateUIBlock)(void) = ^{
-			__strong MADViewerController *strongSelf = weakSelf;
-			if (strongSelf) {
-				if ([operation isKindOfClass:[MADOperationRefreshReload class]]) {
-					if (strongSelf.activeRefreshOperation == operation) {
-						strongSelf.lastFinishedRefreshOperation = (MADOperationRefreshReload *)operation;
-						strongSelf.activeRefreshOperation = nil;
-					}
-				} else if ([operation isKindOfClass:[MADRefreshOperationReload class]]) {
-					if (strongSelf.activeReloadOperation == operation) {
-						strongSelf.lastFinishedReloadOperation = (MADRefreshOperationReload *)operation;
-						strongSelf.activeReloadOperation = nil;
-					}
-				}
-				strongSelf.pageSlider.numberOfPages = strongSelf->_currentLocation.totalPages;
-				if (!hadErrors) {
-					[strongSelf updateTimeSinceLastRefresh:nil];
-				}
-				[strongSelf setDisplayActive];
+		if ([operation isKindOfClass:[MADOperationRefreshReload class]]) {
+			if (strongSelf.activeRefreshOperation == operation) {
+				strongSelf.lastFinishedRefreshOperation = (MADOperationRefreshReload *)operation;
+				strongSelf.lastFinishedReloadOperation = nil;
+				strongSelf.activeRefreshOperation = nil;
 			}
-		};
-
-		if ([NSThread isMainThread]) {
-			updateUIBlock();
-		} else {
-			dispatch_async(dispatch_get_main_queue(), updateUIBlock);
+		} else if ([operation isKindOfClass:[MADRefreshOperationReload class]]) {
+			if (strongSelf.activeReloadOperation == operation) {
+				strongSelf.lastFinishedReloadOperation = (MADRefreshOperationReload *)operation;
+				strongSelf.lastFinishedRefreshOperation = nil;
+				strongSelf.activeReloadOperation = nil;
+			}
 		}
+		strongSelf.pageSlider.enabled = YES;
+		if (reloadDisplayUpdate) {
+			strongSelf->_lastCacheDate = nil;
+			strongSelf.pageSlider.numberOfPages = strongSelf->_currentLocation.totalPages;
+			if (!hadErrors) {
+				[strongSelf updateTimeSinceLastRefresh:nil];
+			}
+			[strongSelf setDisplayActive];
+		}
+	};
+	if ([NSThread isMainThread]) {
+		deliver();
+	} else {
+		dispatch_async(dispatch_get_main_queue(), deliver);
 	}
 }
 
@@ -1262,40 +1321,64 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 #pragma mark MADOperationRefreshReloadProtocol
 
 - (void)operation:(MADOperation *)operation didReadRows:(NSNotification *)sender {
-	if (![self isCurrentOperation:operation]) return;
-	NSNumber *rowNumber = sender.userInfo[MADDatabaseNumberOfRowsReadKey];
-	[self.labelStatus updateRecordsReadStatusWithNumberOfRecordsRead:rowNumber];
+	NSNumber *rowNumber = [sender.userInfo[MADDatabaseNumberOfRowsReadKey] copy];
+	__weak MADViewerController *weakSelf = self;
+	dispatch_block_t deliver = ^{
+		MADViewerController *strongSelf = weakSelf;
+		if (strongSelf == nil || ![strongSelf isCurrentDeliveryOperation:operation]) return;
+		[strongSelf.labelStatus updateRecordsReadStatusWithNumberOfRecordsRead:rowNumber];
+	};
+	if ([NSThread isMainThread]) deliver(); else dispatch_async(dispatch_get_main_queue(), deliver);
 }
 
 - (void)operation:(MADOperation *)operation didFormatPage:(NSNotification *)sender {
-	if (![self isCurrentOperation:operation]) return;
-	NSNumber *pageNumber = sender.userInfo[MTDatabaseNumberOfPagesFormattedKey];
-	[self.labelStatus updateRecordsReadStatusWithNumberOfPagesFormatted:pageNumber];
+	NSNumber *pageNumber = [sender.userInfo[MTDatabaseNumberOfPagesFormattedKey] copy];
+	__weak MADViewerController *weakSelf = self;
+	dispatch_block_t deliver = ^{
+		MADViewerController *strongSelf = weakSelf;
+		if (strongSelf == nil || ![strongSelf isCurrentDeliveryOperation:operation]) return;
+		[strongSelf.labelStatus updateRecordsReadStatusWithNumberOfPagesFormatted:pageNumber];
+	};
+	if ([NSThread isMainThread]) deliver(); else dispatch_async(dispatch_get_main_queue(), deliver);
 }
 
 - (void)operationDidBeginFormatting:(MADOperation *)operation {
-	if (![self isCurrentOperation:operation]) return;
-	[self.labelStatus updateFormattingStarted];
+	__weak MADViewerController *weakSelf = self;
+	dispatch_block_t deliver = ^{
+		MADViewerController *strongSelf = weakSelf;
+		if (strongSelf == nil || ![strongSelf isCurrentDeliveryOperation:operation]) return;
+		[strongSelf.labelStatus updateFormattingStarted];
+	};
+	if ([NSThread isMainThread]) deliver(); else dispatch_async(dispatch_get_main_queue(), deliver);
 }
 
 - (void)operation:(MADOperation *)operation updateRecordsRead:(NSUInteger)records {
-	if (![self isCurrentOperation:operation]) return;
-	NSNumber *numberOfResults;
-	numberOfResults = [[NSNumber alloc] initWithUnsignedInteger: records];
-	[self.labelStatus updateRecordsReadStatusWithNumberOfRecordsRead:numberOfResults];
+	NSNumber *numberOfResults = [[NSNumber alloc] initWithUnsignedInteger:records];
+	__weak MADViewerController *weakSelf = self;
+	dispatch_block_t deliver = ^{
+		MADViewerController *strongSelf = weakSelf;
+		if (strongSelf == nil || ![strongSelf isCurrentDeliveryOperation:operation]) return;
+		[strongSelf.labelStatus updateRecordsReadStatusWithNumberOfRecordsRead:numberOfResults];
+	};
+	if ([NSThread isMainThread]) deliver(); else dispatch_async(dispatch_get_main_queue(), deliver);
 }
 
 - (void)operation:(MADOperation *)operation updatePages:(NSUInteger)numberOfPages {
-	if (![self isCurrentOperation:operation]) return;
-	MADLabelStatus * labelStatus = self.labelStatus;
-	os_log_debug(OS_LOG_DEFAULT, "%s: pages=%lu thread=%@ labelStatus=%p operation=%p",
-				 __PRETTY_FUNCTION__, (unsigned long)numberOfPages,
-				 NSThread.currentThread.description, labelStatus, operation);
-	if ([operation isKindOfClass:[MADRefreshOperationReload class]]) {
-		self.pageSlider.numberOfPages = numberOfPages;
-	}
-	_currentLocation.totalPages = numberOfPages;
-	[labelStatus updatePageStatus: _currentLocation];
+	__weak MADViewerController *weakSelf = self;
+	dispatch_block_t deliver = ^{
+		MADViewerController *strongSelf = weakSelf;
+		if (strongSelf == nil || ![strongSelf isCurrentDeliveryOperation:operation]) return;
+		MADLabelStatus *labelStatus = strongSelf.labelStatus;
+		os_log_debug(OS_LOG_DEFAULT, "%s: pages=%lu thread=%@ labelStatus=%p operation=%p",
+					 __PRETTY_FUNCTION__, (unsigned long)numberOfPages,
+					 NSThread.currentThread.description, labelStatus, operation);
+		if ([operation isKindOfClass:[MADRefreshOperationReload class]]) {
+			strongSelf.pageSlider.numberOfPages = numberOfPages;
+		}
+		strongSelf->_currentLocation.totalPages = numberOfPages;
+		[labelStatus updatePageStatus:strongSelf->_currentLocation];
+	};
+	if ([NSThread isMainThread]) deliver(); else dispatch_async(dispatch_get_main_queue(), deliver);
 }
 
 #pragma mark -
@@ -1337,6 +1420,13 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 #pragma mark MADViewControllerDocumentProtocol
 
 - (void)setDocument:(MADocument *)document {
+	if (![NSThread isMainThread]) {
+		__weak MADViewerController *weakSelf = self;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			[weakSelf setDocument:document];
+		});
+		return;
+	}
 	if (_document != document) {
 		[self cancelActiveRefresh];
 		self.lastFinishedRefreshOperation = nil;
@@ -1344,6 +1434,7 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 		_document = document;
 		self.lastRenderError = nil;
 		self.lastRenderErrorSignature = nil;
+		[self timerDealloc];
 		[self.labelStatus clearErrorStatus];
 	}
 }
@@ -1352,94 +1443,73 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 #pragma mark Operations
 
 - (void)operation:(MADOperation *)operation setDisplayActive:(BOOL)active {
-	if (operation != nil && ![self isCurrentOperation:operation]) return;
-	if ([NSThread isMainThread]) {
+	__weak MADViewerController *weakSelf = self;
+	dispatch_block_t apply = ^{
+		MADViewerController *strongSelf = weakSelf;
+		if (strongSelf == nil) return;
+		if (![strongSelf isCurrentDeliveryOperation:operation]) return;
 		if (active) {
-			[self setDisplayActive];
+			[strongSelf setDisplayActive];
 		} else {
-			[self setDisplayInactive];
+			[strongSelf setDisplayInactive];
 		}
+	};
+	if ([NSThread isMainThread]) {
+		apply();
 	} else {
-		__weak MADViewerController *weakSelf = self;
-		dispatch_async(dispatch_get_main_queue(), ^{
-			__strong MADViewerController *strongSelf = weakSelf;
-			if (!strongSelf) return;
-
-			if (active) {
-				[strongSelf setDisplayActive];
-			} else {
-				[strongSelf setDisplayInactive];
-			}
-		});
+		dispatch_async(dispatch_get_main_queue(), apply);
 	}
 }
 
 - (void)operation:(MADOperation *)operation finishReload:(MADocument *)document {
-	if (![self isCurrentOperation:operation]) return;
-	if ([operation isKindOfClass:[MADRefreshOperationReload class]] &&
-		self.activeReloadOperation == operation) {
-		self.lastFinishedReloadOperation = (MADRefreshOperationReload *)operation;
-		self.activeReloadOperation = nil;
+	__weak MADViewerController *weakSelf = self;
+	dispatch_block_t apply = ^{
+		MADViewerController *strongSelf = weakSelf;
+		if (strongSelf == nil) return;
+		if (![strongSelf isCurrentDeliveryOperation:operation]) return;
+		if (document == nil || strongSelf.document != document) return;
+		if ([operation isKindOfClass:[MADRefreshOperationReload class]] &&
+			strongSelf.activeReloadOperation == operation) {
+			strongSelf.lastFinishedReloadOperation = (MADRefreshOperationReload *)operation;
+			strongSelf.lastFinishedRefreshOperation = nil;
+			strongSelf.activeReloadOperation = nil;
+		}
+		[strongSelf finishReload:document];
+	};
+	if ([NSThread isMainThread]) {
+		apply();
+	} else {
+		dispatch_async(dispatch_get_main_queue(), apply);
 	}
-	[self finishReload:document];
 }
 
+/// Main-thread-only.  The caller has already validated operation ownership and the
+/// document identity at this delivery point.
 - (void)finishReload:(MADocument *)document {
-	if ([NSThread isMainThread]) {
-		if (!self.labelStatus.isDisplayingErrorStatus) {
-			self.lastRenderError = nil;
-			self.lastRenderErrorSignature = nil;
-		}
-		MADPrintPageRenderer *printPageRenderer = [[MADPrintPageRenderer alloc] initWithDataSource:document];
-		self.printPageRendererReport = printPageRenderer;
-
-		MADPageViewAttributes *pageAttributes = [[MADPageViewAttributes alloc] initWithPosition: _currentLocation
-																						   size: document.paperSize];
-
-		MADDocumentPageController *page = [MADDocumentPageController newDocumentPageController: document
-																				pageAttributes: pageAttributes];
-		page.view.frame = self.view.bounds;
-		page.delegate = self;
-
-		NSArray *viewControllers = [[NSArray alloc] initWithObjects:page, nil];
-
-		[self setViewControllers: viewControllers
-					   direction: UIPageViewControllerNavigationDirectionForward
-						animated: NO
-					  completion: nil];
-
-		[self setDisplayActive];
-	} else {
-		__weak MADViewerController *weakSelf = self;
-		dispatch_async(dispatch_get_main_queue(), ^{
-			__strong MADViewerController *strongSelf = weakSelf;
-			if (!strongSelf) return;
-
-			if (!strongSelf.labelStatus.isDisplayingErrorStatus) {
-				strongSelf.lastRenderError = nil;
-				strongSelf.lastRenderErrorSignature = nil;
-			}
-			MADPrintPageRenderer *printPageRenderer = [[MADPrintPageRenderer alloc] initWithDataSource:document];
-			strongSelf.printPageRendererReport = printPageRenderer;
-
-			MADPageViewAttributes *pageAttributes = [[MADPageViewAttributes alloc] initWithPosition: strongSelf->_currentLocation
-																							   size: document.paperSize];
-
-			MADDocumentPageController *page = [MADDocumentPageController newDocumentPageController: document
-																					pageAttributes: pageAttributes];
-			page.view.frame = strongSelf.view.bounds;
-			page.delegate = strongSelf;
-
-			NSArray *viewControllers = [[NSArray alloc] initWithObjects:page, nil];
-
-			[strongSelf setViewControllers: viewControllers
-								 direction: UIPageViewControllerNavigationDirectionForward
-								  animated: NO
-								completion: nil];
-
-			[strongSelf setDisplayActive];
-		});
+	if (![NSThread isMainThread]) return;
+	if (!self.labelStatus.isDisplayingErrorStatus) {
+		self.lastRenderError = nil;
+		self.lastRenderErrorSignature = nil;
 	}
+	MADPrintPageRenderer *printPageRenderer = [[MADPrintPageRenderer alloc] initWithDataSource:document];
+	self.printPageRendererReport = printPageRenderer;
+
+	MADPageViewAttributes *pageAttributes = [[MADPageViewAttributes alloc] initWithPosition: _currentLocation
+																					   size: document.paperSize];
+
+	MADDocumentPageController *page = [MADDocumentPageController newDocumentPageController: document
+																			pageAttributes: pageAttributes];
+	page.view.frame = self.view.bounds;
+	page.delegate = self;
+
+	NSArray *viewControllers = [[NSArray alloc] initWithObjects:page, nil];
+
+	[self setViewControllers: viewControllers
+				   direction: UIPageViewControllerNavigationDirectionForward
+					animated: NO
+				  completion: nil];
+
+	[self setDisplayActive];
 }
 
 #pragma mark -
