@@ -121,6 +121,8 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	NSRecursiveLock *_publicationGateLock;
 	NSRecursiveLock *_publicationStateLock;
 	NSDictionary<NSString *, id> *_publicationParameterValues;
+	MADHeadlessPublicationCommitValidator _publicationCommitValidator;
+	MADHeadlessPublicationCommitObserver _publicationCommitObserver;
 	NSMutableSet<NSString *> *_preservedStagedIdentifiers;
 }
 
@@ -516,6 +518,32 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 - (void)setPublicationParameterValues:(NSDictionary<NSString *, id> *)publicationParameterValues {
 	[_publicationStateLock lock];
 	_publicationParameterValues = [publicationParameterValues copy];
+	[_publicationStateLock unlock];
+}
+
+- (MADHeadlessPublicationCommitValidator)publicationCommitValidator {
+	[_publicationStateLock lock];
+	MADHeadlessPublicationCommitValidator validator = _publicationCommitValidator;
+	[_publicationStateLock unlock];
+	return validator;
+}
+
+- (void)setPublicationCommitValidator:(MADHeadlessPublicationCommitValidator)validator {
+	[_publicationStateLock lock];
+	_publicationCommitValidator = [validator copy];
+	[_publicationStateLock unlock];
+}
+
+- (MADHeadlessPublicationCommitObserver)publicationCommitObserver {
+	[_publicationStateLock lock];
+	MADHeadlessPublicationCommitObserver observer = _publicationCommitObserver;
+	[_publicationStateLock unlock];
+	return observer;
+}
+
+- (void)setPublicationCommitObserver:(MADHeadlessPublicationCommitObserver)observer {
+	[_publicationStateLock lock];
+	_publicationCommitObserver = [observer copy];
 	[_publicationStateLock unlock];
 }
 
@@ -949,8 +977,10 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	protectResult(self.renderDataSource.result);
 	for (MADDataResult *node in self.nodeResults.allValues) protectResult(node);
 	__block NSError *publishError = nil;
+	MADHeadlessPublicationCommitValidator validator = self.publicationCommitValidator;
+	MADHeadlessPublicationCommitObserver observer = self.publicationCommitObserver;
 	[_publicationGateLock lock];
-	BOOL published = MADPublicationCommitPendingResult(self,
+	BOOL published = MADPublicationCommitPendingResultWithHooks(self,
 		pendingResult,
 		nodeResults,
 		telemetry,
@@ -970,6 +1000,8 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 			[_publicationStateLock unlock];
 		},
 		[protectedIdentifiers copy],
+		validator,
+		observer,
 		&publishError);
 	[_publicationGateLock unlock];
 	if (!published) {

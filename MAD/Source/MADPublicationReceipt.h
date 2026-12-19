@@ -139,6 +139,18 @@ FOUNDATION_EXPORT BOOL MADPublicationWriteReceiptForResult(
 		NSDictionary<NSString *, id> * _Nullable parameterValues,
 		NSError * _Nullable * _Nullable error);
 
+/// Optional commit hooks for a caller sharing a cache namespace with other
+/// publishers.  `validate` runs while the shared publication lock is held,
+/// before any marker/stable-map/receipt mutation; returning NO refuses the
+/// commit with the previous publication unchanged.  `didCommit` runs under the
+/// same lock after the publication commits, before the lock is released.  Both
+/// blocks must stay short and must not perform source queries or acquire the
+/// same publication lock recursively.
+typedef BOOL (^MADPublicationCommitValidationBlock)(NSURL *cacheDirectory,
+													NSString * _Nullable definitionFingerprint,
+													NSError * _Nullable * _Nullable error);
+typedef void (^MADPublicationCommitObserverBlock)(NSURL *cacheDirectory, NSString *rootGeneration);
+
 /// Commits a staged engine refresh result through the shared publication
 /// transaction: writes the staged map, acquires the shared lock for the
 /// stable-map/receipt/marker commit and prune, rolls back the previous
@@ -152,6 +164,22 @@ FOUNDATION_EXPORT BOOL MADPublicationCommitPendingResult(
 		BOOL (^writeStableMap)(NSData *columnMapData, NSURL *stableURL, NSError * _Nullable * _Nullable error),
 		void (^ _Nullable updateState)(MADDataResult *publishedResult, MADRefreshTelemetry * _Nullable publishedTelemetry),
 		NSSet<NSString *> * _Nullable protectedIdentifiers,
+		NSError * _Nullable * _Nullable error);
+
+/// Same transaction with optional commit-time validation and post-commit
+/// observation executed inside the shared publication lock.  The validator
+/// receives the definition fingerprint computed for this result (nil for an
+/// unpublished/session cache).
+FOUNDATION_EXPORT BOOL MADPublicationCommitPendingResultWithHooks(
+		id<MADDocumentDataProtocol> document,
+		MADDataResult *pendingResult,
+		NSDictionary<NSNumber *, MADDataResult *> * _Nullable nodeResults,
+		MADRefreshTelemetry * _Nullable telemetry,
+		BOOL (^writeStableMap)(NSData *columnMapData, NSURL *stableURL, NSError * _Nullable * _Nullable error),
+		void (^ _Nullable updateState)(MADDataResult *publishedResult, MADRefreshTelemetry * _Nullable publishedTelemetry),
+		NSSet<NSString *> * _Nullable protectedIdentifiers,
+		MADPublicationCommitValidationBlock _Nullable validateCommit,
+		MADPublicationCommitObserverBlock _Nullable didCommit,
 		NSError * _Nullable * _Nullable error);
 
 /// Structurally validates the receipt and the document's declaration digest.

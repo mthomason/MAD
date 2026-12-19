@@ -101,6 +101,7 @@ static const CGFloat kCardFieldRowHeight = 20.0;
 @property (nonatomic, strong, readonly) NSMutableDictionary<NSNumber *, NSValue *> *cachedFramesByTableID;
 
 @property (nonatomic, copy) NSArray<RptqQueryTable *> *queryTables;
+@property (nonatomic, copy, nullable) NSString *emptyMessageText;
 @property (nonatomic, copy) NSArray<RptqQueryLinks *> *queryLinks;
 @property (nonatomic, assign) int64_t selectedLinkID;
 
@@ -1059,7 +1060,9 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	}
 
 	if (_queryTables.count == 0) {
-		NSString *emptyMsg = NSLocalizedString(@"Double-click a table on the left to add it to the visual query designer.\nDrag from a field in one table to a field in another table to create a Left Outer Join.", @"Empty-state hint on the query canvas. Left Outer Join is SQL; keep it in English.");
+		NSString *emptyMsg = _emptyMessageText.length > 0
+			? _emptyMessageText
+			: NSLocalizedString(@"Double-click a table on the left to add it to the visual query designer.\nDrag from a field in one table to a field in another table to create a Left Outer Join.", @"Empty-state hint on the query canvas. Left Outer Join is SQL; keep it in English.");
 		NSMutableParagraphStyle *pStyle = [[NSMutableParagraphStyle alloc] init];
 		pStyle.alignment = NSTextAlignmentCenter;
 		pStyle.lineSpacing = 4.0;
@@ -1831,6 +1834,24 @@ static NSString *ShortBadgeTitleForLinkType(MADLinkType type) {
 	// A source that joins its own upstream tables is a composition too: SQL editing is
 	// refused and its tables are read-only structure, exactly as for the root.
 	_editingComposingNode = (query != nil && !_editingRoot && [query isComposing]);
+	if (_editingRoot) {
+		NSString *tip = NSLocalizedString(@"Start here: use “+ Add Source to Root” to add a source query, then select a source to design its query. Drag between fields to create a join.",
+										  @"First-run tip in the query workspace while the composed Result is selected.");
+		_tipBar.textLabel.stringValue = tip;
+		_canvasView.emptyMessageText = NSLocalizedString(@"Select a source query on the left to design it.\nUse “+ Add Source to Root” to add another source to this composition.",
+														@"Empty-state hint on the composed Result's query canvas.");
+	} else if (_editingComposingNode) {
+		NSString *tip = NSLocalizedString(@"Start here: this composite query is built from its source queries. Select a source to design it, or select Result to manage the composition.",
+										  @"First-run tip in the query workspace while a composite source query is selected.");
+		_tipBar.textLabel.stringValue = tip;
+		_canvasView.emptyMessageText = NSLocalizedString(@"This composite query is built from its source queries.\nSelect a source query on the left to design it.",
+														@"Empty-state hint on a nested composite query's canvas.");
+	} else {
+		NSString *tip = NSLocalizedString(@"Start here: choose a table in the list on the left, then use Add to place it on the canvas. Drag between fields to create a join.",
+										  @"First-run tip in the query workspace.");
+		_tipBar.textLabel.stringValue = tip;
+		_canvasView.emptyMessageText = NSLocalizedString(@"Double-click a table on the left to add it to the visual query designer.\nDrag from a field in one table to a field in another table to create a Left Outer Join.", @"Empty-state hint on the query canvas. Left Outer Join is SQL; keep it in English.");
+	}
 	_outputsMenuItem.hidden = !_editingRoot;
 	// The composed root has no connection of its own; its sources do.
 	_connectionButton.enabled = !_editingRoot;

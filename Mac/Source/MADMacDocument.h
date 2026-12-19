@@ -151,9 +151,18 @@ extern NSNotificationName const MADMacDocumentDidSelectQueryNotification;
 /// Writes a checkpoint now when the working definition is dirty.
 - (BOOL)checkpointRecoveryNow:(NSError * _Nullable __autoreleasing *)error;
 
+/// Coordinates the optional automatic-save preference with interactive flows:
+/// a credential sheet or other prompt suppresses automatic saving until every
+/// begin has a matching end.
+- (void)beginSuppressingAutomaticSave;
+- (void)endSuppressingAutomaticSave;
+
 /// The last recovery failure, or nil after a successful checkpoint.  A failed
 /// checkpoint retains the dirty state and is retried.
 @property (nonatomic, strong, readonly, nullable) NSError *recoveryError;
+
+/// The current window subtitle, including recovery state and Standard/Composition type.
+- (NSString *)windowSubtitle;
 
 /// Adopts an already-created MADHeadlessDocument (e.g., from MADMacConnectionWindowController).
 - (void)adoptHeadlessDocument:(MADHeadlessDocument *)headlessDocument;
@@ -222,6 +231,9 @@ extern NSNotificationName const MADMacDocumentDidSelectQueryNotification;
 /// Cancels the refresh currently running or queued for this document.  Cancellation
 /// before publication leaves the previous result intact.
 - (void)cancelRefresh;
+
+/// YES while a refresh is queued, running or publishing.
+- (BOOL)isRefreshInFlight;
 
 /// Exports the report using MADReportExporterRegistry.
 - (BOOL)exportToURL:(NSURL *)url

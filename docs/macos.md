@@ -81,6 +81,8 @@ The **MAD Viewer** workspace (`MADMacViewerViewController`) refreshes the query 
 * **Viewer Toolbar:**
   * **Page Size Selector (`MTPaper`):** Immediately re-paginates and re-renders the report for **US Letter**, **US Legal**, **US Tabloid**, **A3**, **A4**, **A5**, **B4**, **B5**, **JIS B4**, or **JIS B5**.
   * **Refresh (`Cmd+R`):** Executes the query through the document's registered database driver, populates the `.maddb` / `.mdcache` companion SQLite cache, computes two-pass groupings and aggregates, and rebuilds the page cache.
+  * **Reviewed Result:** Export and Print act only on the result being viewed and never start a refresh. After a failed refresh, a verified previous result stays visible with its refresh time and remains exportable offline; a stale, unavailable or unverifiable result is refused with an actionable reason.
+  * **Empty State:** With no result yet, the Viewer shows a centered explanation and an accessible **Refresh Report** action. Sources without a layout keep the tabular row grid.
   * **Zoom & Page Navigation:** Zoom out, reset to `100%`, zoom in, and step through pages (`Previous`, `Page N of M`, `Next`).
   * **Print (`Cmd+P`) & Export (`Cmd+E`):** Prints natively through `NSPrintOperation` or opens `NSSavePanel` with a format picker for all seven registered exporters:
     * **PDF Document (`.pdf`)** — native CoreGraphics / AppKit vector PDF via `MADReportExporterPDF`

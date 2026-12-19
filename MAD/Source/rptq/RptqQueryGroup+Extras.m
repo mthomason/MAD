@@ -106,13 +106,13 @@
 	switch (self.sort) {
 
 		case MADSortOrderAccending:
-			return @"accending";
+			return @"ascending";
 			break;
-		
+
 		case MADSortOrderDecending:
-			return @"decending";
+			return @"descending";
 			break;
-		
+
 		default:
 			return @"";
 			break;

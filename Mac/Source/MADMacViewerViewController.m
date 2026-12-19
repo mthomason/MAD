@@ -12,6 +12,7 @@
 #import "MADMacTipBar.h"
 
 #import <MAD/MAD.h>
+#import <MADFoundation/madlog.h>
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADAPI/MADDatabaseConnectionsPropertiesURLProtocol.h>
@@ -246,6 +247,11 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 @property (nonatomic, assign) BOOL displayedPagesKnown;
 @property (nonatomic, assign) BOOL displayedUsesRowGrid;
 @property (nonatomic, strong, nullable) NSWindow *activeRefreshDetailsWindow;
+@property (nonatomic, strong, nullable) NSView *emptyStateView;
+@property (nonatomic, strong, nullable) NSTextField *emptyStateTitleLabel;
+@property (nonatomic, strong, nullable) NSTextField *emptyStateMessageLabel;
+@property (nonatomic, strong, nullable) NSButton *emptyStateRefreshButton;
+@property (nonatomic, copy, nullable) NSString *emptyStateStateIdentifier;
 
 - (void)setStatusMessage:(NSString *)message color:(NSColor *)color;
 - (void)setStatusMessage:(NSString *)message color:(NSColor *)color detail:(nullable NSString *)detail;
@@ -314,6 +320,26 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
                                   toURL:(nullable NSURL *)url
                                accepted:(BOOL)accepted
                                   error:(NSError * _Nullable __autoreleasing *)error;
+- (nullable NSError *)exportReadinessErrorWithResult:(nullable MADDataResult *)result;
+- (void)presentExportRefusalWithError:(NSError *)error;
+- (void)updateExportButtonAvailability;
+- (BOOL)hasPrintablePages;
+- (void)presentPrintRefusalWithMessage:(NSString *)message;
+- (void)showEmptyStateWithIdentifier:(NSString *)identifier
+							   title:(NSString *)title
+							 message:(NSString *)message
+						allowsRefresh:(BOOL)allowsRefresh;
+- (void)hideEmptyState;
+
++ (NSString *)verificationFailureStatusMessageForPageCount:(NSUInteger)pageCount
+												   rowCount:(NSUInteger)rowCount
+												refreshDate:(nullable NSDate *)refreshDate
+													 locale:(nullable NSLocale *)locale
+													 bundle:(nullable NSBundle *)bundle;
++ (NSString *)gridVerificationFailureStatusMessageForRowCount:(NSUInteger)rowCount
+												  refreshDate:(nullable NSDate *)refreshDate
+													   locale:(nullable NSLocale *)locale
+													   bundle:(nullable NSBundle *)bundle;
 
 @end
 
@@ -421,6 +447,39 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 		NSLocalizedString(@"Showing previous result — refresh cancelled · Refresh time unavailable", @"Viewer status line when a refresh is cancelled and the previous result is still shown but its refresh time is unknown."), locale, bundle);
 }
 
++ (NSString *)verificationFailureStatusMessageForPageCount:(NSUInteger) __unused pageCount
+												   rowCount:(NSUInteger) __unused rowCount
+												refreshDate:(nullable NSDate *)refreshDate
+													 locale:(nullable NSLocale *)locale
+													 bundle:(nullable NSBundle *)bundle {
+	NSLocale *effective = MADViewerEffectiveLocale(locale);
+	if (refreshDate != nil) {
+		NSString *format = MADViewerLocalizedString(@"Showing previous result — verification failed · Refreshed %1$@",
+			NSLocalizedString(@"Showing previous result — verification failed · Refreshed %1$@", @"Viewer status line when a saved result is shown but its publication identity could not be verified. %1$@ is the result's refresh date and time."), locale, bundle);
+		return [[NSString alloc] initWithFormat:format locale:effective,
+				MADViewerFormattedRefreshDate(refreshDate, effective, nil)];
+	}
+	return MADViewerLocalizedString(@"Showing previous result — verification failed · Refresh time unavailable",
+		NSLocalizedString(@"Showing previous result — verification failed · Refresh time unavailable", @"Viewer status line when a saved result is shown but its publication identity could not be verified and its refresh time is unknown."), locale, bundle);
+}
+
++ (NSString *)gridVerificationFailureStatusMessageForRowCount:(NSUInteger)rowCount
+												  refreshDate:(nullable NSDate *)refreshDate
+													   locale:(nullable NSLocale *)locale
+													   bundle:(nullable NSBundle *)bundle {
+	NSLocale *effective = MADViewerEffectiveLocale(locale);
+	NSString *rows = MADViewerGroupedNumber((unsigned long long)rowCount, effective);
+	if (refreshDate != nil) {
+		NSString *format = MADViewerLocalizedString(@"No report layout; showing %1$lld report rows — verification failed · Refreshed %3$@",
+			NSLocalizedString(@"No report layout; showing %1$lld report rows — verification failed · Refreshed %3$@", @"Viewer status line for a row grid from an unverified saved result with a refresh time. Argument 1 selects singular/plural, argument 2 is the grouped row count, argument 3 is the localized refresh date and time."), locale, bundle);
+		return [[NSString alloc] initWithFormat:format locale:effective,
+				(long long)rowCount, rows, MADViewerFormattedRefreshDate(refreshDate, effective, nil)];
+	}
+	NSString *format = MADViewerLocalizedString(@"No report layout; showing %1$lld report rows — verification failed · Refresh time unavailable",
+		NSLocalizedString(@"No report layout; showing %1$lld report rows — verification failed · Refresh time unavailable", @"Viewer status line for a row grid from an unverified saved result whose refresh time is unknown. Argument 1 selects singular/plural, argument 2 is the grouped row count."), locale, bundle);
+	return [[NSString alloc] initWithFormat:format locale:effective, (long long)rowCount, rows];
+}
+
 + (NSString *)friendlyTitleForExporterFormat:(NSString *)formatName extension:(NSString *)ext {
 	if ([formatName isEqualToString:@"pdf"]) return [[NSString alloc] initWithFormat:NSLocalizedString(@"PDF Document (.%@)", @"Export format menu: PDF. Keep PDF and the file extension. %@ is the extension."), ext];
 	if ([formatName isEqualToString:@"html"]) return [[NSString alloc] initWithFormat:NSLocalizedString(@"HTML Page (.%@)", @"Export format menu: one HTML page. Keep HTML and the file extension. %@ is the extension."), ext];
@@ -514,6 +573,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 								height - kViewerTopToolbarHeight - kViewerBottomStatusBarHeight - tipHeight);
 	if (_pdfView != nil) _pdfView.frame = content;
 	if (_rowGridScrollView != nil) _rowGridScrollView.frame = content;
+	if (_emptyStateView != nil) _emptyStateView.frame = content;
 }
 
 - (void)viewDidLayout {
@@ -763,9 +823,56 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	statusStack.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 	[_statusBarView addSubview:statusStack];
 
+	// Centered native empty state over the blank content area only.  It is hidden
+	// whenever pages, a row grid, or a document-less state is not applicable.
+	_emptyStateView = [[NSView alloc] initWithFrame:pdfFrame];
+	_emptyStateView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+	_emptyStateView.hidden = YES;
+	_emptyStateView.accessibilityRole = NSAccessibilityGroupRole;
+	_emptyStateTitleLabel = [NSTextField labelWithString:@""];
+	_emptyStateTitleLabel.font = [NSFont systemFontOfSize:15.0 weight:NSFontWeightSemibold];
+	_emptyStateTitleLabel.textColor = [NSColor labelColor];
+	_emptyStateTitleLabel.alignment = NSTextAlignmentCenter;
+	_emptyStateTitleLabel.lineBreakMode = NSLineBreakByWordWrapping;
+	_emptyStateTitleLabel.maximumNumberOfLines = 0;
+	_emptyStateTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+	_emptyStateMessageLabel = [NSTextField labelWithString:@""];
+	_emptyStateMessageLabel.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightRegular];
+	_emptyStateMessageLabel.textColor = [NSColor secondaryLabelColor];
+	_emptyStateMessageLabel.alignment = NSTextAlignmentCenter;
+	_emptyStateMessageLabel.lineBreakMode = NSLineBreakByWordWrapping;
+	_emptyStateMessageLabel.maximumNumberOfLines = 0;
+	_emptyStateMessageLabel.translatesAutoresizingMaskIntoConstraints = NO;
+	_emptyStateRefreshButton = [NSButton buttonWithTitle:NSLocalizedString(@"Refresh Report", @"Viewer empty state button that runs the query and renders the report.")
+												  target:self
+												  action:@selector(refreshReportAction:)];
+	_emptyStateRefreshButton.bezelStyle = NSBezelStyleRounded;
+	_emptyStateRefreshButton.bezelColor = [NSColor controlAccentColor];
+	_emptyStateRefreshButton.translatesAutoresizingMaskIntoConstraints = NO;
+	_emptyStateRefreshButton.accessibilityLabel = NSLocalizedString(@"Refresh Report", @"Accessibility label for the viewer empty state refresh button.");
+	_emptyStateRefreshButton.toolTip = NSLocalizedString(@"Run the query and render the report (⌘R).", @"Tooltip for the viewer refresh button.");
+	NSStackView *emptyStack = [NSStackView stackViewWithViews:@[_emptyStateTitleLabel, _emptyStateMessageLabel, _emptyStateRefreshButton]];
+	emptyStack.orientation = NSUserInterfaceLayoutOrientationVertical;
+	emptyStack.alignment = NSLayoutAttributeCenterX;
+	emptyStack.spacing = 10.0;
+	emptyStack.translatesAutoresizingMaskIntoConstraints = NO;
+	[_emptyStateView addSubview:emptyStack];
+	[NSLayoutConstraint activateConstraints:@[
+		[emptyStack.centerXAnchor constraintEqualToAnchor:_emptyStateView.centerXAnchor],
+		[emptyStack.centerYAnchor constraintEqualToAnchor:_emptyStateView.centerYAnchor],
+		[emptyStack.leadingAnchor constraintGreaterThanOrEqualToAnchor:_emptyStateView.leadingAnchor constant:40.0],
+		[emptyStack.trailingAnchor constraintLessThanOrEqualToAnchor:_emptyStateView.trailingAnchor constant:-40.0],
+		[emptyStack.widthAnchor constraintLessThanOrEqualToConstant:460.0],
+		[_emptyStateTitleLabel.widthAnchor constraintLessThanOrEqualToAnchor:emptyStack.widthAnchor],
+		[_emptyStateTitleLabel.widthAnchor constraintLessThanOrEqualToConstant:420.0],
+		[_emptyStateMessageLabel.widthAnchor constraintLessThanOrEqualToAnchor:emptyStack.widthAnchor],
+		[_emptyStateMessageLabel.widthAnchor constraintLessThanOrEqualToConstant:420.0]
+	]];
+
 	[root addSubview:topBar];
 	[root addSubview:_pdfView];
 	[root addSubview:_rowGridScrollView];
+	[root addSubview:_emptyStateView];
 	[root addSubview:_statusBarView];
 
 	_tipBar = [MADMacTipBar tipBarWithIdentifier:@"viewer"
@@ -1099,6 +1206,15 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 			NSLocalizedString(@"Refresh failed.", @"Viewer status line: the refresh failed with no more specific reason."), self.localizationLocale, self.localizationBundle));
 	}
 	[self setStatusMessage:message color:[NSColor systemRedColor] detail:detail];
+	if (!hasPrevious) {
+		BOOL cancelled = MADViewerIsCancellationError(error);
+		[self showEmptyStateWithIdentifier:(cancelled ? @"cancelled" : @"failed")
+									 title:(cancelled
+											? NSLocalizedString(@"Refresh cancelled", @"Viewer empty state title when a refresh is cancelled with no prior result.")
+											: NSLocalizedString(@"Refresh failed", @"Viewer empty state title when a refresh fails with no prior result."))
+								   message:(detail ?: message)
+							  allowsRefresh:YES];
+	}
 }
 
 - (void)locateMissingSQLiteDatabaseWithURL:(NSURL *)url
@@ -1264,10 +1380,18 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	_renderedPaperType = _selectedPaperType ?: MTPaperTypeLetter;
 	[doc setPaperType:_renderedPaperType];
 	_renderedPaperSize = doc.paperSize;
-
+	MADLogInfo("refresh action generation=%lu", (unsigned long)generation);
+	[self updateExportButtonAvailability];
+	if (_printButton != nil) _printButton.enabled = NO;
 	[_spinner startAnimation:nil];
 	[self setStatusMessage:NSLocalizedString(@"Executing SQL query and formatting report pages…", @"Viewer status line while refresh and rendering are running.")
 					 color:[NSColor secondaryLabelColor]];
+	if (![self currentSelectionHasResult]) {
+		[self showEmptyStateWithIdentifier:@"refreshing"
+									 title:NSLocalizedString(@"Refreshing report…", @"Viewer empty state title while a refresh runs with no prior result.")
+								   message:NSLocalizedString(@"Running the query and rendering the report pages.", @"Viewer empty state explanation while a refresh runs with no prior result.")
+							  allowsRefresh:NO];
+	}
 
 	__weak typeof(self) weakSelf = self;
 	[document refreshDataWithPassword:nil completion:^(BOOL success, NSError * _Nullable error) {
@@ -1283,6 +1407,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 			strongSelf.activeRefreshGeneration = 0;
 			strongSelf.activeDocumentRefreshGeneration = 0;
 			[strongSelf.spinner stopAnimation:nil];
+			[strongSelf updateExportButtonAvailability];
 			if (completion) completion(NO, error);
 			return;
 		}
@@ -1298,6 +1423,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 				[strongSelf reloadPreview];
 			} else {
 				[strongSelf showRefreshFailureStatusForError:error];
+				[strongSelf updateExportButtonAvailability];
 			}
 			if (presentAlerts) {
 				[strongSelf presentRefreshFailureAlertWithError:error onRetrySuccess:onRetrySuccess];
@@ -1349,13 +1475,14 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 
 /// Clears the PDF and the row grid so a previous node's content never flashes.
 - (void)clearPreviewContent {
+	[self hideEmptyState];
 	if (_pdfView != nil) _pdfView.document = nil;
 	if (_rowGridScrollView != nil) _rowGridScrollView.hidden = YES;
 	// Until something renders, paging, zoom, and paper controls have nothing to act on.
 	if (_pageControlsStack != nil) _pageControlsStack.hidden = YES;
 	_gridRows = @[];
 	[_rowGridView reloadData];
-	if (_printButton != nil) _printButton.enabled = YES;
+	if (_printButton != nil) _printButton.enabled = NO;
 }
 
 - (nullable NSError *)showRowGridForResult:(MADDataResult *)result {
@@ -1427,7 +1554,12 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	if (doc == nil) {
 		[self setStatusMessage:NSLocalizedString(@"Not yet refreshed. Click “Refresh” to query the database and render the report.", @"Viewer status line before the first refresh. The quoted word matches the Refresh button.")
 						 color:[NSColor secondaryLabelColor]];
+		[self showEmptyStateWithIdentifier:@"no-document"
+									 title:NSLocalizedString(@"No report open", @"Viewer empty state title when no report document is open.")
+								   message:NSLocalizedString(@"Open or create a report, then refresh it to view its pages here.", @"Viewer empty state explanation when no report document is open.")
+							  allowsRefresh:NO];
 		[self updateZoomAndPageControls];
+		[self updateExportButtonAvailability];
 		return;
 	}
 
@@ -1436,16 +1568,32 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	if (result == nil) {
 		if (self.lastRefreshError != nil) {
 			[self showRefreshFailureStatusForError:self.lastRefreshError];
+		} else if (self.activeRefreshGeneration != 0) {
+			[self setStatusMessage:NSLocalizedString(@"Executing SQL query and formatting report pages…", @"Viewer status line while refresh and rendering are running.")
+							 color:[NSColor secondaryLabelColor]];
+			[self showEmptyStateWithIdentifier:@"refreshing"
+										 title:NSLocalizedString(@"Refreshing report…", @"Viewer empty state title while a refresh runs with no prior result.")
+									   message:NSLocalizedString(@"Running the query and rendering the report pages.", @"Viewer empty state explanation while a refresh runs with no prior result.")
+								  allowsRefresh:NO];
 		} else if (!doc.refreshed && isReportRoot) {
 			[self setStatusMessage:NSLocalizedString(@"Not yet refreshed. Click “Refresh” to query the database and render the report.", @"Viewer status line before the first refresh. The quoted word matches the Refresh button.")
 							 color:[NSColor secondaryLabelColor]];
+			[self showEmptyStateWithIdentifier:@"no-result"
+										 title:NSLocalizedString(@"No result yet", @"Viewer empty state title before the first refresh.")
+									   message:NSLocalizedString(@"Refresh the report to run its query and render the result you will review and export.", @"Viewer empty state explanation before the first refresh.")
+								  allowsRefresh:YES];
 		} else {
 			[self setStatusMessage:[NSString localizedStringWithFormat:
 				NSLocalizedString(@"“%@” has no data yet. Click “Refresh” to load the composition.", @"Viewer status line before the first refresh while a source is selected. %@ is the source's name."),
 				[self selectedNodeName]]
 							 color:[NSColor secondaryLabelColor]];
+			[self showEmptyStateWithIdentifier:@"source-no-result"
+										 title:NSLocalizedString(@"No result for this source", @"Viewer empty state title when a selected composition source has not been refreshed.")
+									   message:NSLocalizedString(@"Refresh the report to load this source's data.", @"Viewer empty state explanation for an unrefreshed composition source.")
+								  allowsRefresh:YES];
 		}
 		[self updateZoomAndPageControls];
+		[self updateExportButtonAvailability];
 		return;
 	}
 
@@ -1454,7 +1602,15 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 
 	MADRefreshTelemetry *telemetry = [self telemetryForResult:result];
 	NSDate *refreshDate = telemetry.publishedAt;
-	BOOL resultCurrent = [_document isResultCurrentForQuery:_document.selectedQuery error:NULL];
+	NSError *currentError = nil;
+	BOOL resultCurrent = NO;
+	if ([_document isRefreshInFlight]) {
+		resultCurrent = [_document isResultCurrentForQuery:_document.selectedQuery error:&currentError];
+	} else {
+		resultCurrent = [_document isReviewedResult:result currentForQuery:_document.selectedQuery error:&currentError];
+	}
+	BOOL verificationFailed = (!resultCurrent && currentError != nil &&
+		[currentError.domain isEqualToString:@"MADMacDocument"] && currentError.code == 24);
 	BOOL isFresh = (doc.refreshed && self.lastRefreshError == nil && resultCurrent);
 	NSUInteger rowCount = result.numberOfRows;
 	self.displayedResult = result;
@@ -1470,7 +1626,12 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 			NSString *message = NSLocalizedString(@"Could not render the report.", @"Viewer status line when the PDF preview failed.");
 			NSString *detail = [self formattedMessageForError:gridError fallback:message];
 			[self setStatusMessage:message color:[NSColor systemRedColor] detail:detail];
+			[self showEmptyStateWithIdentifier:@"render-failed"
+										 title:message
+									   message:detail ?: NSLocalizedString(@"Refresh the report to try rendering again.", @"Fallback viewer empty state explanation when rendering fails.")
+								  allowsRefresh:YES];
 			[self updateZoomAndPageControls];
+			[self updateExportButtonAvailability];
 			return;
 		}
 		self.displayedUsesRowGrid = YES;
@@ -1487,6 +1648,14 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 				detail = MADViewerErrorMessage(self.lastRefreshError, MADViewerLocalizedString(@"Refresh failed.",
 					NSLocalizedString(@"Refresh failed.", @"Viewer status line: the refresh failed with no more specific reason."), self.localizationLocale, self.localizationBundle));
 			}
+		} else if (verificationFailed) {
+			message = [MADMacViewerViewController gridVerificationFailureStatusMessageForRowCount:rowCount
+																				  refreshDate:refreshDate
+																					   locale:self.localizationLocale
+																					   bundle:self.localizationBundle];
+			color = [NSColor systemOrangeColor];
+			detail = MADViewerErrorMessage(currentError, MADViewerLocalizedString(@"Verification failed.",
+				NSLocalizedString(@"Verification failed.", @"Viewer status detail when a saved result cannot be verified."), self.localizationLocale, self.localizationBundle));
 		} else {
 			message = [MADMacViewerViewController gridStatusMessageForRowCount:rowCount
 															   isFreshRefresh:isFresh
@@ -1497,6 +1666,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 		}
 		[self setStatusMessage:message color:color detail:detail];
 		[self updateZoomAndPageControls];
+		[self updateExportButtonAvailability];
 		return;
 	}
 
@@ -1521,7 +1691,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 			_pdfView.hidden = NO;
 			_rowGridScrollView.hidden = YES;
 			_pageControlsStack.hidden = NO;
-			_printButton.enabled = YES;
+			_printButton.enabled = pdfDoc.pageCount > 0;
 		}
 	}
 	[[NSFileManager defaultManager] removeItemAtURL:tmpPDFURL error:NULL];
@@ -1531,13 +1701,31 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 		NSString *message = NSLocalizedString(@"Could not render the report.", @"Viewer status line when the PDF preview failed.");
 		NSString *detail = pdfErr != nil ? [self formattedMessageForError:pdfErr fallback:message] : nil;
 		[self setStatusMessage:message color:[NSColor systemRedColor] detail:detail];
+		[self showEmptyStateWithIdentifier:@"render-failed"
+									 title:message
+								   message:detail ?: NSLocalizedString(@"Refresh the report to try rendering again.", @"Fallback viewer empty state explanation when rendering fails.")
+							  allowsRefresh:YES];
 		[self updateZoomAndPageControls];
+		[self updateExportButtonAvailability];
 		return;
 	}
 
 	NSUInteger pageCount = _pdfView.document ? _pdfView.document.pageCount : 0;
 	self.displayedPageCount = pageCount;
 	self.displayedPagesKnown = YES;
+	if (pageCount == 0 && self.lastRefreshError == nil && !verificationFailed) {
+		if (rowCount == 0) {
+			[self showEmptyStateWithIdentifier:@"zero-rows"
+										 title:NSLocalizedString(@"No rows found", @"Viewer empty state title when a report succeeded with zero rows and rendered no pages.")
+									   message:NSLocalizedString(@"The report ran successfully, but its query returned no rows. Adjust the query or refresh again after the data changes.", @"Viewer empty state explanation for a successful zero-row result.")
+								  allowsRefresh:YES];
+		} else {
+			[self showEmptyStateWithIdentifier:@"no-pages"
+										 title:NSLocalizedString(@"No pages were produced", @"Viewer empty state title when a result with rows rendered zero pages.")
+									   message:NSLocalizedString(@"Refresh the report to render its pages again.", @"Viewer empty state explanation when a result produced no pages.")
+								  allowsRefresh:YES];
+		}
+	}
 	NSString *message;
 	NSColor *color;
 	NSString *detail = nil;
@@ -1550,6 +1738,15 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 			detail = MADViewerErrorMessage(self.lastRefreshError, MADViewerLocalizedString(@"Refresh failed.",
 				NSLocalizedString(@"Refresh failed.", @"Viewer status line: the refresh failed with no more specific reason."), self.localizationLocale, self.localizationBundle));
 		}
+	} else if (verificationFailed) {
+		message = [MADMacViewerViewController verificationFailureStatusMessageForPageCount:pageCount
+																				 rowCount:rowCount
+																			  refreshDate:refreshDate
+																				   locale:self.localizationLocale
+																				   bundle:self.localizationBundle];
+		color = [NSColor systemOrangeColor];
+		detail = MADViewerErrorMessage(currentError, MADViewerLocalizedString(@"Verification failed.",
+			NSLocalizedString(@"Verification failed.", @"Viewer status detail when a saved result cannot be verified."), self.localizationLocale, self.localizationBundle));
 	} else {
 		message = [MADMacViewerViewController statusMessageForPageCount:pageCount
 															 rowCount:rowCount
@@ -1561,6 +1758,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	}
 	[self setStatusMessage:message color:color detail:detail];
 	[self updateZoomAndPageControls];
+	[self updateExportButtonAvailability];
 }
 
 - (MADMacRefreshDetails *)currentRefreshDetails {
@@ -2005,15 +2203,90 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	panel.nameFieldStringValue = [NSString stringWithFormat:@"%@.%@", stem, ext];
 }
 
-- (void)exportReportAction:(id) __unused sender {
-	MADHeadlessDocument *doc = _document.headlessDocument;
-	if (doc == nil) return;
+- (nullable NSError *)exportReadinessErrorWithResult:(nullable MADDataResult *)result {
+	if (_document == nil || _document.headlessDocument == nil) {
+		return [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorNoDocument userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"No report is open to export.", @"Export refusal when no report document is open.") }];
+	}
+	if (self.activeRefreshGeneration != 0 || [_document isRefreshInFlight]) {
+		return [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"A refresh is in progress. Wait for it to finish, then review the result before exporting.",
+														@"Export refusal while a refresh is still running.") }];
+	}
+	if (result == nil) {
+		return [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"This report has no result to export. Refresh the report, then export the result you review.",
+														@"Export refusal when no result exists yet; tells the user to refresh explicitly.") }];
+	}
+	NSError *freshnessError = nil;
+	if (![_document isReviewedResult:result currentForQuery:_document.selectedQuery error:&freshnessError]) {
+		return freshnessError ?: [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The displayed result cannot be exported. Refresh the report before exporting.",
+														@"Fallback export refusal when the reviewed result identity is unavailable.") }];
+	}
+	return nil;
+}
 
-	if (!doc.refreshed) {
-		__weak typeof(self) weakSelf = self;
-		[self performRefreshWithSuccessHandler:^{
-			[weakSelf presentExportPanel];
-		}];
+- (void)presentExportRefusalWithError:(NSError *)error {
+	if (error == nil) return;
+	MADLogInfo("export refused code=%ld", (long)error.code);
+	NSString *message = error.localizedDescription ?: NSLocalizedString(@"The report could not be exported.", @"Fallback error when an exporter reports failure without an error object.");
+	NSString *reason = error.localizedFailureReason;
+	NSString *detail = (reason.length > 0 && ![message containsString:reason])
+		? [NSString stringWithFormat:@"%@ %@", message, reason] : message;
+	NSWindow *win = self.view.window;
+	if (win != nil && win.isVisible) {
+		NSAlert *alert = [[NSAlert alloc] init];
+		alert.alertStyle = NSAlertStyleWarning;
+		alert.messageText = NSLocalizedString(@"Export Unavailable", @"Alert title when Export cannot proceed.");
+		alert.informativeText = detail;
+		[alert addButtonWithTitle:NSLocalizedString(@"OK", @"Default acknowledgement button title.")];
+		[alert beginSheetModalForWindow:win completionHandler:nil];
+	} else {
+		[self setStatusMessage:NSLocalizedString(@"Export unavailable.", @"Viewer status line when an export action is refused.") color:[NSColor systemOrangeColor] detail:detail];
+	}
+}
+
+- (void)updateExportButtonAvailability {
+	if (_exportButton == nil) return;
+	BOOL hasDocument = _document != nil && _document.headlessDocument != nil;
+	BOOL refreshing = self.activeRefreshGeneration != 0 || (_document != nil && [_document isRefreshInFlight]);
+	MADDataResult *selectedResult = hasDocument ? [_document resultForQuery:_document.selectedQuery] : nil;
+	BOOL verified = selectedResult != nil && !refreshing &&
+		[_document isReviewedResult:selectedResult currentForQuery:_document.selectedQuery error:NULL];
+	_exportButton.enabled = hasDocument && !refreshing && verified;
+	_exportButton.toolTip = refreshing
+		? NSLocalizedString(@"Wait for the refresh to finish before exporting.", @"Tooltip for the disabled export button while a refresh runs.")
+		: NSLocalizedString(@"Export the report as PDF, HTML, CSV, JSON, or text (⌘E).", @"Tooltip for the viewer export button.");
+}
+
+- (void)showEmptyStateWithIdentifier:(NSString *)identifier
+							   title:(NSString *)title
+							 message:(NSString *)message
+						allowsRefresh:(BOOL)allowsRefresh {
+	if (_emptyStateView == nil) return;
+	self.emptyStateStateIdentifier = identifier;
+	_emptyStateTitleLabel.stringValue = title ?: @"";
+	_emptyStateMessageLabel.stringValue = message ?: @"";
+	_emptyStateRefreshButton.enabled = allowsRefresh;
+	_emptyStateView.accessibilityIdentifier = [NSString stringWithFormat:@"MADMacViewerEmptyState.%@", identifier ?: @"unknown"];
+	_emptyStateView.accessibilityLabel = title;
+	_emptyStateView.accessibilityHelp = message;
+	_emptyStateRefreshButton.accessibilityHelp = message;
+	_emptyStateView.hidden = NO;
+}
+
+- (void)hideEmptyState {
+	self.emptyStateStateIdentifier = nil;
+	if (_emptyStateView != nil) _emptyStateView.hidden = YES;
+}
+
+- (void)exportReportAction:(id) __unused sender {
+	MADLogInfo("export action");
+	MADDataResult *result = [self currentSelectionResult];
+	NSError *refusal = [self exportReadinessErrorWithResult:result];
+	if (refusal != nil) {
+		[self presentExportRefusalWithError:refusal];
 		return;
 	}
 	[self presentExportPanel];
@@ -2073,10 +2346,33 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 
 #pragma mark - Print
 
+- (BOOL)hasPrintablePages {
+	return _pdfView != nil && _pdfView.document != nil &&
+		_pdfView.document.pageCount > 0 && !self.displayedUsesRowGrid;
+}
+
+- (void)presentPrintRefusalWithMessage:(NSString *)message {
+	NSString *title = NSLocalizedString(@"Print Unavailable", @"Alert title when Print cannot proceed.");
+	NSWindow *win = self.view.window;
+	if (win != nil && win.isVisible) {
+		NSAlert *alert = [[NSAlert alloc] init];
+		alert.alertStyle = NSAlertStyleWarning;
+		alert.messageText = title;
+		alert.informativeText = message;
+		[alert addButtonWithTitle:NSLocalizedString(@"OK", @"Default acknowledgement button title.")];
+		[alert beginSheetModalForWindow:win completionHandler:nil];
+	} else {
+		[self setStatusMessage:message color:[NSColor systemOrangeColor]];
+	}
+}
+
 - (void)printReportAction:(id) __unused sender {
-	if ([self isShowingRowGrid]) return; // no report layout to print
-	if (_pdfView.document == nil) {
-		[self refreshReportAction:nil];
+	if (![self hasPrintablePages]) {
+		NSString *message = [self isShowingRowGrid]
+			? NSLocalizedString(@"This source has no report layout to print.", @"Print refusal for a layout-less source.")
+			: NSLocalizedString(@"There are no rendered pages to print. Refresh the report, then print the pages you review.",
+								@"Print refusal when no rendered pages are available; tells the user to refresh explicitly.");
+		[self presentPrintRefusalWithMessage:message];
 		return;
 	}
 	NSPrintInfo *printInfo = [NSPrintInfo sharedPrintInfo];

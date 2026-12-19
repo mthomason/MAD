@@ -108,6 +108,19 @@
 - (void)showRefreshDetailsAction:(nullable id)sender;
 @end
 
+@interface MADMacViewerViewController (MADSmokeExportReadiness)
+- (nullable NSError *)exportReadinessErrorWithResult:(nullable MADDataResult *)result;
++ (NSString *)verificationFailureStatusMessageForPageCount:(NSUInteger)pageCount
+												   rowCount:(NSUInteger)rowCount
+												refreshDate:(nullable NSDate *)refreshDate
+													 locale:(nullable NSLocale *)locale
+													 bundle:(nullable NSBundle *)bundle;
++ (NSString *)gridVerificationFailureStatusMessageForRowCount:(NSUInteger)rowCount
+												  refreshDate:(nullable NSDate *)refreshDate
+													   locale:(nullable NSLocale *)locale
+													   bundle:(nullable NSBundle *)bundle;
+@end
+
 @interface MADMacViewerViewController (MADSmokeReviewedExport)
 - (BOOL)exportReviewedQuery:(nullable RptqQuery *)query
 			 reviewedResult:(nullable MADDataResult *)reviewedResult
@@ -4013,6 +4026,3345 @@ static int MADSmokeViewerStatusSuite(NSString *appPath, NSString *repoRoot) {
 	return 0;
 }
 
+@interface MADSmokeRecordingSaveDocument : MADMacDocument
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *saveWrites;
+@end
+
+@implementation MADSmokeRecordingSaveDocument
+- (instancetype)init {
+	if (self = [super init]) { _saveWrites = [NSMutableArray array]; }
+	return self;
+}
+- (BOOL)writeToURL:(NSURL *)url ofType:(NSString *)typeName
+  forSaveOperation:(NSSaveOperationType)saveOperation
+originalContentsURL:(nullable NSURL *)absoluteOriginalContentsURL
+			 error:(NSError * _Nullable __autoreleasing *)outError {
+	NSDictionary *record = @{
+		@"url": url ?: [NSNull null],
+		@"original": absoluteOriginalContentsURL ?: [NSNull null],
+		@"fileURLAtWrite": self.fileURL ?: [NSNull null],
+		@"operation": @(saveOperation),
+	};
+	[self.saveWrites addObject: record];
+	return [super writeToURL:url ofType:typeName forSaveOperation:saveOperation
+		originalContentsURL:absoluteOriginalContentsURL error:outError];
+}
+@end
+
+@interface MADSmokeSaveDelegate : NSObject
+@property (nonatomic) BOOL called;
+@property (nonatomic) BOOL saved;
+@property (nonatomic) NSUInteger callCount;
+@end
+
+@implementation MADSmokeSaveDelegate
+- (void)document:(NSDocument * __unused)document didSave:(BOOL)didSave contextInfo:(void * __unused)contextInfo {
+	self.called = YES;
+	self.saved = didSave;
+	self.callCount += 1;
+}
+@end
+
+@interface MADSmokePostWriteFailDocument : MADSmokeRecordingSaveDocument
+@end
+
+@implementation MADSmokePostWriteFailDocument
+- (BOOL)writeToURL:(NSURL *)url ofType:(NSString *)typeName
+  forSaveOperation:(NSSaveOperationType)saveOperation
+originalContentsURL:(nullable NSURL *)absoluteOriginalContentsURL
+			 error:(NSError * _Nullable __autoreleasing *)outError {
+	BOOL wrote = [super writeToURL:url ofType:typeName forSaveOperation:saveOperation
+			 originalContentsURL:absoluteOriginalContentsURL error:outError];
+	if (wrote && outError != NULL) {
+		*outError = [NSError errorWithDomain:@"MADSmokePostWriteFail" code:99
+									userInfo:@{ NSLocalizedDescriptionKey: @"Simulated replacement failure after write." }];
+	}
+	return NO;
+}
+@end
+
+/// Mutates the document while its bytes are being written, to prove the dirty
+/// revision is rechecked after the write commits.
+@interface MADSmokeEditDuringWriteDocument : MADSmokeRecordingSaveDocument
+@property (nonatomic) BOOL editedDuringWrite;
+@end
+
+@implementation MADSmokeEditDuringWriteDocument
+- (BOOL)writeToURL:(NSURL *)url ofType:(NSString *)typeName
+  forSaveOperation:(NSSaveOperationType)saveOperation
+originalContentsURL:(nullable NSURL *)absoluteOriginalContentsURL
+			 error:(NSError * _Nullable __autoreleasing *)outError {
+	BOOL wrote = [super writeToURL:url ofType:typeName forSaveOperation:saveOperation
+			 originalContentsURL:absoluteOriginalContentsURL error:outError];
+	if (wrote && !self.editedDuringWrite) {
+		self.editedDuringWrite = YES;
+		[self renameQuery:self.reportQuery to:@"Edit During Save"];
+	}
+	return wrote;
+}
+@end
+
+static NSArray<NSURL *> *MADSmokeRecentSnapshot(void) {
+	return [[NSDocumentController sharedDocumentController].recentDocumentURLs copy] ?: @[];
+}
+
+static NSArray<NSURL *> *MADSmokeNewRecentURLs(NSArray<NSURL *> *before, NSArray<NSURL *> *after) {
+	NSMutableSet<NSString *> *known = [NSMutableSet set];
+	for (NSURL *url in before) {
+		NSString *path = url.URLByResolvingSymlinksInPath.path ?: url.path;
+		if (path.length > 0) [known addObject:path];
+	}
+	NSMutableArray<NSURL *> *added = [NSMutableArray array];
+	for (NSURL *url in after) {
+		NSString *path = url.URLByResolvingSymlinksInPath.path ?: url.path;
+		if (path.length > 0 && ![known containsObject:path]) {
+			[known addObject:path];
+			[added addObject:url];
+		}
+	}
+	return added;
+}
+
+static BOOL MADSmokeRecentContainsPath(NSArray<NSURL *> *urls, NSString *path) {
+	NSString *target = [NSURL fileURLWithPath:path].URLByResolvingSymlinksInPath.path ?: path;
+	for (NSURL *url in urls) {
+		NSString *candidate = url.URLByResolvingSymlinksInPath.path ?: url.path;
+		if ([candidate isEqualToString:target]) return YES;
+	}
+	return NO;
+}
+
+static BOOL MADSmokeSaveToURLSynchronously(MADMacDocument *doc, NSURL *url, NSSaveOperationType operation,
+										   NSError **outError) {
+	__block BOOL done = NO;
+	__block NSError *error = nil;
+	[doc saveToURL:url ofType:@"com.everydayapps.mad" forSaveOperation:operation
+ completionHandler:^(NSError * _Nullable completionError) {
+		error = completionError;
+		done = YES;
+	}];
+	MADSmokePumpUntil(^BOOL{ return done; }, 15.0);
+	if (outError != NULL) *outError = error;
+	return done && error == nil;
+}
+
+static int MADSmokeSaveIdentitySuite(NSString *appPath, NSString *repoRoot) {
+	(void)appPath; (void)repoRoot;
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-smoke-ux2-save-%@", NSUUID.UUID.UUIDString]];
+	[fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL];
+	[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+	NSError *error = nil;
+	NSString *errText = nil;
+	#define SAVE_FAIL(code, ...) do { fprintf(stderr, __VA_ARGS__); [fm removeItemAtPath:root error:NULL]; return (code); } while (0)
+
+	// 1. NSDocument safe-save writes through an intermediate URL; the active
+	// identity, recent list and recovery session must remain the final document.
+	NSString *dir1 = [root stringByAppendingPathComponent:@"save-op"];
+	NSString *path1 = MADSmokeBuildItemsReport(dir1, 2, YES, &errText);
+	if (path1.length == 0) SAVE_FAIL(1, "FAIL: save identity: fixture failed: %s\n", errText.UTF8String ?: "unknown");
+	NSURL *url1 = [NSURL fileURLWithPath:path1];
+	NSString *digestBefore1 = MADSmokeDigestAtPath(path1);
+	NSArray<NSURL *> *recentBefore1 = MADSmokeRecentSnapshot();
+	MADSmokeRecordingSaveDocument *doc1 = [[MADSmokeRecordingSaveDocument alloc] initWithContentsOfURL:url1
+																							   ofType:@"com.everydayapps.mad" error:&error];
+	if (doc1 == nil) SAVE_FAIL(2, "FAIL: save identity: open: %s\n", error.localizedDescription.UTF8String);
+	[doc1 renameQuery:doc1.reportQuery to:@"Saved Once"];
+	error = nil;
+	if (!MADSmokeSaveToURLSynchronously(doc1, url1, NSSaveOperation, &error)) {
+		SAVE_FAIL(3, "FAIL: save identity: NSSaveOperation failed: %s\n", error.localizedDescription.UTF8String ?: "timed out");
+	}
+	if (doc1.saveWrites.count == 0) SAVE_FAIL(4, "FAIL: save identity: writeToURL was not invoked\n");
+	NSURL *writtenURL1 = doc1.saveWrites.lastObject[@"url"];
+	BOOL wroteIntermediate1 = writtenURL1 != nil && ![writtenURL1.path isEqualToString:url1.path];
+	if (![doc1.fileURL.URLByResolvingSymlinksInPath.path isEqualToString:url1.URLByResolvingSymlinksInPath.path] ||
+		![doc1.headlessDocument.fileURL.URLByResolvingSymlinksInPath.path isEqualToString:url1.URLByResolvingSymlinksInPath.path] ||
+		doc1.recoverySession == nil ||
+		![doc1.recoverySession.sourceURL.URLByResolvingSymlinksInPath.path isEqualToString:url1.URLByResolvingSymlinksInPath.path]) {
+		SAVE_FAIL(5, "FAIL: save identity: identity/recovery bound to wrong URL (doc=%s headless=%s recovery=%s final=%s)\n",
+				  doc1.fileURL.path.UTF8String, doc1.headlessDocument.fileURL.path.UTF8String,
+				  doc1.recoverySession.sourceURL.path.UTF8String, path1.UTF8String);
+	}
+	if ([MADSmokeDigestAtPath(path1) isEqualToString:digestBefore1]) {
+		SAVE_FAIL(6, "FAIL: save identity: the save did not write the document\n");
+	}
+	NSArray<NSURL *> *addedRecent1 = MADSmokeNewRecentURLs(recentBefore1, MADSmokeRecentSnapshot());
+	for (NSURL *recent in addedRecent1) {
+		if ([recent.path containsString:@"TemporaryItems"] || [recent.path containsString:@"NSIRD_"]) {
+			SAVE_FAIL(7, "FAIL: save identity: a temporary write URL entered Open Recent (%s)\n", recent.path.UTF8String);
+		}
+	}
+	MADMacDocument *check1 = [[MADMacDocument alloc] initWithContentsOfURL:url1 ofType:@"com.everydayapps.mad" error:&error];
+	if (check1 == nil || ![check1.reportQuery.name isEqualToString:@"Saved Once"]) {
+		SAVE_FAIL(8, "FAIL: save identity: saved edit did not reopen\n");
+	}
+	[check1 close];
+	fprintf(stderr, "PASS: save identity: intermediate safe-save URL %s; final identity, recent and recovery bound to the document\n",
+			wroteIntermediate1 ? "detected" : "not observed by NSDocument");
+
+	// 1b. A same-path save of a clean refreshed document preserves the reviewed
+	// result, its generation snapshot and export.
+	NSString *dir1b = [root stringByAppendingPathComponent:@"same-path"];
+	NSString *path1b = MADSmokeBuildItemsReport(dir1b, 2, YES, &errText);
+	if (path1b.length == 0) SAVE_FAIL(9, "FAIL: save identity: same-path fixture failed\n");
+	NSURL *url1b = [NSURL fileURLWithPath:path1b];
+	MADMacDocument *doc1b = [[MADMacDocument alloc] initWithContentsOfURL:url1b ofType:@"com.everydayapps.mad" error:&error];
+	if (doc1b == nil) SAVE_FAIL(10, "FAIL: save identity: same-path open failed\n");
+	BOOL ok1b = NO;
+	if (!MADSmokePerformDocumentRefresh(doc1b, &ok1b, &error) || !ok1b) {
+		SAVE_FAIL(11, "FAIL: save identity: same-path refresh failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+	}
+	MADDataResult *result1b = [doc1b resultForQuery:doc1b.selectedQuery];
+	if (result1b == nil || ![doc1b isResultCurrentForQuery:doc1b.selectedQuery error:NULL]) {
+		SAVE_FAIL(12, "FAIL: save identity: baseline refresh has no verified result\n");
+	}
+	error = nil;
+	if (!MADSmokeSaveToURLSynchronously(doc1b, url1b, NSSaveOperation, &error)) {
+		SAVE_FAIL(13, "FAIL: save identity: same-path save failed: %s\n", error.localizedDescription.UTF8String ?: "timed out");
+	}
+	NSError *samePathCurrentError = nil;
+	BOOL samePathCurrent = [doc1b isResultCurrentForQuery:doc1b.selectedQuery error:&samePathCurrentError];
+	if (doc1b.headlessDocument.currentResult != result1b || !doc1b.headlessDocument.refreshed ||
+		!samePathCurrent) {
+		SAVE_FAIL(14, "FAIL: save identity: same-path save cleared or invalidated the reviewed result (result=%p same=%d refreshed=%d current=%d rev=%lu snap=%lu queryRev=%lu qsnap=%lu digest=%d err=%s)\n",
+				  doc1b.headlessDocument.currentResult, doc1b.headlessDocument.currentResult == result1b,
+				  doc1b.headlessDocument.refreshed, samePathCurrent,
+				  (unsigned long)doc1b.headlessDocument.storeContext.changeRevision,
+				  (unsigned long)[[doc1b valueForKey:@"refreshDefinitionRevision"] unsignedIntegerValue],
+				  (unsigned long)doc1b.headlessDocument.storeContext.queryChangeRevision,
+				  (unsigned long)[[doc1b valueForKey:@"refreshQueryChangeRevision"] unsignedIntegerValue],
+				  [[doc1b valueForKey:@"refreshSourceDigest"] isEqual:MADSmokeDigestAtPath(path1b)],
+				  samePathCurrentError.description.UTF8String ?: "(none)");
+	}
+	NSString *samePathCSV = [root stringByAppendingPathComponent:@"same-path.csv"];
+	BOOL exportOK1b = [doc1b exportToURL:[NSURL fileURLWithPath:samePathCSV] format:@"csv" error:&error];
+	NSString *csv1b = [NSString stringWithContentsOfFile:samePathCSV encoding:NSUTF8StringEncoding error:NULL];
+	if (!exportOK1b || ![csv1b containsString:@"1.5"] || MADSmokeNonEmptyLineCount(csv1b) != 3) {
+		SAVE_FAIL(15, "FAIL: save identity: reviewed export after same-path save failed: %s (exportOK=%d csv=%s)\n",
+				  error.localizedDescription.UTF8String ?: "missing content", exportOK1b,
+				  csv1b.UTF8String ?: "(nil)");
+	}
+	[doc1b updateChangeCount:NSChangeCleared];
+	[doc1b close];
+
+	// The restamped receipt after a same-path save must still verify after a cold
+	// reopen (offline cache load), not only in the session that saved it.
+	MADMacDocument *reopen1b = [[MADMacDocument alloc] initWithContentsOfURL:url1b
+																	 ofType:@"com.everydayapps.mad"
+																	  error:&error];
+	if (reopen1b == nil) {
+		SAVE_FAIL(50, "FAIL: save identity: same-path save could not be reopened: %s\n",
+				  error.localizedDescription.UTF8String ?: "unknown");
+	}
+	MADDataResult *reopenResult1b = [reopen1b resultForQuery:reopen1b.selectedQuery];
+	if (reopenResult1b == nil ||
+		![[reopen1b valueForKey:@"refreshResultDurable"] boolValue] ||
+		![reopen1b isResultCurrentForQuery:reopen1b.selectedQuery error:NULL]) {
+		[reopen1b close];
+		SAVE_FAIL(51, "FAIL: save identity: same-path saved receipt did not verify after cold reopen (result=%p durable=%d)\n",
+				  reopenResult1b, [[reopen1b valueForKey:@"refreshResultDurable"] boolValue]);
+	}
+	[reopen1b close];
+
+	// 2. Save As to a Unicode path rebinds identity once; the original is untouched.
+	NSString *dir2 = [root stringByAppendingPathComponent:@"save-as"];
+	NSString *path2 = MADSmokeBuildItemsReport(dir2, 2, YES, &errText);
+	if (path2.length == 0) SAVE_FAIL(16, "FAIL: save identity: Save As fixture failed\n");
+	NSURL *url2 = [NSURL fileURLWithPath:path2];
+	MADMacDocument *doc2 = [[MADMacDocument alloc] initWithContentsOfURL:url2 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc2 == nil) SAVE_FAIL(17, "FAIL: save identity: Save As open failed\n");
+	[doc2 makeWindowControllers];
+	MADMacDocument *initialCheck2 = [[MADMacDocument alloc] initWithContentsOfURL:url2 ofType:@"com.everydayapps.mad" error:NULL];
+	NSString *originalName2 = initialCheck2.reportQuery.name ?: @"";
+	[initialCheck2 close];
+	BOOL ok2 = NO;
+	if (!MADSmokePerformDocumentRefresh(doc2, &ok2, &error) || !ok2) {
+		SAVE_FAIL(18, "FAIL: save identity: Save As pre-refresh failed\n");
+	}
+	[doc2 renameQuery:doc2.reportQuery to:@"変更 Save As Ω"];
+	NSData *originalBytes2 = [NSData dataWithContentsOfFile:path2];
+	NSString *oldSession2 = doc2.recoverySession.sessionID;
+	NSArray<NSURL *> *recentBefore2 = MADSmokeRecentSnapshot();
+	NSString *saveAsPath = [dir2 stringByAppendingPathComponent:@"新規レポート-Ω.mad"];
+	NSURL *saveAsURL = [NSURL fileURLWithPath:saveAsPath];
+	error = nil;
+	if (!MADSmokeSaveToURLSynchronously(doc2, saveAsURL, NSSaveAsOperation, &error)) {
+		SAVE_FAIL(19, "FAIL: save identity: Save As failed: %s\n", error.localizedDescription.UTF8String ?: "timed out");
+	}
+	if (![[NSData dataWithContentsOfFile:path2] isEqualToData:originalBytes2]) {
+		SAVE_FAIL(20, "FAIL: save identity: Save As changed the original document bytes\n");
+	}
+	// NSDocument marks a newly saved document's extension hidden and presents
+	// its display name with or without ".mad" according to the user's Finder
+	// "show all filename extensions" preference.  The window must follow the
+	// new filename in either form rather than stay on the previous document.
+	NSString *saveAsTitle = doc2.windowControllers.firstObject.window.title;
+	NSString *canonicalTitle = saveAsTitle.precomposedStringWithCanonicalMapping;
+	NSString *canonicalDisplayName = doc2.displayName.precomposedStringWithCanonicalMapping;
+	BOOL titleNamesNewDocument =
+		[canonicalTitle isEqualToString:@"新規レポート-Ω.mad".precomposedStringWithCanonicalMapping] ||
+		[canonicalTitle isEqualToString:@"新規レポート-Ω".precomposedStringWithCanonicalMapping];
+	if (![doc2.fileURL.URLByResolvingSymlinksInPath.path isEqualToString:saveAsURL.URLByResolvingSymlinksInPath.path] ||
+		![doc2.headlessDocument.fileURL.URLByResolvingSymlinksInPath.path isEqualToString:saveAsURL.URLByResolvingSymlinksInPath.path] ||
+		!titleNamesNewDocument || canonicalDisplayName.length == 0 ||
+		![canonicalTitle isEqualToString:canonicalDisplayName]) {
+		SAVE_FAIL(21, "FAIL: save identity: Save As did not rebind the active document and window (doc=%s headless=%s title=%s display=%s expected=%s)\n",
+				  doc2.fileURL.path.UTF8String, doc2.headlessDocument.fileURL.path.UTF8String,
+				  (saveAsTitle ?: @"(nil)").UTF8String,
+				  (doc2.displayName ?: @"(nil)").UTF8String, saveAsPath.lastPathComponent.UTF8String);
+	}
+	if (doc2.headlessDocument.currentResult != nil || doc2.headlessDocument.refreshed) {
+		SAVE_FAIL(22, "FAIL: save identity: Save As kept the old document's result under the new identity\n");
+	}
+	if (doc2.recoverySession == nil || doc2.recoverySession.sourceURL == nil ||
+		![doc2.recoverySession.sourceURL.URLByResolvingSymlinksInPath.path isEqualToString:saveAsURL.URLByResolvingSymlinksInPath.path] ||
+		[doc2.recoverySession.sessionID isEqualToString:oldSession2]) {
+		SAVE_FAIL(23, "FAIL: save identity: Save As did not hand the recovery session to the new file\n");
+	}
+	NSArray<NSURL *> *addedRecent2 = MADSmokeNewRecentURLs(recentBefore2, MADSmokeRecentSnapshot());
+	if (!MADSmokeRecentContainsPath(MADSmokeRecentSnapshot(), saveAsPath)) {
+		SAVE_FAIL(24, "FAIL: save identity: Save As destination missing from Open Recent\n");
+	}
+	for (NSURL *recent in addedRecent2) {
+		if ([recent.path containsString:@"TemporaryItems"] || [recent.path containsString:@"NSIRD_"]) {
+			SAVE_FAIL(25, "FAIL: save identity: Save As added a temporary URL to Open Recent\n");
+		}
+	}
+	MADMacDocument *checkNew2 = [[MADMacDocument alloc] initWithContentsOfURL:saveAsURL ofType:@"com.everydayapps.mad" error:&error];
+	if (checkNew2 == nil || ![checkNew2.reportQuery.name isEqualToString:@"変更 Save As Ω"]) {
+		SAVE_FAIL(26, "FAIL: save identity: Save As copy did not reopen with the edited definition\n");
+	}
+	[checkNew2 close];
+	MADMacDocument *checkOld2 = [[MADMacDocument alloc] initWithContentsOfURL:url2 ofType:@"com.everydayapps.mad" error:&error];
+	if (checkOld2 == nil || ![(checkOld2.reportQuery.name ?: @"") isEqualToString:(originalName2 ?: @"")]) {
+		SAVE_FAIL(27, "FAIL: save identity: original did not keep its previous definition (open=%d err=%s name=%s expected=%s)\n",
+				  checkOld2 != nil, error.localizedDescription.UTF8String ?: "none",
+				  checkOld2.reportQuery.name.UTF8String ?: "(nil)", originalName2.UTF8String ?: "(nil)");
+	}
+	[checkOld2 close];
+	[doc2 updateChangeCount:NSChangeCleared];
+	[doc2 close];
+	fprintf(stderr, "PASS: save identity: Save As to a Unicode path rebinds once, keeps the original bytes and hands recovery to the new file\n");
+
+	// 3. Save a Copy leaves the active identity and reviewed result alone.
+	NSString *dir3 = [root stringByAppendingPathComponent:@"save-copy"];
+	NSString *path3 = MADSmokeBuildItemsReport(dir3, 2, YES, &errText);
+	NSURL *url3 = [NSURL fileURLWithPath:path3];
+	MADMacDocument *doc3 = [[MADMacDocument alloc] initWithContentsOfURL:url3 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc3 == nil) SAVE_FAIL(28, "FAIL: save identity: Save a Copy open failed\n");
+	BOOL ok3 = NO;
+	if (!MADSmokePerformDocumentRefresh(doc3, &ok3, &error) || !ok3) {
+		SAVE_FAIL(29, "FAIL: save identity: Save a Copy refresh failed\n");
+	}
+	MADDataResult *result3 = [doc3 resultForQuery:doc3.selectedQuery];
+	NSString *session3 = doc3.recoverySession.sessionID;
+	NSString *copyPath3 = [dir3 stringByAppendingPathComponent:@"Sales Copy.mad"];
+	NSURL *copyURL3 = [NSURL fileURLWithPath:copyPath3];
+	NSArray<NSURL *> *recentBefore3 = MADSmokeRecentSnapshot();
+	error = nil;
+	BOOL copyWrote = [doc3 writeToURL:copyURL3 ofType:@"com.everydayapps.mad" forSaveOperation:NSSaveToOperation
+				 originalContentsURL:nil error:&error];
+	if (!copyWrote) SAVE_FAIL(30, "FAIL: save identity: Save a Copy failed: %s\n", error.localizedDescription.UTF8String);
+	if (![doc3.fileURL.path isEqualToString:url3.path] ||
+		![doc3.headlessDocument.fileURL.path isEqualToString:url3.path] ||
+		doc3.headlessDocument.currentResult != result3 ||
+		doc3.recoverySession.sessionID != session3 ||
+		MADSmokeNewRecentURLs(recentBefore3, MADSmokeRecentSnapshot()).count != 0) {
+		SAVE_FAIL(31, "FAIL: save identity: Save a Copy changed the active identity, recovery or recent list\n");
+	}
+	MADMacDocument *checkCopy3 = [[MADMacDocument alloc] initWithContentsOfURL:copyURL3 ofType:@"com.everydayapps.mad" error:&error];
+	if (checkCopy3 == nil) SAVE_FAIL(32, "FAIL: save identity: Save a Copy output did not reopen\n");
+	[checkCopy3 close];
+	[doc3 updateChangeCount:NSChangeCleared];
+	[doc3 close];
+
+	// 4. A write that fails during replacement leaves bytes, identity, dirty edits
+	// and recovery untouched (no adoption of the intermediate URL).
+	NSString *dir4 = [root stringByAppendingPathComponent:@"post-write-fail"];
+	NSString *path4 = MADSmokeBuildItemsReport(dir4, 2, YES, &errText);
+	NSURL *url4 = [NSURL fileURLWithPath:path4];
+	MADSmokePostWriteFailDocument *doc4 = [[MADSmokePostWriteFailDocument alloc] initWithContentsOfURL:url4
+																							  ofType:@"com.everydayapps.mad" error:&error];
+	if (doc4 == nil) SAVE_FAIL(33, "FAIL: save identity: failure fixture open failed\n");
+	BOOL ok4 = NO;
+	if (!MADSmokePerformDocumentRefresh(doc4, &ok4, &error) || !ok4) {
+		SAVE_FAIL(34, "FAIL: save identity: failure fixture refresh failed\n");
+	}
+	MADDataResult *result4 = [doc4 resultForQuery:doc4.selectedQuery];
+	[doc4 renameQuery:doc4.reportQuery to:@"Unsaved Failed Write"];
+	NSString *digest4 = MADSmokeDigestAtPath(path4);
+	NSString *session4 = doc4.recoverySession.sessionID;
+	NSArray<NSURL *> *recentBefore4 = MADSmokeRecentSnapshot();
+	error = nil;
+	if (MADSmokeSaveToURLSynchronously(doc4, url4, NSSaveOperation, &error)) {
+		SAVE_FAIL(35, "FAIL: save identity: simulated post-write failure reported success\n");
+	}
+	if (![MADSmokeDigestAtPath(path4) isEqualToString:digest4] ||
+		![doc4.fileURL.path isEqualToString:url4.path] ||
+		![doc4.headlessDocument.fileURL.path isEqualToString:url4.path] ||
+		doc4.headlessDocument.currentResult != result4 ||
+		!doc4.isDocumentEdited ||
+		doc4.recoverySession == nil ||
+		![doc4.recoverySession.sessionID isEqualToString:session4] ||
+		![doc4.recoverySession.sourceURL.path isEqualToString:url4.path] ||
+		MADSmokeNewRecentURLs(recentBefore4, MADSmokeRecentSnapshot()).count != 0) {
+		SAVE_FAIL(36, "FAIL: save identity: failed save mutated bytes, identity, dirty state, result or recovery (headless=%s recovery=%s edited=%d)\n",
+				  doc4.headlessDocument.fileURL.path.UTF8String,
+				  doc4.recoverySession.sourceURL.path.UTF8String, doc4.isDocumentEdited);
+	}
+	[doc4 updateChangeCount:NSChangeCleared];
+	[doc4 close];
+	fprintf(stderr, "PASS: save identity: a failed post-write replacement preserves bytes, identity, dirty edits, result and recovery\n");
+
+	// 5. External modification refused through the AppKit safe-save path too.
+	NSString *dir5 = [root stringByAppendingPathComponent:@"external-change"];
+	NSString *path5 = MADSmokeBuildItemsReport(dir5, 2, YES, &errText);
+	NSURL *url5 = [NSURL fileURLWithPath:path5];
+	MADMacDocument *doc5 = [[MADMacDocument alloc] initWithContentsOfURL:url5 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc5 == nil) SAVE_FAIL(37, "FAIL: save identity: external fixture open failed\n");
+	[doc5 renameQuery:doc5.reportQuery to:@"Local Edit"];
+	NSMutableData *external5 = [[NSData dataWithContentsOfFile:path5] mutableCopy];
+	uint8_t sentinelByte = 0x00;
+	[external5 appendBytes:&sentinelByte length:1];
+	[external5 writeToFile:path5 atomically:YES];
+	NSString *externalDigest5 = MADSmokeDigestAtPath(path5);
+	NSString *session5 = doc5.recoverySession.sessionID;
+	error = nil;
+	BOOL saved5 = MADSmokeSaveToURLSynchronously(doc5, url5, NSSaveOperation, &error);
+	if (saved5 || ![MADSmokeDigestAtPath(path5) isEqualToString:externalDigest5] ||
+		!doc5.isDocumentEdited || doc5.recoverySession == nil ||
+		![doc5.recoverySession.sessionID isEqualToString:session5]) {
+		SAVE_FAIL(38, "FAIL: save identity: external change was overwritten or state lost (saved=%d err=%s)\n",
+				  saved5, error.description.UTF8String ?: "none");
+	}
+	[doc5 discardRecoverySession];
+	[doc5 close];
+	fprintf(stderr, "PASS: save identity: external change refused through AppKit safe-save; external bytes preserved\n");
+
+	// 6. Automatic saving commits with final identity, keeps the result and
+	// reschedules an edit that arrives during the write.
+	NSString *dir6 = [root stringByAppendingPathComponent:@"autosave"];
+	NSString *path6 = MADSmokeBuildItemsReport(dir6, 2, YES, &errText);
+	NSURL *url6 = [NSURL fileURLWithPath:path6];
+	MADSmokeEditDuringWriteDocument *doc6 = [[MADSmokeEditDuringWriteDocument alloc] initWithContentsOfURL:url6
+																									ofType:@"com.everydayapps.mad" error:&error];
+	if (doc6 == nil) SAVE_FAIL(39, "FAIL: save identity: autosave fixture open failed\n");
+	BOOL ok6 = NO;
+	if (!MADSmokePerformDocumentRefresh(doc6, &ok6, &error) || !ok6) {
+		SAVE_FAIL(40, "FAIL: save identity: autosave fixture refresh failed\n");
+	}
+	MADDataResult *result6 = [doc6 resultForQuery:doc6.selectedQuery];
+	NSString *digest6Before = MADSmokeDigestAtPath(path6);
+	[[NSUserDefaults standardUserDefaults] setBool:YES forKey:MADMacDocumentAutomaticSavePreferenceKey];
+	[doc6 renameQuery:doc6.reportQuery to:@"Automatic Edit One"];
+	BOOL saved6 = MADSmokePumpUntil(^BOOL{
+		if (doc6.isDocumentEdited || !doc6.editedDuringWrite) return NO;
+		MADMacDocument *probe = [[MADMacDocument alloc] initWithContentsOfURL:url6 ofType:@"com.everydayapps.mad" error:NULL];
+		BOOL found = [probe.reportQuery.name isEqualToString:@"Edit During Save"];
+		[probe close];
+		return found;
+	}, 25.0);
+	if (!saved6) {
+		MADMacDocument *probe6 = [[MADMacDocument alloc] initWithContentsOfURL:url6 ofType:@"com.everydayapps.mad" error:NULL];
+		NSString *probeName6 = probe6.reportQuery.name;
+		[probe6 close];
+		[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+		SAVE_FAIL(41, "FAIL: save identity: automatic save did not write the edited document (edited=%d during=%d paused=%d headless=%s recovery=%s name=%s digestChanged=%d)\n",
+				  doc6.isDocumentEdited, doc6.editedDuringWrite,
+				  [[doc6 valueForKey:@"automaticSavePaused"] boolValue],
+				  doc6.headlessDocument.fileURL.path.UTF8String,
+				  doc6.recoverySession.sourceURL.path.UTF8String,
+				  probeName6.UTF8String ?: "(nil)",
+				  ![MADSmokeDigestAtPath(path6) isEqualToString:digest6Before]);
+	}
+	if (doc6.headlessDocument.currentResult != result6 ||
+		![doc6.headlessDocument.fileURL.path isEqualToString:url6.path] ||
+		doc6.recoverySession == nil ||
+		![doc6.recoverySession.sourceURL.path isEqualToString:url6.path]) {
+		[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+		SAVE_FAIL(42, "FAIL: save identity: automatic save cleared the result or bound a temporary identity\n");
+	}
+	// The edit made during the write must remain dirty and be saved by the next
+	// automatic pass rather than marked clean by the first save.
+	BOOL secondSaved = MADSmokePumpUntil(^BOOL{
+		if (doc6.isDocumentEdited) return NO;
+		MADMacDocument *probe = [[MADMacDocument alloc] initWithContentsOfURL:url6 ofType:@"com.everydayapps.mad" error:NULL];
+		BOOL found = [probe.reportQuery.name isEqualToString:@"Edit During Save"];
+		[probe close];
+		return found;
+	}, 15.0);
+	[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+	if (!secondSaved) {
+		SAVE_FAIL(43, "FAIL: save identity: the edit arriving during the automatic write was not preserved and later saved\n");
+	}
+	[doc6 updateChangeCount:NSChangeCleared];
+	[doc6 close];
+
+	// 6b. Suppression (credential sheets) pauses automatic saving until released.
+	NSString *dir6b = [root stringByAppendingPathComponent:@"autosave-suppress"];
+	NSString *path6b = MADSmokeBuildItemsReport(dir6b, 2, YES, &errText);
+	NSURL *url6b = [NSURL fileURLWithPath:path6b];
+	MADMacDocument *doc6b = [[MADMacDocument alloc] initWithContentsOfURL:url6b ofType:@"com.everydayapps.mad" error:&error];
+	if (doc6b == nil) SAVE_FAIL(44, "FAIL: save identity: suppression fixture open failed\n");
+	NSString *digest6b = MADSmokeDigestAtPath(path6b);
+	[[NSUserDefaults standardUserDefaults] setBool:YES forKey:MADMacDocumentAutomaticSavePreferenceKey];
+	[doc6b beginSuppressingAutomaticSave];
+	[doc6b renameQuery:doc6b.reportQuery to:@"Suppressed Edit"];
+	MADSmokePump(7.0);
+	BOOL wroteWhileSuppressed = ![MADSmokeDigestAtPath(path6b) isEqualToString:digest6b];
+	[doc6b endSuppressingAutomaticSave];
+	BOOL savedAfterRelease = MADSmokePumpUntil(^BOOL{
+		return ![MADSmokeDigestAtPath(path6b) isEqualToString:digest6b];
+	}, 15.0);
+	[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+	if (wroteWhileSuppressed || !savedAfterRelease) {
+		SAVE_FAIL(45, "FAIL: save identity: suppression did not hold automatic saving (wroteWhileSuppressed=%d savedAfter=%d)\n",
+				  wroteWhileSuppressed, savedAfterRelease);
+	}
+	[doc6b updateChangeCount:NSChangeCleared];
+	[doc6b close];
+
+	// 7. The Save As menu action presents its own sheet and cancels inertly without
+	// invoking AppKit's private local-save-panel reuse path or changing identity.
+	NSString *dir7 = [root stringByAppendingPathComponent:@"save-as-panel"];
+	NSString *path7 = MADSmokeBuildItemsReport(dir7, 2, YES, &errText);
+	if (path7.length == 0) SAVE_FAIL(46, "FAIL: save identity: save-as panel fixture failed\n");
+	MADMacDocument *doc7 = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path7]
+																 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc7 == nil) SAVE_FAIL(47, "FAIL: save identity: save-as document open failed\n");
+	[doc7 makeWindowControllers];
+	MADMacWindowController *wc7 = doc7.windowControllers.firstObject;
+	(void)[NSApplication sharedApplication];
+	[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+	[NSApp activateIgnoringOtherApps:YES];
+	[wc7.window setFrame:NSMakeRect(0, 0, 960, 620) display:YES];
+	[wc7.window makeKeyAndOrderFront:nil];
+	MADSmokePump(0.3);
+	NSString *digest7 = MADSmokeDigestAtPath(path7);
+	[doc7 saveDocumentAs:nil];
+	BOOL panelAppeared = MADSmokePumpUntil(^BOOL{
+		id activePanel = [doc7 valueForKey:@"activeSavePanel"];
+		return activePanel != nil && wc7.window.attachedSheet == activePanel;
+	}, 5.0);
+	NSSavePanel *panel7 = [doc7 valueForKey:@"activeSavePanel"];
+	if (!panelAppeared || panel7 == nil || (id)panel7 != wc7.window.attachedSheet) {
+		SAVE_FAIL(48, "FAIL: save identity: Save As action did not present a sheet (appeared=%d panel=%p sheet=%p class=%s)\n",
+				  panelAppeared, panel7, wc7.window.attachedSheet, NSStringFromClass([(id)panel7 class]).UTF8String ?: "(nil)");
+	}
+	[panel7 cancel:nil];
+	BOOL panelClosed = MADSmokePumpUntil(^BOOL{
+		return [doc7 valueForKey:@"activeSavePanel"] == nil && wc7.window.attachedSheet == nil;
+	}, 5.0);
+	if (!panelClosed || ![MADSmokeDigestAtPath(path7) isEqualToString:digest7] ||
+		![doc7.fileURL.path isEqualToString:[NSURL fileURLWithPath:path7].path] ||
+		!doc7.fileURL.path ||
+		![wc7.window.subtitle isEqualToString:@"Standard Report"]) {
+		SAVE_FAIL(49, "FAIL: save identity: cancelled Save As changed document state (closed=%d digestSame=%d subtitle='%s')\n",
+				  panelClosed, [MADSmokeDigestAtPath(path7) isEqualToString:digest7], wc7.window.subtitle.UTF8String ?: "(nil)");
+	}
+	[wc7.window close];
+	[doc7 updateChangeCount:NSChangeCleared];
+	[doc7 close];
+
+	// 8. The close/quit delegate save path for an untitled document uses the same
+	// direct panel and reports cancellation to the caller's didSave selector.
+	NSString *dir8 = [root stringByAppendingPathComponent:@"untitled-close-save"];
+	NSString *path8 = MADSmokeBuildItemsReport(dir8, 2, YES, &errText);
+	if (path8.length == 0) SAVE_FAIL(52, "FAIL: save identity: untitled delegate fixture failed\n");
+	MADMacDocument *doc8 = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path8]
+																 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc8 == nil) SAVE_FAIL(53, "FAIL: save identity: untitled delegate document open failed\n");
+	[doc8 makeWindowControllers];
+	MADMacWindowController *wc8 = doc8.windowControllers.firstObject;
+	[wc8.window setFrame:NSMakeRect(0, 0, 960, 620) display:YES];
+	[wc8.window makeKeyAndOrderFront:nil];
+	MADSmokePump(0.3);
+	doc8.fileURL = nil;
+	MADSmokeSaveDelegate *delegate8 = [[MADSmokeSaveDelegate alloc] init];
+	[doc8 saveDocumentWithDelegate:delegate8
+				   didSaveSelector:@selector(document:didSave:contextInfo:)
+					   contextInfo:NULL];
+	BOOL delegatePanelAppeared = MADSmokePumpUntil(^BOOL{
+		id activePanel = [doc8 valueForKey:@"activeSavePanel"];
+		return activePanel != nil && wc8.window.attachedSheet == activePanel;
+	}, 5.0);
+	NSSavePanel *panel8 = [doc8 valueForKey:@"activeSavePanel"];
+	if (!delegatePanelAppeared || panel8 == nil || (id)panel8 != wc8.window.attachedSheet) {
+		SAVE_FAIL(54, "FAIL: save identity: untitled close/quit save did not present the direct panel (appeared=%d panel=%p sheet=%p)\n",
+				  delegatePanelAppeared, panel8, wc8.window.attachedSheet);
+	}
+	[panel8 cancel:nil];
+	BOOL delegateFinished = MADSmokePumpUntil(^BOOL{
+		return delegate8.called && [doc8 valueForKey:@"activeSavePanel"] == nil && wc8.window.attachedSheet == nil;
+	}, 5.0);
+	if (!delegateFinished || delegate8.saved || delegate8.callCount != 1) {
+		SAVE_FAIL(55, "FAIL: save identity: cancelled untitled delegate save callback wrong (finished=%d called=%d saved=%d count=%lu)\n",
+				  delegateFinished, delegate8.called, delegate8.saved, (unsigned long)delegate8.callCount);
+	}
+	[wc8.window close];
+	[doc8 updateChangeCount:NSChangeCleared];
+	[doc8 close];
+
+	// 9. A new-path save/Save As is refused before writing while a refresh is in
+	// flight; identity, bytes and destination remain untouched.
+	NSString *dir9 = [root stringByAppendingPathComponent:@"refresh-in-flight-save"];
+	NSString *path9 = MADSmokeBuildItemsReport(dir9, 2, YES, &errText);
+	MADMacDocument *doc9 = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path9]
+																 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc9 == nil) SAVE_FAIL(56, "FAIL: save identity: refresh-in-flight fixture open failed\n");
+	NSString *digest9 = MADSmokeDigestAtPath(path9);
+	NSURL *newURL9 = [NSURL fileURLWithPath:[dir9 stringByAppendingPathComponent:@"blocked-save-as.mad"]];
+	[doc9 setValue:@1 forKey:@"activeRefreshGeneration"];
+	error = nil;
+	BOOL blocked9 = MADSmokeSaveToURLSynchronously(doc9, newURL9, NSSaveAsOperation, &error);
+	[doc9 setValue:@0 forKey:@"activeRefreshGeneration"];
+	if (blocked9 || error == nil || [fm fileExistsAtPath:newURL9.path] ||
+		![MADSmokeDigestAtPath(path9) isEqualToString:digest9] ||
+		![doc9.fileURL.path isEqualToString:[NSURL fileURLWithPath:path9].path]) {
+		SAVE_FAIL(57, "FAIL: save identity: Save As during refresh was not refused cleanly (saved=%d err=%s exists=%d)\n",
+				  blocked9, error.localizedDescription.UTF8String ?: "none", [fm fileExistsAtPath:newURL9.path]);
+	}
+	[doc9 updateChangeCount:NSChangeCleared];
+	[doc9 close];
+
+	printf("PASS: AppKit save identity: intermediate safe-save URLs never become document identity; Save/Save As/Save a Copy, failure, external change, recovery handoff, result preservation and automatic saving (including edits during a write and suppression) verified\n");
+	#undef SAVE_FAIL
+	[fm removeItemAtPath:root error:NULL];
+	return 0;
+}
+
+static int MADSmokeReviewedResultUX2Suite(NSString *appPath, NSString *repoRoot) {
+	(void)appPath; (void)repoRoot;
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-smoke-ux2-reviewed-%@", NSUUID.UUID.UUIDString]];
+	[fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL];
+	[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+	NSError *error = nil;
+	NSString *errText = nil;
+	#define REVIEW_FAIL(code, ...) do { fprintf(stderr, __VA_ARGS__); [fm removeItemAtPath:root error:NULL]; return (code); } while (0)
+
+	// 1. A clean saved refresh is durable; reopening loads the verified generation
+	// offline, shows its refresh time, and allows explicit CSV and PDF export with
+	// the source database unavailable.
+	NSString *dir1 = [root stringByAppendingPathComponent:@"reopen"];
+	NSString *path1 = MADSmokeBuildItemsReport(dir1, 2, YES, &errText);
+	if (path1.length == 0) REVIEW_FAIL(1, "FAIL: reviewed result: fixture failed: %s\n", errText.UTF8String ?: "unknown");
+	NSURL *url1 = [NSURL fileURLWithPath:path1];
+	NSString *source1 = [dir1 stringByAppendingPathComponent:@"items.sqlite3"];
+	MADMacDocument *doc1 = [[MADMacDocument alloc] initWithContentsOfURL:url1 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc1 == nil) REVIEW_FAIL(2, "FAIL: reviewed result: open: %s\n", error.localizedDescription.UTF8String);
+	BOOL ok1 = NO;
+	if (!MADSmokePerformDocumentRefresh(doc1, &ok1, &error) || !ok1) {
+		REVIEW_FAIL(3, "FAIL: reviewed result: clean refresh failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+	}
+	MADDataResult *result1 = [doc1 resultForQuery:doc1.selectedQuery];
+	if (result1 == nil || ![[doc1 valueForKey:@"refreshResultDurable"] boolValue]) {
+		REVIEW_FAIL(4, "FAIL: reviewed result: clean refresh was not durable (result=%p)\n", result1);
+	}
+	NSURL *sharedCache1 = doc1.headlessDocument.documentStore.cacheDirectory;
+	NSURL *ownerRecord1 = [[sharedCache1 URLByAppendingPathComponent:@"mac-designer" isDirectory:YES]
+						   URLByAppendingPathComponent:@"appkit-owner.json"];
+	NSDictionary *owner1 = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:ownerRecord1] options:0 error:NULL];
+	if (![owner1[@"directory"] isEqualToString:@"shared"] || owner1[@"generation"] == nil) {
+		REVIEW_FAIL(5, "FAIL: reviewed result: AppKit ownership record missing or wrong (%s)\n",
+					[owner1 description].UTF8String ?: "nil");
+	}
+	NSString *beforeCSV1 = [root stringByAppendingPathComponent:@"before.csv"];
+	if (![doc1 exportToURL:[NSURL fileURLWithPath:beforeCSV1] format:@"csv" error:&error]) {
+		REVIEW_FAIL(6, "FAIL: reviewed result: initial export failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	NSString *beforeCSVText1 = [NSString stringWithContentsOfFile:beforeCSV1 encoding:NSUTF8StringEncoding error:NULL];
+	NSString *generation1 = result1.identifier;
+	[doc1 updateChangeCount:NSChangeCleared];
+	[doc1 close];
+	NSString *awaySource1 = [source1 stringByAppendingString:@".away"];
+	if (![fm moveItemAtPath:source1 toPath:awaySource1 error:NULL]) {
+		REVIEW_FAIL(7, "FAIL: reviewed result: could not hide the source database\n");
+	}
+	MADMacDocument *reopened1 = [[MADMacDocument alloc] initWithContentsOfURL:url1 ofType:@"com.everydayapps.mad" error:&error];
+	if (reopened1 == nil) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(8, "FAIL: reviewed result: reopen failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	MADDataResult *reopenedResult1 = [reopened1 resultForQuery:reopened1.selectedQuery];
+	if (reopenedResult1 == nil || ![reopenedResult1.identifier isEqualToString:generation1] ||
+		reopened1.headlessDocument.refreshed || ![[reopened1 valueForKey:@"hasRefreshSnapshot"] boolValue] ||
+		![reopened1 isResultCurrentForQuery:reopened1.selectedQuery error:NULL]) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(9, "FAIL: reviewed result: reopened cached result was not loaded/verified (result=%p snapshot=%d refreshed=%d)\n",
+					reopenedResult1, [[reopened1 valueForKey:@"hasRefreshSnapshot"] boolValue],
+					reopened1.headlessDocument.refreshed);
+	}
+	MADMacViewerViewController *viewer1 = [[MADMacViewerViewController alloc] initWithDocument:reopened1];
+	(void)viewer1.view;
+	MADSmokeConfigureEnglishViewer(viewer1);
+	[viewer1 reloadPreview];
+	if (![viewer1.statusLabel.stringValue containsString:@"Refreshed"] ||
+		![viewer1.statusLabel.textColor isEqual:[NSColor secondaryLabelColor]] ||
+		viewer1.pdfView.document == nil || viewer1.pdfView.document.pageCount == 0) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(10, "FAIL: reviewed result: reopened status/preview wrong ('%s')\n",
+					viewer1.statusLabel.stringValue.UTF8String);
+	}
+	if ([viewer1 exportReadinessErrorWithResult:reopenedResult1] != nil) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(11, "FAIL: reviewed result: verified reopened result was refused for export\n");
+	}
+	NSString *reopenCSV1 = [root stringByAppendingPathComponent:@"reopen.csv"];
+	error = nil;
+	if (![viewer1 exportReviewedQuery:reopened1.selectedQuery reviewedResult:reopenedResult1
+							  format:@"csv" toURL:[NSURL fileURLWithPath:reopenCSV1] error:&error]) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(12, "FAIL: reviewed result: offline CSV export failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	NSString *reopenCSVText1 = [NSString stringWithContentsOfFile:reopenCSV1 encoding:NSUTF8StringEncoding error:NULL];
+	if (![reopenCSVText1 isEqualToString:beforeCSVText1] || ![reopenCSVText1 containsString:@"1.5"]) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(13, "FAIL: reviewed result: reopened CSV differed from the reviewed export (%s)\n", reopenCSVText1.UTF8String ?: "nil");
+	}
+	NSString *reopenPDF1 = [root stringByAppendingPathComponent:@"reopen.pdf"];
+	error = nil;
+	if (![viewer1 exportReviewedQuery:reopened1.selectedQuery reviewedResult:reopenedResult1
+							  format:@"pdf" toURL:[NSURL fileURLWithPath:reopenPDF1] error:&error]) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(14, "FAIL: reviewed result: offline PDF export failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	PDFDocument *reopenPDFDoc1 = [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:reopenPDF1]];
+	if (reopenPDFDoc1 == nil || reopenPDFDoc1.pageCount == 0 ||
+		![[reopenPDFDoc1 string] containsString:@"3"] || [reopenPDFDoc1 string].length == 0) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(15, "FAIL: reviewed result: offline PDF content missing (pages=%lu text='%s')\n",
+					(unsigned long)reopenPDFDoc1.pageCount, [reopenPDFDoc1 string].UTF8String ?: "nil");
+	}
+	fprintf(stderr, "PASS: reviewed result: clean refresh persists a receipted generation; reopen offline verifies, previews and exports CSV/PDF without the source\n");
+
+	// 2. A failed explicit refresh keeps the verified prior result, labels it with
+	// its refresh time and still permits explicit offline export; Export never
+	// performs an implicit refresh.
+	NSData *previewBefore2 = (NSData *)viewer1.pdfView.document;
+	MADSmokeRefreshIdentity refreshIdentity2 = {0, 0};
+	if (!MADSmokeBeginViewerRefresh(viewer1, reopened1, &refreshIdentity2) ||
+		!MADSmokeWaitForViewerRefreshIdentity(viewer1, reopened1, refreshIdentity2, 20.0)) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(16, "FAIL: reviewed result: failed-refresh attempt did not complete\n");
+	}
+	if (viewer1.lastRefreshError == nil || [reopened1 resultForQuery:reopened1.selectedQuery] != reopenedResult1 ||
+		![viewer1.statusLabel.stringValue containsString:@"Showing previous result — refresh failed · Refreshed"]) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(16, "FAIL: reviewed result: failed refresh did not retain/label prior result ('%s' err=%s)\n",
+					viewer1.statusLabel.stringValue.UTF8String,
+					viewer1.lastRefreshError.description.UTF8String ?: "none");
+	}
+	if ([viewer1 exportReadinessErrorWithResult:reopenedResult1] != nil) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(17, "FAIL: reviewed result: prior result was not exportable after a failed refresh\n");
+	}
+	NSString *afterFailureCSV1 = [root stringByAppendingPathComponent:@"after-failure.csv"];
+	error = nil;
+	if (![viewer1 exportReviewedQuery:reopened1.selectedQuery reviewedResult:reopenedResult1
+							  format:@"csv" toURL:[NSURL fileURLWithPath:afterFailureCSV1] error:&error] ||
+		![[NSString stringWithContentsOfFile:afterFailureCSV1 encoding:NSUTF8StringEncoding error:NULL] isEqualToString:beforeCSVText1]) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(18, "FAIL: reviewed result: export after failed refresh failed or differed: %s\n",
+					error.localizedDescription.UTF8String ?: "content differs");
+	}
+	// Edit makes the definition stale; Export action must refuse and never refresh.
+	[reopened1 renameQuery:reopened1.selectedQuery to:@"Changed After Review"];
+	error = nil;
+	if ([viewer1 exportReadinessErrorWithResult:reopenedResult1] == nil) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(19, "FAIL: reviewed result: a stale result after an edit was still exportable\n");
+	}
+	NSUInteger docRefreshBefore2 = reopened1.refreshGeneration;
+	NSUInteger viewerRefreshBefore2 = viewer1.refreshGeneration;
+	PDFDocument *previewBeforeAction = viewer1.pdfView.document;
+	[viewer1 exportReportAction:nil];
+	MADSmokePump(0.2);
+	if (reopened1.refreshGeneration != docRefreshBefore2 || viewer1.refreshGeneration != viewerRefreshBefore2 ||
+		viewer1.pdfView.document != previewBeforeAction) {
+		[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+		REVIEW_FAIL(20, "FAIL: reviewed result: Export action started an implicit refresh\n");
+	}
+	(void)previewBefore2;
+	[fm moveItemAtPath:awaySource1 toPath:source1 error:NULL];
+	[reopened1 updateChangeCount:NSChangeCleared];
+	[reopened1 close];
+	fprintf(stderr, "PASS: reviewed result: failed refresh preserves the prior generation with its time; stale edit refuses Export without refreshing\n");
+
+	// 3. Verification failure on reopen: changed definition on disk, missing
+	// generation files, and a receiptless legacy cache all refuse with a reason
+	// and preserve an existing destination.
+	NSString *dir3a = [root stringByAppendingPathComponent:@"stale-def"];
+	NSString *path3a = MADSmokeBuildItemsReport(dir3a, 2, YES, &errText);
+	NSURL *url3a = [NSURL fileURLWithPath:path3a];
+	MADMacDocument *doc3a = [[MADMacDocument alloc] initWithContentsOfURL:url3a ofType:@"com.everydayapps.mad" error:&error];
+	BOOL ok3a = NO;
+	if (doc3a == nil || !MADSmokePerformDocumentRefresh(doc3a, &ok3a, &error) || !ok3a) {
+		REVIEW_FAIL(21, "FAIL: reviewed result: stale-definition setup failed\n");
+	}
+	[doc3a updateChangeCount:NSChangeCleared];
+	[doc3a close];
+	MADMacDocument *editor3a = [[MADMacDocument alloc] initWithContentsOfURL:url3a ofType:@"com.everydayapps.mad" error:&error];
+	if (editor3a == nil) REVIEW_FAIL(22, "FAIL: reviewed result: stale-definition editor open failed\n");
+	[editor3a renameQuery:editor3a.reportQuery to:@"Definition Changed On Disk"];
+	if (!MADSmokeSaveToURLSynchronously(editor3a, url3a, NSSaveOperation, &error)) {
+		REVIEW_FAIL(23, "FAIL: reviewed result: stale-definition save failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	[editor3a updateChangeCount:NSChangeCleared];
+	[editor3a close];
+	MADMacDocument *staleDoc3a = [[MADMacDocument alloc] initWithContentsOfURL:url3a ofType:@"com.everydayapps.mad" error:&error];
+	if (staleDoc3a == nil) REVIEW_FAIL(24, "FAIL: reviewed result: stale-definition reopen failed\n");
+	MADDataResult *staleResult3a = [staleDoc3a resultForQuery:staleDoc3a.selectedQuery];
+	MADMacViewerViewController *staleViewer3a = [[MADMacViewerViewController alloc] initWithDocument:staleDoc3a];
+	(void)staleViewer3a.view;
+	MADSmokeConfigureEnglishViewer(staleViewer3a);
+	[staleViewer3a reloadPreview];
+	if (staleResult3a == nil || [staleDoc3a isResultCurrentForQuery:staleDoc3a.selectedQuery error:NULL]) {
+		REVIEW_FAIL(25, "FAIL: reviewed result: changed on-disk definition did not invalidate the prior result\n");
+	}
+	NSString *warning3a = [MADMacViewerViewController verificationFailureStatusMessageForPageCount:1 rowCount:2
+																				 refreshDate:[NSDate date] locale:[NSLocale localeWithLocaleIdentifier:@"en_US"] bundle:nil];
+	if (![staleViewer3a.statusLabel.stringValue containsString:@"verification failed"] ||
+		![staleViewer3a.statusLabel.textColor isEqual:[NSColor systemOrangeColor]] ||
+		![warning3a containsString:@"verification failed"]) {
+		REVIEW_FAIL(26, "FAIL: reviewed result: stale reopen did not show the verification warning ('%s')\n",
+					staleViewer3a.statusLabel.stringValue.UTF8String);
+	}
+	NSError *staleReadiness3a = [staleViewer3a exportReadinessErrorWithResult:staleResult3a];
+	if (staleReadiness3a == nil || staleReadiness3a.domain != @"MADMacDocument" || staleReadiness3a.code != 24) {
+		REVIEW_FAIL(27, "FAIL: reviewed result: unverified result was exportable or lacked actionable reason (%s)\n",
+					staleReadiness3a.description.UTF8String ?: "nil");
+	}
+	NSString *sentinel3a = [root stringByAppendingPathComponent:@"sentinel-stale.csv"];
+	[@"existing destination" writeToFile:sentinel3a atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	error = nil;
+	BOOL staleExported3a = [staleViewer3a exportReviewedQuery:staleDoc3a.selectedQuery reviewedResult:staleResult3a
+														format:@"csv" toURL:[NSURL fileURLWithPath:sentinel3a] error:&error];
+	if (staleExported3a || error == nil ||
+		![[NSString stringWithContentsOfFile:sentinel3a encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"existing destination"]) {
+		REVIEW_FAIL(28, "FAIL: reviewed result: unverified export wrote the destination or had no reason\n");
+	}
+	[staleDoc3a updateChangeCount:NSChangeCleared];
+	[staleDoc3a close];
+
+	// 3b. Missing generation row file on reopen.
+	NSString *dir3b = [root stringByAppendingPathComponent:@"missing-gen"];
+	NSString *path3b = MADSmokeBuildItemsReport(dir3b, 2, YES, &errText);
+	NSURL *url3b = [NSURL fileURLWithPath:path3b];
+	MADMacDocument *doc3b = [[MADMacDocument alloc] initWithContentsOfURL:url3b ofType:@"com.everydayapps.mad" error:&error];
+	BOOL ok3b = NO;
+	if (doc3b == nil || !MADSmokePerformDocumentRefresh(doc3b, &ok3b, &error) || !ok3b) {
+		REVIEW_FAIL(29, "FAIL: reviewed result: missing-generation setup failed\n");
+	}
+	MADDataResult *result3b = [doc3b resultForQuery:doc3b.selectedQuery];
+	NSURL *cache3b = doc3b.headlessDocument.documentStore.cacheDirectory;
+	NSString *row3b = [cache3b.path stringByAppendingPathComponent:[result3b.identifier stringByAppendingPathExtension:@"maddb"]];
+	NSString *row3bAway = [row3b stringByAppendingString:@".away"];
+	[fm moveItemAtPath:row3b toPath:row3bAway error:NULL];
+	[doc3b updateChangeCount:NSChangeCleared];
+	[doc3b close];
+	MADMacDocument *missingDoc3b = [[MADMacDocument alloc] initWithContentsOfURL:url3b ofType:@"com.everydayapps.mad" error:&error];
+	if (missingDoc3b == nil) REVIEW_FAIL(30, "FAIL: reviewed result: missing-generation reopen failed\n");
+	MADDataResult *missingResult3b = [missingDoc3b resultForQuery:missingDoc3b.selectedQuery];
+	MADMacViewerViewController *missingViewer3b = [[MADMacViewerViewController alloc] initWithDocument:missingDoc3b];
+	(void)missingViewer3b.view;
+	MADSmokeConfigureEnglishViewer(missingViewer3b);
+	[missingViewer3b reloadPreview];
+	NSError *missingReadiness3b = [missingViewer3b exportReadinessErrorWithResult:missingResult3b];
+	if (missingReadiness3b == nil ||
+		(missingResult3b != nil && [missingDoc3b isResultCurrentForQuery:missingDoc3b.selectedQuery error:NULL])) {
+		REVIEW_FAIL(31, "FAIL: reviewed result: missing generation was exported as verified\n");
+	}
+	[fm moveItemAtPath:row3bAway toPath:row3b error:NULL];
+	[missingDoc3b updateChangeCount:NSChangeCleared];
+	[missingDoc3b close];
+
+	// 3c. Receiptless legacy cache: safe to display, refused for verified export.
+	NSString *dir3c = [root stringByAppendingPathComponent:@"legacy-cache"];
+	NSString *path3c = MADSmokeBuildItemsReport(dir3c, 2, YES, &errText);
+	NSURL *url3c = [NSURL fileURLWithPath:path3c];
+	MADMacDocument *doc3c = [[MADMacDocument alloc] initWithContentsOfURL:url3c ofType:@"com.everydayapps.mad" error:&error];
+	BOOL ok3c = NO;
+	if (doc3c == nil || !MADSmokePerformDocumentRefresh(doc3c, &ok3c, &error) || !ok3c) {
+		REVIEW_FAIL(32, "FAIL: reviewed result: legacy setup failed\n");
+	}
+	NSURL *cache3c = doc3c.headlessDocument.documentStore.cacheDirectory;
+	[fm removeItemAtURL:[cache3c URLByAppendingPathComponent:@"generation.json"] error:NULL];
+	[fm removeItemAtURL:[cache3c URLByAppendingPathComponent:@"publication-format.json"] error:NULL];
+	[fm removeItemAtURL:[cache3c URLByAppendingPathComponent:@"mac-designer/appkit-owner.json"] error:NULL];
+	[doc3c updateChangeCount:NSChangeCleared];
+	[doc3c close];
+	MADMacDocument *legacyDoc3c = [[MADMacDocument alloc] initWithContentsOfURL:url3c ofType:@"com.everydayapps.mad" error:&error];
+	if (legacyDoc3c == nil) REVIEW_FAIL(33, "FAIL: reviewed result: legacy reopen failed\n");
+	MADDataResult *legacyResult3c = [legacyDoc3c resultForQuery:legacyDoc3c.selectedQuery];
+	if (legacyResult3c == nil) REVIEW_FAIL(34, "FAIL: reviewed result: legacy cache result did not load\n");
+	if ([legacyDoc3c isResultCurrentForQuery:legacyDoc3c.selectedQuery error:NULL]) {
+		REVIEW_FAIL(35, "FAIL: reviewed result: receiptless cache reported as verified\n");
+	}
+	[legacyDoc3c updateChangeCount:NSChangeCleared];
+	[legacyDoc3c close];
+	fprintf(stderr, "PASS: reviewed result: stale definition, missing generation and receiptless cache are refused with actionable reasons and preserve destinations\n");
+
+	// 4. Unsaved working-definition refresh stays session-only; saving cannot
+	// promote or relabel those rows as a durable publication of newer semantics.
+	NSString *dir4 = [root stringByAppendingPathComponent:@"session-only"];
+	NSString *path4 = MADSmokeBuildItemsReport(dir4, 2, YES, &errText);
+	NSURL *url4 = [NSURL fileURLWithPath:path4];
+	MADMacDocument *doc4 = [[MADMacDocument alloc] initWithContentsOfURL:url4 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc4 == nil) REVIEW_FAIL(36, "FAIL: reviewed result: session-only open failed\n");
+	NSURL *sharedCache4 = doc4.headlessDocument.documentStore.cacheDirectory;
+	[doc4 renameQuery:doc4.reportQuery to:@"Unsaved Working Definition"];
+	BOOL ok4 = NO;
+	if (!MADSmokePerformDocumentRefresh(doc4, &ok4, &error) || !ok4) {
+		REVIEW_FAIL(37, "FAIL: reviewed result: dirty refresh failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+	}
+	MADDataResult *result4 = [doc4 resultForQuery:doc4.selectedQuery];
+	NSURL *usedCache4 = doc4.headlessDocument.urlDataTableCache.URLByDeletingLastPathComponent;
+	if (result4 == nil || ![[doc4 valueForKey:@"hasRefreshSnapshot"] boolValue] ||
+		[[doc4 valueForKey:@"refreshResultDurable"] boolValue] ||
+		![usedCache4.lastPathComponent hasPrefix:@"mad-mac-designer-"] ||
+		![doc4 isResultCurrentForQuery:doc4.selectedQuery error:NULL] ||
+		[fm fileExistsAtPath:[sharedCache4.path stringByAppendingPathComponent:@"generation.json"]]) {
+		REVIEW_FAIL(38, "FAIL: reviewed result: dirty refresh was not session-only or wrote durable publication (%s)\n",
+					usedCache4.path.UTF8String);
+	}
+	NSString *sessionCSV4 = [root stringByAppendingPathComponent:@"session.csv"];
+	if (![doc4 exportToURL:[NSURL fileURLWithPath:sessionCSV4] format:@"csv" error:&error]) {
+		REVIEW_FAIL(39, "FAIL: reviewed result: session-only result could not export: %s\n", error.localizedDescription.UTF8String);
+	}
+	error = nil;
+	if (!MADSmokeSaveToURLSynchronously(doc4, url4, NSSaveOperation, &error)) {
+		REVIEW_FAIL(40, "FAIL: reviewed result: saving a session-only result failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	if (doc4.headlessDocument.currentResult != result4 ||
+		![doc4 isResultCurrentForQuery:doc4.selectedQuery error:NULL] ||
+		[fm fileExistsAtPath:[sharedCache4.path stringByAppendingPathComponent:@"generation.json"]]) {
+		REVIEW_FAIL(41, "FAIL: reviewed result: saving cleared the current session result or published it durably\n");
+	}
+	// Now change the definition again, save, and require the older rows to stay
+	// unexportable and unreopenable as a verified publication.
+	[doc4 renameQuery:doc4.reportQuery to:@"Newer Saved Definition"];
+	if ([doc4 isResultCurrentForQuery:doc4.selectedQuery error:NULL]) {
+		REVIEW_FAIL(42, "FAIL: reviewed result: edit did not invalidate the session result\n");
+	}
+	error = nil;
+	if (!MADSmokeSaveToURLSynchronously(doc4, url4, NSSaveOperation, &error)) {
+		REVIEW_FAIL(43, "FAIL: reviewed result: save after second edit failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	NSString *sentinel4 = [root stringByAppendingPathComponent:@"sentinel-session.csv"];
+	[@"existing destination" writeToFile:sentinel4 atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	error = nil;
+	if ([doc4 exportToURL:[NSURL fileURLWithPath:sentinel4] format:@"csv" error:&error] || error == nil ||
+		![[NSString stringWithContentsOfFile:sentinel4 encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"existing destination"]) {
+		REVIEW_FAIL(44, "FAIL: reviewed result: saving a changed definition blessed old rows\n");
+	}
+	[doc4 updateChangeCount:NSChangeCleared];
+	[doc4 close];
+	MADMacDocument *reopened4 = [[MADMacDocument alloc] initWithContentsOfURL:url4 ofType:@"com.everydayapps.mad" error:&error];
+	if (reopened4 == nil || ![reopened4.reportQuery.name isEqualToString:@"Newer Saved Definition"] ||
+		reopened4.headlessDocument.currentResult != nil ||
+		[reopened4 isResultCurrentForQuery:reopened4.selectedQuery error:NULL]) {
+		REVIEW_FAIL(45, "FAIL: reviewed result: reopened document resurrected the session rows as a verified result\n");
+	}
+	MADMacViewerViewController *reopenedViewer4 = [[MADMacViewerViewController alloc] initWithDocument:reopened4];
+	(void)reopenedViewer4.view;
+	MADSmokeConfigureEnglishViewer(reopenedViewer4);
+	[reopenedViewer4 reloadPreview];
+	NSError *noResultReadiness4 = [reopenedViewer4 exportReadinessErrorWithResult:nil];
+	if (noResultReadiness4 == nil || ![noResultReadiness4.localizedDescription containsString:@"Refresh"]) {
+		REVIEW_FAIL(46, "FAIL: reviewed result: no-result export refusal lacks explicit Refresh guidance (%s)\n",
+					noResultReadiness4.localizedDescription.UTF8String ?: "nil");
+	}
+	[reopened4 updateChangeCount:NSChangeCleared];
+	[reopened4 close];
+	fprintf(stderr, "PASS: reviewed result: unsaved refresh stays session-only; saving cannot promote or falsely bless older rows\n");
+
+	// 5. Layout/paper edits invalidate the reviewed result and a same-path save
+	// must not restamp the old receipt as if the definition were unchanged.
+	NSString *dir5 = [root stringByAppendingPathComponent:@"layout-stale"];
+	NSString *path5 = MADSmokeBuildItemsReport(dir5, 2, YES, &errText);
+	NSURL *url5 = [NSURL fileURLWithPath:path5];
+	MADMacDocument *doc5 = [[MADMacDocument alloc] initWithContentsOfURL:url5 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc5 == nil) REVIEW_FAIL(47, "FAIL: reviewed result: layout-stale fixture open failed\n");
+	BOOL ok5 = NO;
+	if (!MADSmokePerformDocumentRefresh(doc5, &ok5, &error) || !ok5 ||
+		![[doc5 valueForKey:@"refreshResultDurable"] boolValue] ||
+		![doc5 isResultCurrentForQuery:doc5.selectedQuery error:NULL]) {
+		REVIEW_FAIL(47, "FAIL: reviewed result: layout-stale refresh setup failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+	}
+	RptqDocumentSection *detail5 = doc5.rptqDocument.hasDetailSection;
+	if (detail5 == nil) REVIEW_FAIL(48, "FAIL: reviewed result: layout-stale fixture has no detail section\n");
+	detail5.layoutHeight = (int16_t)(detail5.layoutHeight + 7);
+	[doc5 notifyDocumentMutated];
+	NSError *layoutStaleError5 = nil;
+	if ([doc5 isResultCurrentForQuery:doc5.selectedQuery error:&layoutStaleError5] ||
+		layoutStaleError5 == nil || [layoutStaleError5.localizedDescription rangeOfString:@"layout" options:NSCaseInsensitiveSearch].location == NSNotFound) {
+		REVIEW_FAIL(48, "FAIL: reviewed result: layout edit did not invalidate the reviewed result (%s)\n",
+					layoutStaleError5.localizedDescription.UTF8String ?: "no error");
+	}
+	error = nil;
+	if (!MADSmokeSaveToURLSynchronously(doc5, url5, NSSaveOperation, &error)) {
+		REVIEW_FAIL(49, "FAIL: reviewed result: layout-stale save failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+	}
+	if ([doc5 isResultCurrentForQuery:doc5.selectedQuery error:NULL]) {
+		REVIEW_FAIL(49, "FAIL: reviewed result: saving a layout edit left the prior rows current\n");
+	}
+	NSString *sentinel5 = [root stringByAppendingPathComponent:@"sentinel-layout.csv"];
+	[@"existing layout destination" writeToFile:sentinel5 atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	error = nil;
+	if ([doc5 exportToURL:[NSURL fileURLWithPath:sentinel5] format:@"csv" error:&error] || error == nil ||
+		![[NSString stringWithContentsOfFile:sentinel5 encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"existing layout destination"]) {
+		REVIEW_FAIL(50, "FAIL: reviewed result: layout edit exported or replaced destination\n");
+	}
+	[doc5 updateChangeCount:NSChangeCleared];
+	[doc5 close];
+	MADMacDocument *reopened5 = [[MADMacDocument alloc] initWithContentsOfURL:url5 ofType:@"com.everydayapps.mad" error:&error];
+	if (reopened5 == nil || [reopened5 isResultCurrentForQuery:reopened5.selectedQuery error:NULL]) {
+		[reopened5 close];
+		REVIEW_FAIL(51, "FAIL: reviewed result: same-path save restamped the receipt for a layout edit\n");
+	}
+	[reopened5 updateChangeCount:NSChangeCleared];
+	[reopened5 close];
+	fprintf(stderr, "PASS: reviewed result: layout/paper edits invalidate the reviewed result and block same-path receipt restamp\n");
+
+	printf("PASS: AppKit reviewed result: verified offline reopen/export, failed-refresh retention, verification refusals, layout invalidation and session-only working results verified\n");
+	#undef REVIEW_FAIL
+	[fm removeItemAtPath:root error:NULL];
+	return 0;
+}
+
+static NSString *MADSmokeBuildGroupedStandardReport(NSURL *sourceURL, NSURL *madURL, NSString *tableName,
+													NSArray<NSDictionary<NSString *, id> *> *fieldDefs,
+													NSString *filterField, NSString *filterValue,
+													NSArray<NSDictionary<NSString *, id> *> *groupDefs,
+													NSString **outError) {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	MADDocumentStore *store = [MADDocumentStore storeForDocumentURL:madURL];
+	[fm removeItemAtURL:store.gutsURL error:NULL];
+	NSError *error = nil;
+	if (![store openWithError:&error]) { if (outError) *outError = error.localizedDescription; return nil; }
+	RptqStoreContext *context = store.context;
+	[context loadAllWithError:NULL];
+	RptqDocument *document = [RptqDocument newDocumentForManagedObjectContext:context];
+
+	RptqObject *database = [context insertObjectForEntity:@"RptqDatabase" identifier:10];
+	[database setValue:@"Sqlite 3" forKey:@"databaseDriverType"];
+	RptqObject *credential = [context insertObjectForEntity:@"RptqDatabaseCredentals" identifier:0];
+	[credential setValue:sourceURL.lastPathComponent forKey:@"dbname"];
+	[credential setValue:sourceURL.path forKey:@"host"];
+	[database setValue:credential forKey:@"ownedByUser"];
+
+	RptqObject *schemaTable = [context insertObjectForEntity:@"RptqDatabaseSchemaTable" identifier:11];
+	[schemaTable setValue:tableName forKey:@"name"];
+	NSMutableArray *schemaFields = [NSMutableArray array];
+	int64_t fieldId = 20;
+	for (NSDictionary *def in fieldDefs) {
+		RptqObject *schemaField = [context insertObjectForEntity:@"RptqDatabaseSchemaField" identifier:fieldId++];
+		[schemaField setValue:def[@"name"] forKey:@"name"];
+		[schemaField setValue:def[@"type"] forKey:@"dataType"];
+		if (def[@"decimals"] != nil) [schemaField setValue:def[@"decimals"] forKey:@"decimals"];
+		[schemaFields addObject:schemaField];
+	}
+	[database setValue:@[schemaTable] forKey:@"hasTables"];
+	[schemaTable setValue:schemaFields forKey:@"hasFields"];
+
+	RptqObject *query = [context insertObjectForEntity:@"RptqQuery" identifier:100];
+	[database setValue:@[query] forKey:@"hasQueries"];
+	RptqObject *queryTable = [context insertObjectForEntity:@"RptqQueryTable" identifier:200];
+	[queryTable setValue:schemaTable forKey:@"databaseSchemaTable"];
+	[queryTable setValue:query forKey:@"inQuery"];
+	NSMutableArray *queryFields = [NSMutableArray array];
+	NSMutableDictionary<NSString *, RptqQueryField *> *fieldByName = [NSMutableDictionary dictionary];
+	for (RptqObject *schemaField in schemaFields) {
+		RptqObject *field = [context insertObjectForEntity:@"RptqQueryField" identifier:0];
+		[field setValue:schemaField forKey:@"databaseSchemaField"];
+		[field setValue:queryTable forKey:@"inQueryTable"];
+		[queryFields addObject:field];
+		fieldByName[[schemaField valueForKey:@"name"]] = (RptqQueryField *)field;
+	}
+	[queryTable setValue:queryFields forKey:@"hasQueryFields"];
+	[document setValue:@[database] forKey:@"hasDatabaseSchemas"];
+
+	if (filterField.length > 0 && filterValue.length > 0) {
+		RptqQueryField *left = fieldByName[filterField];
+		RptqQueryPredicate *predicate = left != nil
+			? [RptqQueryPredicate newQueryPredicateFactoryWithLeftFieldID:left.identifier
+													   comparsonOperator:MADPredicateOperatorGreaterThan
+															andRightValue:filterValue
+											   forManagedObjectContext:context error:&error]
+			: nil;
+		if (predicate == nil) {
+			if (outError) *outError = error.localizedDescription ?: @"predicate failed";
+			[store close];
+			return nil;
+		}
+		[(RptqQuery *)query addHasQueryPredicateObject:predicate];
+	}
+	for (NSDictionary *groupDef in groupDefs) {
+		RptqQueryGroup *group = [RptqQueryGroup newQueryGroupQueryWithSortOrder:([groupDef[@"ascending"] boolValue] ? MADSortOrderAccending : MADSortOrderDecending)
+													 andManagedObjectContext:context];
+		group.hasField = fieldByName[groupDef[@"field"]];
+		group.weight = (int16_t)[groupDef[@"weight"] intValue];
+		RptqDocumentSection *header = [RptqDocumentSection newDocumentSectionOfType:MADDocumentSectionTypeGroupHeader forManagedObjectContext:context];
+		[group addHasSectionObject:header];
+		RptqDocumentSection *footer = [RptqDocumentSection newDocumentSectionOfType:MADDocumentSectionTypeGroupFooter forManagedObjectContext:context];
+		[group addHasSectionObject:footer];
+		[(RptqQuery *)query addHasQueryGroupsObject:group];
+	}
+	if (![context save:&error]) { if (outError) *outError = error.localizedDescription; [store close]; return nil; }
+	[store close];
+	MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL:store.gutsURL archiveURL:madURL];
+	writer.composed = NO;
+	if (![writer archive:YES]) { if (outError) *outError = @"archive failed"; return nil; }
+	return madURL.path;
+}
+
+static NSInteger MADSmokeCentsFromDecimalString(NSString *text) {
+	NSDecimalNumber *value = [NSDecimalNumber decimalNumberWithString:text ?: @""];
+	NSDecimalNumber *hundred = [NSDecimalNumber decimalNumberWithString:@"100"];
+	NSDecimalNumber *scaled = [value decimalNumberByMultiplyingBy:hundred];
+	NSDecimalNumber *roundedNumber = [scaled decimalNumberByRoundingAccordingToBehavior:[[NSDecimalNumberHandler alloc] initWithRoundingMode:NSRoundPlain scale:0 raiseOnExactness:NO raiseOnOverflow:NO raiseOnUnderflow:NO raiseOnDivideByZero:NO]];
+	if (roundedNumber == nil) return NSIntegerMax;
+	return (NSInteger)[roundedNumber longLongValue];
+}
+
+static NSString *MADSmokeCurrencyFromCents(NSInteger cents) {
+	NSInteger absCents = cents < 0 ? -cents : cents;
+	return [NSString stringWithFormat:@"%s$%ld.%02ld", cents < 0 ? "-" : "", (long)(absCents / 100), (long)(absCents % 100)];
+}
+
+static BOOL MADSmokeQuerySQLiteRows(NSString *databasePath, NSString *sql, NSMutableArray<NSArray<NSString *> *> *outRows) {
+	NSTask *task = [[NSTask alloc] init];
+	task.launchPath = @"/usr/bin/sqlite3";
+	task.arguments = @[@"-readonly", @"-separator", @"|", databasePath, sql];
+	NSPipe *pipe = [NSPipe pipe];
+	task.standardOutput = pipe;
+	task.standardError = [NSPipe pipe];
+	@try {
+		[task launch];
+	} @catch (__unused NSException *exception) {
+		return NO;
+	}
+	NSData *data = [[pipe fileHandleForReading] readDataToEndOfFile];
+	[task waitUntilExit];
+	if (task.terminationStatus != 0) return NO;
+	NSString *output = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+	for (NSString *line in [output componentsSeparatedByString:@"\n"]) {
+		if (line.length == 0) continue;
+		[outRows addObject:[line componentsSeparatedByString:@"|"]];
+	}
+	return YES;
+}
+
+static RptqQueryField *MADSmokeQueryFieldNamed(RptqQuery *query, NSString *name) {
+	for (RptqQueryTable *table in query.hasQueryTables) {
+		for (RptqQueryField *field in table.hasQueryFields) {
+			if ([field.databaseSchemaField.name isEqualToString:name]) return field;
+		}
+	}
+	return nil;
+}
+
+static NSUInteger MADSmokeRenderedBodyRows(MADReportFormatter *formatter) {
+	NSUInteger count = 0;
+	for (NSUInteger page = 0; page < formatter.reportLayout.count; page++) {
+		for (MADSectionRepresentation *section in formatter.reportLayout[page]) {
+			if (section.sectionType == MADDocumentSectionTypeBody) count++;
+		}
+	}
+	return count;
+}
+
+static int MADSmokeGroupAggregateSuite(NSString *appPath, NSString *repoRoot) {
+	(void)appPath;
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-smoke-ux2-group-%@", NSUUID.UUID.UUIDString]];
+	[fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSError *error = nil;
+	NSString *errText = nil;
+	#define GROUP_FAIL(code, ...) do { fprintf(stderr, __VA_ARGS__); [fm removeItemAtPath:root error:NULL]; return (code); } while (0)
+
+	// 0. Centralized conversion: one-based popup tags <-> zero-based levels.
+	for (NSUInteger count = 0; count <= 3; count++) {
+		for (int32_t level = -2; level <= 4; level++) {
+			NSInteger tag = [MADMacDesignerViewController aggregateScopeTagForGroupLevel:level groupCount:count];
+			if (level < 0 || (NSUInteger)level >= count) {
+				if (tag != NSNotFound) {
+					GROUP_FAIL(1, "FAIL: group conversion: invalid level %d for count %lu produced tag %ld\n",
+							   level, (unsigned long)count, (long)tag);
+				}
+				continue;
+			}
+			if (tag != (NSInteger)level + 1) {
+				GROUP_FAIL(2, "FAIL: group conversion: level %d -> tag %ld\n", level, (long)tag);
+			}
+			int32_t roundTrip = -99;
+			if (![MADMacDesignerViewController aggregateGroupLevel:&roundTrip forScopeTag:tag groupCount:count] ||
+				roundTrip != level) {
+				GROUP_FAIL(3, "FAIL: group conversion: tag %ld did not map back to level %d (got %d)\n",
+						   (long)tag, level, roundTrip);
+			}
+		}
+	}
+	int32_t sentinel = -77;
+	if ([MADMacDesignerViewController aggregateGroupLevel:&sentinel forScopeTag:0 groupCount:2] ||
+		[MADMacDesignerViewController aggregateGroupLevel:&sentinel forScopeTag:-1 groupCount:2] ||
+		[MADMacDesignerViewController aggregateGroupLevel:&sentinel forScopeTag:3 groupCount:2] ||
+		[MADMacDesignerViewController aggregateGroupLevel:&sentinel forScopeTag:NSIntegerMin groupCount:2] ||
+		sentinel != -77) {
+		GROUP_FAIL(4, "FAIL: group conversion: report/page/unresolved tags were accepted as group levels\n");
+	}
+
+	// 1. Invoice WHERE Total > 10 grouped by BillingCountry: 64 rows, 24
+	// countries, 94,232 cents; every rendered country subtotal verified against
+	// independent read-only SQLite exact cents.
+	NSString *invoiceDir = [root stringByAppendingPathComponent:@"invoice"];
+	[fm createDirectoryAtPath:invoiceDir withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSString *sampleChinook = [repoRoot stringByAppendingPathComponent:@"MADDesigner/Resources/Assets/Samples.xcassets/Data/chinook.dataset/chinook.sqlite3"];
+	NSString *chinookPath = [invoiceDir stringByAppendingPathComponent:@"chinook.sqlite3"];
+	if (![fm fileExistsAtPath:sampleChinook] || ![fm copyItemAtPath:sampleChinook toPath:chinookPath error:NULL]) {
+		GROUP_FAIL(5, "FAIL: group aggregate: could not copy the chinook sample\n");
+	}
+	NSString *invoiceMadPath = MADSmokeBuildGroupedStandardReport([NSURL fileURLWithPath:chinookPath],
+		[NSURL fileURLWithPath:[invoiceDir stringByAppendingPathComponent:@"InvoiceReport.mad"]],
+		@"Invoice",
+		@[@{ @"name": @"InvoiceId", @"type": @(MADDataTypeInteger) },
+		  @{ @"name": @"BillingCountry", @"type": @(MADDataTypeString) },
+		  @{ @"name": @"Total", @"type": @(MADDataTypeNumber), @"decimals": @2 }],
+		@"Total", @"10",
+		@[@{ @"field": @"BillingCountry", @"ascending": @YES, @"weight": @0 }],
+		&errText);
+	if (invoiceMadPath.length == 0) GROUP_FAIL(6, "FAIL: group aggregate: invoice report build failed: %s\n", errText.UTF8String ?: "unknown");
+	NSURL *invoiceMadURL = [NSURL fileURLWithPath:invoiceMadPath];
+	MADMacDocument *invoiceDoc = [[MADMacDocument alloc] initWithContentsOfURL:invoiceMadURL ofType:@"com.everydayapps.mad" error:&error];
+	if (invoiceDoc == nil) GROUP_FAIL(7, "FAIL: group aggregate: invoice open failed: %s\n", error.localizedDescription.UTF8String);
+	MADMacDesignerViewController *invoiceDesigner = [[MADMacDesignerViewController alloc] initWithDocument:invoiceDoc];
+	(void)invoiceDesigner.view;
+	[invoiceDesigner reloadFromDocument];
+	RptqQuery *invoiceQuery = invoiceDoc.reportQuery;
+	RptqQueryField *invoiceTotalField = MADSmokeQueryFieldNamed(invoiceQuery, @"Total");
+	RptqQueryField *invoiceIdField = MADSmokeQueryFieldNamed(invoiceQuery, @"InvoiceId");
+	RptqQueryField *invoiceCountryField = MADSmokeQueryFieldNamed(invoiceQuery, @"BillingCountry");
+	RptqDocumentSection *invoiceDetail = invoiceDoc.rptqDocument.hasDetailSection;
+	RptqDocumentSection *invoiceGroupFooter = nil;
+	for (RptqDocumentSection *section in [invoiceDoc orderedSections]) {
+		if ((MADDocumentSectionType)section.type == MADDocumentSectionTypeGroupFooter) { invoiceGroupFooter = section; break; }
+	}
+	if (invoiceDesigner == nil || invoiceTotalField == nil || invoiceDetail == nil || invoiceGroupFooter == nil) {
+		GROUP_FAIL(8, "FAIL: group aggregate: invoice document sections/fields missing\n");
+	}
+	[invoiceDesigner addDataField:invoiceIdField inSection:invoiceDetail atPoint:NSMakePoint(12.0, 4.0)];
+	[invoiceDesigner addDataField:invoiceCountryField inSection:invoiceDetail atPoint:NSMakePoint(80.0, 4.0)];
+	[invoiceDesigner addDataField:invoiceTotalField inSection:invoiceDetail atPoint:NSMakePoint(220.0, 4.0)];
+	RptqDocumentElementLabel *invoiceSubtotalLabel = [invoiceDesigner addStaticLabelInSection:invoiceGroupFooter atPoint:NSMakePoint(12.0, 4.0)];
+	invoiceSubtotalLabel.text = @"Subtotal";
+	RptqDocumentElementAggregate *invoiceAggregate =
+		[invoiceDesigner addAggregateWithFunction:MTAggregateFunctionTypeSum queryField:invoiceTotalField
+										 inSection:invoiceGroupFooter atPoint:NSMakePoint(120.0, 4.0)];
+	if (invoiceAggregate == nil || invoiceAggregate.groupType != MTAggregateGroupByTypeSection ||
+		![[invoiceQuery sortedQueryGroups] containsObject:invoiceGroupFooter.inGroup] ||
+		(uint32_t)invoiceAggregate.groupNumber != (uint32_t)[[invoiceQuery sortedQueryGroups] indexOfObject:invoiceGroupFooter.inGroup]) {
+		GROUP_FAIL(9, "FAIL: group aggregate: default group scope not derived from the owning band group (type=%d number=%d)\n",
+				   (int)invoiceAggregate.groupType, invoiceAggregate.groupNumber);
+	}
+	if (invoiceAggregate.groupNumber != 0) {
+		GROUP_FAIL(10, "FAIL: group aggregate: single-group insertion defaulted to level %d, expected 0\n", invoiceAggregate.groupNumber);
+	}
+	invoiceAggregate.numericFormat.enabled = YES;
+	invoiceAggregate.numericFormat.decimalCount = 2;
+	invoiceAggregate.numericFormat.locale = (id)@"en_US";
+	[invoiceDoc notifyDocumentMutated];
+	// Inspector round trip: selecting the aggregate maps level 0 to tag 1.
+	[invoiceDesigner.canvasView selectElement:invoiceAggregate extendSelection:NO];
+	[invoiceDesigner performSelector:@selector(syncInspectorFromSelection)];
+	NSPopUpButton *scopePopup = [invoiceDesigner valueForKey:@"aggregateScopePopup"];
+	NSString *selectedScopeTitle = scopePopup.selectedItem.title ?: @"";
+	if (scopePopup.selectedItem.tag != 1 || ![selectedScopeTitle hasPrefix:@"Group #1"]) {
+		GROUP_FAIL(11, "FAIL: group aggregate: inspector did not map level 0 to one-based Group #1 (tag=%ld title='%s')\n",
+				   (long)scopePopup.selectedItem.tag, selectedScopeTitle.UTF8String);
+	}
+	// Changing scope to Entire Report then back to Group #1 exercises the tag map.
+	[scopePopup selectItemWithTag:0];
+	[invoiceDesigner performSelector:@selector(aggregateScopeChanged:) withObject:scopePopup];
+	if (invoiceAggregate.groupType != MTAggregateGroupByTypeReport || invoiceAggregate.groupNumber != 0) {
+		GROUP_FAIL(12, "FAIL: group aggregate: changing scope to Entire Report stored type=%d number=%d\n",
+				   (int)invoiceAggregate.groupType, invoiceAggregate.groupNumber);
+	}
+	[scopePopup selectItemWithTag:1];
+	[invoiceDesigner performSelector:@selector(aggregateScopeChanged:) withObject:scopePopup];
+	if (invoiceAggregate.groupType != MTAggregateGroupByTypeSection || invoiceAggregate.groupNumber != 0) {
+		GROUP_FAIL(13, "FAIL: group aggregate: changing scope back to Group #1 stored type=%d number=%d\n",
+				   (int)invoiceAggregate.groupType, invoiceAggregate.groupNumber);
+	}
+	// Save, reopen, and confirm the stored zero-based level and inspector mapping.
+	error = nil;
+	if (!MADSmokeSaveToURLSynchronously(invoiceDoc, invoiceMadURL, NSSaveOperation, &error)) {
+		GROUP_FAIL(14, "FAIL: group aggregate: invoice save failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	[invoiceDoc updateChangeCount:NSChangeCleared];
+	[invoiceDoc close];
+	MADMacDocument *invoiceReopened = [[MADMacDocument alloc] initWithContentsOfURL:invoiceMadURL ofType:@"com.everydayapps.mad" error:&error];
+	if (invoiceReopened == nil) GROUP_FAIL(15, "FAIL: group aggregate: invoice reopen failed\n");
+	RptqDocumentElementAggregate *reopenedAggregate = nil;
+	for (RptqDocumentSection *section in [invoiceReopened orderedSections]) {
+		if ((MADDocumentSectionType)section.type != MADDocumentSectionTypeGroupFooter) continue;
+		for (RptqDocumentSectionRows *row in section.hasRows) {
+			for (RptqDocumentElement *el in row.hasObjects) {
+				if ([el isKindOfClass:[RptqDocumentElementAggregate class]]) { reopenedAggregate = (RptqDocumentElementAggregate *)el; break; }
+			}
+		}
+	}
+	if (reopenedAggregate == nil || reopenedAggregate.groupType != MTAggregateGroupByTypeSection ||
+		reopenedAggregate.groupNumber != 0) {
+		GROUP_FAIL(16, "FAIL: group aggregate: saved/reopened aggregate lost its zero-based level (type=%d number=%d)\n",
+				   reopenedAggregate != nil ? (int)reopenedAggregate.groupType : -99,
+				   reopenedAggregate != nil ? reopenedAggregate.groupNumber : -99);
+	}
+	MADMacDesignerViewController *reopenedDesigner = [[MADMacDesignerViewController alloc] initWithDocument:invoiceReopened];
+	(void)reopenedDesigner.view;
+	[reopenedDesigner reloadFromDocument];
+	[reopenedDesigner.canvasView selectElement:reopenedAggregate extendSelection:NO];
+	[reopenedDesigner performSelector:@selector(syncInspectorFromSelection)];
+	NSPopUpButton *reopenedPopup = [reopenedDesigner valueForKey:@"aggregateScopePopup"];
+	if (reopenedPopup.selectedItem.tag != 1 || ![(reopenedPopup.selectedItem.title ?: @"") hasPrefix:@"Group #1"]) {
+		GROUP_FAIL(17, "FAIL: group aggregate: reopened inspector did not map level 0 to Group #1\n");
+	}
+	// Refresh and render the saved report; verify independent SQLite exact cents
+	// and every rendered country subtotal.
+	MADMacViewerViewController *invoiceViewer = [[MADMacViewerViewController alloc] initWithDocument:invoiceReopened];
+	(void)invoiceViewer.view;
+	MADSmokeConfigureEnglishViewer(invoiceViewer);
+	if (!MADSmokeRefreshViewerAndWait(invoiceViewer, invoiceReopened, 60.0) || invoiceViewer.lastRefreshError != nil) {
+		GROUP_FAIL(18, "FAIL: group aggregate: invoice refresh/render failed: %s\n",
+				   invoiceViewer.lastRefreshError.description.UTF8String ?: "timed out");
+	}
+	MADHeadlessDocument *invoiceHeadless = invoiceReopened.headlessDocument;
+	if (invoiceHeadless.currentResult.numberOfRows != 64 ||
+		MADSmokeRenderedBodyRows(invoiceHeadless.reportFormatter) != 64) {
+		GROUP_FAIL(19, "FAIL: group aggregate: invoice rendered detail cardinality wrong (result=%lu rendered=%lu)\n",
+				   (unsigned long)invoiceHeadless.currentResult.numberOfRows,
+				   (unsigned long)MADSmokeRenderedBodyRows(invoiceHeadless.reportFormatter));
+	}
+	NSMutableArray<NSArray<NSString *> *> *sqlRows = [NSMutableArray array];
+	if (!MADSmokeQuerySQLiteRows(chinookPath,
+		@"SELECT BillingCountry, Total FROM Invoice WHERE Total > 10 ORDER BY BillingCountry, InvoiceId;", sqlRows) ||
+		sqlRows.count != 64) {
+		GROUP_FAIL(20, "FAIL: group aggregate: independent SQLite oracle returned %lu rows, expected 64\n", (unsigned long)sqlRows.count);
+	}
+	NSMutableDictionary<NSString *, NSNumber *> *expectedCountryCents = [NSMutableDictionary dictionary];
+	NSInteger totalCents = 0;
+	for (NSArray<NSString *> *row in sqlRows) {
+		if (row.count < 2) continue;
+		NSInteger cents = MADSmokeCentsFromDecimalString(row[1]);
+		expectedCountryCents[row[0]] = @(([expectedCountryCents[row[0]] integerValue] + cents));
+		totalCents += cents;
+	}
+	if (expectedCountryCents.count != 24 || totalCents != 94232) {
+		GROUP_FAIL(21, "FAIL: group aggregate: independent SQLite oracle gave %lu countries / %ld cents, expected 24 / 94232\n",
+				   (unsigned long)expectedCountryCents.count, (long)totalCents);
+	}
+	NSString *invoicePDFPath = [root stringByAppendingPathComponent:@"invoice.pdf"];
+	error = nil;
+	if (![invoiceViewer exportReviewedQuery:invoiceReopened.selectedQuery
+							 reviewedResult:invoiceHeadless.currentResult
+									 format:@"pdf" toURL:[NSURL fileURLWithPath:invoicePDFPath] error:&error]) {
+		GROUP_FAIL(22, "FAIL: group aggregate: invoice PDF export failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	PDFDocument *invoicePDF = [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:invoicePDFPath]];
+	NSString *invoiceText = invoicePDF.string ?: @"";
+	for (NSString *country in expectedCountryCents) {
+		NSString *expected = MADSmokeCurrencyFromCents([expectedCountryCents[country] integerValue]);
+		if (![invoiceText containsString:expected]) {
+			GROUP_FAIL(23, "FAIL: group aggregate: rendered PDF missing subtotal %s for %s (pdf='%s')\n",
+					   expected.UTF8String, country.UTF8String, invoiceText.UTF8String);
+		}
+	}
+	if ([invoiceText containsString:@"Could not render"]) {
+		GROUP_FAIL(24, "FAIL: group aggregate: rendered PDF reported a render error\n");
+	}
+	NSString *invoiceCSVPath = [root stringByAppendingPathComponent:@"invoice.csv"];
+	if (![invoiceViewer exportReviewedQuery:invoiceReopened.selectedQuery
+							   reviewedResult:invoiceHeadless.currentResult
+									   format:@"csv" toURL:[NSURL fileURLWithPath:invoiceCSVPath] error:&error]) {
+		GROUP_FAIL(25, "FAIL: group aggregate: invoice CSV export failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	NSString *invoiceCSV = [NSString stringWithContentsOfFile:invoiceCSVPath encoding:NSUTF8StringEncoding error:NULL];
+	if (MADSmokeNonEmptyLineCount(invoiceCSV) != 65) {
+		GROUP_FAIL(26, "FAIL: group aggregate: CSV detail-row scope changed (%lu lines, expected 65)\n",
+				   (unsigned long)MADSmokeNonEmptyLineCount(invoiceCSV));
+	}
+	[invoiceReopened updateChangeCount:NSChangeCleared];
+	[invoiceReopened close];
+	fprintf(stderr, "PASS: group aggregate: Invoice WHERE Total > 10 grouped by BillingCountry rendered 64 detail rows and all 24 country subtotals matching %ld exact cents\n", (long)totalCents);
+
+	// 2. Nested groups with unequal inner/outer sums, repeated child names across
+	// parents, a page break, and inner/outer aggregate band ownership.
+	NSString *ledgerDir = [root stringByAppendingPathComponent:@"ledger"];
+	[fm createDirectoryAtPath:ledgerDir withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSString *ledgerDB = [ledgerDir stringByAppendingPathComponent:@"ledger.sqlite3"];
+	NSMutableArray<NSString *> *ledgerSQL = [NSMutableArray arrayWithObject:@"CREATE TABLE ledger (parent TEXT, child TEXT, amount NUMERIC(12,2));"];
+	for (NSUInteger i = 0; i < 60; i++) {
+		[ledgerSQL addObject:@"INSERT INTO ledger VALUES ('East', 'Rent', 2.50);"];
+	}
+	for (NSUInteger i = 0; i < 3; i++) [ledgerSQL addObject:@"INSERT INTO ledger VALUES ('East', 'Utilities', 10.00);"];
+	for (NSUInteger i = 0; i < 5; i++) [ledgerSQL addObject:@"INSERT INTO ledger VALUES ('West', 'Rent', 10.00);"];
+	[ledgerSQL addObject:@"INSERT INTO ledger VALUES ('West', 'Utilities', 25.00);"];
+	[ledgerSQL addObject:@"INSERT INTO ledger VALUES ('West', 'Utilities', 50.50);"];
+	if (!MADSmokeRunSQLite([NSURL fileURLWithPath:ledgerDB], ledgerSQL)) {
+		GROUP_FAIL(27, "FAIL: group aggregate: could not create ledger source\n");
+	}
+	NSString *ledgerMadPath = MADSmokeBuildGroupedStandardReport([NSURL fileURLWithPath:ledgerDB],
+		[NSURL fileURLWithPath:[ledgerDir stringByAppendingPathComponent:@"Ledger.mad"]],
+		@"ledger",
+		@[@{ @"name": @"parent", @"type": @(MADDataTypeString) },
+		  @{ @"name": @"child", @"type": @(MADDataTypeString) },
+		  @{ @"name": @"amount", @"type": @(MADDataTypeNumber), @"decimals": @2 }],
+		nil, nil,
+		@[@{ @"field": @"parent", @"ascending": @YES, @"weight": @0 },
+		  @{ @"field": @"child", @"ascending": @YES, @"weight": @1 }],
+		&errText);
+	if (ledgerMadPath.length == 0) GROUP_FAIL(28, "FAIL: group aggregate: ledger build failed: %s\n", errText.UTF8String ?: "unknown");
+	NSURL *ledgerMadURL = [NSURL fileURLWithPath:ledgerMadPath];
+	MADMacDocument *ledgerDoc = [[MADMacDocument alloc] initWithContentsOfURL:ledgerMadURL ofType:@"com.everydayapps.mad" error:&error];
+	if (ledgerDoc == nil) GROUP_FAIL(29, "FAIL: group aggregate: ledger open failed\n");
+	MADMacDesignerViewController *ledgerDesigner = [[MADMacDesignerViewController alloc] initWithDocument:ledgerDoc];
+	(void)ledgerDesigner.view;
+	[ledgerDesigner reloadFromDocument];
+	RptqQuery *ledgerQuery = ledgerDoc.reportQuery;
+	NSArray<RptqQueryGroup *> *ledgerGroups = [ledgerQuery sortedQueryGroups];
+	if (ledgerGroups.count != 2) GROUP_FAIL(30, "FAIL: group aggregate: ledger expected two groups, saw %lu\n", (unsigned long)ledgerGroups.count);
+	RptqDocumentSection *outerHeader = [RptqDocumentSection headerSectionInSections:ledgerGroups[0].hasSection];
+	RptqDocumentSection *outerFooter = [RptqDocumentSection footerSectionInSections:ledgerGroups[0].hasSection];
+	RptqDocumentSection *innerHeader = [RptqDocumentSection headerSectionInSections:ledgerGroups[1].hasSection];
+	RptqDocumentSection *innerFooter = [RptqDocumentSection footerSectionInSections:ledgerGroups[1].hasSection];
+	if (outerHeader == nil || outerFooter == nil || innerHeader == nil || innerFooter == nil) {
+		GROUP_FAIL(31, "FAIL: group aggregate: ledger group bands missing\n");
+	}
+	RptqDocumentSection *ledgerDetail = ledgerDoc.rptqDocument.hasDetailSection;
+	RptqQueryField *parentField = MADSmokeQueryFieldNamed(ledgerQuery, @"parent");
+	RptqQueryField *childField = MADSmokeQueryFieldNamed(ledgerQuery, @"child");
+	RptqQueryField *amountField = MADSmokeQueryFieldNamed(ledgerQuery, @"amount");
+	[ledgerDesigner addDataField:parentField inSection:outerHeader atPoint:NSMakePoint(12.0, 4.0)];
+	[ledgerDesigner addDataField:childField inSection:innerHeader atPoint:NSMakePoint(120.0, 4.0)];
+	[ledgerDesigner addDataField:parentField inSection:ledgerDetail atPoint:NSMakePoint(12.0, 4.0)];
+	[ledgerDesigner addDataField:childField inSection:ledgerDetail atPoint:NSMakePoint(100.0, 4.0)];
+	[ledgerDesigner addDataField:amountField inSection:ledgerDetail atPoint:NSMakePoint(200.0, 4.0)];
+	// Section order lists inner footers before outer footers; derive each band's
+	// owning query group so the defaults are outer=0, inner=1.
+	RptqDocumentElementAggregate *innerAgg =
+		[ledgerDesigner addAggregateWithFunction:MTAggregateFunctionTypeSum queryField:amountField
+										 inSection:innerFooter atPoint:NSMakePoint(220.0, 4.0)];
+	RptqDocumentElementAggregate *outerAgg =
+		[ledgerDesigner addAggregateWithFunction:MTAggregateFunctionTypeSum queryField:amountField
+										 inSection:outerFooter atPoint:NSMakePoint(220.0, 4.0)];
+	if (innerAgg == nil || outerAgg == nil ||
+		innerAgg.groupNumber != 1 || outerAgg.groupNumber != 0 ||
+		innerAgg.groupType != MTAggregateGroupByTypeSection || outerAgg.groupType != MTAggregateGroupByTypeSection) {
+		GROUP_FAIL(32, "FAIL: group aggregate: inner/outer footer defaults wrong (inner=%d/%d outer=%d/%d)\n",
+				   innerAgg != nil ? (int)innerAgg.groupType : -99, innerAgg != nil ? innerAgg.groupNumber : -99,
+				   outerAgg != nil ? (int)outerAgg.groupType : -99, outerAgg != nil ? outerAgg.groupNumber : -99);
+	}
+	for (RptqDocumentElementAggregate *agg in @[innerAgg, outerAgg]) {
+		agg.functionType = MTAggregateFunctionTypeSum;
+		agg.aggregateField = amountField;
+		agg.numericFormat.enabled = YES;
+		agg.numericFormat.decimalCount = 2;
+		agg.numericFormat.locale = (id)@"en_US";
+	}
+	// Duplicate preserves the stored level; undo/redo of the inner insertion.
+	[ledgerDesigner.canvasView selectElement:innerAgg extendSelection:NO];
+	[ledgerDesigner performSelector:@selector(syncInspectorFromSelection)];
+	NSPopUpButton *ledgerPopup = [ledgerDesigner valueForKey:@"aggregateScopePopup"];
+	if (ledgerPopup.selectedItem.tag != 2 || ![(ledgerPopup.selectedItem.title ?: @"") hasPrefix:@"Group #2"]) {
+		GROUP_FAIL(33, "FAIL: group aggregate: inner band level 1 mapped to popup tag %ld ('%s'), expected 2 (Group #2)\n",
+				   (long)ledgerPopup.selectedItem.tag, (ledgerPopup.selectedItem.title ?: @"").UTF8String);
+	}
+	[ledgerDesigner.canvasView selectElement:outerAgg extendSelection:NO];
+	[ledgerDesigner performSelector:@selector(syncInspectorFromSelection)];
+	if (ledgerPopup.selectedItem.tag != 1 || ![(ledgerPopup.selectedItem.title ?: @"") hasPrefix:@"Group #1"]) {
+		GROUP_FAIL(34, "FAIL: group aggregate: outer band level 0 mapped to popup tag %ld ('%s'), expected 1 (Group #1)\n",
+				   (long)ledgerPopup.selectedItem.tag, (ledgerPopup.selectedItem.title ?: @"").UTF8String);
+	}
+	// Refresh, render and check actual inner and outer totals plus the page break.
+	[ledgerDoc notifyDocumentMutated];
+	MADMacViewerViewController *ledgerViewer = [[MADMacViewerViewController alloc] initWithDocument:ledgerDoc];
+	(void)ledgerViewer.view;
+	MADSmokeConfigureEnglishViewer(ledgerViewer);
+	if (!MADSmokeRefreshViewerAndWait(ledgerViewer, ledgerDoc, 60.0) || ledgerViewer.lastRefreshError != nil) {
+		GROUP_FAIL(35, "FAIL: group aggregate: ledger refresh/render failed: %s\n",
+				   ledgerViewer.lastRefreshError.description.UTF8String ?: "timed out");
+	}
+	MADReportFormatter *ledgerFormatter = ledgerDoc.headlessDocument.reportFormatter;
+	if (MADSmokeRenderedBodyRows(ledgerFormatter) != 70 || ledgerFormatter.reportLayout.count < 2) {
+		GROUP_FAIL(36, "FAIL: group aggregate: ledger rendered rows/pages wrong (rows=%lu pages=%lu)\n",
+				   (unsigned long)MADSmokeRenderedBodyRows(ledgerFormatter), (unsigned long)ledgerFormatter.reportLayout.count);
+	}
+	NSMutableArray<NSArray<NSString *> *> *ledgerRows = [NSMutableArray array];
+	if (!MADSmokeQuerySQLiteRows(ledgerDB, @"SELECT parent, child, amount FROM ledger ORDER BY parent, child, rowid;", ledgerRows) ||
+		ledgerRows.count != 70) {
+		GROUP_FAIL(37, "FAIL: group aggregate: ledger SQLite oracle returned %lu rows\n", (unsigned long)ledgerRows.count);
+	}
+	NSMutableDictionary<NSString *, NSNumber *> *childCents = [NSMutableDictionary dictionary];
+	NSMutableDictionary<NSString *, NSNumber *> *parentCents = [NSMutableDictionary dictionary];
+	for (NSArray<NSString *> *row in ledgerRows) {
+		if (row.count < 3) continue;
+		NSInteger cents = MADSmokeCentsFromDecimalString(row[2]);
+		NSString *childKey = [NSString stringWithFormat:@"%@/%@", row[0], row[1]];
+		childCents[childKey] = @([childCents[childKey] integerValue] + cents);
+		parentCents[row[0]] = @([parentCents[row[0]] integerValue] + cents);
+	}
+	NSDictionary<NSString *, NSNumber *> *expectedChild = @{
+		@"East/Rent": @15000, @"East/Utilities": @3000,
+		@"West/Rent": @5000, @"West/Utilities": @7550
+	};
+	NSDictionary<NSString *, NSNumber *> *expectedParent = @{ @"East": @18000, @"West": @12550 };
+	if (![childCents isEqualToDictionary:expectedChild] || ![parentCents isEqualToDictionary:expectedParent]) {
+		GROUP_FAIL(38, "FAIL: group aggregate: ledger oracle mismatch (%s / %s)\n",
+				   childCents.description.UTF8String, parentCents.description.UTF8String);
+	}
+	NSString *ledgerPDFPath = [root stringByAppendingPathComponent:@"ledger.pdf"];
+	error = nil;
+	if (![ledgerViewer exportReviewedQuery:ledgerDoc.selectedQuery reviewedResult:ledgerDoc.headlessDocument.currentResult
+									format:@"pdf" toURL:[NSURL fileURLWithPath:ledgerPDFPath] error:&error]) {
+		GROUP_FAIL(39, "FAIL: group aggregate: ledger PDF export failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	PDFDocument *ledgerPDF = [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:ledgerPDFPath]];
+	NSString *ledgerText = ledgerPDF.string ?: @"";
+	if (ledgerPDF == nil || ledgerPDF.pageCount < 2 || [ledgerText containsString:@"Could not render"]) {
+		GROUP_FAIL(40, "FAIL: group aggregate: ledger PDF pages/error wrong (pages=%lu)\n", (unsigned long)ledgerPDF.pageCount);
+	}
+	for (NSString *expected in @[@"$150.00", @"$30.00", @"$50.00", @"$75.50", @"$180.00", @"$125.50"]) {
+		if (![ledgerText containsString:expected]) {
+			GROUP_FAIL(41, "FAIL: group aggregate: ledger rendered PDF missing %s (text='%s')\n",
+					   expected.UTF8String, ledgerText.UTF8String);
+		}
+	}
+	// Save with duplicates and reopen: duplicate preserves inner level 1; undo/redo
+	// of a new insertion keeps the derived level.
+	[ledgerDesigner.canvasView selectElement:innerAgg extendSelection:NO];
+	[ledgerDesigner duplicateSelectedElementsAction:nil];
+	RptqDocumentElementAggregate *innerDup = nil;
+	for (RptqDocumentSectionRows *row in innerFooter.hasRows) {
+		for (RptqDocumentElement *el in row.hasObjects) {
+			if ([el isKindOfClass:[RptqDocumentElementAggregate class]] && el != innerAgg) {
+				innerDup = (RptqDocumentElementAggregate *)el;
+			}
+		}
+	}
+	if (innerDup == nil || innerDup.groupType != MTAggregateGroupByTypeSection || innerDup.groupNumber != 1) {
+		GROUP_FAIL(42, "FAIL: group aggregate: duplicate lost the stored inner level (dup=%p level=%d)\n",
+				   innerDup, innerDup != nil ? innerDup.groupNumber : -99);
+	}
+	// Undo/redo of a fresh aggregate insertion in the inner footer.
+	RptqDocumentElementAggregate *undoAgg =
+		[ledgerDesigner addAggregateWithFunction:MTAggregateFunctionTypeSum queryField:amountField
+										 inSection:innerFooter atPoint:NSMakePoint(40.0, 60.0)];
+	NSUndoManager *undoMgr = ledgerDoc.undoManager;
+	if (undoAgg == nil || undoMgr == nil) GROUP_FAIL(43, "FAIL: group aggregate: undo fixture could not insert or has no undo manager\n");
+	[undoMgr undo];
+	BOOL undoRemoved = YES;
+	for (RptqDocumentSectionRows *row in innerFooter.hasRows) {
+		if ([row.hasObjects containsObject:undoAgg]) undoRemoved = NO;
+	}
+	[undoMgr redo];
+	BOOL redoRestored = NO;
+	for (RptqDocumentSectionRows *row in innerFooter.hasRows) {
+		if ([row.hasObjects containsObject:undoAgg]) redoRestored = YES;
+	}
+	if (!undoRemoved || !redoRestored || undoAgg.groupNumber != 1) {
+		GROUP_FAIL(44, "FAIL: group aggregate: undo/redo did not remove/restore the derived-level aggregate (removed=%d restored=%d level=%d)\n",
+				   undoRemoved, redoRestored, undoAgg.groupNumber);
+	}
+	// Remove the undo probe so saved rendered output stays deterministic.
+	for (RptqDocumentSectionRows *row in innerFooter.hasRows) {
+		if ([row.hasObjects containsObject:undoAgg]) [row removeHasObjectsObject:undoAgg];
+	}
+	undoAgg.inSectionRow = nil;
+	[ledgerDesigner.canvasView clearElementSelection];
+	[ledgerDoc notifyDocumentMutated];
+	error = nil;
+	if (!MADSmokeSaveToURLSynchronously(ledgerDoc, ledgerMadURL, NSSaveOperation, &error)) {
+		GROUP_FAIL(45, "FAIL: group aggregate: ledger save failed: %s\n", error.localizedDescription.UTF8String);
+	}
+	[ledgerDoc updateChangeCount:NSChangeCleared];
+	[ledgerDoc close];
+	MADMacDocument *ledgerReopened = [[MADMacDocument alloc] initWithContentsOfURL:ledgerMadURL ofType:@"com.everydayapps.mad" error:&error];
+	if (ledgerReopened == nil) GROUP_FAIL(46, "FAIL: group aggregate: ledger reopen failed\n");
+	NSMutableArray<NSNumber *> *reopenedLevels = [NSMutableArray array];
+	for (RptqDocumentSection *section in [ledgerReopened orderedSections]) {
+		for (RptqDocumentSectionRows *row in section.hasRows) {
+			for (RptqDocumentElement *el in row.hasObjects) {
+				if ([el isKindOfClass:[RptqDocumentElementAggregate class]]) {
+					[reopenedLevels addObject:@(((RptqDocumentElementAggregate *)el).groupNumber)];
+				}
+			}
+		}
+	}
+	if (reopenedLevels.count != 3 || ![[NSSet setWithArray:reopenedLevels] isEqualToSet:[NSSet setWithArray:@[@0, @1]]]) {
+		GROUP_FAIL(47, "FAIL: group aggregate: reopened ledger aggregate levels wrong (%s)\n", reopenedLevels.description.UTF8String);
+	}
+
+	// 3. Unresolved stored levels are rejected, never reinterpreted.
+	MADMacDocument *unresolvedDoc = [[MADMacDocument alloc] initWithContentsOfURL:invoiceMadURL ofType:@"com.everydayapps.mad" error:&error];
+	if (unresolvedDoc == nil) GROUP_FAIL(48, "FAIL: group aggregate: unresolved fixture open failed\n");
+	RptqDocumentElementAggregate *unresolvedAggregate = nil;
+	RptqDocumentSection *unresolvedFooter = nil;
+	for (RptqDocumentSection *section in [unresolvedDoc orderedSections]) {
+		if ((MADDocumentSectionType)section.type != MADDocumentSectionTypeGroupFooter) continue;
+		for (RptqDocumentSectionRows *row in section.hasRows) {
+			for (RptqDocumentElement *el in row.hasObjects) {
+				if ([el isKindOfClass:[RptqDocumentElementAggregate class]]) {
+					unresolvedAggregate = (RptqDocumentElementAggregate *)el;
+					unresolvedFooter = section;
+				}
+			}
+		}
+	}
+	if (unresolvedAggregate == nil) GROUP_FAIL(49, "FAIL: group aggregate: unresolved fixture missing aggregate\n");
+	unresolvedAggregate.groupNumber = 5;
+	[unresolvedDoc notifyDocumentMutated];
+	MADMacDesignerViewController *unresolvedDesigner = [[MADMacDesignerViewController alloc] initWithDocument:unresolvedDoc];
+	(void)unresolvedDesigner.view;
+	[unresolvedDesigner reloadFromDocument];
+	[unresolvedDesigner.canvasView selectElement:unresolvedAggregate extendSelection:NO];
+	[unresolvedDesigner performSelector:@selector(syncInspectorFromSelection)];
+	NSPopUpButton *unresolvedPopup = [unresolvedDesigner valueForKey:@"aggregateScopePopup"];
+	if (![(unresolvedPopup.selectedItem.title ?: @"") containsString:@"Unavailable group level"] ||
+		unresolvedPopup.selectedItem.tag == 0) {
+		GROUP_FAIL(50, "FAIL: group aggregate: unresolved stored level was silently mapped ('%s' tag=%ld)\n",
+				   (unresolvedPopup.selectedItem.title ?: @"").UTF8String, (long)unresolvedPopup.selectedItem.tag);
+	}
+	[unresolvedDesigner performSelector:@selector(aggregateScopeChanged:) withObject:unresolvedPopup];
+	if (unresolvedAggregate.groupType != MTAggregateGroupByTypeSection || unresolvedAggregate.groupNumber != 5) {
+		GROUP_FAIL(51, "FAIL: group aggregate: unresolved scope selection mutated stored level to %d\n", unresolvedAggregate.groupNumber);
+	}
+	MADMacViewerViewController *unresolvedViewer = [[MADMacViewerViewController alloc] initWithDocument:unresolvedDoc];
+	(void)unresolvedViewer.view;
+	MADSmokeConfigureEnglishViewer(unresolvedViewer);
+	if (!MADSmokeRefreshViewerAndWait(unresolvedViewer, unresolvedDoc, 60.0) ||
+		![unresolvedViewer.statusLabel.stringValue containsString:@"Could not render the report."] ||
+		!(unresolvedViewer.statusLabel.accessibilityHelp ?: @"").length) {
+		GROUP_FAIL(52, "FAIL: group aggregate: unresolved level was not rejected at render (status='%s')\n",
+				   unresolvedViewer.statusLabel.stringValue.UTF8String);
+	}
+	[unresolvedDoc updateChangeCount:NSChangeCleared];
+	[unresolvedDoc close];
+
+	// 4. The sort display typo is corrected and human group display numbering is
+	// one-based for a stored zero-based level.
+	if ([RptqDocumentElementAggregate displayGroupNumberForStoredLevel:0] != 1 ||
+		[RptqDocumentElementAggregate displayGroupNumberForStoredLevel:1] != 2 ||
+		[RptqDocumentElementAggregate displayGroupNumberForStoredLevel:-1] != -1) {
+		GROUP_FAIL(54, "FAIL: group aggregate: display group numbering is not one-based\n");
+	}
+	RptqQueryGroup *sortProbe = ledgerReopened.reportQuery.sortedQueryGroups.firstObject;
+	if (sortProbe == nil || ![sortProbe.sortDisplayNice isEqualToString:@"ascending"]) {
+		GROUP_FAIL(53, "FAIL: group aggregate: sort display text is '%s'\n", sortProbe.sortDisplayNice.UTF8String ?: "nil");
+	}
+	[ledgerReopened updateChangeCount:NSChangeCleared];
+	[ledgerReopened close];
+	printf("PASS: Group aggregates: centralized one-based/zero-based scope conversion, band-owned defaults, inspector/save/reopen/duplicate/undo-redo, unresolved rejection, Invoice 24-country exact-cent subtotals (64 rows) and nested unequal inner/outer group totals across a page break verified\n");
+	#undef GROUP_FAIL
+	[fm removeItemAtPath:root error:NULL];
+	return 0;
+}
+
+static int MADSmokeViewerUXSuite(NSString *appPath, NSString *repoRoot) {
+	(void)appPath; (void)repoRoot;
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-smoke-ux2-ui-%@", NSUUID.UUID.UUIDString]];
+	[fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSError *error = nil;
+	NSString *errText = nil;
+	[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+	#define UI_FAIL(code, ...) do { fprintf(stderr, __VA_ARGS__); [fm removeItemAtPath:root error:NULL]; return (code); } while (0)
+
+	// 1. Empty state: no report document.
+	MADMacDocument *noDocHolder = [[MADMacDocument alloc] init];
+	MADMacViewerViewController *noDocViewer = [[MADMacViewerViewController alloc] initWithDocument:noDocHolder];
+	(void)noDocViewer.view;
+	MADSmokeConfigureEnglishViewer(noDocViewer);
+	[noDocViewer reloadPreview];
+	NSView *emptyView = [noDocViewer valueForKey:@"emptyStateView"];
+	NSButton *emptyButton = [noDocViewer valueForKey:@"emptyStateRefreshButton"];
+	if (emptyView == nil || emptyView.hidden ||
+		![(NSString *)[noDocViewer valueForKey:@"emptyStateStateIdentifier"] isEqualToString:@"no-document"] ||
+		![(NSString *)[(NSTextField *)[noDocViewer valueForKey:@"emptyStateTitleLabel"] stringValue] isEqualToString:@"No report open"] ||
+		emptyButton == nil || emptyButton.enabled ||
+		![emptyButton.accessibilityLabel isEqualToString:@"Refresh Report"] ||
+		emptyButton.target != noDocViewer || emptyButton.action != @selector(refreshReportAction:)) {
+		UI_FAIL(1, "FAIL: viewer empty state: no-document state missing or refresh action not routed (id=%s title=%s)\n",
+				[[noDocViewer valueForKey:@"emptyStateStateIdentifier"] description].UTF8String,
+				[(NSTextField *)[noDocViewer valueForKey:@"emptyStateTitleLabel"] stringValue].UTF8String);
+	}
+
+	// 2. Empty state: no result yet; Refresh Report button executes the existing
+	// refresh command and the pages replace the empty state.
+	NSString *dir2 = [root stringByAppendingPathComponent:@"no-result"];
+	NSString *path2 = MADSmokeBuildItemsReport(dir2, 2, YES, &errText);
+	NSURL *url2 = [NSURL fileURLWithPath:path2];
+	MADMacDocument *doc2 = [[MADMacDocument alloc] initWithContentsOfURL:url2 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc2 == nil) UI_FAIL(2, "FAIL: viewer empty state: fixture open failed\n");
+	MADMacViewerViewController *viewer2 = [[MADMacViewerViewController alloc] initWithDocument:doc2];
+	(void)viewer2.view;
+	MADSmokeConfigureEnglishViewer(viewer2);
+	[viewer2 reloadPreview];
+	emptyView = [viewer2 valueForKey:@"emptyStateView"];
+	emptyButton = [viewer2 valueForKey:@"emptyStateRefreshButton"];
+	if (emptyView.hidden ||
+		![(NSString *)[viewer2 valueForKey:@"emptyStateStateIdentifier"] isEqualToString:@"no-result"] ||
+		[(NSTextField *)[viewer2 valueForKey:@"emptyStateTitleLabel"] stringValue].length == 0 ||
+		[(NSTextField *)[viewer2 valueForKey:@"emptyStateMessageLabel"] stringValue].length == 0 ||
+		!emptyButton.enabled || emptyButton.target != viewer2 || emptyButton.action != @selector(refreshReportAction:) ||
+		viewer2.exportButton.enabled || viewer2.printButton.enabled) {
+		UI_FAIL(3, "FAIL: viewer empty state: no-result state wrong (id=%s title='%s')\n",
+				[[viewer2 valueForKey:@"emptyStateStateIdentifier"] description].UTF8String,
+				[(NSTextField *)[viewer2 valueForKey:@"emptyStateTitleLabel"] stringValue].UTF8String);
+	}
+	NSUInteger refreshBefore2 = viewer2.refreshGeneration;
+	[viewer2 performSelector:@selector(printReportAction:) withObject:nil];
+	if (viewer2.refreshGeneration != refreshBefore2 || viewer2.activeRefreshGeneration != 0 ||
+		doc2.refreshQueue.operationCount != 0) {
+		UI_FAIL(26, "FAIL: viewer empty state: Print implicitly started a refresh\n");
+	}
+	[emptyButton performClick:nil];
+	BOOL refreshed2 = MADSmokePumpUntil(^BOOL{
+		return viewer2.refreshGeneration == refreshBefore2 + 1 && viewer2.activeRefreshGeneration == 0 &&
+			doc2.refreshQueue.operationCount == 0 && viewer2.pdfView.document != nil;
+	}, 30.0);
+	if (!refreshed2 || !emptyView.hidden || viewer2.pdfView.document.pageCount == 0 ||
+		!viewer2.exportButton.enabled || !viewer2.printButton.enabled) {
+		UI_FAIL(4, "FAIL: viewer empty state: Refresh Report action did not run the refresh and show pages (state=%s export=%d print=%d)\n",
+				[[viewer2 valueForKey:@"emptyStateStateIdentifier"] description].UTF8String,
+				viewer2.exportButton.enabled, viewer2.printButton.enabled);
+	}
+	[doc2 updateChangeCount:NSChangeCleared];
+	[doc2 close];
+
+	// 3. Empty state: refreshing (with no prior result) and failed with no result.
+	NSString *dir3 = [root stringByAppendingPathComponent:@"refreshing"];
+	NSString *path3 = MADSmokeBuildItemsReport(dir3, 2, YES, &errText);
+	NSURL *url3 = [NSURL fileURLWithPath:path3];
+	MADSmokeHoldingDocument *doc3 = [[MADSmokeHoldingDocument alloc] initWithContentsOfURL:url3
+																					ofType:@"com.everydayapps.mad" error:&error];
+	if (doc3 == nil) UI_FAIL(5, "FAIL: viewer empty state: holding fixture open failed\n");
+	MADMacViewerViewController *viewer3 = [[MADMacViewerViewController alloc] initWithDocument:doc3];
+	(void)viewer3.view;
+	MADSmokeConfigureEnglishViewer(viewer3);
+	doc3.holdsRefreshCompletion = YES;
+	[viewer3 reloadPreview];
+	[viewer3 refreshReportAction:nil];
+	emptyView = [viewer3 valueForKey:@"emptyStateView"];
+	emptyButton = [viewer3 valueForKey:@"emptyStateRefreshButton"];
+	if (emptyView.hidden ||
+		![(NSString *)[viewer3 valueForKey:@"emptyStateStateIdentifier"] isEqualToString:@"refreshing"] ||
+		emptyButton.enabled || viewer3.exportButton.enabled || viewer3.printButton.enabled) {
+		UI_FAIL(6, "FAIL: viewer empty state: refreshing state or conflicting action state wrong (id=%s export=%d print=%d)\n",
+				[[viewer3 valueForKey:@"emptyStateStateIdentifier"] description].UTF8String,
+				viewer3.exportButton.enabled, viewer3.printButton.enabled);
+	}
+	[doc3 releaseHeldRefreshCompletion];
+	MADSmokePumpUntil(^BOOL{ return viewer3.activeRefreshGeneration == 0 && doc3.refreshQueue.operationCount == 0; }, 20.0);
+	if (!emptyView.hidden || viewer3.pdfView.document == nil) {
+		UI_FAIL(7, "FAIL: viewer empty state: refreshing state did not clear when pages appeared\n");
+	}
+	[doc3 updateChangeCount:NSChangeCleared];
+	[doc3 close];
+
+	NSString *dir4 = [root stringByAppendingPathComponent:@"failed"];
+	NSString *path4 = MADSmokeBuildItemsReport(dir4, 2, YES, &errText);
+	NSURL *url4 = [NSURL fileURLWithPath:path4];
+	NSString *source4 = [dir4 stringByAppendingPathComponent:@"items.sqlite3"];
+	NSString *away4 = [source4 stringByAppendingString:@".away"];
+	MADMacDocument *doc4 = [[MADMacDocument alloc] initWithContentsOfURL:url4 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc4 == nil) UI_FAIL(8, "FAIL: viewer empty state: failure fixture open failed\n");
+	[fm moveItemAtPath:source4 toPath:away4 error:NULL];
+	MADMacViewerViewController *viewer4 = [[MADMacViewerViewController alloc] initWithDocument:doc4];
+	(void)viewer4.view;
+	MADSmokeConfigureEnglishViewer(viewer4);
+	[viewer4 reloadPreview];
+	MADSmokeRefreshIdentity id4 = {0, 0};
+	if (!MADSmokeBeginViewerRefresh(viewer4, doc4, &id4) ||
+		!MADSmokeWaitForViewerRefreshIdentity(viewer4, doc4, id4, 20.0)) {
+		[fm moveItemAtPath:away4 toPath:source4 error:NULL];
+		UI_FAIL(9, "FAIL: viewer empty state: failure refresh did not complete\n");
+	}
+	emptyView = [viewer4 valueForKey:@"emptyStateView"];
+	emptyButton = [viewer4 valueForKey:@"emptyStateRefreshButton"];
+	if (emptyView.hidden || viewer4.lastRefreshError == nil ||
+		![(NSString *)[viewer4 valueForKey:@"emptyStateStateIdentifier"] isEqualToString:@"failed"] ||
+		![(NSString *)[(NSTextField *)[viewer4 valueForKey:@"emptyStateTitleLabel"] stringValue] isEqualToString:@"Refresh failed"] ||
+		!emptyButton.enabled ||
+		viewer4.statusLabel.stringValue.length == 0) {
+		UI_FAIL(10, "FAIL: viewer empty state: failed state missing (id=%s title='%s')\n",
+				[[viewer4 valueForKey:@"emptyStateStateIdentifier"] description].UTF8String,
+				[(NSTextField *)[viewer4 valueForKey:@"emptyStateTitleLabel"] stringValue].UTF8String);
+	}
+	[fm moveItemAtPath:away4 toPath:source4 error:NULL];
+	[doc4 discardRecoverySession];
+	[doc4 close];
+
+	// 4. Zero rows and layoutless data: distinct state, existing row grid preserved.
+	NSString *dir5 = [root stringByAppendingPathComponent:@"zero-rows"];
+	NSString *path5 = MADSmokeBuildItemsReport(dir5, 0, YES, &errText);
+	NSURL *url5 = [NSURL fileURLWithPath:path5];
+	MADMacDocument *doc5 = [[MADMacDocument alloc] initWithContentsOfURL:url5 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc5 == nil) UI_FAIL(11, "FAIL: viewer empty state: zero-row fixture open failed\n");
+	MADMacViewerViewController *viewer5 = [[MADMacViewerViewController alloc] initWithDocument:doc5];
+	(void)viewer5.view;
+	MADSmokeConfigureEnglishViewer(viewer5);
+	MADSmokeRefreshIdentity id5 = {0, 0};
+	if (!MADSmokeBeginViewerRefresh(viewer5, doc5, &id5) ||
+		!MADSmokeWaitForViewerRefreshIdentity(viewer5, doc5, id5, 20.0)) {
+		UI_FAIL(12, "FAIL: viewer empty state: zero-row refresh did not complete\n");
+	}
+	emptyView = [viewer5 valueForKey:@"emptyStateView"];
+	NSString *zeroID = [viewer5 valueForKey:@"emptyStateStateIdentifier"];
+	if (viewer5.pdfView.document.pageCount == 0) {
+		if (emptyView.hidden || ![zeroID isEqualToString:@"zero-rows"] ||
+			![(NSString *)[(NSTextField *)[viewer5 valueForKey:@"emptyStateTitleLabel"] stringValue] isEqualToString:@"No rows found"]) {
+			UI_FAIL(13, "FAIL: viewer empty state: zero-row state missing (id=%s pages=0)\n", zeroID.UTF8String ?: "nil");
+		}
+	} else if (!emptyView.hidden) {
+		UI_FAIL(14, "FAIL: viewer empty state: zero-row empty state covered rendered pages\n");
+	}
+	[doc5 updateChangeCount:NSChangeCleared];
+	[doc5 close];
+
+	NSString *dir6 = [root stringByAppendingPathComponent:@"grid"];
+	[fm createDirectoryAtPath:dir6 withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSString *gridPath6 = MADSmokeCreateComposedFixture(dir6, &errText);
+	if (gridPath6.length == 0) UI_FAIL(15, "FAIL: viewer empty state: grid fixture failed\n");
+	MADMacDocument *doc6 = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:gridPath6]
+																 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc6 == nil) UI_FAIL(15, "FAIL: viewer empty state: grid fixture open failed\n");
+	RptqQuery *payments6 = nil;
+	for (RptqQuery *candidate in [doc6 allQueries]) {
+		if ([candidate.name isEqualToString:@"payments"]) { payments6 = candidate; break; }
+	}
+	if (payments6 == nil) UI_FAIL(15, "FAIL: viewer empty state: grid fixture lacks the payments source\n");
+	doc6.selectedQuery = payments6;
+	MADMacViewerViewController *viewer6 = [[MADMacViewerViewController alloc] initWithDocument:doc6];
+	(void)viewer6.view;
+	MADSmokeConfigureEnglishViewer(viewer6);
+	MADSmokeRefreshIdentity id6 = {0, 0};
+	if (!MADSmokeBeginViewerRefresh(viewer6, doc6, &id6) ||
+		!MADSmokeWaitForViewerRefreshIdentity(viewer6, doc6, id6, 30.0)) {
+		UI_FAIL(16, "FAIL: viewer empty state: grid refresh did not complete\n");
+	}
+	emptyView = [viewer6 valueForKey:@"emptyStateView"];
+	if (!emptyView.hidden || ![viewer6 isShowingRowGrid] || viewer6.rowGridView.numberOfRows != 2 ||
+		![viewer6.statusLabel.stringValue containsString:@"No report layout"]) {
+		UI_FAIL(17, "FAIL: viewer empty state: layoutless row grid was not preserved (hidden=%d rows=%ld status='%s' err=%s)\n",
+				emptyView.hidden, (long)viewer6.rowGridView.numberOfRows, viewer6.statusLabel.stringValue.UTF8String,
+				viewer6.lastRefreshError.description.UTF8String ?: "none");
+	}
+	[doc6 updateChangeCount:NSChangeCleared];
+	[doc6 close];
+	fprintf(stderr, "PASS: viewer empty states: no-document, no-result (Refresh Report action), refreshing, failed, zero-rows and preserved layoutless row grid distinguished\n");
+
+	// 5. Inspector geometry: X/Y/W/H are visible, non-clipped, editable and fit at
+	// the default and minimum inspector widths.
+	NSString *dir7 = [root stringByAppendingPathComponent:@"inspector"];
+	NSString *path7 = MADSmokeBuildItemsReport(dir7, 2, YES, &errText);
+	NSURL *url7 = [NSURL fileURLWithPath:path7];
+	MADMacDocument *doc7 = [[MADMacDocument alloc] initWithContentsOfURL:url7 ofType:@"com.everydayapps.mad" error:&error];
+	if (doc7 == nil) UI_FAIL(18, "FAIL: inspector layout: fixture open failed\n");
+	[doc7 makeWindowControllers];
+	MADMacWindowController *wc7 = doc7.windowControllers.firstObject;
+	(void)[NSApplication sharedApplication];
+	[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+	[NSApp activateIgnoringOtherApps:YES];
+	[wc7.window setFrame:NSMakeRect(0, 0, 1240, 820) display:YES];
+	[wc7 switchToWorkspaceTab:MADMacWorkspaceTabDesigner];
+	[wc7.window makeKeyAndOrderFront:nil];
+	MADSmokePump(0.4);
+	[wc7.window layoutIfNeeded];
+	MADMacDesignerViewController *designer7 = wc7.designerViewController;
+	[designer7 reloadFromDocument];
+	RptqDocumentSection *detail7 = doc7.rptqDocument.hasDetailSection;
+	RptqDocumentElementLabel *probeLabel = [designer7 addStaticLabelInSection:detail7 atPoint:NSMakePoint(40, 20)];
+	probeLabel.text = @"Probe";
+	[designer7.canvasView selectElement:probeLabel extendSelection:NO];
+	[designer7 performSelector:@selector(syncInspectorFromSelection)];
+	NSTextField *xField7 = [designer7 valueForKey:@"posXField"];
+	NSTextField *yField7 = [designer7 valueForKey:@"posYField"];
+	NSTextField *wField7 = [designer7 valueForKey:@"widthField"];
+	NSTextField *hField7 = [designer7 valueForKey:@"heightField"];
+	NSTextField *paddingField7 = [designer7 valueForKey:@"paddingAllField"];
+	NSTextField *marginField7 = [designer7 valueForKey:@"marginAllField"];
+	NSSplitView *split7 = [designer7 valueForKey:@"mainSplitView"];
+	NSView *inspector7 = [designer7 valueForKey:@"rightInspectorContainerView"];
+	NSArray<NSTextField *> *fields7 = @[xField7, yField7, wField7, hField7, paddingField7, marginField7];
+	for (NSNumber *widthNumber in @[@(260), @(220)]) {
+		CGFloat width = widthNumber.doubleValue;
+		CGFloat total = NSWidth(split7.bounds);
+		[split7 setPosition:(total - split7.dividerThickness - width) ofDividerAtIndex:1];
+		[split7 adjustSubviews];
+		[wc7.window layoutIfNeeded];
+		[designer7.view layoutSubtreeIfNeeded];
+		NSRect inspectorInWindow = [inspector7 convertRect:inspector7.bounds toView:nil];
+		for (NSTextField *field in fields7) {
+			NSRect frame = [field convertRect:field.bounds toView:nil];
+			if (field.isHidden || !field.isEditable || frame.size.width < 32.0 || frame.size.height < 16.0 ||
+				NSMaxX(frame) > NSMaxX(inspectorInWindow) + 1.0 || NSMinX(frame) < NSMinX(inspectorInWindow) - 1.0) {
+				UI_FAIL(19, "FAIL: inspector layout: field %s clipped at width %.0f (frame=%.1fx%.1f x=%.1f inspector=%.1f,%.1f %.1fx%.1f super=%.1fx%.1f super2=%.1fx%.1f)\n",
+						field.accessibilityLabel.UTF8String ?: "field", width,
+						frame.size.width, frame.size.height, frame.origin.x,
+						inspectorInWindow.origin.x, inspectorInWindow.origin.y, inspectorInWindow.size.width, inspectorInWindow.size.height,
+						field.superview.frame.size.width, field.superview.frame.size.height,
+						field.superview.superview.frame.size.width, field.superview.superview.frame.size.height);
+			}
+		}
+	}
+	// Edit all four geometry fields and verify stored geometry and undo.
+	xField7.doubleValue = 88.0;
+	yField7.doubleValue = 34.0;
+	wField7.doubleValue = 220.0;
+	hField7.doubleValue = 40.0;
+	[designer7 performSelector:@selector(elementGeometryEdited:) withObject:xField7];
+	[designer7 performSelector:@selector(elementGeometryEdited:) withObject:yField7];
+	[designer7 performSelector:@selector(elementGeometryEdited:) withObject:wField7];
+	[designer7 performSelector:@selector(elementGeometryEdited:) withObject:hField7];
+	NSRect stored7 = [designer7.canvasView elementRectInSectionContent:probeLabel];
+	if (fabs(stored7.origin.x - 88.0) > 0.5 || fabs(stored7.origin.y - 34.0) > 0.5 ||
+		fabs(stored7.size.width - 220.0) > 0.5 || fabs(stored7.size.height - 40.0) > 0.5) {
+		UI_FAIL(20, "FAIL: inspector layout: X/Y/W/H edits did not persist (%.1f,%.1f %.1fx%.1f)\n",
+				stored7.origin.x, stored7.origin.y, stored7.size.width, stored7.size.height);
+	}
+	[doc7.undoManager undo];
+	NSRect undone7 = [designer7.canvasView elementRectInSectionContent:probeLabel];
+	if (fabs(undone7.size.height - 40.0) < 0.5) {
+		UI_FAIL(21, "FAIL: inspector layout: undoing the height edit did not restore geometry (h=%.1f)\n", undone7.size.height);
+	}
+	for (NSTextField *field in fields7) {
+		if (!field.acceptsFirstResponder || !field.isSelectable || !field.isEditable) {
+			UI_FAIL(25, "FAIL: inspector layout: %s is not keyboard/editing accessible\n", field.accessibilityLabel.UTF8String ?: "field");
+		}
+	}
+	[doc7 updateChangeCount:NSChangeCleared];
+	[wc7.window close];
+	[doc7 close];
+
+	// 6. Composition-only query guidance differs from the standard-report tip.
+	NSString *compDir = [root stringByAppendingPathComponent:@"composition"];
+	[fm createDirectoryAtPath:compDir withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSString *compPath = MADSmokeCreateComposedFixture(compDir, &errText);
+	if (compPath.length == 0) UI_FAIL(22, "FAIL: query guidance: composed fixture failed\n");
+	MADMacDocument *compDoc = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:compPath]
+																	 ofType:@"com.everydayapps.mad" error:&error];
+	if (compDoc == nil) UI_FAIL(23, "FAIL: query guidance: composed open failed\n");
+	compDoc.selectedQuery = compDoc.rootQuery;
+	[compDoc makeWindowControllers];
+	MADMacWindowController *compWC = compDoc.windowControllers.firstObject;
+	MADMacQueryViewController *compQueryVC = compWC.queryViewController;
+	[compQueryVC reloadFromDocument];
+	MADMacTipBar *compTip = [compQueryVC valueForKey:@"tipBar"];
+	NSView *compCanvas = [compQueryVC valueForKey:@"canvasView"];
+	NSString *compTipText = compTip.textLabel.stringValue ?: @"";
+	NSString *compCanvasText = [compCanvas valueForKey:@"emptyMessageText"] ?: @"";
+	if ([compTipText containsString:@"choose a table in the list"] ||
+		[compTipText containsString:@"Start here"] == NO ||
+		![compCanvasText containsString:@"source query"]) {
+		UI_FAIL(24, "FAIL: query guidance: composed Result kept standard-table guidance (tip='%s' canvas='%s')\n",
+				compTipText.UTF8String, compCanvasText.UTF8String);
+	}
+	[compDoc updateChangeCount:NSChangeCleared];
+	[compDoc close];
+	fprintf(stderr, "PASS: UI polish: inspector geometry fields fit and edit at default/minimum width; query guidance distinguishes compositions from standard reports\n");
+
+	printf("PASS: AppKit UX polish: viewer empty states, inspector geometry layout and composition query guidance verified\n");
+	#undef UI_FAIL
+	[fm removeItemAtPath:root error:NULL];
+	return 0;
+}
+
+#pragma mark - UX.2A correction pass (ownership, external replacement, save/refresh identity)
+
+@interface MADMacDocument (MADSmokeHeadlessFactory)
++ (nullable MADHeadlessDocument *)headlessDocumentWithContentsOfURL:(NSURL *)url
+															 error:(NSError * _Nullable __autoreleasing *)error;
+@end
+
+/// Pauses the engine's publication commit after staging and stable-map
+/// preparation but before the shared publication lock is acquired.  This lets a
+/// test publish another generation through the real CLI at the exact
+/// check-to-commit boundary without timing sleeps.
+@interface MADSmokePauseCommitHeadlessDocument : MADHeadlessDocument
+@property (nonatomic, strong) NSCondition *commitGate;
+@property (nonatomic) BOOL commitPaused;
+@property (nonatomic) BOOL allowCommit;
+@property (nonatomic) BOOL pauseAfterCommit;
+@property (nonatomic) BOOL postCommitPaused;
+@property (nonatomic) BOOL allowPostCommit;
+@end
+
+@implementation MADSmokePauseCommitHeadlessDocument
+
+- (instancetype)initWithFileURL:(NSURL *)url {
+	if (self = [super initWithFileURL:url]) {
+		_commitGate = [[NSCondition alloc] init];
+	}
+	return self;
+}
+
+- (BOOL)writePublishedColumnMapData:(NSData *)data
+							  toURL:(NSURL *)url
+							  error:(NSError * _Nullable __autoreleasing *)error {
+	if (!self.pauseAfterCommit) {
+		[self.commitGate lock];
+		self.commitPaused = YES;
+		[self.commitGate broadcast];
+		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
+		while (!self.allowCommit && deadline.timeIntervalSinceNow > 0) {
+			[self.commitGate waitUntilDate:deadline];
+		}
+		[self.commitGate unlock];
+	}
+	return [super writePublishedColumnMapData:data toURL:url error:error];
+}
+
+- (BOOL)publishPendingResult:(MADDataResult *)pendingResult
+		installingNodeResults:(nullable NSDictionary<NSNumber *, MADDataResult *> *)nodeResults
+			 refreshTelemetry:(nullable MADRefreshTelemetry *)telemetry
+						error:(NSError * _Nullable __autoreleasing *)error {
+	BOOL published = [super publishPendingResult:pendingResult
+							 installingNodeResults:nodeResults
+								 refreshTelemetry:telemetry
+											error:error];
+	if (published && self.pauseAfterCommit) {
+		[self.commitGate lock];
+		self.postCommitPaused = YES;
+		[self.commitGate broadcast];
+		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
+		while (!self.allowPostCommit && deadline.timeIntervalSinceNow > 0) {
+			[self.commitGate waitUntilDate:deadline];
+		}
+		[self.commitGate unlock];
+	}
+	return published;
+}
+
+- (BOOL)waitUntilPostCommitPaused:(NSTimeInterval)timeout {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+	for (;;) {
+		[self.commitGate lock];
+		BOOL paused = self.postCommitPaused;
+		[self.commitGate unlock];
+		if (paused) return YES;
+		if (deadline.timeIntervalSinceNow <= 0) return NO;
+		// The completion is dispatched only after publishPendingResult: returns,
+		// and that call is paused below; pumping the run loop therefore cannot
+		// let the main-thread refresh completion run ahead of the save.
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+}
+
+- (void)allowPostCommitNow {
+	[self.commitGate lock];
+	self.allowPostCommit = YES;
+	[self.commitGate broadcast];
+	[self.commitGate unlock];
+}
+
+- (BOOL)waitUntilCommitPaused:(NSTimeInterval)timeout {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+	for (;;) {
+		[self.commitGate lock];
+		BOOL paused = self.commitPaused;
+		[self.commitGate unlock];
+		if (paused) return YES;
+		if (deadline.timeIntervalSinceNow <= 0) return NO;
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+}
+
+- (void)allowCommitNow {
+	[self.commitGate lock];
+	self.allowCommit = YES;
+	[self.commitGate broadcast];
+	[self.commitGate unlock];
+}
+
+@end
+
+@interface MADSmokePauseCommitMacDocument : MADMacDocument
+@end
+
+@implementation MADSmokePauseCommitMacDocument
+
++ (nullable MADHeadlessDocument *)headlessDocumentWithContentsOfURL:(NSURL *)url
+															 error:(NSError * _Nullable __autoreleasing *)error {
+	return [MADSmokePauseCommitHeadlessDocument documentWithContentsOfURL:url error:error];
+}
+
+@end
+
+static NSDictionary *MADSmokeCorrJSONAtPath(NSString *path) {
+	NSData *data = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
+	if (data == nil) return nil;
+	id object = nil;
+	@try {
+		object = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+	} @catch (__unused NSException *exception) {
+		object = nil;
+	}
+	return [object isKindOfClass:[NSDictionary class]] ? object : nil;
+}
+
+static NSDictionary *MADSmokeCorrManifest(NSURL *cacheDirectory) {
+	if (cacheDirectory == nil) return nil;
+	return MADSmokeCorrJSONAtPath([cacheDirectory.path stringByAppendingPathComponent:@"generation.json"]);
+}
+
+static NSDictionary *MADSmokeCorrOwnerRecord(NSURL *sharedCacheDirectory) {
+	if (sharedCacheDirectory == nil) return nil;
+	NSURL *url = [[sharedCacheDirectory URLByAppendingPathComponent:@"mac-designer" isDirectory:YES]
+				  URLByAppendingPathComponent:@"appkit-owner.json"];
+	return MADSmokeCorrJSONAtPath(url.path);
+}
+
+static NSURL *MADSmokeCorrEffectiveCache(NSURL *sharedCache, NSString *directoryName) {
+	return [sharedCache URLByAppendingPathComponent:directoryName isDirectory:YES];
+}
+
+static NSUInteger MADSmokeCorrCLIResultRowCount(NSString *mad, NSString *documentPath, NSString *workDir,
+												NSString *logName, NSString *messages, NSString **outRaw) {
+	if (MADSmokeRunMad(mad, @[@"result", documentPath, @"--json"], workDir, logName, messages) != 0) {
+		if (outRaw != NULL) *outRaw = [NSString stringWithContentsOfFile:[workDir stringByAppendingPathComponent:logName]
+															   encoding:NSUTF8StringEncoding error:NULL];
+		return NSNotFound;
+	}
+	NSDictionary *payload = MADSmokeCorrJSONAtPath([workDir stringByAppendingPathComponent:logName]);
+	if (outRaw != NULL) *outRaw = payload.description;
+	NSArray *rows = payload[@"rows"];
+	return [rows isKindOfClass:[NSArray class]] ? rows.count : NSNotFound;
+}
+
+
+static NSString *MADSmokeCorrBuildSalesMADQL(NSString *mad, NSString *messages, NSString *workDir,
+											  NSString *directory, NSString *name,
+											  NSArray<NSString *> *inserts, NSString *selectBody,
+											  NSString *parameterDecl, NSString **outError) {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	[fm createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:NULL];
+	NSString *sourcePath = [directory stringByAppendingPathComponent:[name stringByAppendingString:@".sqlite3"]];
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:
+		@"CREATE TABLE sales (id INTEGER PRIMARY KEY, qty INTEGER, amount NUMERIC(12,2), label TEXT);"];
+	[statements addObjectsFromArray:inserts];
+	if (!MADSmokeRunSQLite([NSURL fileURLWithPath:sourcePath], statements)) {
+		if (outError) *outError = @"could not create sales source";
+		return nil;
+	}
+	NSString *bindingsPath = [directory stringByAppendingPathComponent:[name stringByAppendingString:@".bindings.json"]];
+	NSDictionary *bindingsObject = @{ @"sales": @{ @"driver": @"sqlite3", @"file": sourcePath } };
+	if (![[NSJSONSerialization dataWithJSONObject:bindingsObject options:0 error:NULL] writeToFile:bindingsPath atomically:YES]) {
+		if (outError) *outError = @"could not write bindings";
+		return nil;
+	}
+	BOOL modern = parameterDecl.length > 0;
+	NSMutableString *programText = nil;
+	if (modern) {
+		programText = [NSMutableString stringWithFormat:@"%@\n", parameterDecl];
+		[programText appendString:selectBody];
+		[programText appendString:@"\n"];
+	} else {
+		programText = [NSMutableString stringWithString:@"MADQL 1;\nSOURCE sales;\nQUERY sales ON sales AS\n  "];
+		[programText appendString:selectBody];
+		[programText appendString:@"\nROOT sales;\n"];
+	}
+	NSString *programPath = [directory stringByAppendingPathComponent:[name stringByAppendingString:@".madql"]];
+	[programText writeToFile:programPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	NSString *schemaPath = [directory stringByAppendingPathComponent:[name stringByAppendingString:@".schema.json"]];
+	NSString *documentPath = [directory stringByAppendingPathComponent:[name stringByAppendingString:@".mad"]];
+	NSString *captureLog = [name stringByAppendingString:@".capture.log"];
+	NSString *saveLog = [name stringByAppendingString:@".save.log"];
+	BOOL captureFailed = (!modern && MADSmokeRunMad(mad, @[@"sources", @"capture", @"--bindings", bindingsPath, @"--source", @"sales",
+							  @"--out", schemaPath, @"--json"], workDir, captureLog, messages) != 0);
+	NSMutableArray<NSString *> *saveArgs = [NSMutableArray arrayWithArray:@[@"madql", @"save", programPath, @"--bindings", bindingsPath]];
+	if (modern) [saveArgs addObject:@"--live"];
+	else [saveArgs addObjectsFromArray:@[@"--snapshot", schemaPath]];
+	[saveArgs addObjectsFromArray:@[@"--out", documentPath, @"--json"]];
+	if (captureFailed || MADSmokeRunMad(mad, saveArgs, workDir, saveLog, messages) != 0) {
+		if (outError) {
+			NSString *capture = [NSString stringWithContentsOfFile:[workDir stringByAppendingPathComponent:captureLog]
+														 encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+			NSString *save = [NSString stringWithContentsOfFile:[workDir stringByAppendingPathComponent:saveLog]
+													  encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+			*outError = [NSString stringWithFormat:@"%@ %@", capture, save];
+		}
+		return nil;
+	}
+	return documentPath;
+}
+
+
+@interface MADSmokeNestedSaveDocument : MADMacDocument
+@property (nonatomic) BOOL nestedTriggered;
+@property (nonatomic, strong, nullable) NSURL *nestedURL;
+@property (nonatomic, strong, nullable) NSError *nestedError;
+@property (nonatomic) BOOL nestedReturned;
+@property (nonatomic) NSInteger nestedStatus;
+@property (nonatomic) NSSaveOperationType nestedOperation;
+@property (nonatomic) BOOL editBeforeNestedSave;
+@property (nonatomic) BOOL failOuterAfterNested;
+@property (nonatomic) BOOL triggerNestedBeforeWrite;
+@property (nonatomic, copy) NSString *outerWritePath;
+@property (nonatomic, copy) NSString *nestedWritePath;
+@property (nonatomic) NSUInteger writeCount;
+@end
+
+@implementation MADSmokeNestedSaveDocument
+- (void)triggerNestedSaveWithType:(NSString *)typeName {
+	if (self.editBeforeNestedSave) {
+		[self renameQuery:self.reportQuery to:@"Nested Edit Preserved"];
+	}
+	__block BOOL done = NO;
+	@try {
+		[self saveToURL:self.nestedURL ofType:typeName forSaveOperation:self.nestedOperation
+	  completionHandler:^(NSError * _Nullable error) {
+			self.nestedError = error;
+			self.nestedStatus = error ? 1 : 0;
+			self.nestedReturned = YES;
+			done = YES;
+		}];
+	} @catch (NSException *exception) {
+		self.nestedStatus = 2;
+		self.nestedError = [NSError errorWithDomain:@"MADSmokeNested" code:2
+											userInfo:@{ NSLocalizedDescriptionKey: exception.name ?: @"exception" }];
+		done = YES;
+	}
+	if (!done) self.nestedStatus = 3;
+}
+
+- (BOOL)writeToURL:(NSURL *)url ofType:(NSString *)typeName
+  forSaveOperation:(NSSaveOperationType)saveOperation
+originalContentsURL:(nullable NSURL *)absoluteOriginalContentsURL
+			 error:(NSError * _Nullable __autoreleasing *)outError {
+	self.writeCount += 1;
+	BOOL outerCall = !self.nestedTriggered;
+	if (outerCall) self.outerWritePath = url.path;
+	else self.nestedWritePath = url.path;
+	if (self.triggerNestedBeforeWrite && outerCall && self.nestedURL != nil && !self.nestedTriggered) {
+		self.nestedTriggered = YES;
+		[self triggerNestedSaveWithType:typeName];
+	}
+	if (self.failOuterAfterNested && outerCall) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:@"MADSmokeNested" code:1
+										userInfo:@{ NSLocalizedDescriptionKey: @"Simulated outer save failure after nested save" }];
+		}
+		return NO;
+	}
+	BOOL wrote = [super writeToURL:url ofType:typeName forSaveOperation:saveOperation
+			 originalContentsURL:absoluteOriginalContentsURL error:outError];
+	if (wrote && self.nestedURL != nil && !self.nestedTriggered) {
+		self.nestedTriggered = YES;
+		[self triggerNestedSaveWithType:typeName];
+	}
+	return wrote;
+}
+@end
+
+@interface MADSmokePauseSaveDocument : MADMacDocument
+@property (nonatomic, copy, nullable) void (^duringWrite)(void);
+@property (nonatomic) NSUInteger writeCount;
+@end
+
+@implementation MADSmokePauseSaveDocument
+- (BOOL)writeToURL:(NSURL *)url ofType:(NSString *)typeName
+  forSaveOperation:(NSSaveOperationType)saveOperation
+originalContentsURL:(nullable NSURL *)absoluteOriginalContentsURL
+			 error:(NSError * _Nullable __autoreleasing *)outError {
+	BOOL wrote = [super writeToURL:url ofType:typeName forSaveOperation:saveOperation
+			 originalContentsURL:absoluteOriginalContentsURL error:outError];
+	if (wrote) {
+		self.writeCount += 1;
+		void (^during)(void) = self.duringWrite;
+		if (during != nil) {
+			self.duringWrite = nil;
+			during();
+		}
+	}
+	return wrote;
+}
+@end
+
+static int MADSmokeCorrectionSuite(NSString *appPath, NSString *repoRoot) {
+	(void)repoRoot;
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-smoke-correction-%@", NSUUID.UUID.UUIDString]];
+	if (![fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL]) {
+		fprintf(stderr, "FAIL: correction: could not create work directory\n");
+		return 1;
+	}
+	[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+	NSString *mad = [appPath stringByAppendingPathComponent:@"Contents/MacOS/mad"];
+	NSString *messages = [appPath stringByAppendingPathComponent:@"Contents/Resources/Messages.json"];
+	NSError *error = nil;
+	NSString *errText = nil;
+	const char *correctionCase = getenv("MAD_CORRECTION_CASE");
+	#define CORR_CASE(name) (correctionCase == NULL || strcmp(correctionCase, name) == 0)
+	#define CORR_FAIL(code, ...) do { fprintf(stderr, __VA_ARGS__); [fm removeItemAtPath:root error:NULL]; return (code); } while (0)
+
+	// 1. Sequential ownership: AppKit publishes A, the CLI publishes B into the
+	// same shared namespace, and an ordinary same-path AppKit save must not claim
+	// B as AppKit-owned.  The next AppKit refresh must isolate and preserve B.
+	if (CORR_CASE("ownership-save")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"ownership-save"];
+		NSString *path = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (path.length == 0) CORR_FAIL(1, "FAIL: ownership save: fixture failed: %s\n", errText.UTF8String ?: "unknown");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		MADMacDocument *doc = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(2, "FAIL: ownership save: open failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		BOOL ok = NO;
+		if (!MADSmokePerformDocumentRefresh(doc, &ok, &error) || !ok) {
+			CORR_FAIL(3, "FAIL: ownership save: AppKit refresh A failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		MADDataResult *resultA = [doc resultForQuery:doc.selectedQuery];
+		NSURL *shared = doc.headlessDocument.documentStore.cacheDirectory;
+		NSDictionary *manifestA = MADSmokeCorrManifest(shared);
+		NSDictionary *ownerA = MADSmokeCorrOwnerRecord(shared);
+		if (resultA == nil || manifestA == nil || ![manifestA[@"generation"] isEqual:resultA.identifier] ||
+			![ownerA[@"directory"] isEqualToString:@"shared"] || ![ownerA[@"generation"] isEqual:resultA.identifier]) {
+			CORR_FAIL(4, "FAIL: ownership save: AppKit A ownership/manifest mismatch (manifest=%s owner=%s)\n",
+					  manifestA.description.UTF8String ?: "nil", ownerA.description.UTF8String ?: "nil");
+		}
+		NSString *generationA = [resultA.identifier copy];
+		NSURL *source = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"items.sqlite3"]];
+		if (!MADSmokeExecuteSQLite(source, @[@"INSERT INTO items (id, name, amount) VALUES (9001, 'cli-b', 99.5);"])) {
+			CORR_FAIL(5, "FAIL: ownership save: could not make distinguishable source B\n");
+		}
+		if (MADSmokeRunMad(mad, @[@"refresh", path, @"--json"], root, @"ownership-cli-refresh.log", messages) != 0 ||
+			MADSmokeRunMad(mad, @[@"result", path, @"--json"], root, @"ownership-cli-result.log", messages) != 0) {
+			CORR_FAIL(6, "FAIL: ownership save: CLI publication B failed (%s)\n",
+					  [NSString stringWithContentsOfFile:[root stringByAppendingPathComponent:@"ownership-cli-refresh.log"] encoding:NSUTF8StringEncoding error:NULL].UTF8String ?: "nil");
+		}
+		NSDictionary *manifestB = MADSmokeCorrManifest(shared);
+		NSDictionary *cliResultB = MADSmokeCorrJSONAtPath([root stringByAppendingPathComponent:@"ownership-cli-result.log"]);
+		NSArray *cliRowsB = cliResultB[@"rows"];
+		NSData *manifestBBytes = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		NSString *generationB = manifestB[@"generation"];
+		NSString *fileDigestBeforeSave = MADSmokeDigestAtPath(path);
+		if (manifestB == nil || generationB.length == 0 || [generationB isEqualToString:generationA] ||
+			![manifestB[@"definitionSha256"] isEqual:fileDigestBeforeSave] ||
+			![cliRowsB isKindOfClass:[NSArray class]] || cliRowsB.count != 3) {
+			CORR_FAIL(7, "FAIL: ownership save: CLI B did not publish distinct exact receipt/data (genB=%s rows=%lu)\n",
+					  generationB.UTF8String ?: "nil", (unsigned long)cliRowsB.count);
+		}
+		NSURL *bMapURLBefore = [shared URLByAppendingPathComponent:[generationB stringByAppendingPathExtension:@"mdcache"]];
+		NSURL *bRowURLBefore = [shared URLByAppendingPathComponent:[generationB stringByAppendingPathExtension:@"maddb"]];
+		NSString *bMapDigestBeforeSave = MADSmokeDigestAtPath(bMapURLBefore.path);
+		NSString *bRowDigestBeforeSave = MADSmokeDigestAtPath(bRowURLBefore.path);
+		if (bMapDigestBeforeSave.length == 0 || bRowDigestBeforeSave.length == 0) {
+			CORR_FAIL(7, "FAIL: ownership save: CLI B generation files missing before AppKit save\n");
+		}
+		error = nil;
+		if (!MADSmokeSaveToURLSynchronously(doc, url, NSSaveOperation, &error)) {
+			CORR_FAIL(8, "FAIL: ownership save: same-path AppKit save failed: %s\n", error.localizedDescription.UTF8String ?: "timed out");
+		}
+		NSDictionary *manifestAfterSave = MADSmokeCorrManifest(shared);
+		NSDictionary *ownerAfterSave = MADSmokeCorrOwnerRecord(shared);
+		NSData *manifestAfterSaveBytes = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		if (![manifestAfterSaveBytes isEqualToData:manifestBBytes] ||
+			![manifestAfterSave[@"generation"] isEqual:generationB]) {
+			CORR_FAIL(9, "FAIL: ownership save: same-path save changed the foreign CLI publication (gen=%s)\n",
+					  [manifestAfterSave[@"generation"] description].UTF8String ?: "nil");
+		}
+		if ([ownerAfterSave[@"directory"] isEqualToString:@"shared"] &&
+			[ownerAfterSave[@"generation"] isEqual:generationB]) {
+			CORR_FAIL(10, "FAIL: ownership save: same-path save claimed the foreign CLI generation B as AppKit-owned (owner=%s)\n",
+					  ownerAfterSave.description.UTF8String ?: "nil");
+		}
+		if ([doc isResultCurrentForQuery:doc.selectedQuery error:NULL]) {
+			CORR_FAIL(11, "FAIL: ownership save: AppKit A result remained verified after a foreign publication and definition save\n");
+		}
+		if (!MADSmokePerformDocumentRefresh(doc, &ok, &error) || !ok) {
+			CORR_FAIL(12, "FAIL: ownership save: AppKit refresh after foreign B failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		NSURL *effective = [doc.headlessDocument.urlDataTableCache URLByDeletingLastPathComponent];
+		NSURL *expectedIsolated = MADSmokeCorrEffectiveCache(shared, @"mac-designer");
+		NSData *manifestAfterAppKitRefreshBytes = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		if (![effective.path isEqualToString:expectedIsolated.path]) {
+			CORR_FAIL(13, "FAIL: ownership save: next AppKit refresh did not isolate after foreign B (cache=%s)\n", effective.path.UTF8String);
+		}
+		if (![manifestAfterAppKitRefreshBytes isEqualToData:manifestBBytes]) {
+			CORR_FAIL(14, "FAIL: ownership save: AppKit refresh overwrote/pruned the foreign CLI B publication\n");
+		}
+		NSURL *bMapURL = [shared URLByAppendingPathComponent:[generationB stringByAppendingPathExtension:@"mdcache"]];
+		NSURL *bRowURL = [shared URLByAppendingPathComponent:[generationB stringByAppendingPathExtension:@"maddb"]];
+		if (![fm fileExistsAtPath:bMapURL.path] || ![fm fileExistsAtPath:bRowURL.path] ||
+			![MADSmokeDigestAtPath(bMapURL.path) isEqualToString:bMapDigestBeforeSave] ||
+			![MADSmokeDigestAtPath(bRowURL.path) isEqualToString:bRowDigestBeforeSave]) {
+			CORR_FAIL(15, "FAIL: ownership save: CLI B generation map/row files were missing or changed after AppKit refresh\n");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction ownership: sequential AppKit A -> CLI B -> same-path save leaves B unclaimed and preserved; next AppKit refresh isolates\n");
+	}
+
+	// 2. Same sequential invariant when AppKit has no reviewed snapshot at all.
+	if (CORR_CASE("ownership-no-snapshot")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"ownership-no-snapshot"];
+		NSString *path = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (path.length == 0) CORR_FAIL(20, "FAIL: ownership no-snapshot: fixture failed\n");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		MADMacDocument *doc = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(21, "FAIL: ownership no-snapshot: open failed\n");
+		NSURL *shared = doc.headlessDocument.documentStore.cacheDirectory;
+		if (doc.headlessDocument.currentResult != nil || [[doc valueForKey:@"hasRefreshSnapshot"] boolValue]) {
+			CORR_FAIL(22, "FAIL: ownership no-snapshot: unexpected initial result/snapshot\n");
+		}
+		NSURL *source = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"items.sqlite3"]];
+		if (!MADSmokeExecuteSQLite(source, @[@"INSERT INTO items (id, name, amount) VALUES (9001, 'cli-b', 99.5);"])) {
+			CORR_FAIL(23, "FAIL: ownership no-snapshot: could not make source B\n");
+		}
+		if (MADSmokeRunMad(mad, @[@"refresh", path, @"--json"], root, @"ownership2-cli-refresh.log", messages) != 0) {
+			CORR_FAIL(24, "FAIL: ownership no-snapshot: CLI refresh B failed\n");
+		}
+		NSDictionary *manifestB = MADSmokeCorrManifest(shared);
+		NSData *manifestBBytes = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		NSString *generationB = manifestB[@"generation"];
+		if (generationB.length == 0) CORR_FAIL(25, "FAIL: ownership no-snapshot: CLI manifest missing\n");
+		// Make the save write an explicit definition change so AppKit definitely saves.
+		[doc renameQuery:doc.reportQuery to:@"Saved Without Snapshot"];
+		error = nil;
+		if (!MADSmokeSaveToURLSynchronously(doc, url, NSSaveOperation, &error)) {
+			CORR_FAIL(26, "FAIL: ownership no-snapshot: same-path save failed: %s\n", error.localizedDescription.UTF8String ?: "timed out");
+		}
+		NSDictionary *ownerAfterSave = MADSmokeCorrOwnerRecord(shared);
+		if ([ownerAfterSave[@"directory"] isEqualToString:@"shared"] &&
+			[ownerAfterSave[@"generation"] isEqual:generationB]) {
+			CORR_FAIL(27, "FAIL: ownership no-snapshot: save claimed foreign CLI B (owner=%s)\n",
+					  ownerAfterSave.description.UTF8String ?: "nil");
+		}
+		BOOL ok = NO;
+		if (!MADSmokePerformDocumentRefresh(doc, &ok, &error) || !ok) {
+			CORR_FAIL(28, "FAIL: ownership no-snapshot: AppKit refresh failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		NSURL *effective = [doc.headlessDocument.urlDataTableCache URLByDeletingLastPathComponent];
+		NSURL *expectedIsolated = MADSmokeCorrEffectiveCache(shared, @"mac-designer");
+		NSData *manifestAfter = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		if (![effective.path isEqualToString:expectedIsolated.path] || ![manifestAfter isEqualToData:manifestBBytes]) {
+			CORR_FAIL(29, "FAIL: ownership no-snapshot: refresh did not isolate/preserved shared CLI B (cache=%s)\n", effective.path.UTF8String);
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction ownership: document without reviewed snapshot does not claim a CLI publication on save; next refresh isolates and preserves it\n");
+	}
+
+	// 3. Deterministic concurrent check-to-commit: AppKit has staged its result
+	// and prepared its stable map, paused immediately before acquiring the
+	// publication lock.  The real CLI publishes B in that window.  AppKit's
+	// commit must validate ownership under the lock and refuse rather than
+	// overwrite B.
+	if (CORR_CASE("ownership-race")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"ownership-race"];
+		NSString *path = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (path.length == 0) CORR_FAIL(30, "FAIL: ownership race: fixture failed\n");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		MADSmokePauseCommitMacDocument *doc = [[MADSmokePauseCommitMacDocument alloc] initWithContentsOfURL:url
+																									  ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(31, "FAIL: ownership race: open failed\n");
+		MADSmokePauseCommitHeadlessDocument *headless = (MADSmokePauseCommitHeadlessDocument *)doc.headlessDocument;
+		if (![headless isKindOfClass:[MADSmokePauseCommitHeadlessDocument class]]) {
+			CORR_FAIL(32, "FAIL: ownership race: factory seam did not supply pausing headless document\n");
+		}
+		NSURL *shared = headless.documentStore.cacheDirectory;
+		__block BOOL refreshDone = NO, refreshSuccess = NO;
+		__block NSError *refreshError = nil;
+		[doc refreshDataWithPassword:nil completion:^(BOOL success, NSError * _Nullable failure) {
+			refreshSuccess = success;
+			refreshError = failure;
+			refreshDone = YES;
+		}];
+		if (![headless waitUntilCommitPaused:30.0]) {
+			[headless allowCommitNow];
+			CORR_FAIL(33, "FAIL: ownership race: AppKit refresh did not reach the pre-commit pause\n");
+		}
+		NSURL *source = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"items.sqlite3"]];
+		if (!MADSmokeExecuteSQLite(source, @[@"INSERT INTO items (id, name, amount) VALUES (9001, 'cli-b', 99.5);"]) ||
+			MADSmokeRunMad(mad, @[@"refresh", path, @"--json"], root, @"ownership-race-cli-refresh.log", messages) != 0) {
+			[headless allowCommitNow];
+			CORR_FAIL(34, "FAIL: ownership race: CLI B publish during AppKit pre-commit failed\n");
+		}
+		NSDictionary *manifestB = MADSmokeCorrManifest(shared);
+		NSData *manifestBBytes = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		NSString *generationB = manifestB[@"generation"];
+		if (generationB.length == 0) {
+			[headless allowCommitNow];
+			CORR_FAIL(35, "FAIL: ownership race: CLI B manifest missing before release\n");
+		}
+		[headless allowCommitNow];
+		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
+		while (!refreshDone && deadline.timeIntervalSinceNow > 0) {
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		}
+		MADSmokeDrainRefreshQueue(doc, 10.0);
+		if (!refreshDone) CORR_FAIL(36, "FAIL: ownership race: AppKit refresh did not complete after release\n");
+		NSData *manifestAfter = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		NSDictionary *manifestAfterDict = MADSmokeCorrManifest(shared);
+		if (refreshSuccess || refreshError == nil) {
+			CORR_FAIL(37, "FAIL: ownership race: AppKit commit succeeded over a foreign CLI B published before its lock (manifest gen=%s)\n",
+					  [manifestAfterDict[@"generation"] description].UTF8String ?: "nil");
+		}
+		if (![manifestAfter isEqualToData:manifestBBytes] ||
+			![manifestAfterDict[@"generation"] isEqual:generationB]) {
+			CORR_FAIL(38, "FAIL: ownership race: refused AppKit commit altered the CLI B publication (gen=%s)\n",
+					  [manifestAfterDict[@"generation"] description].UTF8String ?: "nil");
+		}
+		NSString *rawB = nil;
+		NSUInteger rows = MADSmokeCorrCLIResultRowCount(mad, path, root, @"ownership-race-cli-result.log", messages, &rawB);
+		if (rows != 3) CORR_FAIL(39, "FAIL: ownership race: CLI B result unreadable after refused commit (rows=%lu log=%s)\n",
+								 (unsigned long)rows, rawB.UTF8String ?: "nil");
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction ownership: deterministic concurrent CLI publication immediately before AppKit's lock is refused without changing B\n");
+	}
+
+	// 4. External definition replacement before an ordinary refresh: the open
+	// in-memory definition A must not publish or verify rows as definition B
+	// merely because the refresh path hashes the replaced fileURL.
+	if (CORR_CASE("external-ordinary")) {
+		NSString *dirA = [root stringByAppendingPathComponent:@"external-ordinary-a"];
+		NSString *dirB = [root stringByAppendingPathComponent:@"external-ordinary-b"];
+		NSString *pathA = MADSmokeBuildItemsReport(dirA, 2, YES, &errText);
+		NSString *pathB = MADSmokeBuildItemsReport(dirB, 3, YES, &errText);
+		if (pathA.length == 0 || pathB.length == 0) CORR_FAIL(40, "FAIL: external ordinary: fixtures failed\n");
+		NSURL *urlA = [NSURL fileURLWithPath:pathA];
+		MADMacDocument *doc = [[MADMacDocument alloc] initWithContentsOfURL:urlA ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(41, "FAIL: external ordinary: open A failed\n");
+		BOOL ok = NO;
+		if (!MADSmokePerformDocumentRefresh(doc, &ok, &error) || !ok) {
+			CORR_FAIL(42, "FAIL: external ordinary: initial A refresh failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		MADDataResult *resultA = [doc resultForQuery:doc.selectedQuery];
+		NSURL *shared = doc.headlessDocument.documentStore.cacheDirectory;
+		NSData *manifestABytes = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		NSDictionary *manifestA = MADSmokeCorrManifest(shared);
+		NSString *generationA = manifestA[@"generation"];
+		NSData *bytesB = [NSData dataWithContentsOfFile:pathB];
+		if (resultA == nil || generationA.length == 0 || bytesB == nil ||
+			![bytesB writeToFile:pathA options:NSDataWritingAtomic error:&error]) {
+			CORR_FAIL(43, "FAIL: external ordinary: could not replace on-disk definition with B\n");
+		}
+		NSString *digestB = MADSmokeDigestAtPath(pathA);
+		ok = YES;
+		error = nil;
+		MADSmokePerformDocumentRefresh(doc, &ok, &error);
+		NSData *manifestAfter = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		if (ok || error == nil) {
+			CORR_FAIL(44, "FAIL: external ordinary: refresh of A published/verified against replaced definition B (manifest=%s)\n",
+					  MADSmokeCorrManifest(shared).description.UTF8String ?: "nil");
+		}
+		if (![MADSmokeDigestAtPath(pathA) isEqualToString:digestB] ||
+			![manifestAfter isEqualToData:manifestABytes]) {
+			CORR_FAIL(45, "FAIL: external ordinary: refusal changed external bytes or the prior reviewed publication\n");
+		}
+		if ([doc isResultCurrentForQuery:doc.selectedQuery error:NULL]) {
+			CORR_FAIL(46, "FAIL: external ordinary: in-memory A result verified against replaced external definition B\n");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction external replacement: ordinary refresh refuses after external definition replacement and preserves bytes/publication\n");
+	}
+
+
+	// 5. External replacement before a composed refresh.
+	if (CORR_CASE("external-composed")) {
+		NSString *dirA = [root stringByAppendingPathComponent:@"external-composed-a"];
+		NSString *dirB = [root stringByAppendingPathComponent:@"external-composed-b"];
+		if (![fm createDirectoryAtPath:dirA withIntermediateDirectories:YES attributes:nil error:NULL] ||
+			![fm createDirectoryAtPath:dirB withIntermediateDirectories:YES attributes:nil error:NULL]) {
+			CORR_FAIL(50, "FAIL: external composed: could not create dirs\n");
+		}
+		NSString *pathA = MADSmokeCreateComposedFixtureWithInvoiceCount(4, dirA, &errText);
+		NSString *pathB = MADSmokeCreateComposedFixtureWithInvoiceCount(2, dirB, &errText);
+		if (pathA.length == 0 || pathB.length == 0) CORR_FAIL(51, "FAIL: external composed: fixtures failed\n");
+		NSURL *urlA = [NSURL fileURLWithPath:pathA];
+		MADMacDocument *doc = [[MADMacDocument alloc] initWithContentsOfURL:urlA ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(52, "FAIL: external composed: open failed\n");
+		BOOL ok = NO;
+		if (!MADSmokePerformDocumentRefresh(doc, &ok, &error) || !ok) {
+			CORR_FAIL(53, "FAIL: external composed: initial refresh failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		MADDataResult *resultA = [doc resultForQuery:doc.selectedQuery];
+		NSURL *shared = doc.headlessDocument.documentStore.cacheDirectory;
+		NSData *manifestABytes = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		NSData *bytesB = [NSData dataWithContentsOfFile:pathB];
+		if (resultA == nil || manifestABytes == nil || bytesB == nil ||
+			![bytesB writeToFile:pathA options:NSDataWritingAtomic error:&error]) {
+			CORR_FAIL(54, "FAIL: external composed: could not replace definition\n");
+		}
+		NSString *digestB = MADSmokeDigestAtPath(pathA);
+		ok = YES; error = nil;
+		MADSmokePerformDocumentRefresh(doc, &ok, &error);
+		NSData *manifestAfter = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		if (ok || error == nil || ![MADSmokeDigestAtPath(pathA) isEqualToString:digestB] ||
+			![manifestAfter isEqualToData:manifestABytes]) {
+			CORR_FAIL(55, "FAIL: external composed: refresh published/verified A against replaced B or changed bytes/publication\n");
+		}
+		if ([doc isResultCurrentForQuery:doc.selectedQuery error:NULL]) {
+			CORR_FAIL(56, "FAIL: external composed: prior A result verified against external B\n");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction external replacement: composed refresh refuses after external definition replacement and preserves bytes/publication\n");
+	}
+
+	// 6. External replacement before a MADQL refresh.
+	if (CORR_CASE("external-madql")) {
+		NSString *dirA = [root stringByAppendingPathComponent:@"external-madql-a"];
+		NSString *dirB = [root stringByAppendingPathComponent:@"external-madql-b"];
+		NSArray<NSString *> *insertsA = @[
+			@"INSERT INTO sales (id, qty, amount, label) VALUES (1, 1, 10.00, 'a');",
+			@"INSERT INTO sales (id, qty, amount, label) VALUES (2, 2, 20.00, 'b');",
+			@"INSERT INTO sales (id, qty, amount, label) VALUES (3, 3, 30.00, 'c');",
+			@"INSERT INTO sales (id, qty, amount, label) VALUES (4, 4, 40.00, 'd');"];
+		NSArray<NSString *> *insertsB = @[
+			@"INSERT INTO sales (id, qty, amount, label) VALUES (1, 1, 55.00, 'b1');",
+			@"INSERT INTO sales (id, qty, amount, label) VALUES (2, 2, 66.00, 'b2');"];
+		NSString *selectBody = @"SELECT s.id, s.qty, s.amount, s.label FROM sales AS s ORDER BY s.id ASC;";
+		NSString *pathA = MADSmokeCorrBuildSalesMADQL(mad, messages, root, dirA, @"ext-a", insertsA, selectBody, nil, &errText);
+		NSString *pathB = MADSmokeCorrBuildSalesMADQL(mad, messages, root, dirB, @"ext-b", insertsB, selectBody, nil, &errText);
+		if (pathA.length == 0 || pathB.length == 0) CORR_FAIL(60, "FAIL: external madql: fixtures failed: %s\n", errText.UTF8String ?: "unknown");
+		NSURL *urlA = [NSURL fileURLWithPath:pathA];
+		MADMacDocument *doc = [[MADMacDocument alloc] initWithContentsOfURL:urlA ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(61, "FAIL: external madql: open failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		BOOL ok = NO;
+		if (!MADSmokePerformDocumentRefresh(doc, &ok, &error) || !ok) {
+			CORR_FAIL(62, "FAIL: external madql: initial refresh failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		NSURL *shared = doc.headlessDocument.documentStore.cacheDirectory;
+		NSData *manifestABytes = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		NSData *bytesB = [NSData dataWithContentsOfFile:pathB];
+		if (manifestABytes == nil || bytesB == nil ||
+			![bytesB writeToFile:pathA options:NSDataWritingAtomic error:&error]) {
+			CORR_FAIL(63, "FAIL: external madql: could not replace definition\n");
+		}
+		NSString *digestB = MADSmokeDigestAtPath(pathA);
+		ok = YES; error = nil;
+		MADSmokePerformDocumentRefresh(doc, &ok, &error);
+		NSData *manifestAfter = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		if (ok || error == nil || ![MADSmokeDigestAtPath(pathA) isEqualToString:digestB] ||
+			![manifestAfter isEqualToData:manifestABytes]) {
+			CORR_FAIL(64, "FAIL: external madql: refresh published/verified A against replaced B or changed bytes/publication\n");
+		}
+		if ([doc isResultCurrentForQuery:doc.selectedQuery error:NULL]) {
+			CORR_FAIL(65, "FAIL: external madql: prior A result verified against external B\n");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction external replacement: MADQL refresh refuses after external definition replacement and preserves bytes/publication\n");
+	}
+
+	// 7. Parameterized reviewed-result reopen and re-verification.
+	if (CORR_CASE("parameterized")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"parameterized"];
+		NSArray<NSString *> *inserts = @[
+			@"INSERT INTO sales (id, qty, amount, label) VALUES (1, 1, 11.00, 'a');",
+			@"INSERT INTO sales (id, qty, amount, label) VALUES (2, 2, 22.00, 'b');",
+			@"INSERT INTO sales (id, qty, amount, label) VALUES (3, 3, 33.00, 'c');"];
+		NSString *programSelect = @"SELECT s.id AS id, s.amount AS amount FROM sales.sales AS s WHERE s.id >= :minimum ORDER BY s.id ASC;";
+		NSString *path = MADSmokeCorrBuildSalesMADQL(mad, messages, root, dir, @"param",
+			inserts, programSelect, @"PARAMETER minimum INTEGER;", &errText);
+		if (path.length == 0) CORR_FAIL(70, "FAIL: parameterized: fixture failed: %s\n", errText.UTF8String ?: "unknown");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		MADMacDocument *doc = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(71, "FAIL: parameterized: AppKit open failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		doc.parameterValues = @{ @"minimum": @2 };
+		BOOL ok = NO;
+		if (!MADSmokePerformDocumentRefresh(doc, &ok, &error) || !ok) {
+			CORR_FAIL(72, "FAIL: parameterized: refresh with runtime values failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		MADDataResult *result = [doc resultForQuery:doc.selectedQuery];
+		NSURL *shared = doc.headlessDocument.documentStore.cacheDirectory;
+		NSDictionary *manifest = MADSmokeCorrManifest(shared);
+		if (result == nil || result.numberOfRows != 2 ||
+			![[doc valueForKey:@"hasRefreshSnapshot"] boolValue] ||
+			![[doc valueForKey:@"refreshResultDurable"] boolValue] ||
+			![doc isResultCurrentForQuery:doc.selectedQuery error:NULL] ||
+			![manifest[@"version"] isEqual:@2] || manifest[@"parameterValueFingerprint"] == nil) {
+			CORR_FAIL(73, "FAIL: parameterized: refresh did not produce a verified durable v2 result (result=%p rows=%lu snap=%d durable=%d manifest=%s)\n",
+					  result, (unsigned long)result.numberOfRows,
+					  [[doc valueForKey:@"hasRefreshSnapshot"] boolValue],
+					  [[doc valueForKey:@"refreshResultDurable"] boolValue],
+					  manifest.description.UTF8String ?: "nil");
+		}
+		NSString *exportPath = [root stringByAppendingPathComponent:@"param.csv"];
+		error = nil;
+		if (![doc exportToURL:[NSURL fileURLWithPath:exportPath] format:@"csv" error:&error]) {
+			CORR_FAIL(74, "FAIL: parameterized: verified export failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		NSString *csv = [NSString stringWithContentsOfFile:exportPath encoding:NSUTF8StringEncoding error:NULL];
+		if (![csv containsString:@"22.00"] || ![csv containsString:@"33.00"] || [csv containsString:@"11.00"]) {
+			CORR_FAIL(75, "FAIL: parameterized: exported rows do not match the runtime parameter identity\n");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		NSString *sourcePath = [dir stringByAppendingPathComponent:@"param.sqlite3"];
+		NSString *sourceAway = [sourcePath stringByAppendingString:@".away"];
+		if (![fm moveItemAtPath:sourcePath toPath:sourceAway error:NULL]) {
+			CORR_FAIL(76, "FAIL: parameterized: could not hide source for offline reopen\n");
+		}
+		MADMacDocument *reopened = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:&error];
+		if (reopened == nil) {
+			[fm moveItemAtPath:sourceAway toPath:sourcePath error:NULL];
+			CORR_FAIL(77, "FAIL: parameterized: offline reopen failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		if ([reopened isResultCurrentForQuery:reopened.selectedQuery error:NULL]) {
+			[fm moveItemAtPath:sourceAway toPath:sourcePath error:NULL];
+			CORR_FAIL(78, "FAIL: parameterized: reopened result verified without restored values\n");
+		}
+		NSString *sentinel = [root stringByAppendingPathComponent:@"param-sentinel.csv"];
+		[@"parameter sentinel" writeToFile:sentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+		error = nil;
+		if ([reopened exportToURL:[NSURL fileURLWithPath:sentinel] format:@"csv" error:&error] || error == nil ||
+			![[NSString stringWithContentsOfFile:sentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"parameter sentinel"]) {
+			[fm moveItemAtPath:sourceAway toPath:sourcePath error:NULL];
+			CORR_FAIL(79, "FAIL: parameterized: reopened export succeeded without parameters or changed destination\n");
+		}
+		reopened.parameterValues = @{ @"minimum": @2 };
+		MADDataResult *reopenedResult = [reopened resultForQuery:reopened.selectedQuery];
+		if (reopenedResult == nil || reopenedResult.numberOfRows != 2 ||
+			![[reopened valueForKey:@"hasRefreshSnapshot"] boolValue] ||
+			![[reopened valueForKey:@"refreshResultDurable"] boolValue] ||
+			![reopened isResultCurrentForQuery:reopened.selectedQuery error:NULL]) {
+			[fm moveItemAtPath:sourceAway toPath:sourcePath error:NULL];
+			CORR_FAIL(80, "FAIL: parameterized: restored values did not re-verify the reopened result (result=%p snap=%d durable=%d)\n",
+					  reopenedResult, [[reopened valueForKey:@"hasRefreshSnapshot"] boolValue],
+					  [[reopened valueForKey:@"refreshResultDurable"] boolValue]);
+		}
+		NSString *reopenExport = [root stringByAppendingPathComponent:@"param-reopen.csv"];
+		error = nil;
+		if (![reopened exportToURL:[NSURL fileURLWithPath:reopenExport] format:@"csv" error:&error] ||
+			![[NSString stringWithContentsOfFile:reopenExport encoding:NSUTF8StringEncoding error:NULL] isEqualToString:csv]) {
+			[fm moveItemAtPath:sourceAway toPath:sourcePath error:NULL];
+			CORR_FAIL(81, "FAIL: parameterized: reopened verified export differed or failed: %s\n", error.localizedDescription.UTF8String ?: "nil");
+		}
+		[reopened updateChangeCount:NSChangeCleared];
+		[reopened close];
+		MADMacDocument *wrongDoc = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:&error];
+		if (wrongDoc == nil) {
+			[fm moveItemAtPath:sourceAway toPath:sourcePath error:NULL];
+			CORR_FAIL(82, "FAIL: parameterized: second open failed\n");
+		}
+		wrongDoc.parameterValues = @{ @"minimum": @1 };
+		NSString *wrongSentinel = [root stringByAppendingPathComponent:@"param-wrong-sentinel.csv"];
+		[@"wrong parameter sentinel" writeToFile:wrongSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+		error = nil;
+		if ([wrongDoc isResultCurrentForQuery:wrongDoc.selectedQuery error:NULL] ||
+			[wrongDoc exportToURL:[NSURL fileURLWithPath:wrongSentinel] format:@"csv" error:&error] || error == nil ||
+			![[NSString stringWithContentsOfFile:wrongSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"wrong parameter sentinel"]) {
+			[fm moveItemAtPath:sourceAway toPath:sourcePath error:NULL];
+			CORR_FAIL(83, "FAIL: parameterized: wrong parameter values verified or exported the result\n");
+		}
+		[wrongDoc updateChangeCount:NSChangeCleared];
+		[wrongDoc close];
+		[fm moveItemAtPath:sourceAway toPath:sourcePath error:NULL];
+		fprintf(stderr, "PASS: correction parameterized: reopen verifies offline only with matching runtime values; wrong values refuse and preserve destination\n");
+	}
+
+	// 8. Reopened composed document save/export behavior: no node results are
+	// loaded on reopen, so same-path save must not drop node generations from the
+	// receipt; the result becomes stale and export refuses until refresh.
+	if (CORR_CASE("reopened-composition")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"reopened-composition"];
+		if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL]) {
+			CORR_FAIL(80, "FAIL: reopened composition: mkdir failed\n");
+		}
+		NSString *path = MADSmokeCreateComposedFixtureWithInvoiceCount(4, dir, &errText);
+		if (path.length == 0) CORR_FAIL(81, "FAIL: reopened composition: fixture failed\n");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		MADMacDocument *doc = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(82, "FAIL: reopened composition: open failed\n");
+		BOOL ok = NO;
+		if (!MADSmokePerformDocumentRefresh(doc, &ok, &error) || !ok) {
+			CORR_FAIL(83, "FAIL: reopened composition: initial refresh failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		MADDataResult *initialResult = [doc resultForQuery:doc.selectedQuery];
+		NSURL *shared = doc.headlessDocument.documentStore.cacheDirectory;
+		NSData *manifestBefore = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		NSDictionary *manifestDict = MADSmokeCorrManifest(shared);
+		NSDictionary *nodesBefore = manifestDict[@"nodes"];
+		if (initialResult == nil || manifestBefore == nil || ![nodesBefore isKindOfClass:[NSDictionary class]] || nodesBefore.count == 0) {
+			CORR_FAIL(84, "FAIL: reopened composition: initial publication missing node generations\n");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+
+		MADMacDocument *reopened = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:&error];
+		if (reopened == nil) CORR_FAIL(85, "FAIL: reopened composition: reopen failed\n");
+		MADDataResult *rootResult = [reopened resultForQuery:reopened.selectedQuery];
+		if (rootResult == nil || ![rootResult.identifier isEqualToString:initialResult.identifier] ||
+			reopened.headlessDocument.nodeResults.count != 0 ||
+			![[reopened valueForKey:@"hasRefreshSnapshot"] boolValue] ||
+			![reopened isResultCurrentForQuery:reopened.selectedQuery error:NULL]) {
+			CORR_FAIL(86, "FAIL: reopened composition: cached root was not verified or node results unexpectedly loaded (result=%p nodes=%lu)\n",
+					  rootResult, (unsigned long)reopened.headlessDocument.nodeResults.count);
+		}
+		NSString *beforeCSV = [root stringByAppendingPathComponent:@"reopened-before.csv"];
+		error = nil;
+		if (![reopened exportToURL:[NSURL fileURLWithPath:beforeCSV] format:@"csv" error:&error]) {
+			CORR_FAIL(87, "FAIL: reopened composition: pre-save reviewed export failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		error = nil;
+		if (!MADSmokeSaveToURLSynchronously(reopened, url, NSSaveOperation, &error)) {
+			CORR_FAIL(88, "FAIL: reopened composition: same-path save failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		NSData *manifestAfter = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		NSDictionary *manifestAfterDict = MADSmokeCorrManifest(shared);
+		NSDictionary *nodesAfter = manifestAfterDict[@"nodes"];
+		if (![manifestAfter isEqualToData:manifestBefore] ||
+			![nodesAfter isEqualToDictionary:nodesBefore]) {
+			CORR_FAIL(89, "FAIL: reopened composition: save rewrote the receipt and dropped node generations\n");
+		}
+		if ([reopened isResultCurrentForQuery:reopened.selectedQuery error:NULL]) {
+			CORR_FAIL(90, "FAIL: reopened composition: saved result remained current despite skipped restamp and changed disk bytes\n");
+		}
+		NSString *sentinel = [root stringByAppendingPathComponent:@"reopened-sentinel.csv"];
+		[@"reopened composition sentinel" writeToFile:sentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+		error = nil;
+		if ([reopened exportToURL:[NSURL fileURLWithPath:sentinel] format:@"csv" error:&error] || error == nil ||
+			![[NSString stringWithContentsOfFile:sentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"reopened composition sentinel"]) {
+			CORR_FAIL(91, "FAIL: reopened composition: stale saved result exported or changed destination\n");
+		}
+		ok = NO; error = nil;
+		if (!MADSmokePerformDocumentRefresh(reopened, &ok, &error) || !ok ||
+			![reopened isResultCurrentForQuery:reopened.selectedQuery error:NULL] ||
+			reopened.headlessDocument.nodeResults.count == 0) {
+			CORR_FAIL(92, "FAIL: reopened composition: refresh after save did not restore verified result/nodes: %s\n",
+					  error.localizedDescription.UTF8String ?: "unknown");
+		}
+		NSString *afterCSV = [root stringByAppendingPathComponent:@"reopened-after.csv"];
+		error = nil;
+		if (![reopened exportToURL:[NSURL fileURLWithPath:afterCSV] format:@"csv" error:&error]) {
+			CORR_FAIL(93, "FAIL: reopened composition: export after refresh failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		[reopened updateChangeCount:NSChangeCleared];
+		[reopened close];
+		fprintf(stderr, "PASS: correction reopened composition: save preserves node receipt generations, refuses stale export, refresh restores export\n");
+	}
+
+	// 9. Overlapping save operations keep independent write state; an edit
+	// arriving during the outer write is not lost because a nested save ran.
+	if (CORR_CASE("save-overlap")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"save-overlap"];
+		NSString *path = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (path.length == 0) CORR_FAIL(100, "FAIL: save overlap: fixture failed\n");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		NSString *nestedPath = [dir stringByAppendingPathComponent:@"nested-save.mad"];
+		MADSmokeNestedSaveDocument *doc = [[MADSmokeNestedSaveDocument alloc] initWithContentsOfURL:url
+																			 ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(101, "FAIL: save overlap: open failed\n");
+		[doc renameQuery:doc.reportQuery to:@"Outer Save"];
+		doc.nestedURL = [NSURL fileURLWithPath:nestedPath];
+		doc.nestedOperation = NSSaveOperation;
+		doc.editBeforeNestedSave = YES;
+		error = nil;
+		BOOL outerOK = MADSmokeSaveToURLSynchronously(doc, url, NSSaveOperation, &error);
+		MADMacDocument *diskDoc = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:NULL];
+		NSString *diskName = diskDoc.reportQuery.name;
+		[diskDoc close];
+		if (!outerOK || doc.nestedStatus != 0 || ![fm fileExistsAtPath:nestedPath] ||
+			!doc.isDocumentEdited || ![diskName isEqualToString:@"Outer Save"] ||
+			![doc.fileURL.path isEqualToString:url.path] ||
+			![doc.headlessDocument.fileURL.path isEqualToString:url.path] ||
+			doc.recoverySession == nil ||
+			![doc.recoverySession.sourceURL.path isEqualToString:url.path] ||
+			[[doc valueForKey:@"saveInProgress"] boolValue]) {
+			CORR_FAIL(102, "FAIL: save overlap: nested save overwrote outer write state (outerOK=%d nested=%ld edited=%d diskName=%s docURL=%s headlessURL=%s recovery=%s inProgress=%d)\n",
+					  outerOK, (long)doc.nestedStatus, doc.isDocumentEdited, diskName.UTF8String ?: "nil",
+					  doc.fileURL.path.UTF8String ?: "nil", doc.headlessDocument.fileURL.path.UTF8String ?: "nil",
+					  doc.recoverySession ? "yes" : "no", [[doc valueForKey:@"saveInProgress"] boolValue]);
+		}
+		error = nil;
+		if (![doc checkpointRecoveryNow:&error] || doc.recoverySession.checkpointURL == nil ||
+			![fm fileExistsAtPath:doc.recoverySession.checkpointURL.path]) {
+			CORR_FAIL(103, "FAIL: save overlap: recovery checkpoint invalid after overlapping save: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		error = nil;
+		if (!MADSmokeSaveToURLSynchronously(doc, url, NSSaveOperation, &error)) {
+			CORR_FAIL(104, "FAIL: save overlap: saving the preserved edit failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		MADMacDocument *savedDoc = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:NULL];
+		NSString *savedName = savedDoc.reportQuery.name;
+		[savedDoc close];
+		if (![savedName isEqualToString:@"Nested Edit Preserved"]) {
+			CORR_FAIL(105, "FAIL: save overlap: preserved edit was not saved (%s)\n", savedName.UTF8String ?: "nil");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction save identity: overlapping save keeps independent pending state; edit during outer write remains dirty and recovery/save preserve it\n");
+	}
+
+
+	// 10. Explicit same-path Save during an in-flight refresh keeps the
+	// reviewed result coherent with the saved archive bytes and receipt.
+	if (CORR_CASE("save-during-refresh")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"save-during-refresh"];
+		NSString *path = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (path.length == 0) CORR_FAIL(110, "FAIL: save during refresh: fixture failed\n");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		MADSmokePauseCommitMacDocument *doc = [[MADSmokePauseCommitMacDocument alloc] initWithContentsOfURL:url
+																									  ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(111, "FAIL: save during refresh: open failed\n");
+		MADSmokePauseCommitHeadlessDocument *headless = (MADSmokePauseCommitHeadlessDocument *)doc.headlessDocument;
+		__block BOOL refreshDone = NO, refreshSuccess = NO;
+		__block NSError *refreshError = nil;
+		[doc refreshDataWithPassword:nil completion:^(BOOL success, NSError * _Nullable failure) {
+			refreshSuccess = success; refreshError = failure; refreshDone = YES;
+		}];
+		if (![headless waitUntilCommitPaused:30.0]) {
+			[headless allowCommitNow];
+			CORR_FAIL(112, "FAIL: save during refresh: refresh did not pause before commit\n");
+		}
+		error = nil;
+		BOOL saved = MADSmokeSaveToURLSynchronously(doc, url, NSSaveOperation, &error);
+		if (!saved || doc.recoverySession == nil ||
+			![doc.recoverySession.sourceURL.path isEqualToString:url.path]) {
+			[headless allowCommitNow];
+			CORR_FAIL(113, "FAIL: save during refresh: same-path explicit save failed or broke recovery: %s\n",
+					  error.localizedDescription.UTF8String ?: "unknown");
+		}
+		[headless allowCommitNow];
+		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
+		while (!refreshDone && deadline.timeIntervalSinceNow > 0) {
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		}
+		MADSmokeDrainRefreshQueue(doc, 10.0);
+		if (!refreshDone || !refreshSuccess || refreshError != nil) {
+			CORR_FAIL(114, "FAIL: save during refresh: refresh did not complete after the save: %s\n",
+					  refreshError.localizedDescription.UTF8String ?: "unknown");
+		}
+		MADDataResult *result = [doc resultForQuery:doc.selectedQuery];
+		NSURL *shared = doc.headlessDocument.documentStore.cacheDirectory;
+		NSDictionary *manifest = MADSmokeCorrManifest(shared);
+		NSString *diskDigest = MADSmokeDigestAtPath(path);
+		NSDictionary *owner = MADSmokeCorrOwnerRecord(shared);
+		if (result == nil || ![[doc valueForKey:@"hasRefreshSnapshot"] boolValue] ||
+			![[doc valueForKey:@"refreshResultDurable"] boolValue] ||
+			![doc isResultCurrentForQuery:doc.selectedQuery error:NULL] ||
+			![manifest[@"generation"] isEqual:result.identifier] ||
+			![manifest[@"definitionSha256"] isEqual:diskDigest] ||
+			![owner[@"directory"] isEqualToString:@"shared"] || ![owner[@"generation"] isEqual:result.identifier]) {
+			CORR_FAIL(115, "FAIL: save during refresh: published result/receipt no longer matches the saved bytes (result=%p current=%d manifest=%s owner=%s)\n",
+					  result, [doc isResultCurrentForQuery:doc.selectedQuery error:NULL],
+					  manifest.description.UTF8String ?: "nil", owner.description.UTF8String ?: "nil");
+		}
+		NSString *csvPath = [root stringByAppendingPathComponent:@"save-during-refresh.csv"];
+		error = nil;
+		if (![doc exportToURL:[NSURL fileURLWithPath:csvPath] format:@"csv" error:&error]) {
+			CORR_FAIL(116, "FAIL: save during refresh: verified export failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		MADMacDocument *reopened = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:&error];
+		if (reopened == nil || ![[reopened valueForKey:@"hasRefreshSnapshot"] boolValue] ||
+			![reopened isResultCurrentForQuery:reopened.selectedQuery error:NULL]) {
+			[reopened close];
+			CORR_FAIL(117, "FAIL: save during refresh: reopened saved result was not verified\n");
+		}
+		[reopened updateChangeCount:NSChangeCleared];
+		[reopened close];
+		fprintf(stderr, "PASS: correction save during refresh: explicit same-path save keeps recovery and the published receipt coherent with the new archive bytes\n");
+	}
+
+	// 11. Automatic saving is suppressed while a refresh is in flight, then
+	// saves the edit once the refresh completes.
+	if (CORR_CASE("autosave-during-refresh")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"autosave-during-refresh"];
+		NSString *path = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (path.length == 0) CORR_FAIL(120, "FAIL: autosave during refresh: fixture failed\n");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		MADSmokePauseCommitMacDocument *doc = [[MADSmokePauseCommitMacDocument alloc] initWithContentsOfURL:url
+																									  ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(121, "FAIL: autosave during refresh: open failed\n");
+		MADSmokePauseCommitHeadlessDocument *headless = (MADSmokePauseCommitHeadlessDocument *)doc.headlessDocument;
+		[[NSUserDefaults standardUserDefaults] setBool:YES forKey:MADMacDocumentAutomaticSavePreferenceKey];
+		__block BOOL refreshDone = NO, refreshSuccess = NO;
+		__block NSError *refreshError = nil;
+		[doc refreshDataWithPassword:nil completion:^(BOOL success, NSError * _Nullable failure) {
+			refreshSuccess = success; refreshError = failure; refreshDone = YES;
+		}];
+		if (![headless waitUntilCommitPaused:30.0]) {
+			[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+			[headless allowCommitNow];
+			CORR_FAIL(122, "FAIL: autosave during refresh: refresh did not pause before commit\n");
+		}
+		NSString *digestBefore = MADSmokeDigestAtPath(path);
+		[doc renameQuery:doc.reportQuery to:@"Edited While Refreshing"];
+		MADSmokePump(6.5);
+		BOOL wroteDuringRefresh = ![MADSmokeDigestAtPath(path) isEqualToString:digestBefore];
+		[headless allowCommitNow];
+		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
+		while (!refreshDone && deadline.timeIntervalSinceNow > 0) {
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		}
+		MADSmokeDrainRefreshQueue(doc, 10.0);
+		BOOL savedAfter = MADSmokePumpUntil(^BOOL{
+			return ![MADSmokeDigestAtPath(path) isEqualToString:digestBefore] && !doc.isDocumentEdited;
+		}, 20.0);
+		[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+		MADMacDocument *probe = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:NULL];
+		NSString *savedName = probe.reportQuery.name;
+		[probe close];
+		if (wroteDuringRefresh || !savedAfter || !refreshDone || !refreshSuccess || refreshError != nil ||
+			![savedName isEqualToString:@"Edited While Refreshing"] ||
+			doc.recoverySession == nil || ![doc.recoverySession.sourceURL.path isEqualToString:url.path]) {
+			CORR_FAIL(123, "FAIL: autosave during refresh: suppression/save wrong (wroteDuring=%d savedAfter=%d refreshDone=%d refreshOK=%d err=%s savedName=%s)\n",
+					  wroteDuringRefresh, savedAfter, refreshDone, refreshSuccess,
+					  refreshError.localizedDescription.UTF8String ?: "nil", savedName.UTF8String ?: "nil");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction autosave during refresh: no write while the refresh is in flight; edit saved and recovery valid after completion\n");
+	}
+
+	// 12. Automatic saving is suppressed while the credential sheet is attached
+	// and resumes after the sheet ends.
+	if (CORR_CASE("credential-suppression")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"credential-suppression"];
+		NSString *path = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (path.length == 0) CORR_FAIL(130, "FAIL: credential suppression: fixture failed\n");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		MADMacDocument *doc = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(131, "FAIL: credential suppression: open failed\n");
+		[doc makeWindowControllers];
+		MADMacWindowController *wc = doc.windowControllers.firstObject;
+		(void)[NSApplication sharedApplication];
+		[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+		[NSApp activateIgnoringOtherApps:YES];
+		[wc.window setFrame:NSMakeRect(0, 0, 960, 620) display:YES];
+		[wc.window makeKeyAndOrderFront:nil];
+		MADSmokePump(0.3);
+		[[NSUserDefaults standardUserDefaults] setBool:YES forKey:MADMacDocumentAutomaticSavePreferenceKey];
+		MADMacConnectionWindowController *connWC = [wc presentConnectionSettingsWithPrompt:@"Waiting for credentials"
+																				 onUpdated:nil];
+		BOOL sheetAttached = MADSmokePumpUntil(^BOOL{
+			return wc.window.attachedSheet != nil && wc.window.attachedSheet == connWC.window;
+		}, 5.0);
+		NSString *digestBefore = MADSmokeDigestAtPath(path);
+		BOOL suppressed = [[doc valueForKey:@"automaticSaveSuppressionCount"] integerValue] > 0;
+		if (sheetAttached) {
+			[doc renameQuery:doc.reportQuery to:@"Edited During Credentials"];
+			MADSmokePump(6.5);
+		}
+		BOOL wroteWhileSheet = ![MADSmokeDigestAtPath(path) isEqualToString:digestBefore];
+		if (sheetAttached) {
+			id sheet = wc.window.attachedSheet;
+			if (sheet != nil) [wc.window endSheet:sheet];
+		}
+		BOOL suppressionEnded = MADSmokePumpUntil(^BOOL{
+			return wc.window.attachedSheet == nil &&
+				   [[doc valueForKey:@"automaticSaveSuppressionCount"] integerValue] == 0;
+		}, 5.0);
+		BOOL savedAfter = MADSmokePumpUntil(^BOOL{
+			return ![MADSmokeDigestAtPath(path) isEqualToString:digestBefore] && !doc.isDocumentEdited;
+		}, 20.0);
+		[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+		if (!sheetAttached || !suppressed || wroteWhileSheet || !suppressionEnded || !savedAfter) {
+			[wc.window close];
+			[doc updateChangeCount:NSChangeCleared];
+			[doc close];
+			CORR_FAIL(132, "FAIL: credential suppression: sheet/suppression/autosave wrong (sheet=%d suppressed=%d wrote=%d ended=%d savedAfter=%d)\n",
+					  sheetAttached, suppressed, wroteWhileSheet, suppressionEnded, savedAfter);
+		}
+		[wc.window close];
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction credential suppression: autosave stays paused while the credential sheet is attached and resumes after it ends\n");
+	}
+
+
+	// 13. A refresh completing during an explicit same-path save must leave
+	// the saved bytes, receipt and reviewed generation coherent.
+	if (CORR_CASE("save-refresh-race")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"save-refresh-race"];
+		NSString *path = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (path.length == 0) CORR_FAIL(140, "FAIL: save refresh race: fixture failed\n");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		MADSmokePauseSaveDocument *doc = [[MADSmokePauseSaveDocument alloc] initWithContentsOfURL:url
+																						  ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(141, "FAIL: save refresh race: open failed\n");
+		BOOL initialOK = NO;
+		if (!MADSmokePerformDocumentRefresh(doc, &initialOK, &error) || !initialOK) {
+			CORR_FAIL(142, "FAIL: save refresh race: initial refresh failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		NSURL *shared = doc.headlessDocument.documentStore.cacheDirectory;
+		NSData *manifestBefore = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		__block BOOL innerDone = NO, innerOK = NO;
+		__block NSError *innerError = nil;
+		doc.duringWrite = ^{
+			innerDone = MADSmokePerformDocumentRefresh(doc, &innerOK, &innerError);
+		};
+		error = nil;
+		BOOL saveOK = MADSmokeSaveToURLSynchronously(doc, url, NSSaveOperation, &error);
+		MADDataResult *result = [doc resultForQuery:doc.selectedQuery];
+		NSDictionary *manifest = MADSmokeCorrManifest(shared);
+		NSDictionary *owner = MADSmokeCorrOwnerRecord(shared);
+		NSString *diskDigest = MADSmokeDigestAtPath(path);
+		NSData *manifestAfter = [NSData dataWithContentsOfFile:[shared.path stringByAppendingPathComponent:@"generation.json"]];
+		if (!saveOK || !innerDone || !innerOK || innerError != nil || result == nil ||
+			![[doc valueForKey:@"hasRefreshSnapshot"] boolValue] ||
+			![[doc valueForKey:@"refreshResultDurable"] boolValue] ||
+			![doc isResultCurrentForQuery:doc.selectedQuery error:NULL] ||
+			![manifest[@"generation"] isEqual:result.identifier] ||
+			![manifest[@"definitionSha256"] isEqual:diskDigest] ||
+			![owner[@"generation"] isEqual:result.identifier] ||
+			(manifestBefore != nil && manifestAfter != nil && [manifestBefore isEqualToData:manifestAfter])) {
+			CORR_FAIL(143, "FAIL: save refresh race: refresh during save left incoherent identity/receipt (save=%d innerDone=%d innerOK=%d innerErr=%s current=%d manifest=%s owner=%s)\n",
+					  saveOK, innerDone, innerOK, innerError.localizedDescription.UTF8String ?: "nil",
+					  [doc isResultCurrentForQuery:doc.selectedQuery error:NULL],
+					  manifest.description.UTF8String ?: "nil", owner.description.UTF8String ?: "nil");
+		}
+		NSString *csvPath = [root stringByAppendingPathComponent:@"save-refresh-race.csv"];
+		error = nil;
+		if (![doc exportToURL:[NSURL fileURLWithPath:csvPath] format:@"csv" error:&error]) {
+			CORR_FAIL(144, "FAIL: save refresh race: export failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		MADMacDocument *reopened = [[MADMacDocument alloc] initWithContentsOfURL:url ofType:@"com.everydayapps.mad" error:&error];
+		if (reopened == nil || ![[reopened valueForKey:@"hasRefreshSnapshot"] boolValue] ||
+			![reopened isResultCurrentForQuery:reopened.selectedQuery error:NULL]) {
+			[reopened close];
+			CORR_FAIL(145, "FAIL: save refresh race: reopened result was not verified\n");
+		}
+		[reopened updateChangeCount:NSChangeCleared];
+		[reopened close];
+		fprintf(stderr, "PASS: correction refresh during save: completed refresh and explicit save keep coherent manifest, receipt, owner and offline reopen\n");
+	}
+
+	// 14. Save As moves identity to the new document; the old reviewed result
+	// remains with the original file and cannot be exported from the new one.
+	if (CORR_CASE("save-as-isolation")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"save-as-isolation"];
+		NSString *pathA = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (pathA.length == 0) CORR_FAIL(150, "FAIL: save as isolation: fixture failed\n");
+		NSURL *urlA = [NSURL fileURLWithPath:pathA];
+		MADMacDocument *doc = [[MADMacDocument alloc] initWithContentsOfURL:urlA ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(151, "FAIL: save as isolation: open failed\n");
+		BOOL ok = NO;
+		if (!MADSmokePerformDocumentRefresh(doc, &ok, &error) || !ok) {
+			CORR_FAIL(152, "FAIL: save as isolation: initial refresh failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		MADDataResult *resultA = [doc resultForQuery:doc.selectedQuery];
+		NSData *originalBytesA = [NSData dataWithContentsOfFile:pathA];
+		NSURL *sharedA = doc.headlessDocument.documentStore.cacheDirectory;
+		NSData *manifestABytes = [NSData dataWithContentsOfFile:[sharedA.path stringByAppendingPathComponent:@"generation.json"]];
+		[doc renameQuery:doc.reportQuery to:@"Definition For Copy"];
+		NSString *pathB = [dir stringByAppendingPathComponent:@"isolated-copy.mad"];
+		NSURL *urlB = [NSURL fileURLWithPath:pathB];
+		error = nil;
+		if (!MADSmokeSaveToURLSynchronously(doc, urlB, NSSaveAsOperation, &error)) {
+			CORR_FAIL(153, "FAIL: save as isolation: Save As failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		NSData *manifestAfter = [NSData dataWithContentsOfFile:[sharedA.path stringByAppendingPathComponent:@"generation.json"]];
+		if (![[NSData dataWithContentsOfFile:pathA] isEqualToData:originalBytesA] ||
+			![manifestAfter isEqualToData:manifestABytes] ||
+			![doc.fileURL.path isEqualToString:urlB.path] ||
+			![doc.headlessDocument.fileURL.path isEqualToString:urlB.path] ||
+			doc.headlessDocument.currentResult != nil || doc.headlessDocument.refreshed ||
+			[doc isResultCurrentForQuery:doc.selectedQuery error:NULL] ||
+			doc.recoverySession == nil || ![doc.recoverySession.sourceURL.path isEqualToString:urlB.path]) {
+			CORR_FAIL(154, "FAIL: save as isolation: Save As transferred result or changed original/recovery\n");
+		}
+		NSString *sentinelB = [root stringByAppendingPathComponent:@"save-as-sentinel.csv"];
+		[@"save as sentinel" writeToFile:sentinelB atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+		error = nil;
+		if ([doc exportToURL:[NSURL fileURLWithPath:sentinelB] format:@"csv" error:&error] || error == nil ||
+			![[NSString stringWithContentsOfFile:sentinelB encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"save as sentinel"]) {
+			CORR_FAIL(155, "FAIL: save as isolation: new destination exported the old result or changed sentinel\n");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		MADMacDocument *reopenedA = [[MADMacDocument alloc] initWithContentsOfURL:urlA ofType:@"com.everydayapps.mad" error:&error];
+		if (reopenedA == nil || [reopenedA resultForQuery:reopenedA.selectedQuery] == nil ||
+			![[reopenedA resultForQuery:reopenedA.selectedQuery].identifier isEqualToString:resultA.identifier] ||
+			![reopenedA isResultCurrentForQuery:reopenedA.selectedQuery error:NULL]) {
+			[reopenedA close];
+			CORR_FAIL(156, "FAIL: save as isolation: original reviewed result was not preserved\n");
+		}
+		NSString *csvA = [root stringByAppendingPathComponent:@"save-as-original.csv"];
+		error = nil;
+		if (![reopenedA exportToURL:[NSURL fileURLWithPath:csvA] format:@"csv" error:&error]) {
+			[reopenedA close];
+			CORR_FAIL(157, "FAIL: save as isolation: original export failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+		}
+		[reopenedA updateChangeCount:NSChangeCleared];
+		[reopenedA close];
+		MADMacDocument *reopenedB = [[MADMacDocument alloc] initWithContentsOfURL:urlB ofType:@"com.everydayapps.mad" error:&error];
+		if (reopenedB == nil || reopenedB.headlessDocument.currentResult != nil ||
+			[reopenedB isResultCurrentForQuery:reopenedB.selectedQuery error:NULL] ||
+			![reopenedB.reportQuery.name isEqualToString:@"Definition For Copy"]) {
+			[reopenedB close];
+			CORR_FAIL(158, "FAIL: save as isolation: new destination inherited a result or wrong definition\n");
+		}
+		[reopenedB updateChangeCount:NSChangeCleared];
+		[reopenedB close];
+		fprintf(stderr, "PASS: correction save as isolation: new destination has no reviewed result; original result stays verified and exportable\n");
+	}
+
+	// 15. A refresh that commits before the main-thread completion runs, while
+	// a same-path save replaces the archive bytes in between, must not record
+	// the save's digest as the committed receipt digest.  The result must fail
+	// closed as stale rather than report current while verification fails.
+	if (CORR_CASE("refresh-commit-before-save")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"refresh-commit-before-save"];
+		NSString *path = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (path.length == 0) CORR_FAIL(160, "FAIL: refresh commit before save: fixture failed\n");
+		NSURL *url = [NSURL fileURLWithPath:path];
+		MADSmokePauseCommitMacDocument *doc = [[MADSmokePauseCommitMacDocument alloc] initWithContentsOfURL:url
+																										  ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(161, "FAIL: refresh commit before save: open failed\n");
+		MADSmokePauseCommitHeadlessDocument *headless = (MADSmokePauseCommitHeadlessDocument *)doc.headlessDocument;
+		NSString *digestA = MADSmokeDigestAtPath(path);
+		// Backdate every regular guts member so the archive written by the save
+		// has different bytes for the identical working definition revision.
+		NSURL *guts = doc.headlessDocument.documentStore.gutsURL;
+		NSDate *oldDate = [NSDate dateWithTimeIntervalSince1970:946684800];
+		NSDirectoryEnumerator<NSURL *> *enumerator = [fm enumeratorAtURL:guts
+											  includingPropertiesForKeys:@[NSURLIsRegularFileKey]
+																 options:0 errorHandler:nil];
+		for (NSURL *item in enumerator) {
+			NSNumber *regular = nil;
+			[item getResourceValue:&regular forKey:NSURLIsRegularFileKey error:NULL];
+			if (regular.boolValue) {
+				[fm setAttributes:@{ NSFileModificationDate: oldDate } ofItemAtPath:item.path error:NULL];
+			}
+		}
+		headless.pauseAfterCommit = YES;
+		__block BOOL refreshDone = NO, refreshSuccess = NO;
+		__block NSError *refreshError = nil;
+		[doc refreshDataWithPassword:nil completion:^(BOOL success, NSError * _Nullable failure) {
+			refreshSuccess = success; refreshError = failure; refreshDone = YES;
+		}];
+		if (![headless waitUntilPostCommitPaused:30.0]) {
+			headless.allowCommit = YES;
+			[headless allowPostCommitNow];
+			CORR_FAIL(162, "FAIL: refresh commit before save: refresh did not pause after commit\n");
+		}
+		NSURL *shared = doc.headlessDocument.documentStore.cacheDirectory;
+		NSDictionary *manifestBefore = MADSmokeCorrManifest(shared);
+		NSDictionary *ownerBefore = MADSmokeCorrOwnerRecord(shared);
+		error = nil;
+		BOOL saved = MADSmokeSaveToURLSynchronously(doc, url, NSSaveOperation, &error);
+		NSString *digestD = MADSmokeDigestAtPath(path);
+		[headless allowPostCommitNow];
+		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:30.0];
+		while (!refreshDone && deadline.timeIntervalSinceNow > 0) {
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		}
+		MADSmokeDrainRefreshQueue(doc, 10.0);
+		NSDictionary *manifestAfter = MADSmokeCorrManifest(shared);
+		BOOL current = [doc isResultCurrentForQuery:doc.selectedQuery error:NULL];
+		if (!saved || digestD.length == 0 || [digestD isEqualToString:digestA] ||
+			!refreshDone || manifestBefore == nil || manifestAfter == nil ||
+			![manifestBefore[@"definitionSha256"] isEqualToString:digestA] ||
+			![manifestAfter isEqual:manifestBefore] ||
+			![ownerBefore[@"generation"] isEqual:manifestBefore[@"generation"]] ||
+			current || [[doc valueForKey:@"refreshResultDurable"] boolValue] ||
+			[doc valueForKey:@"priorResultVerificationError"] == nil) {
+			CORR_FAIL(163, "FAIL: refresh commit before save: stale result reported current (saved=%d digestChanged=%d done=%d success=%d current=%d manifestBefore=%s manifestAfter=%s)\n",
+					  saved, ![digestD isEqualToString:digestA], refreshDone, refreshSuccess, current,
+					  manifestBefore.description.UTF8String ?: "nil",
+					  manifestAfter.description.UTF8String ?: "nil");
+		}
+		NSString *sentinel = [root stringByAppendingPathComponent:@"refresh-commit-before-save.csv"];
+		[@"stale sentinel" writeToFile:sentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+		error = nil;
+		if ([doc exportToURL:[NSURL fileURLWithPath:sentinel] format:@"csv" error:&error] || error == nil ||
+			![[NSString stringWithContentsOfFile:sentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"stale sentinel"]) {
+			CORR_FAIL(164, "FAIL: refresh commit before save: stale result exported or sentinel changed\n");
+		}
+		// A fresh refresh against the saved bytes restores a verified current result.
+		error = nil;
+		BOOL retryOK = NO;
+		if (!MADSmokePerformDocumentRefresh(doc, &retryOK, &error) || !retryOK ||
+			![doc isResultCurrentForQuery:doc.selectedQuery error:NULL] ||
+			![MADSmokeCorrManifest(shared)[@"definitionSha256"] isEqualToString:digestD]) {
+			CORR_FAIL(165, "FAIL: refresh commit before save: subsequent refresh did not restore a verified result: %s\n",
+					  error.localizedDescription.UTF8String ?: "unknown");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction refresh commit before save: post-commit save leaves the earlier publication stale instead of claiming current\n");
+	}
+
+	// 16. A nested Save As that commits while the outer save is still writing,
+	// followed by the outer save failing, must leave the document bound to the
+	// successfully saved destination with valid recovery and unchanged original.
+	if (CORR_CASE("overlap-save-destination")) {
+		NSString *dir = [root stringByAppendingPathComponent:@"overlap-save-destination"];
+		NSString *pathA = MADSmokeBuildItemsReport(dir, 2, YES, &errText);
+		if (pathA.length == 0) CORR_FAIL(170, "FAIL: overlap save destination: fixture failed\n");
+		NSURL *urlA = [NSURL fileURLWithPath:pathA];
+		NSData *originalBytesA = [NSData dataWithContentsOfFile:pathA];
+		NSString *pathB = [dir stringByAppendingPathComponent:@"inner-save-as.mad"];
+		NSURL *urlB = [NSURL fileURLWithPath:pathB];
+		NSString *pathC = [dir stringByAppendingPathComponent:@"outer-failure.mad"];
+		NSURL *urlC = [NSURL fileURLWithPath:pathC];
+		MADSmokeNestedSaveDocument *doc = [[MADSmokeNestedSaveDocument alloc] initWithContentsOfURL:urlA
+																						ofType:@"com.everydayapps.mad" error:&error];
+		if (doc == nil) CORR_FAIL(171, "FAIL: overlap save destination: open failed\n");
+		[doc renameQuery:doc.reportQuery to:@"Inner Destination Edit"];
+		doc.nestedURL = urlB;
+		doc.nestedOperation = NSSaveAsOperation;
+		doc.failOuterAfterNested = YES;
+		doc.triggerNestedBeforeWrite = YES;
+		error = nil;
+		BOOL outerOK = MADSmokeSaveToURLSynchronously(doc, urlC, NSSaveAsOperation, &error);
+		BOOL sourceAExists = [fm fileExistsAtPath:pathA];
+		BOOL sourceAUnchanged = originalBytesA != nil &&
+			[[NSData dataWithContentsOfFile:pathA] isEqualToData:originalBytesA];
+		if (outerOK || doc.nestedStatus != 0 || doc.nestedError != nil ||
+			![fm fileExistsAtPath:pathB] || [fm fileExistsAtPath:pathC] ||
+			!sourceAExists || !sourceAUnchanged ||
+			![doc.fileURL.path isEqualToString:urlB.path] ||
+			![doc.headlessDocument.fileURL.path isEqualToString:urlB.path] ||
+			doc.recoverySession == nil || ![doc.recoverySession.sourceURL.path isEqualToString:urlB.path]) {
+			CORR_FAIL(172, "FAIL: overlap save destination: completed inner save did not own identity/recovery (outerOK=%d nested=%ld nestedErr=%s bExists=%d cExists=%d sourceAExists=%d sourceAUnchanged=%d docURL=%s headlessURL=%s recovery=%s)\n",
+					  outerOK, (long)doc.nestedStatus,
+					  doc.nestedError.localizedDescription.UTF8String ?: "nil",
+					  [fm fileExistsAtPath:pathB],
+					  [fm fileExistsAtPath:pathC],
+					  sourceAExists, sourceAUnchanged,
+					  doc.fileURL.path.UTF8String ?: "nil",
+					  doc.headlessDocument.fileURL.path.UTF8String ?: "nil",
+					  doc.recoverySession.sourceURL.path.UTF8String ?: "nil");
+		}
+		MADMacDocument *savedB = [[MADMacDocument alloc] initWithContentsOfURL:urlB ofType:@"com.everydayapps.mad" error:&error];
+		NSString *savedName = savedB.reportQuery.name;
+		[savedB updateChangeCount:NSChangeCleared];
+		[savedB close];
+		if (savedB == nil || ![savedName isEqualToString:@"Inner Destination Edit"]) {
+			CORR_FAIL(173, "FAIL: overlap save destination: inner destination did not receive the edit (%s)\n",
+					  savedName.UTF8String ?: "nil");
+		}
+		[doc updateChangeCount:NSChangeCleared];
+		[doc close];
+		fprintf(stderr, "PASS: correction overlap save destination: inner successful save owns identity and recovery when the outer save fails\n");
+	}
+
+	fprintf(stderr, "PASS: correction first suite completed\n");
+	#undef CORR_FAIL
+	[fm removeItemAtPath:root error:NULL];
+	return 0;
+}
+
+
 int main(int argc, const char * argv[]) {
 	sRetainedPanels = [[NSMutableArray alloc] init];
 	@autoreleasepool {
@@ -4090,6 +7442,32 @@ int main(int argc, const char * argv[]) {
 			return 2;
 		}
 		MADSmokeInstallLocalizationResources(resourcesPath);
+
+		const char *only = getenv("MAD_SMOKE_ONLY");
+		if (only != NULL && strcmp(only, "save-probe") == 0) {
+			return MADSmokeSaveIdentitySuite(appPath, repoRoot);
+		}
+		if (only != NULL && strcmp(only, "reviewed") == 0) {
+			return MADSmokeReviewedResultUX2Suite(appPath, repoRoot);
+		}
+		if (only != NULL && strcmp(only, "group") == 0) {
+			return MADSmokeGroupAggregateSuite(appPath, repoRoot);
+		}
+		if (only != NULL && strcmp(only, "ux") == 0) {
+			return MADSmokeViewerUXSuite(appPath, repoRoot);
+		}
+		if (only != NULL && strcmp(only, "reviewed-export") == 0) {
+			return MADSmokeReviewedExportIdentitySuite(appPath, repoRoot);
+		}
+		if (only != NULL && strcmp(only, "viewer-status") == 0) {
+			return MADSmokeViewerStatusSuite(appPath, repoRoot);
+		}
+		if (only != NULL && strcmp(only, "recovery") == 0) {
+			return MADSmokeRecoverySuite(repoRoot);
+		}
+		if (only != NULL && strcmp(only, "correction") == 0) {
+			return MADSmokeCorrectionSuite(appPath, repoRoot);
+		}
 
 		// Install chinook.sqlite3 in Application Support
 		NSURL *supportDir = [MADURLFactory newURLLocalApplicationSupportDirectoryForGroupID:[MADApplication groupIdentifier]];
@@ -6941,6 +10319,21 @@ int main(int argc, const char * argv[]) {
 
 		int viewerStatusResult = MADSmokeViewerStatusSuite(salesAppPath, recoveryRepoRoot);
 		if (viewerStatusResult != 0) return viewerStatusResult;
+
+		int saveIdentityResult = MADSmokeSaveIdentitySuite(salesAppPath, recoveryRepoRoot);
+		if (saveIdentityResult != 0) return saveIdentityResult;
+
+		int reviewedResultUX2 = MADSmokeReviewedResultUX2Suite(salesAppPath, recoveryRepoRoot);
+		if (reviewedResultUX2 != 0) return reviewedResultUX2;
+
+		int groupAggregateResult = MADSmokeGroupAggregateSuite(salesAppPath, recoveryRepoRoot);
+		if (groupAggregateResult != 0) return groupAggregateResult;
+
+		int viewerUXResult = MADSmokeViewerUXSuite(salesAppPath, recoveryRepoRoot);
+		if (viewerUXResult != 0) return viewerUXResult;
+
+		int correctionResult = MADSmokeCorrectionSuite(salesAppPath, recoveryRepoRoot);
+		if (correctionResult != 0) return correctionResult;
 
 	return 0;
 }

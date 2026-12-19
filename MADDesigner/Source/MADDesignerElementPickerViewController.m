@@ -307,7 +307,7 @@ static const NSInteger MADViewTagFieldOrFormulaSelector         = 2029;
 				
 			case MTAggregateGroupByTypeSection: {
 				NSString *format = [RptqDocumentElementAggregate newStringDisplayForGroupByType: MTAggregateGroupByTypeSection];
-				cell.detailTextLabel.text = [NSString stringWithFormat:format, self.aggregateGroupBySectionNumber];
+				cell.detailTextLabel.text = [NSString stringWithFormat:format, [RptqDocumentElementAggregate displayGroupNumberForStoredLevel:self.aggregateGroupBySectionNumber]];
 				break;
 			}
 				

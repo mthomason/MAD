@@ -185,7 +185,8 @@ static NSString * const kWorkspaceTabDefaultsPrefix = @"MADMacWorkspaceTab.";
 }
 
 - (void)refreshDocumentTypeSubtitle {
-	self.window.subtitle = [self documentTypeString];
+	MADMacDocument *document = self.madDocument;
+	self.window.subtitle = document != nil ? [document windowSubtitle] : [self documentTypeString];
 }
 
 #pragma mark - Composition Node Picker
@@ -307,13 +308,24 @@ static NSString * const kWorkspaceTabDefaultsPrefix = @"MADMacWorkspaceTab.";
 		[connWC prepareForTargetQuery:target prompt:prompt];
 	}
 	_activeConnectionSheetController = connWC;
+	MADMacDocument *sheetDocument = _madDocument;
+	__block BOOL suppressionEnded = NO;
+	void (^endSuppression)(void) = ^{
+		if (!suppressionEnded) {
+			suppressionEnded = YES;
+			[sheetDocument endSuppressingAutomaticSave];
+		}
+	};
+	BOOL attachSheet = (self.window != nil && self.window.isVisible && connWC.window != nil);
+	if (attachSheet && sheetDocument != nil) [sheetDocument beginSuppressingAutomaticSave];
 	__weak typeof(self) weakSelf = self;
 	connWC.onConnectionUpdated = ^(MADDatabaseConnection * __unused conn, MADCredential * __unused creds) {
 		__strong typeof(weakSelf) strongSelf = weakSelf;
-		if (strongSelf == nil) return;
+		if (strongSelf == nil) { endSuppression(); return; }
 		strongSelf.activeConnectionSheetController = nil;
 		[strongSelf.queryViewController reloadFromDocument];
 		[strongSelf.designerViewController reloadFromDocument];
+		endSuppression();
 		if (onUpdated != nil) {
 			onUpdated();
 		} else {
@@ -322,9 +334,10 @@ static NSString * const kWorkspaceTabDefaultsPrefix = @"MADMacWorkspaceTab.";
 	};
 
 	NSWindow *sheetWindow = connWC.window;
-	if (self.window != nil && self.window.isVisible && sheetWindow != nil) {
+	if (attachSheet) {
 		[self.window beginSheet:sheetWindow completionHandler:^(NSModalResponse __unused returnCode) {
 			weakSelf.activeConnectionSheetController = nil;
+			endSuppression();
 		}];
 	}
 	return connWC;
@@ -376,15 +389,26 @@ static NSString * const kWorkspaceTabDefaultsPrefix = @"MADMacWorkspaceTab.";
 	[connWC prepareForTargetQuery:query prompt:prompt];
 	_activeConnectionSheetController = connWC;
 
+	MADMacDocument *sheetDocument = _madDocument;
+	__block BOOL suppressionEnded = NO;
+	void (^endSuppression)(void) = ^{
+		if (!suppressionEnded) {
+			suppressionEnded = YES;
+			[sheetDocument endSuppressingAutomaticSave];
+		}
+	};
+	BOOL attachSheet = (self.window != nil && self.window.isVisible && connWC.window != nil);
+	if (attachSheet && sheetDocument != nil) [sheetDocument beginSuppressingAutomaticSave];
 	__weak typeof(self) weakSelf = self;
 	__block BOOL saved = NO;
 	connWC.onConnectionUpdated = ^(MADDatabaseConnection * __unused conn, MADCredential * __unused creds) {
 		__strong typeof(weakSelf) strongSelf = weakSelf;
-		if (strongSelf == nil) return;
+		if (strongSelf == nil) { endSuppression(); return; }
 		saved = YES;
 		strongSelf.activeConnectionSheetController = nil;
 		[strongSelf.queryViewController reloadFromDocument];
 		[strongSelf.designerViewController reloadFromDocument];
+		endSuppression();
 		// Let the just-finished sheet's endSheet: completion run before attaching the
 		// next one to the same window.
 		dispatch_async(dispatch_get_main_queue(), ^{
@@ -395,9 +419,10 @@ static NSString * const kWorkspaceTabDefaultsPrefix = @"MADMacWorkspaceTab.";
 	};
 
 	NSWindow *sheetWindow = connWC.window;
-	if (self.window != nil && self.window.isVisible && sheetWindow != nil) {
+	if (attachSheet) {
 		[self.window beginSheet:sheetWindow completionHandler:^(NSModalResponse returnCode) {
 			__strong typeof(weakSelf) strongSelf = weakSelf;
+			endSuppression();
 			if (strongSelf == nil) return;
 			// A rejected/blank password leaves the sheet open (no returnCode), so a
 			// non-OK code is always the user cancelling.

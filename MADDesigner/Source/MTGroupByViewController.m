@@ -216,7 +216,7 @@ NSString * const MADGroupByViewControllerIdentifier = @"MADGroupByViewController
 		default: {
 			RptqQueryGroup *queryGroup = self.results[(NSUInteger)indexPath.row - 2];
 			NSString *fieldNameNice = [queryGroup fieldNameNice];
-			NSInteger groupLevel = [queryGroup location];
+			NSInteger groupLevel = (NSInteger)[RptqDocumentElementAggregate displayGroupNumberForStoredLevel:(int32_t)[queryGroup location]];
 			(cell.textLabel).text = fieldNameNice == nil ?
 					[NSString stringWithFormat:@"Group %ld", (long)groupLevel] :
 					[NSString stringWithFormat:@"Group %ld (%@)", (long)groupLevel, fieldNameNice];

@@ -780,6 +780,70 @@ def main() -> int:
     finally:
         serve2.close()
 
+    # Unresolved aggregate group band: reject before inserting a row or element.
+    unresolved_doc = work / "unresolved-group-band.mad"
+    unresolved_root = work / "unresolved-archive"
+    header = extract_doc(doc, unresolved_root)
+    db = sqlite3.connect(unresolved_root / "StoreContent" / "store.sqlite")
+    db.row_factory = sqlite3.Row
+    detail = db.execute("select * from RptqDocumentSection where type=5 limit 1").fetchone()
+    if detail is None:
+        raise RuntimeError("detail section not found for unresolved-band fixture")
+    doc_id = detail["inReport_identifier"]
+    section_columns = [row[1] for row in db.execute("pragma table_info(RptqDocumentSection)")]
+    new_section_id = int(db.execute(
+        "select coalesce(max(identifier),0)+1 from RptqDocumentSection").fetchone()[0])
+    values = {name: None for name in section_columns}
+    values.update({"identifier": new_section_id, "numberOfRows": 0, "type": 7,
+                   "wrappingStyle": 0, "visibility": 1, "height": 0.0, "layoutHeight": 0.0})
+    if "inReport_identifier" in values:
+        values["inReport_identifier"] = doc_id
+    db.execute("update RptqDocumentSection set inReport_identifier=NULL where identifier=?",
+               (int(detail["identifier"]),))
+    db.execute(
+        f"insert into RptqDocumentSection ({','.join(section_columns)}) "
+        f"values ({','.join('?' for _ in section_columns)})",
+        [values[name] for name in section_columns])
+    element_count_before = int(db.execute(
+        "select count(*) from RptqDocumentElement").fetchone()[0])
+    db.commit()
+    db.close()
+    build_doc(header, unresolved_root, unresolved_doc)
+    serve_band = Serve(mad, work, env)
+    try:
+        opened_band = serve_band.request("open", {"path": str(unresolved_doc)})
+        check("serve opens unresolved group-band fixture", opened_band.get("ok") is True, opened_band)
+        handle_band = opened_band["result"]["handle"]
+        model_band_before = serve_band.request("layout-model", {"handle": handle_band})["result"]
+        refused_band = serve_band.request("add-element", {
+            "handle": handle_band, "kind": "aggregate",
+            "section": new_section_id, "x": 8, "y": 4})
+        check("aggregate on unresolved group band refuses with an actionable error",
+              refused_band.get("ok") is False and
+              "not attached to a group" in refused_band.get("error", {}).get("message", ""),
+              refused_band)
+        model_band_after = serve_band.request("layout-model", {"handle": handle_band})["result"]
+        check("unresolved-band refusal leaves the live layout unchanged",
+              len(model_band_after["elements"]) == len(model_band_before["elements"]) and
+              any(s["id"] == new_section_id for s in model_band_after["sections"]),
+              (len(model_band_after["elements"]), len(model_band_before["elements"]), model_band_after["sections"]))
+        written_band = serve_band.request("write", {"handle": handle_band, "out": str(work / "unresolved-after.mad")})
+        check("unresolved-band refusal writes the unchanged document", written_band.get("ok") is True, written_band)
+        band_root = work / "unresolved-after-archive"
+        extract_doc(work / "unresolved-after.mad", band_root)
+        db2 = sqlite3.connect(band_root / "StoreContent" / "store.sqlite")
+        row_count = int(db2.execute(
+            "select count(*) from RptqDocumentSectionRows where inSection_identifier=?",
+            (new_section_id,)).fetchone()[0])
+        element_count_after = int(db2.execute(
+            "select count(*) from RptqDocumentElement").fetchone()[0])
+        db2.close()
+        check("unresolved-band refusal inserted no section row and no element state",
+              row_count == 0 and element_count_after == element_count_before,
+              (row_count, element_count_after, element_count_before))
+    finally:
+        serve_band.close()
+
     print(f"\n{PASS} passed, {FAIL} failed")
     if FAIL == 0 and args.work is None:
         shutil.rmtree(work_root, ignore_errors=True)

@@ -166,6 +166,15 @@ lokalen SQLite-Tabellen-Cache (`MADDataTableFast`) und rendert die Seiten:
     Datenbanktreiber des Dokuments aus, füllt den begleitenden SQLite-Cache
     `.maddb` / `.mdcache`, berechnet zweistufige Gruppierungen und Aggregate und
     baut den Seitencache neu auf.
+  * **Geprüftes Ergebnis:** Export und Drucken wirken nur auf das angezeigte Ergebnis
+    und starten nie eine Aktualisierung. Nach einer fehlgeschlagenen Aktualisierung
+    bleiben ein verifiziertes vorheriges Ergebnis und seine Aktualisierungszeit
+    erhalten und können weiterhin offline exportiert werden; ein veraltetes,
+    nicht verfügbares oder nicht verifizierbares Ergebnis wird mit einem
+    handlungsrelevanten Grund abgelehnt.
+  * **Leerer Zustand:** Ohne Ergebnis zeigt der Viewer eine zentrierte Erklärung
+    und eine barrierefreie Aktion **Refresh Report**. Quellen ohne Layout behalten
+    ihre tabellarische Zeilenansicht.
   * **Zoom & Seitenavigation:** Verkleinern, Zurücksetzen auf `100%`, Vergrößern
     und Blättern durch die Seiten (`Previous`, `Page N of M`, `Next`).
   * **Print (`Cmd+P`) & Export (`Cmd+E`):** Druckt nativ über

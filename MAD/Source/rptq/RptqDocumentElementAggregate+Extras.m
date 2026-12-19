@@ -143,6 +143,10 @@ static NSError *MADUpdateAggregateError(MADDocumentElementDefinitionErrorCode co
 	}
 }
 
++ (int32_t)displayGroupNumberForStoredLevel:(int32_t)groupNumber {
+	return groupNumber >= 0 ? groupNumber + 1 : groupNumber;
+}
+
 - (BOOL)updateAggregateFunctionWithFunctionType:(MTAggregateFunctionType)functionType
 									  inputType:(MTAggregateFunctionInputType)inputType
 									  groupType:(MTAggregateGroupByType)groupType

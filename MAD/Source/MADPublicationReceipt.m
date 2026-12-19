@@ -1110,6 +1110,7 @@ static BOOL MADReceiptValidateDocument(id<MADDocumentDataProtocol> document,
 									   NSDictionary *manifest,
 									   NSDictionary<NSString *, id> *suppliedValues,
 									   BOOL verifyValues,
+									   NSString *freshFingerprint,
 									   NSError **error) {
 	long long version = 0;
 	id versionValue = manifest[@"version"];
@@ -1168,11 +1169,14 @@ static BOOL MADReceiptValidateDocument(id<MADDocumentDataProtocol> document,
 		[tokens addObject: token];
 		if (!MADReceiptValidateEntry(manifest, token, node, cacheDirectory, NO, error)) return NO;
 	}
-	NSError *fingerprintError = nil;
-	NSString *actual = MADPublicationDocumentFingerprint(MADReceiptDocumentURL(document), &fingerprintError);
+	NSString *actual = freshFingerprint;
 	if (actual == nil) {
-		if (error) *error = fingerprintError;
-		return NO;
+		NSError *fingerprintError = nil;
+		actual = MADPublicationDocumentFingerprint(MADReceiptDocumentURL(document), &fingerprintError);
+		if (actual == nil) {
+			if (error) *error = fingerprintError;
+			return NO;
+		}
 	}
 	if (![fingerprint isEqualToString: actual]) {
 		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
@@ -1244,11 +1248,12 @@ static BOOL MADReceiptCopyRetainedMap(MADDataResult *result,
 	return YES;
 }
 
-BOOL MADPublicationWriteReceiptForResult(id<MADDocumentDataProtocol> document,
+static BOOL MADReceiptWriteReceiptForResult(id<MADDocumentDataProtocol> document,
 										  MADDataResult *root,
 										  NSDictionary<NSNumber *, MADDataResult *> *nodeResults,
 										  NSString *definitionFingerprint,
 										  NSDictionary<NSString *, id> *parameterValues,
+										  BOOL fingerprintMeasuredUnderLock,
 										  NSError **error) {
 	if (!MADReceiptDocumentSupportsReceipts(document)) return YES;
 	if (root == nil || root.identifier.length == 0) {
@@ -1340,7 +1345,8 @@ BOOL MADPublicationWriteReceiptForResult(id<MADDocumentDataProtocol> document,
 		}
 		(void)statement;
 	}
-	if (!MADReceiptValidateDocument(document, manifest, parameterValues, YES, error)) return NO;
+	NSString *freshFingerprint = fingerprintMeasuredUnderLock ? fingerprint : nil;
+	if (!MADReceiptValidateDocument(document, manifest, parameterValues, YES, freshFingerprint, error)) return NO;
 	if (getenv("MAD_CLI_TEST_FAIL_RECEIPT") != NULL) {
 		if (error) *error = MADReceiptError(@"Injected receipt write failure.");
 		return NO;
@@ -1358,6 +1364,16 @@ BOOL MADPublicationWriteReceiptForResult(id<MADDocumentDataProtocol> document,
 		return NO;
 	}
 	return YES;
+}
+
+BOOL MADPublicationWriteReceiptForResult(id<MADDocumentDataProtocol> document,
+										  MADDataResult *root,
+										  NSDictionary<NSNumber *, MADDataResult *> *nodeResults,
+										  NSString *definitionFingerprint,
+										  NSDictionary<NSString *, id> *parameterValues,
+										  NSError **error) {
+	return MADReceiptWriteReceiptForResult(document, root, nodeResults,
+		definitionFingerprint, parameterValues, NO, error);
 }
 
 BOOL MADPublicationWriteReceipt(id<MADDocumentDataProtocol> document,
@@ -1563,14 +1579,16 @@ static BOOL MADReceiptInstallPreparedFile(NSString *preparedPath,
 #endif
 }
 
-BOOL MADPublicationCommitPendingResult(id<MADDocumentDataProtocol> document,
-									   MADDataResult *pendingResult,
-									   NSDictionary<NSNumber *, MADDataResult *> *nodeResults,
-									   MADRefreshTelemetry *telemetry,
-									   BOOL (^writeStableMap)(NSData *columnMapData, NSURL *stableURL, NSError **error),
-									   void (^updateState)(MADDataResult *publishedResult, MADRefreshTelemetry *publishedTelemetry),
-									   NSSet<NSString *> *protectedIdentifiers,
-									   NSError **error) {
+BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> document,
+												 MADDataResult *pendingResult,
+												 NSDictionary<NSNumber *, MADDataResult *> *nodeResults,
+												 MADRefreshTelemetry *telemetry,
+												 BOOL (^writeStableMap)(NSData *columnMapData, NSURL *stableURL, NSError **error),
+												 void (^updateState)(MADDataResult *publishedResult, MADRefreshTelemetry *publishedTelemetry),
+												 NSSet<NSString *> *protectedIdentifiers,
+												 MADPublicationCommitValidationBlock validateCommit,
+												 MADPublicationCommitObserverBlock didCommit,
+												 NSError **error) {
 	if (document == nil || pendingResult == nil || writeStableMap == nil) {
 		if (error) *error = MADReceiptPublicationError(@"The publication has no staged result.", nil, nil, nil, NO);
 		return NO;
@@ -1655,23 +1673,12 @@ BOOL MADPublicationCommitPendingResult(id<MADDocumentDataProtocol> document,
 			return NO;
 		}
 	}
-	// 3. Compute the definition fingerprint and parameter input outside the lock.
+	// 3. Prepare the parameter input outside the lock.  The definition fingerprint
+	// is computed inside the publication lock together with commit validation so
+	// a same-path save or external replacement cannot leave the receipt bound to
+	// a stale bytes digest while the validator checks the current file.
 	BOOL supportsReceipts = MADReceiptDocumentSupportsReceipts(document);
 	BOOL unpublished = MADPublicationDirectoryIsUnpublished(cacheDirectory);
-	NSString *definitionFingerprint = nil;
-	if (supportsReceipts && !unpublished) {
-		NSURL *documentURL = MADReceiptDocumentURL(document);
-		if (documentURL != nil) {
-			NSError *fingerprintError = nil;
-			definitionFingerprint = MADPublicationDocumentFingerprint(documentURL, &fingerprintError);
-			if (definitionFingerprint == nil) {
-				if (publishedTelemetry != nil) MADRefreshTelemetryRemoveSidecar(generation, telemetryDirectory);
-				if (error) *error = fingerprintError;
-				return NO;
-			}
-		}
-	}
-	BOOL writeReceipt = supportsReceipts && !unpublished && definitionFingerprint.length > 0;
 	NSDictionary<NSString *, id> *parameterValues = nil;
 	if ([document conformsToProtocol: @protocol(MADDocumentPublicationParameterConfiguration)]) {
 		parameterValues = ((id<MADDocumentPublicationParameterConfiguration>)document).publicationParameterValues;
@@ -1700,6 +1707,32 @@ BOOL MADPublicationCommitPendingResult(id<MADDocumentDataProtocol> document,
 	}
 	__block NSError *commitError = nil;
 	BOOL ok = MADPublicationWithLock(cacheDirectory, -1, &commitError, ^BOOL(NSError **blockError) {
+		NSString *definitionFingerprint = nil;
+		if (supportsReceipts && !unpublished) {
+			NSURL *documentURL = MADReceiptDocumentURL(document);
+			if (documentURL != nil) {
+				NSError *fingerprintError = nil;
+				definitionFingerprint = MADPublicationDocumentFingerprint(documentURL, &fingerprintError);
+				if (definitionFingerprint == nil) {
+					if (blockError) {
+						*blockError = fingerprintError ?: MADReceiptPublicationError(
+							@"The document definition could not be fingerprinted for publication.", nil, nil, nil, NO);
+					}
+					return NO;
+				}
+			}
+		}
+		BOOL writeReceipt = supportsReceipts && !unpublished && definitionFingerprint.length > 0;
+		if (validateCommit != NULL) {
+			NSError *validationError = nil;
+			if (!validateCommit(cacheDirectory, definitionFingerprint, &validationError)) {
+				if (blockError) {
+					*blockError = validationError ?: MADReceiptPublicationError(
+						@"The publication commit was refused by the caller's commit validation.", nil, nil, nil, NO);
+				}
+				return NO;
+			}
+		}
 		NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent: @"generation.json"];
 		NSURL *markerURL = [cacheDirectory URLByAppendingPathComponent: @"publication-format.json"];
 		BOOL hadStable = NO, hadManifest = NO, hadMarker = NO;
@@ -1781,8 +1814,8 @@ BOOL MADPublicationCommitPendingResult(id<MADDocumentDataProtocol> document,
 		}
 		if (writeReceipt) {
 			NSError *receiptError = nil;
-			BOOL receiptOK = MADPublicationWriteReceiptForResult(document, pendingResult, effectiveNodes,
-				definitionFingerprint, parameterValues, &receiptError);
+			BOOL receiptOK = MADReceiptWriteReceiptForResult(document, pendingResult, effectiveNodes,
+				definitionFingerprint, parameterValues, YES, &receiptError);
 			if (receiptOK) {
 				receiptOK = MADPublicationWriteFormatMarker(document, @"committed", nil, nil, &receiptError);
 			}
@@ -1859,6 +1892,7 @@ BOOL MADPublicationCommitPendingResult(id<MADDocumentDataProtocol> document,
 			if (node.identifier.length > 0) [stagedTokens addObject: node.identifier];
 		}
 		for (NSString *token in stagedTokens) MADPublicationEndStaging(cacheDirectory, token);
+		if (didCommit != NULL) didCommit(cacheDirectory, generation);
 		if (error != NULL) *error = nil;
 		return YES;
 	});
@@ -1871,6 +1905,19 @@ BOOL MADPublicationCommitPendingResult(id<MADDocumentDataProtocol> document,
 		return NO;
 	}
 	return YES;
+}
+
+BOOL MADPublicationCommitPendingResult(id<MADDocumentDataProtocol> document,
+									   MADDataResult *pendingResult,
+									   NSDictionary<NSNumber *, MADDataResult *> *nodeResults,
+									   MADRefreshTelemetry *telemetry,
+									   BOOL (^writeStableMap)(NSData *columnMapData, NSURL *stableURL, NSError **error),
+									   void (^updateState)(MADDataResult *publishedResult, MADRefreshTelemetry *publishedTelemetry),
+									   NSSet<NSString *> *protectedIdentifiers,
+									   NSError **error) {
+	return MADPublicationCommitPendingResultWithHooks(document, pendingResult, nodeResults, telemetry,
+													 writeStableMap, updateState, protectedIdentifiers,
+													 nil, nil, error);
 }
 
 NSDate *MADPublicationManifestPublishedAt(NSDictionary *manifest) {
@@ -2098,7 +2145,7 @@ MADPublicationReceiptState MADPublicationReadReceiptWithParameters(
 		if (error) *error = MADReceiptUnsupportedError(@"The generation receipt uses an unsupported version; refresh it under this build.");
 		return MADPublicationReceiptStateInvalid;
 	}
-	if (!MADReceiptValidateDocument(document, manifest, parameterValues, YES, error)) {
+	if (!MADReceiptValidateDocument(document, manifest, parameterValues, YES, nil, error)) {
 		return MADPublicationReceiptStateInvalid;
 	}
 	if (manifestOut != NULL) *manifestOut = manifest;
@@ -2171,7 +2218,7 @@ MADPublicationReceiptState MADPublicationReadReceipt(id<MADDocumentDataProtocol>
 		if (error) *error = MADReceiptUnsupportedError(@"The generation receipt uses an unsupported version; refresh it under this build.");
 		return MADPublicationReceiptStateInvalid;
 	}
-	if (!MADReceiptValidateDocument(document, manifest, nil, NO, error)) {
+	if (!MADReceiptValidateDocument(document, manifest, nil, NO, nil, error)) {
 		return MADPublicationReceiptStateInvalid;
 	}
 	if (manifestOut != NULL) *manifestOut = manifest;

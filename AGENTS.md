@@ -28,6 +28,7 @@ Choose additional guides by task. Start with the narrowest match and follow cros
 - Graph and generated SQL → `mad-query-engine`. Language and round trips → `mad-madql`.
 - Provider integration → `mad-driver`. Exact values and conversions → `mad-types`. Payroll fixtures and mixed-source races → `mad-test-lab`.
 - Source authorization, templates and trust → `mad-credentials`. Format implementations → `mad-exporter`. Individual visual objects → `mad-report-element`.
+- Objective-C pointer contracts, NSError and analyzer triage → `mad-nullability`. Operation diagnostics and logging → `mad-logging`.
 
 Treat guides as navigation. Check the current implementation and relevant tests before relying on a claim. Report discrepancies and follow the approval policy below for instruction changes.
 
@@ -80,6 +81,10 @@ Read applicable nested `AGENTS.md` files and referenced design contracts before 
 - Credentials belong outside portable reports, query programs, recovery snapshots and generated artifacts. Apply authorization, endpoint verification and transport requirements consistently across interfaces. Effective trust configuration is part of authorization; portable input cannot weaken trusted policy.
 - No plaintext password CLI arguments, implicit credential discovery, silent transport downgrade or legacy security exceptions. If a requested guarantee cannot be enforced by the provider, driver or platform, fail before the protected operation proceeds.
 - Never expose secrets in logs, diagnostics, command output, machine responses, source-control artifacts or test reports. Use isolated synthetic credentials for integration/provider tests; do not inspect, alter or delete unrelated personal credentials.
+
+## Operation diagnostics
+
+For new or materially changed user-facing operations, ensure safe diagnostic coverage of initiation, outcome and actionable failures. Reuse existing events and add missing coverage at operation boundaries. Keep hot loops free of added logging. Preserve CLI output contracts and omit sensitive data on every platform. Follow `mad-logging`.
 
 ## Testing behavioral guarantees
 

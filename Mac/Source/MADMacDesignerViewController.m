@@ -9,6 +9,7 @@
 #import "MADMacTipBar.h"
 
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/madlog.h>
 #import <MAD/MAD.h>
 #import <MADBarcodes/MADBarcodes.h>
 
@@ -193,6 +194,34 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 @end
 
 @implementation MADMacDesignerViewController
+
+static const NSInteger kMADMacAggregateScopeTagUnresolved = NSIntegerMin;
+
++ (NSInteger)aggregateScopeTagForGroupLevel:(int32_t)groupLevel
+								 groupCount:(NSUInteger)groupCount {
+	if (groupLevel < 0 || (NSUInteger)groupLevel >= groupCount) return NSNotFound;
+	return (NSInteger)groupLevel + 1;
+}
+
++ (BOOL)aggregateGroupLevel:(int32_t *)outLevel
+			   forScopeTag:(NSInteger)scopeTag
+				 groupCount:(NSUInteger)groupCount {
+	if (scopeTag <= 0) return NO;
+	NSUInteger level = (NSUInteger)(scopeTag - 1);
+	if (level >= groupCount) return NO;
+	if (outLevel != NULL) *outLevel = (int32_t)level;
+	return YES;
+}
+
+- (nullable RptqQuery *)layoutQueryForDesigner {
+	MADMacDocument *doc = self.madDocument;
+	return doc.selectedQuery ?: doc.reportQuery;
+}
+
+- (NSArray<RptqQueryGroup *> *)sortedGroupsForQuery:(nullable RptqQuery *)query {
+	RptqQuery *effective = query ?: [self layoutQueryForDesigner];
+	return [effective sortedQueryGroups] ?: @[];
+}
 
 - (instancetype)initWithDocument:(MADMacDocument *)document {
 	self = [super initWithNibName:nil bundle:nil];
@@ -701,6 +730,7 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 
 - (NSTextField *)makeNumericInputFieldWithAction:(SEL)action {
 	NSTextField *tf = [[NSTextField alloc] initWithFrame:NSZeroRect];
+	tf.translatesAutoresizingMaskIntoConstraints = NO;
 	tf.controlSize = NSControlSizeSmall;
 	tf.font = [NSFont monospacedDigitSystemFontOfSize:11.0 weight:NSFontWeightRegular];
 	tf.target = self;
@@ -1119,24 +1149,62 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 	_posYField = [self makeNumericInputFieldWithAction:@selector(elementGeometryEdited:)];
 	_widthField = [self makeNumericInputFieldWithAction:@selector(elementGeometryEdited:)];
 	_heightField = [self makeNumericInputFieldWithAction:@selector(elementGeometryEdited:)];
+	_posXField.accessibilityLabel = NSLocalizedString(@"X Position (pt)", @"Accessibility label for the horizontal position field.");
+	_posYField.accessibilityLabel = NSLocalizedString(@"Y Position (pt)", @"Accessibility label for the vertical position field.");
+	_widthField.accessibilityLabel = NSLocalizedString(@"Width (pt)", @"Accessibility label for the element width field.");
+	_heightField.accessibilityLabel = NSLocalizedString(@"Height (pt)", @"Accessibility label for the element height field.");
+	_posXField.toolTip = NSLocalizedString(@"Horizontal position in points.", @"Tooltip for the X position field.");
+	_posYField.toolTip = NSLocalizedString(@"Vertical position in points.", @"Tooltip for the Y position field.");
+	_widthField.toolTip = NSLocalizedString(@"Element width in points.", @"Tooltip for the width field.");
+	_heightField.toolTip = NSLocalizedString(@"Element height in points.", @"Tooltip for the height field.");
 
-	NSTextField *yLbl = [NSTextField labelWithString:NSLocalizedString(@"Y:", @"Inspector label for the vertical position in points.")];
-	yLbl.font = [NSFont systemFontOfSize:11.0];
-	yLbl.textColor = [NSColor secondaryLabelColor];
-	NSStackView *xyRow = [NSStackView stackViewWithViews:@[_posXField, yLbl, _posYField]];
+	// Two geometry rows of equal pairs keep X/Y/W/H readable at the minimum
+	// inspector width and with long localized labels; no fixed-width outer row
+	// label can push the right-hand field past the inspector edge.
+	NSTextField *(^geometryLabel)(NSString *) = ^NSTextField *(NSString *text) {
+		NSTextField *label = [NSTextField labelWithString:text];
+		label.font = [NSFont systemFontOfSize:11.0];
+		label.textColor = [NSColor secondaryLabelColor];
+		label.lineBreakMode = NSLineBreakByTruncatingTail;
+		label.toolTip = text;
+		[label setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+		[label setContentCompressionResistancePriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
+		return label;
+	};
+	NSStackView *(^geometryPair)(NSString *, NSTextField *) = ^NSStackView *(NSString *labelText, NSTextField *field) {
+		[field setContentHuggingPriority:NSLayoutPriorityDefaultLow - 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+		[field setContentCompressionResistancePriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
+		NSStackView *pair = [NSStackView stackViewWithViews:@[geometryLabel(labelText), field]];
+		pair.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+		pair.spacing = 3.0;
+		pair.alignment = NSLayoutAttributeCenterY;
+		[field.widthAnchor constraintGreaterThanOrEqualToConstant:32.0].active = YES;
+		return pair;
+	};
+	NSStackView *xyRow = [NSStackView stackViewWithViews:@[
+		geometryPair(NSLocalizedString(@"X:", @"Inspector label for the horizontal position in points."), _posXField),
+		geometryPair(NSLocalizedString(@"Y:", @"Inspector label for the vertical position in points."), _posYField)
+	]];
 	xyRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-	xyRow.spacing = 4.0;
-	xyRow.distribution = NSStackViewDistributionFillProportionally;
-	[geomStack addArrangedSubview:[self makeInspectorRowWithLabel:NSLocalizedString(@"X / Y (pt)", @"Inspector row label for the position in points.") control:xyRow]];
+	xyRow.spacing = 8.0;
+	xyRow.distribution = NSStackViewDistributionFillEqually;
+	xyRow.alignment = NSLayoutAttributeCenterY;
+	[geomStack addArrangedSubview:xyRow];
+	[xyRow.widthAnchor constraintEqualToAnchor:geomStack.widthAnchor].active = YES;
 
-	NSTextField *hLbl = [NSTextField labelWithString:NSLocalizedString(@"H:", @"Inspector label for the height in points.")];
-	hLbl.font = [NSFont systemFontOfSize:11.0];
-	hLbl.textColor = [NSColor secondaryLabelColor];
-	NSStackView *whRow = [NSStackView stackViewWithViews:@[_widthField, hLbl, _heightField]];
+	NSStackView *whRow = [NSStackView stackViewWithViews:@[
+		geometryPair(NSLocalizedString(@"W:", @"Inspector label for the width in points."), _widthField),
+		geometryPair(NSLocalizedString(@"H:", @"Inspector label for the height in points."), _heightField)
+	]];
 	whRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-	whRow.spacing = 4.0;
-	whRow.distribution = NSStackViewDistributionFillProportionally;
-	[geomStack addArrangedSubview:[self makeInspectorRowWithLabel:NSLocalizedString(@"W / H (pt)", @"Inspector row label for the size in points.") control:whRow]];
+	whRow.spacing = 8.0;
+	whRow.distribution = NSStackViewDistributionFillEqually;
+	whRow.alignment = NSLayoutAttributeCenterY;
+	[geomStack addArrangedSubview:whRow];
+	[whRow.widthAnchor constraintEqualToAnchor:geomStack.widthAnchor].active = YES;
+	if (geomStack.superview != nil) {
+		[geomStack.widthAnchor constraintEqualToAnchor:geomStack.superview.widthAnchor].active = YES;
+	}
 
 	_borderTopField = [self makeNumericInputFieldWithAction:@selector(elementBoxModelEdited:)];
 	_borderTopField.toolTip = NSLocalizedString(@"Top Border (pt)", @"Tooltip for the top border width field, in points.");
@@ -1157,14 +1225,22 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 
 	_paddingAllField = [self makeNumericInputFieldWithAction:@selector(elementBoxModelEdited:)];
 	_marginAllField = [self makeNumericInputFieldWithAction:@selector(elementBoxModelEdited:)];
-	NSTextField *mLbl = [NSTextField labelWithString:NSLocalizedString(@"M:", @"Inspector label for the margin in points.")];
-	mLbl.font = [NSFont systemFontOfSize:11.0];
-	mLbl.textColor = [NSColor secondaryLabelColor];
-	NSStackView *padMarRow = [NSStackView stackViewWithViews:@[_paddingAllField, mLbl, _marginAllField]];
+	_paddingAllField.accessibilityLabel = NSLocalizedString(@"Padding (pt)", @"Accessibility label for the padding field.");
+	_marginAllField.accessibilityLabel = NSLocalizedString(@"Margin (pt)", @"Accessibility label for the margin field.");
+	_paddingAllField.toolTip = NSLocalizedString(@"Uniform padding around the element, in points.", @"Tooltip for the padding field.");
+	_marginAllField.toolTip = NSLocalizedString(@"Uniform margin around the element, in points.", @"Tooltip for the margin field.");
+	NSTextField *padMarHeader = geometryLabel(NSLocalizedString(@"Pad / Margin", @"Inspector row label for padding and margin in points."));
+	[geomStack addArrangedSubview:padMarHeader];
+	NSStackView *padMarRow = [NSStackView stackViewWithViews:@[
+		geometryPair(NSLocalizedString(@"Pad:", @"Inspector label for padding in points."), _paddingAllField),
+		geometryPair(NSLocalizedString(@"Margin:", @"Inspector label for margin in points."), _marginAllField)
+	]];
 	padMarRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-	padMarRow.spacing = 4.0;
-	padMarRow.distribution = NSStackViewDistributionFillProportionally;
-	[geomStack addArrangedSubview:[self makeInspectorRowWithLabel:NSLocalizedString(@"Pad / Margin", @"Inspector row label for padding and margin in points.") control:padMarRow]];
+	padMarRow.spacing = 8.0;
+	padMarRow.distribution = NSStackViewDistributionFillEqually;
+	padMarRow.alignment = NSLayoutAttributeCenterY;
+	[geomStack addArrangedSubview:padMarRow];
+	[padMarRow.widthAnchor constraintEqualToAnchor:geomStack.widthAnchor].active = YES;
 
 	[_elementInspectorCardsStack addArrangedSubview:geomCard];
 	[geomCard.widthAnchor constraintEqualToAnchor:_elementInspectorCardsStack.widthAnchor].active = YES;
@@ -1423,21 +1499,30 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 		_elementSectionPopup.lastItem.tag = (NSInteger)i;
 	}
 
-	// 3. Aggregate Scope ("For Each") popup
+	// 3. Aggregate Scope ("For Each") popup.  Group items are the query's
+	// sorted group levels (the renderer's zero-based order), presented to the
+	// user one-based; the popup tag encodes that one-based selection.
 	[_aggregateScopePopup removeAllItems];
 	[_aggregateScopePopup addItemWithTitle:NSLocalizedString(@"Entire Report", @"Aggregate scope: one value for the whole report.")];
 	_aggregateScopePopup.lastItem.tag = 0; // MTAggregateGroupByTypeReport
 	[_aggregateScopePopup addItemWithTitle:NSLocalizedString(@"Each Page", @"Aggregate scope: one value per page.")];
 	_aggregateScopePopup.lastItem.tag = -1; // MTAggregateGroupByTypePage
-	int32_t groupIndex = 1;
-	for (RptqDocumentSection *sec in sections) {
-		if ((MADDocumentSectionType)sec.type == MADDocumentSectionTypeGroupHeader) {
-			NSString *secTitle = doc ? [doc displayTitleForSection:sec] : NSLocalizedString(@"Group", @"Generic grouping band name.");
-			NSString *gTitle = [[NSString alloc] initWithFormat:NSLocalizedString(@"Group #%1$d (%2$@)", @"Aggregate scope: one value per group. %1$d is the group level, %2$@ the band name."), groupIndex, secTitle];
-			[_aggregateScopePopup addItemWithTitle:gTitle];
-			_aggregateScopePopup.lastItem.tag = groupIndex; // MTAggregateGroupByTypeSection, groupNumber = groupIndex
-			groupIndex++;
+	NSArray<RptqQueryGroup *> *groups = [self sortedGroupsForQuery:[self layoutQueryForDesigner]];
+	for (NSUInteger level = 0; level < groups.count; level++) {
+		RptqQueryGroup *group = groups[level];
+		RptqDocumentSection *header = [RptqDocumentSection headerSectionInSections:group.hasSection];
+		RptqDocumentSection *footer = header ?: [RptqDocumentSection footerSectionInSections:group.hasSection];
+		NSString *secTitle = nil;
+		if (footer != nil) {
+			secTitle = doc ? [doc displayTitleForSection:footer] : ([footer localizedDisplayName] ?: NSLocalizedString(@"Group", @"Generic grouping band name."));
 		}
+		if (secTitle.length == 0) secTitle = group.fieldNameNice ?: NSLocalizedString(@"Group", @"Generic grouping band name.");
+		NSInteger tag = [MADMacDesignerViewController aggregateScopeTagForGroupLevel:(int32_t)level
+																		groupCount:groups.count];
+		if (tag == NSNotFound) continue;
+		NSString *gTitle = [[NSString alloc] initWithFormat:NSLocalizedString(@"Group #%1$d (%2$@)", @"Aggregate scope: one value per group. %1$d is the group level, %2$@ the band name."), (int)(level + 1), secTitle];
+		[_aggregateScopePopup addItemWithTitle:gTitle];
+		_aggregateScopePopup.lastItem.tag = tag;
 	}
 }
 
@@ -1696,14 +1781,47 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 			[_aggregateTypePopup selectItemAtIndex:fnIdx];
 
 			NSInteger scopeTag = 0;
+			NSArray<RptqQueryGroup *> *scopeGroups = [self sortedGroupsForQuery:[self layoutQueryForDesigner]];
+			BOOL unresolvedScope = NO;
 			if (agg.groupType == MTAggregateGroupByTypePage) {
 				scopeTag = -1;
 			} else if (agg.groupType == MTAggregateGroupByTypeSection) {
-				scopeTag = MAX(1, agg.groupNumber);
+				NSInteger mapped = [MADMacDesignerViewController aggregateScopeTagForGroupLevel:agg.groupNumber
+																				   groupCount:scopeGroups.count];
+				if (mapped == NSNotFound) {
+					unresolvedScope = YES;
+					scopeTag = kMADMacAggregateScopeTagUnresolved;
+				} else {
+					scopeTag = mapped;
+				}
+			}
+			// Remove a stale unresolved placeholder from a previous selection.
+			for (NSMenuItem *item in [_aggregateScopePopup.itemArray copy]) {
+				if (item.tag == kMADMacAggregateScopeTagUnresolved) {
+					[_aggregateScopePopup removeItemAtIndex:[_aggregateScopePopup indexOfItem:item]];
+				}
+			}
+			if (unresolvedScope) {
+				NSString *title = [[NSString alloc] initWithFormat:NSLocalizedString(@"Unavailable group level (%d)", @"Aggregate scope popup placeholder when a stored group level is not present in this report. %d is the stored level."), agg.groupNumber];
+				[_aggregateScopePopup addItemWithTitle:title];
+				_aggregateScopePopup.lastItem.tag = kMADMacAggregateScopeTagUnresolved;
 			}
 			NSInteger scopeIdx = [_aggregateScopePopup indexOfItemWithTag:scopeTag];
-			if (scopeIdx >= 0) [_aggregateScopePopup selectItemAtIndex:scopeIdx];
-			else [_aggregateScopePopup selectItemAtIndex:0];
+			if (scopeIdx >= 0) {
+				[_aggregateScopePopup selectItemAtIndex:scopeIdx];
+			} else if (!unresolvedScope) {
+				[_aggregateScopePopup selectItemAtIndex:0];
+			}
+			if (unresolvedScope) {
+				_aggregateScopePopup.toolTip = [[NSString alloc] initWithFormat:
+					NSLocalizedString(@"This aggregate refers to group level %d, which is not present in this report. Choose a valid scope or restore the grouping.",
+									  @"Tooltip and accessibility help for an aggregate whose stored group level is unavailable. %d is the stored zero-based level."),
+					agg.groupNumber];
+				_aggregateScopePopup.accessibilityHelp = _aggregateScopePopup.toolTip;
+			} else {
+				_aggregateScopePopup.toolTip = NSLocalizedString(@"Whether the aggregate covers the whole report, a page, or one grouping.", @"Tooltip for the aggregate scope popup.");
+				_aggregateScopePopup.accessibilityHelp = _aggregateScopePopup.toolTip;
+			}
 		}
 
 		NSString *fname = el.fontname.length > 0 ? el.fontname : @"Helvetica";
@@ -1868,18 +1986,39 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 		[self ensureSelectedSection];
 	}
 	RptqStoreContext *ctx = doc.managedObjectContext;
-	RptqDocumentElementAggregate *agg = (RptqDocumentElementAggregate *)[ctx insertObjectForEntity:NSStringFromClass([RptqDocumentElementAggregate class]) identifier:0];
-	agg.type = MADPrintPageElementTypeAggregate;
 	RptqQueryField *bound = queryField ?: [self allQueryFields].firstObject;
 	MADDocumentSectionType sType = (MADDocumentSectionType)targetSec.type;
 	MTAggregateGroupByType gType = MTAggregateGroupByTypeReport;
 	int32_t gNum = 0;
 	if (sType == MADDocumentSectionTypeGroupHeader || sType == MADDocumentSectionTypeGroupFooter) {
+		// Derive the initial group scope from the band's owning query group, not
+		// from a fixed group or band position (inner footers appear in reverse
+		// section order).  An unresolved owning group is refused rather than
+		// silently reinterpreted as another level.
+		RptqQuery *ownerQuery = targetSec.inGroup.inQuery ?: [self layoutQueryForDesigner];
+		NSArray<RptqQueryGroup *> *groups = [self sortedGroupsForQuery:ownerQuery];
+		NSUInteger level = targetSec.inGroup != nil ? [groups indexOfObject:targetSec.inGroup] : NSNotFound;
+		if (level == NSNotFound) {
+			MADLogError("aggregate insertion refused phase=scope reason=unresolved_group_band");
+			NSWindow *window = self.view.window;
+			if (window != nil && window.isVisible) {
+				NSAlert *alert = [[NSAlert alloc] init];
+				alert.alertStyle = NSAlertStyleWarning;
+				alert.messageText = NSLocalizedString(@"Cannot Add Group Aggregate", @"Alert title when a group aggregate cannot be created because the band's group is unresolved.");
+				alert.informativeText = NSLocalizedString(@"The selected band's group is not defined in this report, so a group-scoped aggregate cannot be created. Restore the grouping or choose a report band.",
+														  @"Alert body when an aggregate is inserted into a group band whose owning group cannot be resolved.");
+				[alert addButtonWithTitle:NSLocalizedString(@"OK", @"Default acknowledgement button title.")];
+				[alert beginSheetModalForWindow:window completionHandler:nil];
+			}
+			return nil;
+		}
 		gType = MTAggregateGroupByTypeSection;
-		gNum = 1;
+		gNum = (int32_t)level;
 	} else if (sType == MADDocumentSectionTypePageHeader || sType == MADDocumentSectionTypePageFooter) {
 		gType = MTAggregateGroupByTypePage;
 	}
+	RptqDocumentElementAggregate *agg = (RptqDocumentElementAggregate *)[ctx insertObjectForEntity:NSStringFromClass([RptqDocumentElementAggregate class]) identifier:0];
+	agg.type = MADPrintPageElementTypeAggregate;
 	agg.functionType = (MTAggregateFunctionType)aggregateType;
 	agg.groupType = gType;
 	agg.groupNumber = gNum;
@@ -2112,6 +2251,7 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 			dup = agg;
 		} else {
 			RptqDocumentElementAggregate *agg = [self addAggregateWithFunction:(int16_t)srcAgg.functionType queryField:srcAgg.aggregateField inSection:sec atPoint:dupOrigin];
+			if (agg == nil) return nil;
 			agg.groupType = srcAgg.groupType;
 			agg.groupNumber = srcAgg.groupNumber;
 			dup = agg;
@@ -2680,13 +2820,21 @@ static __weak MADMacDocument *sElementClipboardDocument = nil;
 	if (![el isKindOfClass:[RptqDocumentElementAggregate class]]) return;
 	RptqDocumentElementAggregate *agg = (RptqDocumentElementAggregate *)el;
 	NSInteger tag = _aggregateScopePopup.selectedItem.tag;
+	if (tag == kMADMacAggregateScopeTagUnresolved) return;
 	MTAggregateGroupByType gType = MTAggregateGroupByTypeReport;
 	int32_t gNum = 0;
 	if (tag == -1) {
 		gType = MTAggregateGroupByTypePage;
 	} else if (tag > 0) {
+		NSArray<RptqQueryGroup *> *groups = [self sortedGroupsForQuery:[self layoutQueryForDesigner]];
+		int32_t level = 0;
+		if (![MADMacDesignerViewController aggregateGroupLevel:&level forScopeTag:tag groupCount:groups.count]) {
+			MADLogError("aggregate scope change refused phase=scope tag=%ld", (long)tag);
+			[self syncInspectorFromSelection];
+			return;
+		}
 		gType = MTAggregateGroupByTypeSection;
-		gNum = (int32_t)tag;
+		gNum = level;
 	}
 	agg.groupType = gType;
 	agg.groupNumber = gNum;

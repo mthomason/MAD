@@ -91,12 +91,17 @@ didFinishPickingMediaWithInfo:(NSDictionary *)info {
 	MADocument *document = self.document;
 	RptqDocumentElementAggregate *aggregateToEdit = (RptqDocumentElementAggregate *)[document.storeContext objectForEntity:NSStringFromClass([RptqDocumentElementAggregate class]) identifier: self.aggregateToEditObjectID];
 	if (aggregateToEdit == nil) return;
+	if (groupType == MTAggregateGroupByTypeSection && groupNumber < 0) {
+		os_log_error(GetDesignerLog(), "%s: Aggregate update refused: invalid stored group level %d",
+					 __PRETTY_FUNCTION__, groupNumber);
+		return;
+	}
 	NSError *updateError = nil;
 	BOOL updated = [aggregateToEdit updateAggregateFunctionWithFunctionType: functionType
 																   inputType: inputType
 																   groupType: groupType
 														   aggregateObjectID: objectID
-																 groupNumber: i32abs(groupNumber)
+																 groupNumber: groupNumber
 																	   error: &updateError];
 	if (updated) {
 		[document updateChangeCount: UIDocumentChangeDone];
