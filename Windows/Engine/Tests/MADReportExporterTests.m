@@ -1107,25 +1107,34 @@ static BOOL MADCompositionAddQuery(MADHeadlessDocument *document,
 }
 
 /// Build a refreshed document whose query projects `activeFields` of `tableName`.
-static MADHeadlessDocument *MADCompositionDocument(NSString *name,
-												   NSURL *sourceURL,
-												   NSString *tableName,
-												   NSArray<NSString *> *activeFields,
-												   NSString **outError) {
+static MADHeadlessDocument *MADCompositionDocumentOfClass(Class documentClass,
+														  NSString *name,
+														  NSURL *sourceURL,
+														  NSString *tableName,
+														  NSArray<NSString *> *activeFields,
+														  NSString **outError) {
 	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
 	[[NSFileManager defaultManager] createDirectoryAtPath: directory withIntermediateDirectories: YES attributes: NULL error: NULL];
 	NSURL *documentURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: name]];
 
 	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: sourceURL];
 	NSError *error = nil;
-	MADHeadlessDocument *document = [MADHeadlessDocument createDocumentAtURL: documentURL
-													  withDatabaseConnection: connection
-																 credentials: nil
-																	   error: &error];
+	MADHeadlessDocument *document = (MADHeadlessDocument *)[(id)documentClass createDocumentAtURL: documentURL
+																			withDatabaseConnection: connection
+																						credentials: nil
+																							  error: &error];
 	if (document == nil) { if (outError) *outError = error.description; return nil; }
 	if (!MADCompositionAddQuery(document, tableName, activeFields)) { if (outError) *outError = @"no query"; return nil; }
 	if (!MADExporterRefreshDocument(document, &error)) { if (outError) *outError = error.description; return nil; }
 	return document;
+}
+
+static MADHeadlessDocument *MADCompositionDocument(NSString *name,
+												   NSURL *sourceURL,
+												   NSString *tableName,
+												   NSArray<NSString *> *activeFields,
+												   NSString **outError) {
+	return MADCompositionDocumentOfClass([MADHeadlessDocument class], name, sourceURL, tableName, activeFields, outError);
 }
 
 /// The full logical key a published result uses for a source field.
