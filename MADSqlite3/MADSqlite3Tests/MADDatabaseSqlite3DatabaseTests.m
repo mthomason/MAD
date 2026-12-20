@@ -18,6 +18,7 @@
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADSqlite3/MADArrayCaching.h>
+#import <MADSqlite3/MADLayoutRecord.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import "MADDataTableObjectEnumerator.h"
 #import "MADDataTableSingleColumnEnumerator.h"
@@ -130,6 +131,7 @@
 @interface MADDatabaseSqlite3DatabaseTests : XCTestCase
 @property (nonatomic, strong) NSURL *tempDirectory;
 @property (nonatomic, strong) NSURL *databaseURL;
+@property (nonatomic, strong) MADArrayCachingDirectoryDouble *retainedLayoutDelegate;
 @end
 
 @implementation MADDatabaseSqlite3DatabaseTests
@@ -149,6 +151,7 @@
 	[[NSFileManager defaultManager] removeItemAtURL:self.tempDirectory error:nil];
 	self.tempDirectory = nil;
 	self.databaseURL = nil;
+	self.retainedLayoutDelegate = nil;
 	[super tearDown];
 }
 
@@ -336,6 +339,428 @@
 				   @"a repeated read returns the same cached instance");
 
 	[cache finalizeDatabase];
+}
+
+#pragma mark - Versioned layout records and store
+
+static NSData *MADLayoutTestHex(NSString *hex) {
+	NSMutableData *data = [NSMutableData dataWithCapacity:hex.length / 2];
+	for (NSUInteger i = 0; i + 1 < hex.length; i += 2) {
+		unsigned int byte = 0;
+		NSScanner *scanner = [NSScanner scannerWithString:[hex substringWithRange:NSMakeRange(i, 2)]];
+		[scanner scanHexInt:&byte];
+		uint8_t value = (uint8_t)byte;
+		[data appendBytes:&value length:1];
+	}
+	return data;
+}
+
+static void MADLayoutTestExecSQL(NSURL *url, NSString *sql) {
+	sqlite3 *handle = NULL;
+	if (sqlite3_open(url.path.UTF8String, &handle) != SQLITE_OK) { sqlite3_close(handle); return; }
+	sqlite3_exec(handle, sql.UTF8String, NULL, NULL, NULL);
+	sqlite3_close(handle);
+}
+
+static NSString *MADLayoutTestDigestA(void) {
+	return @"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+}
+
+static NSString *MADLayoutTestDigestB(void) {
+	return @"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+}
+
+- (MADArrayCaching *)makeLayoutCacheKind:(MADLayoutRecordKind)kind
+								  digest:(NSString *)digest
+								  budget:(NSUInteger)budget
+							  identifier:(NSString *)identifier {
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = self.tempDirectory;
+	self.retainedLayoutDelegate = delegate;
+	NSSet *types = [NSSet setWithObjects:[NSArray class], [NSNumber class], nil];
+	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:identifier
+														  cachedDelegate:delegate
+																   types:types
+															  recordKind:kind
+														  identityDigest:digest
+													   decodedByteBudget:budget];
+	XCTAssertTrue([cache initializeDatabaseWithError:NULL]);
+	return cache;
+}
+
+- (NSArray<NSNumber *> *)layoutValuesForPage:(NSUInteger)page {
+	return @[ @(page * 100 + 1), @(page * 100 + 2), @(page * 100 + 3) ];
+}
+
+- (void)testLayoutRecordGoldenRowIDRecord {
+	const uint64_t values[] = { 0, 1, 0xffffffffffffffffULL, 0x0020000000000001ULL };
+	uint64_t hash = MADLayoutRecordHashIdentityString(@"abc");
+	XCTAssertEqual(hash, 0xe71fa2190541574bULL);
+	NSData *raw = MADLayoutRecordEncodeRowIDValues(values, 4, 7, 0x0102030405060708ULL, NULL);
+	NSData *fromNumbers = MADLayoutRecordEncodeRowIDs(@[ @0, @1, @(-1LL), @9007199254740993LL ],
+													  7, 0x0102030405060708ULL, NULL);
+	NSData *golden = MADLayoutTestHex(@"4d414450473030310101000004000000070000000000000008070605040302013c3ec2373a9cd09100000000000000000100000000000000ffffffffffffffff0100000000002000");
+	XCTAssertEqualObjects(raw, golden, @"portable golden row-ID record");
+	XCTAssertEqualObjects(fromNumbers, golden, @"NSNumber row IDs write the exact same bits");
+	XCTAssertTrue(MADLayoutRecordIsModernRecord(golden));
+	NSError *error = nil;
+	NSArray<NSNumber *> *decoded = MADLayoutRecordDecodeRowIDs(golden, 7, 0x0102030405060708ULL, &error);
+	XCTAssertNotNil(decoded, @"%@", error);
+	XCTAssertEqual(decoded.count, (NSUInteger)4);
+	XCTAssertEqual(decoded[0].unsignedLongLongValue, 0ULL);
+	XCTAssertEqual(decoded[1].unsignedLongLongValue, 1ULL);
+	XCTAssertEqual(decoded[2].unsignedLongLongValue, 0xffffffffffffffffULL);
+	XCTAssertEqual(decoded[3].unsignedLongLongValue, 0x0020000000000001ULL);
+	NSData *empty = MADLayoutRecordEncodeRowIDValues(NULL, 0, 0, 0, NULL);
+	XCTAssertEqualObjects(empty, MADLayoutTestHex(@"4d414450473030310101000000000000000000000000000000000000000000003f4a5672840d2fd4"));
+	NSError *floatError = nil;
+	XCTAssertNil(MADLayoutRecordEncodeRowIDs(@[ @1.5 ], 0, 1, &floatError), @"floating-point row IDs are refused");
+	XCTAssertEqual(floatError.code, (NSInteger)MADLayoutRecordErrorInvalidInput);
+}
+
+- (void)testLayoutRecordGoldenSectionRecordAndValidation {
+	MADLayoutRecordSection sections[2] = {
+		{ (int16_t)5, 0xffffffffffffffffULL, 0xffffffffffffffffULL },
+		{ (int16_t)1, 0, 42 },
+	};
+	NSData *encoded = MADLayoutRecordEncodeSectionValues(sections, 2, 2, 0xfedcba9876543210ULL, NULL);
+	NSData *golden = MADLayoutTestHex(@"4d41445047303031010200000200000002000000000000001032547698badcfe442ae6c1b9e0a07805000000ffffffffffffffffffffffffffffffff0100000000000000000000002a00000000000000");
+	XCTAssertEqualObjects(encoded, golden, @"portable golden section record");
+	uint32_t count = 0;
+	const uint8_t *payload = NULL;
+	NSError *error = nil;
+	XCTAssertTrue(MADLayoutRecordValidate(golden, MADLayoutRecordKindSections, 2, 0xfedcba9876543210ULL, &count, &payload, &error), @"%@", error);
+	XCTAssertEqual(count, (uint32_t)2);
+	MADLayoutRecordSection first, second;
+	XCTAssertTrue(MADLayoutRecordReadSectionAt(payload, 0, &first));
+	XCTAssertTrue(MADLayoutRecordReadSectionAt(payload, 1, &second));
+	XCTAssertEqual(first.sectionType, 5);
+	XCTAssertEqual(first.groupLevel, UINT64_MAX);
+	XCTAssertEqual(first.rowID, UINT64_MAX);
+	XCTAssertEqual(second.sectionType, 1);
+	XCTAssertEqual(second.groupLevel, 0ULL);
+	XCTAssertEqual(second.rowID, 42ULL);
+	MADLayoutRecordSection invalid = { (int16_t)8, 0, 0 };
+	NSError *encodeError = nil;
+	XCTAssertNil(MADLayoutRecordEncodeSectionValues(&invalid, 1, 0, 0, &encodeError));
+	XCTAssertEqual(encodeError.code, (NSInteger)MADLayoutRecordErrorInvalidSectionType);
+}
+
+- (void)testLayoutRecordMalformedRecordsAreRejected {
+	NSData *golden = MADLayoutTestHex(@"4d414450473030310101000004000000070000000000000008070605040302013c3ec2373a9cd09100000000000000000100000000000000ffffffffffffffff0100000000002000");
+	uint32_t count = 99;
+	const uint8_t *payload = (const uint8_t *)"x";
+	NSError *error = nil;
+	XCTAssertFalse(MADLayoutRecordValidate(nil, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorInvalidLength);
+	XCTAssertFalse(MADLayoutRecordValidate(golden, MADLayoutRecordKindSections, 7, 0x0102030405060708ULL, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorInvalidKind);
+	XCTAssertFalse(MADLayoutRecordValidate(golden, MADLayoutRecordKindRowIDs, 8, 0x0102030405060708ULL, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorPageIdentityMismatch);
+	XCTAssertFalse(MADLayoutRecordValidate(golden, MADLayoutRecordKindRowIDs, 7, 1ULL, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorContentIdentityMismatch);
+	NSMutableData *mutated = [golden mutableCopy];
+	uint8_t *bytes = (uint8_t *)mutated.mutableBytes;
+	bytes[40] ^= 0x01;
+	XCTAssertFalse(MADLayoutRecordValidate(mutated, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorChecksumMismatch);
+	NSMutableData *badMagic = [golden mutableCopy];
+	((uint8_t *)badMagic.mutableBytes)[0] ^= 0x01;
+	XCTAssertFalse(MADLayoutRecordValidate(badMagic, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorInvalidMagic);
+	NSMutableData *badVersion = [golden mutableCopy];
+	((uint8_t *)badVersion.mutableBytes)[8] = 2;
+	XCTAssertFalse(MADLayoutRecordValidate(badVersion, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorUnsupportedVersion);
+	NSMutableData *badFlags = [golden mutableCopy];
+	((uint8_t *)badFlags.mutableBytes)[10] = 1;
+	XCTAssertFalse(MADLayoutRecordValidate(badFlags, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorUnsupportedFlags);
+	NSData *truncated = [golden subdataWithRange:NSMakeRange(0, golden.length - 1)];
+	XCTAssertFalse(MADLayoutRecordValidate(truncated, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorInvalidLength);
+	NSMutableData *trailing = [golden mutableCopy];
+	[trailing appendBytes:"x" length:1];
+	XCTAssertFalse(MADLayoutRecordValidate(trailing, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorInvalidLength);
+	NSMutableData *overflow = [golden mutableCopy];
+	((uint8_t *)overflow.mutableBytes)[12] = 0xff;
+	((uint8_t *)overflow.mutableBytes)[13] = 0xff;
+	((uint8_t *)overflow.mutableBytes)[14] = 0xff;
+	((uint8_t *)overflow.mutableBytes)[15] = 0xff;
+	XCTAssertFalse(MADLayoutRecordValidate(overflow, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorCountOverflow);
+	// A syntactically valid section record with an out-of-range type but a valid checksum.
+	MADLayoutRecordSection sections[1] = { { (int16_t)5, UINT64_MAX, 1 } };
+	NSMutableData *badSection = [MADLayoutRecordEncodeSectionValues(sections, 1, 0, 9, NULL) mutableCopy];
+	uint8_t *sectionBytes = (uint8_t *)badSection.mutableBytes;
+	sectionBytes[40] = 9;
+	sectionBytes[41] = 0;
+	uint64_t checksum = MADLayoutRecordHashBytes(sectionBytes + 8, 24, MADLayoutRecordChecksumSeed);
+	checksum = MADLayoutRecordHashBytes(sectionBytes + MADLayoutRecordHeaderSize, 20, checksum);
+	for (unsigned i = 0; i < 8; i++) sectionBytes[32 + i] = (uint8_t)((checksum >> (8u * i)) & 0xffu);
+	XCTAssertFalse(MADLayoutRecordValidate(badSection, MADLayoutRecordKindSections, 0, 9, &count, &payload, &error));
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorInvalidSectionType);
+}
+
+- (void)testLayoutStoreNamespacePublicationAndPerPageValidation {
+	MADArrayCaching *cache = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestA()
+												 budget:1048576 identifier:@"docHashih{612, 792}_gen"];
+	XCTAssertTrue(cache.usesLayoutRecords);
+	XCTAssertTrue([cache.storeURL.lastPathComponent hasSuffix:@".madac"]);
+	XCTAssertTrue([cache.storeURL.lastPathComponent rangeOfString:@"_v2_"].location != NSNotFound);
+	XCTAssertEqual(cache.state, MADArrayCachingStateEmpty);
+	NSArray<NSArray<NSNumber *> *> *pages = @[ [self layoutValuesForPage:0], [self layoutValuesForPage:1], [self layoutValuesForPage:2] ];
+	[cache beginBulkInserts];
+	for (NSArray<NSNumber *> *page in pages) [cache addObject:page];
+	[cache endBulkInserts];
+	XCTAssertNil(cache.bulkInsertError);
+	XCTAssertEqual(cache.count, (NSUInteger)3);
+	XCTAssertEqual(cache.state, MADArrayCachingStateLoaded);
+	NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:self.tempDirectory.path error:NULL];
+	XCTAssertEqual(files.count, (NSUInteger)1, @"only the versioned namespace file is created: %@", files);
+	XCTAssertFalse([files.firstObject hasPrefix:@"docHashih{612, 792}_gen.madac"], @"older readers' legacy filename is never written");
+	for (NSUInteger i = 0; i < pages.count; i++) {
+		XCTAssertEqualObjects([cache objectAtIndex:i], pages[i]);
+	}
+	[cache finalizeDatabase];
+	XCTAssertEqual(cache.decodedByteUsage, (NSUInteger)0);
+
+	// Reopen the unchanged publication in a fresh owner: the layout hits with no rewrite.
+	MADArrayCaching *reopened = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestA()
+													budget:1048576 identifier:@"docHashih{612, 792}_gen"];
+	XCTAssertEqual(reopened.count, (NSUInteger)3);
+	XCTAssertEqual(reopened.state, MADArrayCachingStateLoaded);
+	XCTAssertEqualObjects([reopened objectAtIndex:1], pages[1]);
+	NSURL *storeURL = reopened.storeURL;
+	[reopened finalizeDatabase];
+
+	// Damage one payload byte of page 0: open still validates the manifest and
+	// coverage only, and the damaged page fails at access without partial content.
+	{
+		sqlite3 *handle = NULL;
+		if (sqlite3_open(storeURL.path.UTF8String, &handle) == SQLITE_OK) {
+			sqlite3_stmt *select = NULL;
+			if (sqlite3_prepare_v2(handle, "SELECT record FROM layout_pages_v1 WHERE page_index = 0;", -1, &select, NULL) == SQLITE_OK &&
+				sqlite3_step(select) == SQLITE_ROW) {
+				const void *blob = sqlite3_column_blob(select, 0);
+				int length = sqlite3_column_bytes(select, 0);
+				NSMutableData *broken = [NSMutableData dataWithBytes:blob length:(NSUInteger)length];
+				((uint8_t *)broken.mutableBytes)[45] ^= 0x5a;
+				sqlite3_stmt *update = NULL;
+				if (sqlite3_prepare_v2(handle, "UPDATE layout_pages_v1 SET record = ?1 WHERE page_index = 0;", -1, &update, NULL) == SQLITE_OK) {
+					sqlite3_bind_blob(update, 1, broken.bytes, (int)broken.length, SQLITE_TRANSIENT);
+					sqlite3_step(update);
+					sqlite3_finalize(update);
+				}
+			}
+			if (select != NULL) sqlite3_finalize(select);
+			sqlite3_close(handle);
+		}
+	}
+	MADArrayCaching *damaged = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestA()
+													budget:1048576 identifier:@"docHashih{612, 792}_gen"];
+	XCTAssertEqual(damaged.count, (NSUInteger)3, @"open checks metadata only and does not scan payloads");
+	id value = nil;
+	NSError *readError = nil;
+	XCTAssertFalse([damaged objectAtIndex:0 object:&value error:&readError], @"damaged page fails closed");
+	XCTAssertNil(value);
+	XCTAssertEqualObjects(readError.domain, MADLayoutRecordErrorDomain);
+	XCTAssertEqual(readError.code, (NSInteger)MADLayoutRecordErrorChecksumMismatch);
+	XCTAssertEqualObjects([damaged objectAtIndex:1], pages[1], @"undamaged pages remain readable");
+	XCTAssertTrue([damaged objectAtIndex:99 object:&value error:&readError]);
+	XCTAssertNil(value);
+	XCTAssertNil(readError);
+	[damaged finalizeDatabase];
+}
+
+- (void)testLayoutStoreDetectsIncompleteAndMismatchedPublications {
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = self.tempDirectory;
+	self.retainedLayoutDelegate = delegate;
+	NSSet *types = [NSSet setWithObjects:[NSArray class], [NSNumber class], nil];
+	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:@"manifestih{612, 792}_gen"
+														  cachedDelegate:delegate types:types
+															  recordKind:MADLayoutRecordKindRowIDs
+														  identityDigest:MADLayoutTestDigestA()
+													   decodedByteBudget:1048576];
+	XCTAssertTrue([cache initializeDatabaseWithError:NULL]);
+	[cache beginBulkInserts];
+	for (NSUInteger i = 0; i < 3; i++) [cache addObject:[self layoutValuesForPage:i]];
+	[cache endBulkInserts];
+	XCTAssertNil(cache.bulkInsertError);
+	NSURL *storeURL = cache.storeURL;
+	[cache finalizeDatabase];
+	NSData *original = [NSData dataWithContentsOfURL:storeURL];
+	XCTAssertNotNil(original);
+
+	void (^checkFailure)(NSString *, MADLayoutRecordErrorCode) = ^(NSString *sql, MADLayoutRecordErrorCode code) {
+		if (sql.length > 0) MADLayoutTestExecSQL(storeURL, sql);
+		MADArrayCaching *probe = [[MADArrayCaching alloc] initWithIdentifier:@"manifestih{612, 792}_gen"
+															  cachedDelegate:delegate types:types
+																  recordKind:MADLayoutRecordKindRowIDs
+															  identityDigest:MADLayoutTestDigestA()
+														   decodedByteBudget:1048576];
+		NSError *error = nil;
+		XCTAssertFalse([probe initializeDatabaseWithError:&error], @"%@ must be rejected", sql);
+		XCTAssertEqualObjects(error.domain, MADLayoutRecordErrorDomain);
+		XCTAssertEqual(error.code, (NSInteger)code, @"unexpected rejection code for %@", sql);
+		XCTAssertEqual(probe.state, MADArrayCachingStateUnknown);
+	};
+	checkFailure(@"UPDATE layout_manifest_v1 SET completed = 0;", MADLayoutRecordErrorStoreManifest);
+	[original writeToURL:storeURL options:NSDataWritingAtomic error:NULL];
+	checkFailure(@"UPDATE layout_manifest_v1 SET identity_digest = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';", MADLayoutRecordErrorStoreManifest);
+	[original writeToURL:storeURL options:NSDataWritingAtomic error:NULL];
+	checkFailure(@"UPDATE layout_manifest_v1 SET manifest_checksum = manifest_checksum + 1;", MADLayoutRecordErrorStoreManifest);
+	[original writeToURL:storeURL options:NSDataWritingAtomic error:NULL];
+	checkFailure(@"DELETE FROM layout_pages_v1 WHERE page_index = 1;", MADLayoutRecordErrorStoreCoverage);
+	[original writeToURL:storeURL options:NSDataWritingAtomic error:NULL];
+	checkFailure(@"INSERT INTO layout_pages_v1 (page_index, kind, record) VALUES (3, 1, x'00');", MADLayoutRecordErrorStoreCoverage);
+	[original writeToURL:storeURL options:NSDataWritingAtomic error:NULL];
+	checkFailure(@"UPDATE layout_pages_v1 SET kind = 2 WHERE page_index = 0;", MADLayoutRecordErrorStoreCoverage);
+	[original writeToURL:storeURL options:NSDataWritingAtomic error:NULL];
+	// A different identity digest namespace cannot read this store.
+	{
+		MADArrayCaching *other = [[MADArrayCaching alloc] initWithIdentifier:@"manifestih{612, 792}_gen"
+															 cachedDelegate:delegate types:types
+																 recordKind:MADLayoutRecordKindRowIDs
+															 identityDigest:MADLayoutTestDigestB()
+														  decodedByteBudget:1048576];
+		// A different digest derives a different file namespace, so a missing file is an
+		// empty store rather than someone else's publication.
+		XCTAssertTrue([other initializeDatabaseWithError:NULL]);
+		XCTAssertEqual(other.count, (NSUInteger)0);
+		XCTAssertNotEqualObjects(other.storeURL.lastPathComponent, cache.storeURL.lastPathComponent);
+		[other finalizeDatabase];
+	}
+	// Garbage in the current namespace fails initialization instead of being read.
+	[original writeToURL:storeURL options:NSDataWritingAtomic error:NULL];
+	[[@"not a database" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:storeURL options:NSDataWritingAtomic error:NULL];
+	{
+		MADArrayCaching *garbage = [[MADArrayCaching alloc] initWithIdentifier:@"manifestih{612, 792}_gen"
+																cachedDelegate:delegate types:types
+																	recordKind:MADLayoutRecordKindRowIDs
+																identityDigest:MADLayoutTestDigestA()
+															 decodedByteBudget:1048576];
+		NSError *error = nil;
+		XCTAssertFalse([garbage initializeDatabaseWithError:&error]);
+		XCTAssertEqualObjects(error.domain, MADLayoutRecordErrorDomain);
+		XCTAssertEqual(garbage.state, MADArrayCachingStateUnknown);
+	}
+}
+
+- (void)testLayoutStoreFailedReplacementAndCloseRollBackAtomically {
+	MADArrayCaching *cache = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestA()
+												 budget:1048576 identifier:@"atomicih{612, 792}_gen"];
+	NSArray<NSArray<NSNumber *> *> *original = @[ [self layoutValuesForPage:0], [self layoutValuesForPage:1] ];
+	[cache beginBulkInserts];
+	for (NSArray<NSNumber *> *page in original) [cache addObject:page];
+	[cache endBulkInserts];
+	XCTAssertNil(cache.bulkInsertError);
+	NSURL *storeURL = cache.storeURL;
+
+	// A build that fails to encode a page rolls back and leaves the previous
+	// complete publication readable.
+	[cache beginBulkInserts];
+	[cache removeAllObjects];
+	[cache addObject:@[ @1, @2 ]];
+	[cache addObject:@[ @1.5 ]]; // refused: floating-point row ID
+	[cache endBulkInserts];
+	XCTAssertNotNil(cache.bulkInsertError);
+	XCTAssertEqual(cache.count, (NSUInteger)2);
+	XCTAssertEqualObjects([cache objectAtIndex:0], original[0]);
+	XCTAssertEqualObjects([cache objectAtIndex:1], original[1]);
+	[cache purgeDecodedCache];
+
+	// An interrupted write (connection closed before commit, as on process death)
+	// leaves the earlier committed publication intact.
+	[cache beginBulkInserts];
+	[cache removeAllObjects];
+	[cache addObject:@[ @9, @10 ]];
+	[cache finalizeDatabase]; // closes the handle; SQLite rolls the open transaction back
+	MADArrayCaching *reopened = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestA()
+													budget:1048576 identifier:@"atomicih{612, 792}_gen"];
+	XCTAssertEqual(reopened.count, (NSUInteger)2);
+	XCTAssertEqualObjects([reopened objectAtIndex:0], original[0]);
+	XCTAssertEqualObjects([reopened objectAtIndex:1], original[1]);
+	[reopened finalizeDatabase];
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:storeURL.path]);
+}
+
+- (void)testLayoutDecodedCacheBudgetEvictionOversizeZeroAndConcurrency {
+	// Zero budget: every read decodes a fresh object and nothing is accounted.
+	MADArrayCaching *zero = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestA()
+											   budget:0 identifier:@"zeroih{612, 792}_gen"];
+	[zero beginBulkInserts]; [zero addObject:[self layoutValuesForPage:0]]; [zero endBulkInserts];
+	id zeroFirst = [zero objectAtIndex:0];
+	id zeroSecond = [zero objectAtIndex:0];
+	XCTAssertNotNil(zeroFirst);
+	XCTAssertNotEqual(zeroFirst, zeroSecond, @"zero budget never retains a decoded page");
+	XCTAssertEqual(zero.decodedByteUsage, (NSUInteger)0);
+	[zero finalizeDatabase];
+
+	NSUInteger pageCost = [MADArrayCaching estimatedDecodedCostForKind:MADLayoutRecordKindRowIDs elementCount:3];
+	XCTAssertEqual(pageCost, (NSUInteger)(64 + MADArrayCachingMetadataBytesPerEntry + 3 * 40));
+	MADArrayCaching *cache = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestA()
+												 budget:pageCost identifier:@"lruih{612, 792}_gen"];
+	[cache beginBulkInserts];
+	for (NSUInteger i = 0; i < 4; i++) [cache addObject:[self layoutValuesForPage:i]];
+	[cache endBulkInserts];
+	XCTAssertNil(cache.bulkInsertError);
+	id page0 = [cache objectAtIndex:0];
+	XCTAssertEqual(cache.decodedByteUsage, pageCost);
+	XCTAssertEqual([cache objectAtIndex:0], page0, @"a retained page is served from the LRU");
+	XCTAssertEqual(cache.decodedByteUsage, pageCost);
+	id page1 = [cache objectAtIndex:1];
+	XCTAssertNotEqual(page0, page1);
+	XCTAssertEqual(cache.decodedByteUsage, pageCost);
+	id page0Reloaded = [cache objectAtIndex:0];
+	XCTAssertNotEqual(page0Reloaded, page0, @"the least recently used page was evicted at the budget");
+	XCTAssertEqual(cache.decodedByteUsage, pageCost);
+	[cache purgeDecodedCache];
+	XCTAssertEqual(cache.decodedByteUsage, (NSUInteger)0);
+	XCTAssertNotEqual([cache objectAtIndex:0], page0Reloaded, @"purge releases retained pages");
+
+	// Oversized admission is skipped without evicting an existing page.
+	NSUInteger twoEntryCost = [MADArrayCaching estimatedDecodedCostForKind:MADLayoutRecordKindRowIDs elementCount:2];
+	MADArrayCaching *small = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestB()
+												budget:twoEntryCost identifier:@"oversizeih{612, 792}_gen"];
+	[small beginBulkInserts];
+	[small addObject:@[ @1, @2 ]];
+	[small addObject:@[ @1, @2, @3, @4, @5, @6, @7, @8 ]];
+	[small endBulkInserts];
+	id kept = [small objectAtIndex:0];
+	XCTAssertEqual(small.decodedByteUsage, twoEntryCost);
+	id oversizedFirst = [small objectAtIndex:1];
+	id oversizedSecond = [small objectAtIndex:1];
+	XCTAssertNotEqual(oversizedFirst, oversizedSecond, @"an oversized page is never admitted");
+	XCTAssertEqual(small.decodedByteUsage, twoEntryCost, @"an oversized page does not disturb retained pages");
+	XCTAssertEqual([small objectAtIndex:0], kept);
+	[small finalizeDatabase];
+
+	// Concurrent fills on independent pages return complete decoded values and stay bounded.
+	NSUInteger sharedCost = [MADArrayCaching estimatedDecodedCostForKind:MADLayoutRecordKindRowIDs elementCount:3];
+	MADArrayCaching *shared = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestA()
+												 budget:sharedCost * 4 identifier:@"concurrentih{612, 792}_gen"];
+	[shared beginBulkInserts];
+	for (NSUInteger i = 0; i < 12; i++) [shared addObject:[self layoutValuesForPage:i]];
+	[shared endBulkInserts];
+	XCTAssertNil(shared.bulkInsertError);
+	__block volatile int32_t mismatches = 0;
+	dispatch_apply(8, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t worker) {
+		for (NSUInteger iteration = 0; iteration < 20; iteration++) {
+			NSUInteger index = (worker * 3 + iteration) % 12;
+			@autoreleasepool {
+				NSArray<NSNumber *> *values = [shared objectAtIndex:index];
+				NSArray<NSNumber *> *expected = @[ @(index * 100 + 1), @(index * 100 + 2), @(index * 100 + 3) ];
+				if (![values isEqualToArray:expected]) __sync_fetch_and_add(&mismatches, 1);
+			}
+		}
+	});
+	XCTAssertEqual(mismatches, 0);
+	XCTAssertLessThanOrEqual(shared.decodedByteUsage, sharedCost * 4);
+	[shared finalizeDatabase];
+	XCTAssertEqual(shared.decodedByteUsage, (NSUInteger)0);
 }
 
 #pragma mark - Enumerators

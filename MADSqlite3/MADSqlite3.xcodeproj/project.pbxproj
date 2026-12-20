@@ -71,6 +71,8 @@
 		4CA7C3082EA4395500475743 /* MADDatabaseSqlite3.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CA7C3072EA4395500475743 /* MADDatabaseSqlite3.m */; };
 		4CA7C3092EA4395500475743 /* MADDatabaseSqlite3.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CA7C3062EA4395500475743 /* MADDatabaseSqlite3.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CA7C30C2EA439A700475743 /* MADArrayCaching.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CA7C30B2EA439A700475743 /* MADArrayCaching.m */; };
+		4C3E3B4000000000000000A1 /* MADLayoutRecord.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C3E3B4000000000000000B1 /* MADLayoutRecord.m */; };
+		4C3E3B4000000000000000A2 /* MADLayoutRecord.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C3E3B4000000000000000B2 /* MADLayoutRecord.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CA7C30D2EA439A700475743 /* MADArrayCaching.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CA7C30A2EA439A700475743 /* MADArrayCaching.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CB5D9171F57A02000CC2E8E /* MADQueryCacheSelectRowId.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CB5D9151F57A02000CC2E8E /* MADQueryCacheSelectRowId.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CB5D9181F57A02000CC2E8E /* MADQueryCacheSelectRowId.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CB5D9161F57A02000CC2E8E /* MADQueryCacheSelectRowId.m */; };
@@ -164,6 +166,8 @@
 		4CA7C3072EA4395500475743 /* MADDatabaseSqlite3.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADDatabaseSqlite3.m; sourceTree = "<group>"; };
 		4CA7C30A2EA439A700475743 /* MADArrayCaching.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MADArrayCaching.h; sourceTree = "<group>"; };
 		4CA7C30B2EA439A700475743 /* MADArrayCaching.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADArrayCaching.m; sourceTree = "<group>"; };
+		4C3E3B4000000000000000B1 /* MADLayoutRecord.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADLayoutRecord.m; sourceTree = "<group>"; };
+		4C3E3B4000000000000000B2 /* MADLayoutRecord.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MADLayoutRecord.h; sourceTree = "<group>"; };
 		4CB5D9151F57A02000CC2E8E /* MADQueryCacheSelectRowId.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQueryCacheSelectRowId.h; sourceTree = "<group>"; };
 		4CB5D9161F57A02000CC2E8E /* MADQueryCacheSelectRowId.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQueryCacheSelectRowId.m; sourceTree = "<group>"; };
 		4CDA7B0100000000000000B1 /* MADDatabaseSqlite3Tests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADDatabaseSqlite3Tests.m; sourceTree = "<group>"; };
@@ -255,6 +259,8 @@
 				4C2D78601F56F636005415F7 /* MADDatabaseConnectionSqlite3.m */,
 				4CA7C30A2EA439A700475743 /* MADArrayCaching.h */,
 				4CA7C30B2EA439A700475743 /* MADArrayCaching.m */,
+				4C3E3B4000000000000000B2 /* MADLayoutRecord.h */,
+				4C3E3B4000000000000000B1 /* MADLayoutRecord.m */,
 				4C2D78511F56F247005415F7 /* MADQueryCacheAddColumnParameters.h */,
 				4C2D78431F56EFBD005415F7 /* MADQueryCacheSelectLimitOffsetParamaters.h */,
 				4C2D78391F56EF41005415F7 /* MADQueryCacheAddRowParameters.h */,
@@ -371,6 +377,7 @@
 				4C2D78311F56ED4C005415F7 /* MADQueryCacheVacuum.h in Headers */,
 				4C2D77FC1F56D01A005415F7 /* MADQueryCacheBeginTransaction.h in Headers */,
 				4CA7C30D2EA439A700475743 /* MADArrayCaching.h in Headers */,
+				4C3E3B4000000000000000A2 /* MADLayoutRecord.h in Headers */,
 				4C2D78021F56D01A005415F7 /* MADQueryCacheJournalModeOverride.h in Headers */,
 				4C2D78041F56D01A005415F7 /* MADQueryCacheSyncDefault.h in Headers */,
 				4C2D78421F56EF41005415F7 /* MADQuerySelectParameters.h in Headers */,
@@ -499,6 +506,7 @@
 				4C2D78301F56ED4C005415F7 /* MADQueryCacheSelectRowIds.m in Sources */,
 
 				4CA7C30C2EA439A700475743 /* MADArrayCaching.m in Sources */,
+				4C3E3B4000000000000000A1 /* MADLayoutRecord.m in Sources */,
 				4C2D78621F56F636005415F7 /* MADDatabaseConnectionSqlite3.m in Sources */,
 				4C2D78341F56ED4C005415F7 /* MADQuerySelectItemsForGroup.m in Sources */,
 				4C2D77FF1F56D01A005415F7 /* MADQueryCacheDeleteAllFromTable.m in Sources */,

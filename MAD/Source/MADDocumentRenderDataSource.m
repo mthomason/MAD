@@ -942,7 +942,18 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	}
 	NSArray *pageRowIDs = nil;
 	if (scope == MTAggregateGroupByTypePage) {
-		pageRowIDs = [self rowIDsForPage:pageIndex];
+		NSError *layoutError = nil;
+		pageRowIDs = [self.reportFormatter validatedRowIDsForPage:pageIndex error:&layoutError];
+		if (layoutError != nil) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
+			if (error != NULL) {
+				*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+					[NSString stringWithFormat: NSLocalizedString(@"The aggregate %@ could not read its scope's rows.", @"Error when an in-memory aggregate cannot read rows because the page layout is invalid; %@ is the function name."), MADRenderAggregateFunctionName(function)],
+					layoutError.localizedFailureReason ?: layoutError.localizedDescription,
+					columnKey, function, layoutError, 0);
+			}
+			return nil;
+		}
 	}
 	MADRenderAggregateCacheKey *cacheKey = [self cacheKeyForColumnKey:columnKey
 		function:function
@@ -1003,7 +1014,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	return (__kindof NSObject <NSCopying, NSSecureCoding> *)value;
 }
 
-- (NSUInteger)rowIDFirstOfReport {
+- (NSUInteger)rowIDFirstOfReportWithError:(NSError * _Nullable __autoreleasing *)error {
 	// Indexed read, not fast enumeration: MADArrayCaching is an NSEnumerator whose
 	// cursor is not reset between enumerations, so a second `for … in` over the
 	// same report would skip pages already visited (rowIDLastOfReport reads by
@@ -1011,7 +1022,16 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	MADReportFormatter *formatter = self.reportFormatter;
 	NSUInteger pageCount = formatter.numberOfPages;
 	for (NSUInteger pageIndex = 0; pageIndex < pageCount; pageIndex++) {
-		NSArray<__kindof MADSectionRepresentation *> *pageLayout = formatter.reportLayout[pageIndex];
+		NSArray<__kindof MADSectionRepresentation *> *pageLayout = [formatter validatedLayoutForPage:pageIndex error:error];
+		if (pageLayout == nil) {
+			if (error != NULL && *error == nil) {
+				*error = [NSError errorWithDomain:MADReportRenderErrorDomain
+											 code:MADReportRenderErrorDerivedLayoutCorrupt
+										 userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The report could not be rendered.", @"Error when a report page layout cannot be read.") }];
+			}
+			return NSUIntegerMax;
+		}
 		for (MADSectionRepresentation *pageSection in pageLayout) {
 			if (pageSection.sectionType == MADDocumentSectionTypeBody) {
 				return pageSection.detailRowId;
@@ -1021,14 +1041,30 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	return NSUIntegerMax;
 }
 
-- (NSUInteger)rowIDLastOfReport {
+- (NSUInteger)rowIDFirstOfReport {
+	NSError *error = nil;
+	NSUInteger rowID = [self rowIDFirstOfReportWithError:&error];
+	if (error != nil) os_log_error(GetMadLog(), "%s Error: %@", __PRETTY_FUNCTION__, error);
+	return rowID;
+}
+
+- (NSUInteger)rowIDLastOfReportWithError:(NSError * _Nullable __autoreleasing *)error {
 	NSUInteger rowID = NSUIntegerMax;
 	MADDocumentSectionType sectionType;
 	bool found = false;
-	NSArray<__kindof MADSectionRepresentation *> *pageLayout = nil;
-	NSUInteger reportLayoutCount = self.reportFormatter.reportLayout.count;
+	MADReportFormatter *formatter = self.reportFormatter;
+	NSUInteger reportLayoutCount = formatter.numberOfPages;
 	for (NSUInteger i = reportLayoutCount; i > 0; i--) {
-		pageLayout = self.reportFormatter.reportLayout[i - 1];
+		NSArray<__kindof MADSectionRepresentation *> *pageLayout = [formatter validatedLayoutForPage:i - 1 error:error];
+		if (pageLayout == nil) {
+			if (error != NULL && *error == nil) {
+				*error = [NSError errorWithDomain:MADReportRenderErrorDomain
+											 code:MADReportRenderErrorDerivedLayoutCorrupt
+										 userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The report could not be rendered.", @"Error when a report page layout cannot be read.") }];
+			}
+			return NSUIntegerMax;
+		}
 		NSEnumerator<MADSectionRepresentation *> *reverseObjectEnumerator = [pageLayout reverseObjectEnumerator];
 		for (MADSectionRepresentation *pageSection in reverseObjectEnumerator) {
 			sectionType = pageSection.sectionType;
@@ -1045,11 +1081,18 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	return rowID;
 }
 
-- (NSUInteger)rowIDFirstOfPage:(NSUInteger)page {
+- (NSUInteger)rowIDLastOfReport {
+	NSError *error = nil;
+	NSUInteger rowID = [self rowIDLastOfReportWithError:&error];
+	if (error != nil) os_log_error(GetMadLog(), "%s Error: %@", __PRETTY_FUNCTION__, error);
+	return rowID;
+}
+
+- (NSUInteger)rowIDFirstOfPage:(NSUInteger)page error:(NSError * _Nullable __autoreleasing *)error {
 	NSUInteger rowID = NSUIntegerMax;
 	MADDocumentSectionType section;
-	NSArray <MADSectionRepresentation *> *pageLayout;
-	pageLayout = self.reportFormatter.reportLayout[page];
+	NSArray <MADSectionRepresentation *> *pageLayout = [self.reportFormatter validatedLayoutForPage:page error:error];
+	if (pageLayout == nil) return rowID;
 	for (MADSectionRepresentation *pageSection in pageLayout) {
 		section = pageSection.sectionType;
 		if (section == MADDocumentSectionTypeBody) {
@@ -1060,15 +1103,30 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	return rowID;
 }
 
-- (NSUInteger)rowIDLastOfPage:(NSUInteger)page {
+- (NSUInteger)rowIDFirstOfPage:(NSUInteger)page {
+	NSError *error = nil;
+	NSUInteger rowID = [self rowIDFirstOfPage:page error:&error];
+	if (error != nil) os_log_error(GetMadLog(), "%s Error: %@", __PRETTY_FUNCTION__, error);
+	return rowID;
+}
+
+- (NSUInteger)rowIDLastOfPage:(NSUInteger)page error:(NSError * _Nullable __autoreleasing *)error {
 	NSUInteger rowID = NSUIntegerMax;
-	NSEnumerator <MADSectionRepresentation *> *enumerator = [self.reportFormatter.reportLayout[page] reverseObjectEnumerator];
+	NSArray <MADSectionRepresentation *> *pageLayout = [self.reportFormatter validatedLayoutForPage:page error:error];
+	if (pageLayout == nil) return rowID;
+	NSEnumerator <MADSectionRepresentation *> *enumerator = [pageLayout reverseObjectEnumerator];
 	for (MADSectionRepresentation *pageSection in enumerator) {
 		if (pageSection.sectionType == MADDocumentSectionTypeBody) {
 			return pageSection.detailRowId;
-			break;
 		}
 	}
+	return rowID;
+}
+
+- (NSUInteger)rowIDLastOfPage:(NSUInteger)page {
+	NSError *error = nil;
+	NSUInteger rowID = [self rowIDLastOfPage:page error:&error];
+	if (error != nil) os_log_error(GetMadLog(), "%s Error: %@", __PRETTY_FUNCTION__, error);
 	return rowID;
 }
 
@@ -1091,7 +1149,17 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 		}
 		return nil;
 	}
-	NSUInteger firstRowID = [self rowIDFirstOfReport];
+	NSError *layoutError = nil;
+	NSUInteger firstRowID = [self rowIDFirstOfReportWithError:&layoutError];
+	if (layoutError != nil) {
+		if (error != NULL) {
+			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+				NSLocalizedString(@"The FIRST aggregate could not read the first row of the report.", @"Error when an in-memory First aggregate cannot read the report row."),
+				layoutError.localizedFailureReason ?: layoutError.localizedDescription,
+				nil, MTAggregateFunctionTypeFirst, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		}
+		return nil;
+	}
 	if (firstRowID == NSUIntegerMax) return nil;
 	NSError *rowError = nil;
 	NSDictionary *row = [table dataForRow:firstRowID error:&rowError];
@@ -1129,7 +1197,17 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 		}
 		return nil;
 	}
-	NSUInteger lastRowID = [self rowIDLastOfReport];
+	NSError *layoutError = nil;
+	NSUInteger lastRowID = [self rowIDLastOfReportWithError:&layoutError];
+	if (layoutError != nil) {
+		if (error != NULL) {
+			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+				NSLocalizedString(@"The LAST aggregate could not read the last row of the report.", @"Error when an in-memory Last aggregate cannot read the report row."),
+				layoutError.localizedFailureReason ?: layoutError.localizedDescription,
+				nil, MTAggregateFunctionTypeLast, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		}
+		return nil;
+	}
 	if (lastRowID == NSUIntegerMax) return nil;
 	NSError *rowError = nil;
 	NSDictionary *row = [table dataForRow:lastRowID error:&rowError];
@@ -1174,7 +1252,17 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 		}
 		return nil;
 	}
-	NSUInteger firstRowid = [self rowIDFirstOfPage:pageIndex];
+	NSError *layoutError = nil;
+	NSUInteger firstRowid = [self rowIDFirstOfPage:pageIndex error:&layoutError];
+	if (layoutError != nil) {
+		if (error != NULL) {
+			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+				NSLocalizedString(@"The FIRST aggregate could not read the first row of the page.", @"Error when an in-memory First aggregate cannot read the page row."),
+				layoutError.localizedFailureReason ?: layoutError.localizedDescription,
+				nil, MTAggregateFunctionTypeFirst, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		}
+		return nil;
+	}
 	if (firstRowid == NSUIntegerMax) return nil;
 	NSError *rowError = nil;
 	NSDictionary *row = [table dataForRow:firstRowid error:&rowError];
@@ -1219,7 +1307,17 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 		}
 		return nil;
 	}
-	NSUInteger lastRowid = [self rowIDLastOfPage:pageIndex];
+	NSError *layoutError = nil;
+	NSUInteger lastRowid = [self rowIDLastOfPage:pageIndex error:&layoutError];
+	if (layoutError != nil) {
+		if (error != NULL) {
+			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+				NSLocalizedString(@"The LAST aggregate could not read the last row of the page.", @"Error when an in-memory Last aggregate cannot read the page row."),
+				layoutError.localizedFailureReason ?: layoutError.localizedDescription,
+				nil, MTAggregateFunctionTypeLast, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		}
+		return nil;
+	}
 	if (lastRowid == NSUIntegerMax) return nil;
 	NSError *rowError = nil;
 	NSDictionary *row = [table dataForRow:lastRowid error:&rowError];

@@ -160,6 +160,7 @@ static uint64_t MADPreparedTableSchemaFingerprint(MADDataTableFast *table) {
 	NSString *_preparedResultIdentifier;
 	int64_t _preparedRenderQueryIdentifier;
 	uint64_t _preparedTableSchemaFingerprint;
+	NSUInteger _preparedLayoutRevision;
 	BOOL _preparedDefinitionsEnabled;
 }
 
@@ -175,6 +176,7 @@ static uint64_t MADPreparedTableSchemaFingerprint(MADDataTableFast *table) {
 	_preparedResultIdentifier = nil;
 	_preparedRenderQueryIdentifier = 0;
 	_preparedTableSchemaFingerprint = 0;
+	_preparedLayoutRevision = 0;
 	_preparedDefinitionsEnabled = NO;
 }
 
@@ -200,7 +202,9 @@ static uint64_t MADPreparedTableSchemaFingerprint(MADDataTableFast *table) {
 	NSString *resultIdentifier = result.identifier ?: @"";
 	uint64_t fingerprint = MADPreparedTableSchemaFingerprint(table);
 	NSUInteger revision = context.changeRevision;
+	NSUInteger layoutRevision = formatter != nil ? formatter.derivedLayoutRevision : 0;
 	BOOL sameScope = _preparedDefinitions != nil &&
+		_preparedLayoutRevision == layoutRevision &&
 		_preparedDefinitionsContext == context &&
 		_preparedDefinitionsRevision == revision &&
 		_preparedDatasource == datasource &&
@@ -226,6 +230,7 @@ static uint64_t MADPreparedTableSchemaFingerprint(MADDataTableFast *table) {
 		_preparedResultIdentifier = [resultIdentifier copy];
 		_preparedRenderQueryIdentifier = renderQueryIdentifier;
 		_preparedTableSchemaFingerprint = fingerprint;
+		_preparedLayoutRevision = layoutRevision;
 	}
 	_preparedDefinitionsEnabled = YES;
 	return YES;
@@ -521,15 +526,26 @@ static uint64_t MADPreparedTableSchemaFingerprint(MADDataTableFast *table) {
 		: nil;
 	BOOL nodeScoped = renderQuery != nil && ![renderQuery isLayoutRootInDocument: document];
 
+	NSError *layoutError = nil;
+	NSArray <MADSectionRepresentation *> *pageSections = [reportFormatter validatedLayoutForPage:pageIndex error:&layoutError];
+	if (pageSections == nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_page_build_failures);
+		[datasource commitReadTransaction];
+		if (error != NULL) {
+			*error = layoutError ?: [NSError errorWithDomain:MADReportRenderErrorDomain
+														code:MADReportRenderErrorDerivedLayoutCorrupt
+													userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The report could not be rendered.", @"Error when the page layout is unavailable.") }];
+		}
+		return nil;
+	}
 	[self prepareDefinitionCacheForRenderDocument:renderDocument
 									   datasource:datasource
 										formatter:reportFormatter
 						  renderQueryIdentifier:renderQueryIdentifier];
-
-	NSEnumerator *layoutEnumerator = [reportFormatter layoutEnumerator:pageIndex];
 	MADReportPageRepresentation *pageRepresentation = [[MADReportPageRepresentation alloc] initWithNumberOfSections:0];
 
-	for (MADSectionRepresentation *pageSection in layoutEnumerator) {
+	for (MADSectionRepresentation *pageSection in pageSections) {
 		RptqDocumentSection *documentSection = nil;
 		if (nodeScoped) {
 			// A node owns its bands.  If it has no materialized section for this
