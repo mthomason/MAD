@@ -63,6 +63,11 @@ and `TODO.md` is never edited by agents.
   Bounded UIKit Viewer visible-page aggregate scheduling with shared-engine ownership,
   pending accessibility, stale delivery rejection and synchronous headless/print/export
   fallback (`docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`), pending review/merge.
+- **Stage 3E.3B.4 cleanup candidate (`fix/3e3b4-cleanup-reliability`).** CLI SQLite
+  header alignment with bundled 3.53.3, removal of stale `libsqlite3.tbd` references,
+  deterministic MADQL timeout-test readiness plus independent preparation-deadline
+  coverage, and malformed binding fail-closed characterization (`BUG-067`,
+  `docs/project/design/MAD_CLEANUP_RELIABILITY.md`), pending review/merge.
 
 Candidates are evidenced directions awaiting scope approval, not self-starting tasks:
 

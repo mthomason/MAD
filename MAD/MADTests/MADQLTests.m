@@ -47,6 +47,7 @@
 @interface MADQLExecutor (MADQLTestsFaultInjection)
 - (void)setTestingSuppressLocalInterrupt:(BOOL)suppress;
 - (void)setTestingLocalSQLWillStepBlock:(void (^)(void))block;
+- (void)testingArmTimeoutWithDuration:(NSTimeInterval)duration;
 - (unsigned long long)testingPeakWorkspaceBytes;
 @end
 
@@ -349,6 +350,7 @@ static NSTimeInterval MADQLTestMonotonicTime(void) {
 @property (nonatomic) NSUInteger maximumConnectionCalls;
 @property (nonatomic) BOOL countingConnections;
 @property (nonatomic) BOOL refuseConnections;
+@property (nonatomic) NSTimeInterval connectionDelay;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *callsBySource;
 - (NSUInteger)connectionCallsForSource:(NSString *)name;
 @end
@@ -370,6 +372,7 @@ static NSTimeInterval MADQLTestMonotonicTime(void) {
 	self.connectionCalls += 1;
 	NSNumber *previous = self.callsBySource[source.logicalName] ?: @0;
 	self.callsBySource[source.logicalName] = @(previous.unsignedIntegerValue + 1);
+	if (self.connectionDelay > 0) [NSThread sleepForTimeInterval: self.connectionDelay];
 	if (self.refuseConnections) {
 		if (error) *error = [NSError errorWithDomain: @"MADQLTests" code: 4 userInfo: @{
 			NSLocalizedDescriptionKey: @"Test connection refusal." }];
@@ -3679,11 +3682,13 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 		XCTAssertFalse([name hasPrefix: @"mad-run-"], @"the retry workspace directory was removed: %@", name);
 	}
 
-	// Timeout expiry before the local statement starts: SQLite clears a pending
+	// Timeout expiry around the local statement: SQLite clears a pending
 	// interrupt when the step begins, so the monitor must deliver a fresh
-	// interrupt while the expensive join is actually running.
+	// interrupt while the expensive join is actually running.  Preparation runs
+	// before the local statement is ready; a generous pre-arm budget keeps setup
+	// from consuming the 0.5 s deadline, which is armed when the step is ready.
 	MADQLExecutionOptions *timeoutOptions = [[MADQLExecutionOptions alloc] init];
-	timeoutOptions.timeout = 0.5;
+	timeoutOptions.timeout = 3600.0;
 	MADQLTestProvider *timeoutProvider = [[MADQLTestProvider alloc] init];
 	timeoutProvider.urls = urls;
 	MADQLExecutor *timeoutExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
@@ -3695,6 +3700,7 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 	NSTimeInterval timeoutStart = MADQLTestMonotonicTime();
 	[timeoutExecutor setTestingLocalSQLWillStepBlock: ^{
 		enteredTimeoutStep = YES;
+		[timeoutExecutor testingArmTimeoutWithDuration: 0.5];
 		NSTimeInterval target = MADQLTestMonotonicTime() + 0.55;
 		while (MADQLTestMonotonicTime() < target) {
 			[NSThread sleepForTimeInterval: 0.002];
@@ -3704,7 +3710,8 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 	before = MADQLTemporaryEntryNames();
 	error = nil;
 	MADQueryResult *timedOut = [timeoutExecutor executeWithError: &error];
-	NSTimeInterval timeoutAfterHook = enteredTimeoutStep ? MADQLTestMonotonicTime() - timeoutHookReturnedAt : NAN;
+	NSTimeInterval timeoutAfterHook = (enteredTimeoutStep && timeoutHookReturnedAt > 0)
+		? MADQLTestMonotonicTime() - timeoutHookReturnedAt : NAN;
 	NSTimeInterval timeoutElapsed = MADQLTestMonotonicTime() - timeoutStart;
 	after = MADQLTemporaryEntryNames();
 	XCTAssertTrue(enteredTimeoutStep, @"the timeout expired around the local query");
@@ -3772,8 +3779,12 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
 	XCTAssertTrue(bound.succeeded, @"%@", bound.diagnostics);
 
+	// Preparation (workspace, source materialization) precedes the local step and
+	// can take longer than the measured deadline under load.  The deadline that
+	// the interrupt test measures is armed deterministically at step readiness,
+	// so readiness never races the deadline and hook timestamps stay set.
 	MADQLExecutionOptions *timeoutOptions = [[MADQLExecutionOptions alloc] init];
-	timeoutOptions.timeout = 0.5;
+	timeoutOptions.timeout = 3600.0;
 	MADQLTestProvider *timeoutProvider = [[MADQLTestProvider alloc] init];
 	timeoutProvider.urls = urls;
 	MADQLExecutor *timeoutExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
@@ -3782,6 +3793,7 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 																			  options: timeoutOptions];
 	__block NSTimeInterval normalHookAt = 0;
 	[timeoutExecutor setTestingLocalSQLWillStepBlock: ^{
+		[timeoutExecutor testingArmTimeoutWithDuration: 0.5];
 		NSTimeInterval target = MADQLTestMonotonicTime() + 0.55;
 		while (MADQLTestMonotonicTime() < target) {
 			[NSThread sleepForTimeInterval: 0.002];
@@ -3790,7 +3802,7 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 	}];
 	NSError *error = nil;
 	MADQueryResult *normalTimeout = [timeoutExecutor executeWithError: &error];
-	NSTimeInterval normalAfterHook = MADQLTestMonotonicTime() - normalHookAt;
+	NSTimeInterval normalAfterHook = normalHookAt > 0 ? MADQLTestMonotonicTime() - normalHookAt : NAN;
 	XCTAssertGreaterThan(normalHookAt, 0, @"the normal timeout reached the local sqlite3_step hook");
 	XCTAssertNil(normalTimeout);
 	XCTAssertEqual(error.code, MADQLErrorTimeout);
@@ -3799,7 +3811,7 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 	// same timeout must take the full scan for the test to detect an
 	// ineffective interrupt.
 	MADQLExecutionOptions *suppressedOptions = [[MADQLExecutionOptions alloc] init];
-	suppressedOptions.timeout = 0.5;
+	suppressedOptions.timeout = 3600.0;
 	MADQLTestProvider *suppressedProvider = [[MADQLTestProvider alloc] init];
 	suppressedProvider.urls = urls;
 	MADQLExecutor *suppressedExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
@@ -3809,6 +3821,7 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 	[suppressedExecutor setTestingSuppressLocalInterrupt: YES];
 	__block NSTimeInterval suppressedHookAt = 0;
 	[suppressedExecutor setTestingLocalSQLWillStepBlock: ^{
+		[suppressedExecutor testingArmTimeoutWithDuration: 0.5];
 		NSTimeInterval target = MADQLTestMonotonicTime() + 0.55;
 		while (MADQLTestMonotonicTime() < target) {
 			[NSThread sleepForTimeInterval: 0.002];
@@ -3817,7 +3830,7 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 	}];
 	error = nil;
 	MADQueryResult *suppressedTimeout = [suppressedExecutor executeWithError: &error];
-	NSTimeInterval suppressedAfterHook = MADQLTestMonotonicTime() - suppressedHookAt;
+	NSTimeInterval suppressedAfterHook = suppressedHookAt > 0 ? MADQLTestMonotonicTime() - suppressedHookAt : NAN;
 	XCTAssertGreaterThan(suppressedHookAt, 0, @"the positive control timeout reached the local sqlite3_step hook");
 	XCTAssertNil(suppressedTimeout);
 	XCTAssertEqual(error.code, MADQLErrorTimeout);
@@ -3825,6 +3838,47 @@ static void MADQLRunSourceOrderLoweringChecks(void) {
 						 @"the positive control runs the full blocking scan without an interrupt");
 	XCTAssertLessThan(normalAfterHook, suppressedAfterHook * 0.5,
 					  @"the bounded-cancellation assertion detects an ineffective interrupt");
+}
+
+- (void)testExecutorTimeoutDeadlineIncludesPreparation {
+	// Independent end-to-end deadline test: the production deadline starts at
+	// execute entry and therefore includes workspace and source preparation.
+	// A deterministic connection delay longer than the deadline must expire the
+	// operation during preparation, before the local statement is ready.
+	NSString *blockingQuery =
+		@"SELECT COUNT(*) AS Total FROM "
+		@"(SELECT id FROM big.Big) AS a "
+		@"INNER JOIN (SELECT id FROM big.Big) AS b ON a.id <= b.id "
+		@"INNER JOIN (SELECT id FROM big.Big) AS c ON b.id <= c.id;";
+	NSDictionary<NSString *, NSURL *> *urls = MADQLBigFixture(500, @"big-timeout-preparation.sqlite3");
+	MADQLStatement *statement = MADQLParseExpectSuccess(blockingQuery);
+	XCTAssertNotNil(statement);
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(urls);
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: statement bindings: bindings catalog: nil];
+	XCTAssertTrue(bound.succeeded, @"%@", bound.diagnostics);
+	MADQLExecutionOptions *timeoutOptions = [[MADQLExecutionOptions alloc] init];
+	timeoutOptions.timeout = 0.15;
+	MADQLTestProvider *timeoutProvider = [[MADQLTestProvider alloc] init];
+	timeoutProvider.urls = urls;
+	timeoutProvider.connectionDelay = 0.4;
+	MADQLExecutor *timeoutExecutor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																		 bindings: bindings
+																		 provider: timeoutProvider
+																		  options: timeoutOptions];
+	__block BOOL reachedLocalStep = NO;
+	[timeoutExecutor setTestingLocalSQLWillStepBlock: ^{
+		reachedLocalStep = YES;
+	}];
+	NSTimeInterval start = MADQLTestMonotonicTime();
+	NSError *error = nil;
+	MADQueryResult *result = [timeoutExecutor executeWithError: &error];
+	NSTimeInterval elapsed = MADQLTestMonotonicTime() - start;
+	XCTAssertNil(result, @"an operation whose preparation exceeds the deadline returns no result");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADQLErrorDomain);
+	XCTAssertEqual(error.code, MADQLErrorTimeout);
+	XCTAssertFalse(reachedLocalStep, @"the deadline expired during preparation before the local step");
+	XCTAssertLessThan(elapsed, 5.0, @"the preparation deadline stopped the operation promptly");
 }
 
 - (void)testExecutorMaterializedSourceCacheBoundary {

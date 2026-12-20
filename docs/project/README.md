@@ -78,6 +78,9 @@ gitignored local-only scratch; they are not in version control.
 * [MAD_VISIBLE_PAGE_SCHEDULER.md](design/MAD_VISIBLE_PAGE_SCHEDULER.md) —
   bounded visible-page aggregate scheduling for the UIKit Viewer, shared engine
   seams and platform coverage.
+* [MAD_CLEANUP_RELIABILITY.md](design/MAD_CLEANUP_RELIABILITY.md) — SQLite
+  header alignment for the CLI, MADQL timeout test readiness and malformed
+  binding fail-closed proposal.
 
 ## Build
 
