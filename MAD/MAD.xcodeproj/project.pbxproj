@@ -43,7 +43,6 @@
 		4CA7C41442EA44B3800470144 /* MADSQLQueryCompilerTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CA7C4442EA44B3800470044 /* MADSQLQueryCompilerTests.m */; };
 		4CA7C41602EA44B3800470160 /* London.mad in Resources */ = {isa = PBXBuildFile; fileRef = 4CA7C4602EA44B3800470060 /* London.mad */; };
 		4CA7C41612EA44B3800470161 /* Music.mad in Resources */ = {isa = PBXBuildFile; fileRef = 4CA7C4612EA44B3800470061 /* Music.mad */; };
-		4CA7C41502EA44B3800470150 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 4CA7C4502EA44B3800470050 /* libsqlite3.tbd */; };
 		4CDA7A0100000000000000A1 /* MADDataTableRegressionTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0100000000000000B1 /* MADDataTableRegressionTests.m */; };
 		4CDA7A0300000000000000A1 /* MADCoreLogicTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0300000000000000B1 /* MADCoreLogicTests.m */; };
 		4CDA7A0B00000000000000A1 /* MADQuerySimpleTypesTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0B00000000000000B1 /* MADQuerySimpleTypesTests.m */; };
@@ -694,7 +693,6 @@
 		4CA7C4442EA44B3800470044 /* MADSQLQueryCompilerTests.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADSQLQueryCompilerTests.m; sourceTree = "<group>"; };
 		4CA7C4602EA44B3800470060 /* London.mad */ = {isa = PBXFileReference; lastKnownFileType = file; name = London.mad; path = "../MADDesigner/Resources/Assets/Samples.xcassets/Reports/London.dataset/London.mad"; sourceTree = SOURCE_ROOT; };
 		4CA7C4612EA44B3800470061 /* Music.mad */ = {isa = PBXFileReference; lastKnownFileType = file; name = Music.mad; path = "../MADDesigner/Resources/Assets/Samples.xcassets/Reports/Music.dataset/Music.mad"; sourceTree = SOURCE_ROOT; };
-		4CA7C4502EA44B3800470050 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 		4CDA7A0100000000000000B1 /* MADDataTableRegressionTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADDataTableRegressionTests.m; sourceTree = "<group>"; };
 		4CDA7A0300000000000000B1 /* MADCoreLogicTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADCoreLogicTests.m; sourceTree = "<group>"; };
 		4CDA7A0B00000000000000B1 /* MADQuerySimpleTypesTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQuerySimpleTypesTests.m; sourceTree = "<group>"; };
@@ -1334,7 +1332,6 @@
 				4C2915E924AC72C000EC794B /* MADCocoaExtensions.framework in Frameworks */,
 				4C4EC7302DC9A67D001DBEBE /* MADFileManager.framework in Frameworks */,
 				4C2915F124AC72C000EC794B /* MADSqlite3.framework in Frameworks */,
-				4CA7C41502EA44B3800470150 /* libsqlite3.tbd in Frameworks */,
 				4C2915ED24AC72C000EC794B /* MADFoundation.framework in Frameworks */,
 				4C2915E724AC72C000EC794B /* MADBarcodes.framework in Frameworks */,
 				4C2915EB24AC72C000EC794B /* MADDataStructures.framework in Frameworks */,

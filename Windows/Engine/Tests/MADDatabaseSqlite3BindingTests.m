@@ -23,6 +23,7 @@
 #import <MADAPI/MADDatabaseDataBinding.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/sqlite3.h>
+#include <string.h>
 
 // One round trip: bind one value under its declared type into a NONE-affinity
 // column, then answer what the untyped reader gives back for the stored cell,
@@ -429,24 +430,61 @@ static void testImageStoresABlob(void) {
 
 static void testHandBuiltBindingOutsideTheContractAsserts(void) {
 	// A binding that bypasses -initWithDataType:fieldIndex:value: reaches the
-	// binder with a class its type cannot have: debug asserts; release logs
-	// once and stores NULL.  KVC writes through the readonly property's ivar,
-	// the way a hand-built binding would.
+	// binder with a class its type cannot have: assertion-enabled builds raise;
+	// assertion-disabled builds log once, bind SQL NULL and report success.
+	// KVC writes through the readonly property's ivar, the way a hand-built
+	// binding would.
 	sqlite3 *database = NULL;
 	sqlite3_open(":memory:", &database);
 	sqlite3_exec(database, "CREATE TABLE t (c);", NULL, NULL, NULL);
 	MADDatabaseSqlite3 *sqliteDatabase = [[MADDatabaseSqlite3 alloc] init];
 
 	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@1];
+	MAD_PASS(binding.error == nil, "the initial binding is valid");
 	[binding setValue:@"not a number" forKey:@"value"];
 
 	sqlite3_stmt *statement = NULL;
 	MAD_PASS(sqlite3_prepare_v2(database, "INSERT INTO t (c) VALUES (?);", -1, &statement, NULL) == SQLITE_OK,
 			 "the insert prepares");
 	if (statement != NULL) {
+#if defined(NS_BLOCK_ASSERTIONS) && NS_BLOCK_ASSERTIONS
+		MAD_PASS([sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
+				 "release binder reports success after substituting NULL");
+		MAD_PASS(sqlite3_step(statement) == SQLITE_DONE, "the row inserts with the substituted NULL");
+		sqlite3_finalize(statement);
+		statement = NULL;
+		MAD_PASS(sqlite3_prepare_v2(database, "SELECT c, typeof(c) FROM t;", -1, &statement, NULL) == SQLITE_OK,
+				 "the select prepares");
+		if (statement != NULL) {
+			MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the inserted row is present");
+			MAD_PASS(sqlite3_column_type(statement, 0) == SQLITE_NULL, "the malformed value stored SQL NULL");
+			const char *typeName = (const char *)sqlite3_column_text(statement, 1);
+			MAD_PASS(typeName != NULL && strcmp(typeName, "null") == 0, "the stored storage class is SQLite NULL");
+			MAD_PASS_EQUAL([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0], [NSNull null],
+						   "the untyped reader sees SQL NULL");
+			sqlite3_finalize(statement);
+			statement = NULL;
+		}
+		sqlite3_exec(database, "DELETE FROM t;", NULL, NULL, NULL);
+		int storage = 0;
+		MADDatabaseDataBinding *genuineNull = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:[NSNull null]];
+		MAD_PASS(genuineNull.error == nil, "a genuine SQL NULL binding is valid");
+		id genuineStored = MADBindStoredValue(database, sqliteDatabase, MADDataTypeInteger, [NSNull null], &storage);
+		MAD_PASS(storage == SQLITE_NULL, "a genuine SQL NULL stores SQLite NULL");
+		MAD_PASS_EQUAL(genuineStored, [NSNull null], "the genuine NULL reads back as NSNull");
+#else
 		MAD_THROWS_NAMED([sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
 						 @"NSInternalInconsistencyException", "a hand-built binding outside the contract asserts");
 		sqlite3_finalize(statement);
+		statement = NULL;
+		MAD_PASS(sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM t;", -1, &statement, NULL) == SQLITE_OK,
+				 "the count prepares");
+		if (statement != NULL) {
+			MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the count has a row");
+			MAD_PASS(sqlite3_column_int64(statement, 0) == 0, "no row was inserted after the raised bind");
+			sqlite3_finalize(statement);
+		}
+#endif
 	}
 
 	sqlite3_close(database);

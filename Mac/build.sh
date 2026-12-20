@@ -190,6 +190,7 @@ assemble_app_bundle() {
 		-fobjc-arc \
 		-g -O2 \
 		-target "arm64-apple-macos${DEPLOYMENT_TARGET}" \
+		-I "${PRODUCTS}/include" \
 		-I "${REPO_ROOT}/CLI/Source" \
 		-I "${REPO_ROOT}/CLI/Source/Core" \
 		-I "${REPO_ROOT}/CLI/Source/Commands" \
@@ -331,6 +332,7 @@ assemble_cli() {
 		-g -O2 \
 		${test_hook_flags} \
 		-target "arm64-apple-macos${DEPLOYMENT_TARGET}" \
+		-I "${PRODUCTS}/include" \
 		-I "${REPO_ROOT}/CLI/Source" \
 		-I "${REPO_ROOT}/CLI/Source/Core" \
 		-I "${REPO_ROOT}/CLI/Source/Commands" \
