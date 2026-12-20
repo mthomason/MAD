@@ -53,6 +53,7 @@
 #import <MADFoundation/MADDataColumn.h>
 #import <MAD/RptqDatabase+Extras.h>
 #import <MAD/RptqQuery.h>
+#import <MAD/RptqQuerySort.h>
 #import <MAD/RptqQuery+Extras.h>
 #import <MAD/RptqQueryTable.h>
 #import <MAD/RptqQueryField.h>
@@ -3171,6 +3172,349 @@ static RptqQueryField *MADRenderTestFieldNamed(RptqQuery *query, NSString *schem
 		}
 	}
 	return nil;
+}
+
+
+#pragma mark - Layout-backed page aggregate integration fixture
+
+static MADHeadlessDocument *MADLayoutAggregateFixtureCreate(NSString *directory,
+															NSURL **outSourceURL,
+															NSURL **outDocumentURL,
+															NSString **outError) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	if (![manager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL]) {
+		if (outError) *outError = @"directory";
+		return nil;
+	}
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"layout-aggregate.sqlite"]];
+	if (!MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, seq INTEGER, amount INTEGER);",
+		@"INSERT INTO items VALUES (1, 10, 100);",
+		@"INSERT INTO items VALUES (2, 20, 200);",
+	])) {
+		if (outError) *outError = @"source";
+		return nil;
+	}
+	NSURL *documentURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"LayoutAggregate.mad"]];
+	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:sourceURL];
+	NSError *error = nil;
+	MADHeadlessDocument *document = (MADHeadlessDocument *)[MADHeadlessDocument createDocumentAtURL:documentURL
+																		  withDatabaseConnection:connection
+																					   credentials:nil
+																							 error:&error];
+	if (document == nil) {
+		if (outError) *outError = error.description ?: @"document";
+		return nil;
+	}
+	if (!MADCompositionAddQuery(document, @"items", @[@"id", @"seq", @"amount"])) {
+		if (outError) *outError = @"query";
+		return nil;
+	}
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *seqField = MADRenderTestFieldNamed(query, @"seq");
+	RptqQueryField *idField = MADRenderTestFieldNamed(query, @"id");
+	if (query == nil || seqField == nil || idField == nil || model.hasDetailSection == nil) {
+		if (outError) *outError = @"model";
+		return nil;
+	}
+	// Query groups define the report's result ordering (sortDescriptorsForDatabase:).
+	// One group on seq gives deterministic ascending/descending row order without
+	// adding any visual group bands.
+	RptqQueryGroup *group = [RptqQueryGroup newQueryGroupQueryWithSortOrder:MADSortOrderAccending
+													 andManagedObjectContext:context];
+	group.hasField = seqField;
+	group.inQuery = query;
+	[query addHasQueryGroupsObject:group];
+	RptqDocumentElementLabelDataField *detailLabel =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	detailLabel.type = MADPrintPageElementTypeLabelDynamic;
+	detailLabel.referencesQueryField = seqField;
+	// Two detail rows fit on a page; three do not, so pagination membership is
+	// deterministic and changes when rows move across the page boundary.
+	MADLayoutCacheAddElement(context, model.hasDetailSection, detailLabel, 8, 2, 160, 300);
+	if (![context save:&error]) {
+		if (outError) *outError = error.description ?: @"save";
+		return nil;
+	}
+	[document invalidateQueryAndModelCaches];
+	error = nil;
+	if (!MADReportExporterRefreshDocument(document, &error)) {
+		if (outError) *outError = error.description ?: @"refresh";
+		return nil;
+	}
+	[document prepareForQuery];
+	[document format];
+	if (document.reportFormatter.renderError != nil) {
+		if (outError) *outError = document.reportFormatter.renderError.description ?: @"format";
+		return nil;
+	}
+	if (outSourceURL) *outSourceURL = sourceURL;
+	if (outDocumentURL) *outDocumentURL = documentURL;
+	return document;
+}
+
+static BOOL MADLayoutAggregateSetSortAscending(MADHeadlessDocument *document, BOOL ascending, NSString **outError) {
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQueryGroup *group = model.mainQuery.sortedQueryGroups.firstObject;
+	if (group == nil) {
+		if (outError) *outError = @"missing sort group";
+		return NO;
+	}
+	group.sort = ascending ? MADSortOrderAccending : MADSortOrderDecending;
+	NSError *error = nil;
+	if (![context save:&error]) {
+		if (outError) *outError = error.description ?: @"save sort";
+		return NO;
+	}
+	return YES;
+}
+
+static BOOL MADLayoutAggregateRefreshAndFormat(MADHeadlessDocument *document, NSString **outError) {
+	[document invalidateQueryAndModelCaches];
+	NSError *error = nil;
+	if (!MADReportExporterRefreshDocument(document, &error)) {
+		if (outError) *outError = error.description ?: @"refresh";
+		return NO;
+	}
+	[document prepareForQuery];
+	[document format];
+	if (document.reportFormatter.renderError != nil) {
+		if (outError) *outError = document.reportFormatter.renderError.description ?: @"format";
+		return NO;
+	}
+	return YES;
+}
+
+static id MADLayoutAggregateJSONValue(id value) {
+	if (value == nil) return [NSNull null];
+	if ([value isKindOfClass:[NSNumber class]] || [value isKindOfClass:[NSString class]]) return value;
+	return [value description] ?: [NSNull null];
+}
+
+static NSDictionary *MADLayoutAggregateState(MADHeadlessDocument *document, NSError **outError) {
+	MADReportFormatter *formatter = document.reportFormatter;
+	if (formatter.renderError != nil) {
+		if (outError) *outError = formatter.renderError;
+		return nil;
+	}
+	MADDataResult *result = document.currentResult;
+	if (result == nil) {
+		if (outError) *outError = [NSError errorWithDomain:@"MADLayoutAggregateIntegration" code:1
+												  userInfo:@{ NSLocalizedDescriptionKey: @"No current result" }];
+		return nil;
+	}
+	NSString *amountKey = MADCompositionLogicalKey(result, @"amount");
+	NSString *seqKey = MADCompositionLogicalKey(result, @"seq");
+	if (amountKey == nil || seqKey == nil) {
+		if (outError) *outError = [NSError errorWithDomain:@"MADLayoutAggregateIntegration" code:2
+												  userInfo:@{ NSLocalizedDescriptionKey: @"Missing field key" }];
+		return nil;
+	}
+	NSUInteger pageCount = formatter.numberOfPages;
+	NSMutableArray *pages = [NSMutableArray arrayWithCapacity:pageCount];
+	for (NSUInteger pageIndex = 0; pageIndex < pageCount; pageIndex++) {
+		NSError *layoutError = nil;
+		NSArray<NSNumber *> *rowIDs = [formatter validatedRowIDsForPage:pageIndex error:&layoutError];
+		if (rowIDs == nil || layoutError != nil) {
+			if (outError) *outError = layoutError ?: [NSError errorWithDomain:@"MADLayoutAggregateIntegration" code:3
+																	 userInfo:@{ NSLocalizedDescriptionKey: @"No validated row IDs" }];
+			return nil;
+		}
+		NSMutableArray *seqs = [NSMutableArray arrayWithCapacity:rowIDs.count];
+		NSMutableArray *amounts = [NSMutableArray arrayWithCapacity:rowIDs.count];
+		for (NSNumber *rowID in rowIDs) {
+			NSError *rowError = nil;
+			NSDictionary *row = [document dataForRow:rowID.unsignedIntegerValue error:&rowError];
+			if (row == nil || rowError != nil) {
+				if (outError) *outError = rowError ?: [NSError errorWithDomain:@"MADLayoutAggregateIntegration" code:4
+																	 userInfo:@{ NSLocalizedDescriptionKey: @"No row" }];
+				return nil;
+			}
+			[seqs addObject:MADLayoutAggregateJSONValue(row[seqKey])];
+			[amounts addObject:MADLayoutAggregateJSONValue(row[amountKey])];
+		}
+		NSError *aggregateError = nil;
+		id sum = [document dataForRows:rowIDs column:amountKey groups:@[]
+							 function:MTAggregateFunctionTypeSum
+							  groupBy:MTAggregateGroupByTypePage error:&aggregateError];
+		if (aggregateError != nil) {
+			if (outError) *outError = aggregateError;
+			return nil;
+		}
+		aggregateError = nil;
+		id first = [document firstLastAggregateValueForField:amountKey
+													function:MTAggregateFunctionTypeFirst
+													   scope:MTAggregateGroupByTypePage
+												   groupKeys:@[]
+												 groupNumber:0
+												   pageIndex:pageIndex
+													   error:&aggregateError];
+		if (aggregateError != nil) {
+			if (outError) *outError = aggregateError;
+			return nil;
+		}
+		aggregateError = nil;
+		id last = [document firstLastAggregateValueForField:amountKey
+												   function:MTAggregateFunctionTypeLast
+													  scope:MTAggregateGroupByTypePage
+												  groupKeys:@[]
+												groupNumber:0
+												  pageIndex:pageIndex
+													  error:&aggregateError];
+		if (aggregateError != nil) {
+			if (outError) *outError = aggregateError;
+			return nil;
+		}
+		[pages addObject:@{
+			@"seq": seqs,
+			@"amount": amounts,
+			@"sum": MADLayoutAggregateJSONValue(sum),
+			@"first": MADLayoutAggregateJSONValue(first),
+			@"last": MADLayoutAggregateJSONValue(last),
+		}];
+	}
+	return @{ @"pageCount": @(pageCount), @"pages": pages };
+}
+
+/// Independent arithmetic over the fixture's expected rows: no MAD grouping,
+/// pagination or aggregate implementation participates in deriving expectations.
+static NSDictionary *MADLayoutAggregateExpected(NSArray<NSArray<NSNumber *> *> *pageSeqs,
+											   NSArray<NSArray<NSNumber *> *> *pageAmounts) {
+	NSMutableArray *pages = [NSMutableArray array];
+	for (NSUInteger index = 0; index < pageSeqs.count; index++) {
+		NSArray<NSNumber *> *amounts = pageAmounts[index];
+		long long sum = 0;
+		for (NSNumber *amount in amounts) sum += amount.longLongValue;
+		[pages addObject:@{
+			@"seq": pageSeqs[index],
+			@"amount": amounts,
+			@"sum": amounts.count > 0 ? @(sum) : [NSNull null],
+			@"first": amounts.firstObject ?: [NSNull null],
+			@"last": amounts.lastObject ?: [NSNull null],
+		}];
+	}
+	return @{ @"pageCount": @(pageSeqs.count), @"pages": pages };
+}
+
+static NSDictionary<NSString *, NSData *> *MADLayoutAggregateVersionedFilesInDirectory(NSString *directory) {
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory error:NULL] ?: @[];
+	NSMutableDictionary<NSString *, NSData *> *result = [NSMutableDictionary dictionary];
+	for (NSString *name in names) {
+		if ([name rangeOfString:@"_v2_"].location == NSNotFound) continue;
+		if (![name hasPrefix:@"madlayout"] && [name rangeOfString:@".madac"].location == NSNotFound) continue;
+		NSData *data = [NSData dataWithContentsOfFile:[directory stringByAppendingPathComponent:name]];
+		if (data != nil) result[name] = data;
+	}
+	return result;
+}
+
+static NSString *MADLayoutAggregateXCTestPath(NSString **outError) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+	NSString *developerDir = NSProcessInfo.processInfo.environment[@"DEVELOPER_DIR"];
+	if (developerDir.length > 0) {
+		[candidates addObject:[developerDir stringByAppendingPathComponent:@"usr/bin/xctest"]];
+	}
+	@try {
+		NSTask *task = [[NSTask alloc] init];
+		task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/xcode-select"];
+		task.arguments = @[@"-p"];
+		NSPipe *pipe = [NSPipe pipe];
+		task.standardOutput = pipe;
+		task.standardError = [NSPipe pipe];
+		[task launch];
+		[task waitUntilExit];
+		if (task.terminationStatus == 0) {
+			NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
+			NSString *path = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+			path = [path stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+			if (path.length > 0) [candidates addObject:[path stringByAppendingPathComponent:@"usr/bin/xctest"]];
+		}
+	} @catch (NSException *exception) { (void)exception; }
+	[candidates addObject:@"/Applications/Xcode.app/Contents/Developer/usr/bin/xctest"];
+	for (NSString *candidate in candidates) {
+		if ([manager isExecutableFileAtPath:candidate]) return candidate;
+	}
+	if (outError) *outError = @"xctest executable unavailable";
+	return nil;
+}
+
+static BOOL MADLayoutAggregateRunFreshProcess(NSURL *documentURL,
+											  NSString *logDirectory,
+											  NSDictionary *expected,
+											  NSString **outError) {
+	NSString *xctestPath = MADLayoutAggregateXCTestPath(outError);
+	if (xctestPath == nil) return NO;
+	NSString *bundlePath = [NSBundle bundleForClass:[MADReportExporterTests class]].bundlePath;
+	NSString *productsDirectory = [bundlePath stringByDeletingLastPathComponent];
+	NSString *token = [NSUUID.UUID.UUIDString copy];
+	NSString *outputPath = [logDirectory stringByAppendingPathComponent:[NSString stringWithFormat:@"offline-child-%@.json", token]];
+	NSString *logPath = [logDirectory stringByAppendingPathComponent:[NSString stringWithFormat:@"offline-child-%@.log", token]];
+	[[NSFileManager defaultManager] createFileAtPath:logPath contents:nil attributes:nil];
+	NSFileHandle *logHandle = [NSFileHandle fileHandleForWritingAtPath:logPath];
+	NSMutableDictionary<NSString *, NSString *> *environment = [NSMutableDictionary dictionaryWithDictionary:NSProcessInfo.processInfo.environment];
+	NSString *frameworkPath = environment[@"DYLD_FRAMEWORK_PATH"];
+	environment[@"DYLD_FRAMEWORK_PATH"] = frameworkPath.length > 0
+		? [productsDirectory stringByAppendingFormat:@":%@", frameworkPath] : productsDirectory;
+	NSString *libraryPath = environment[@"DYLD_LIBRARY_PATH"];
+	environment[@"DYLD_LIBRARY_PATH"] = libraryPath.length > 0
+		? [productsDirectory stringByAppendingFormat:@":%@", libraryPath] : productsDirectory;
+	for (NSString *key in @[@"XCTestConfigurationFilePath", @"XCTestBundlePath", @"XCTestSessionIdentifier",
+							@"XCTestProcessIdentifier", @"XCTestManagerVariant", @"XCTestManagerTestBundlePath",
+							@"XCTestManagerTestConfigurationPath", @"XCTestManagerTestIdentifier"]) {
+		[environment removeObjectForKey:key];
+	}
+	environment[@"MAD_LAYOUT_AGGREGATE_CHILD_DOCUMENT"] = documentURL.path;
+	environment[@"MAD_LAYOUT_AGGREGATE_CHILD_OUTPUT"] = outputPath;
+	NSTask *task = [[NSTask alloc] init];
+	task.executableURL = [NSURL fileURLWithPath:xctestPath];
+	task.arguments = @[@"-XCTest", @"MADReportExporterTests/testLayoutBackedAggregateOfflineChild", bundlePath];
+	task.environment = environment;
+	task.standardOutput = logHandle;
+	task.standardError = logHandle;
+	NSError *launchError = nil;
+	BOOL launched = NO;
+	@try {
+		launched = [task launchAndReturnError:&launchError];
+	} @catch (NSException *exception) {
+		launchError = [NSError errorWithDomain:@"MADLayoutAggregateIntegration" code:5
+									  userInfo:@{ NSLocalizedDescriptionKey: exception.reason ?: @"launch exception" }];
+	}
+	if (!launched) {
+		if (outError) *outError = launchError.description ?: @"fresh process launch failed";
+		[logHandle closeFile];
+		return NO;
+	}
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:60.0];
+	while (task.isRunning && deadline.timeIntervalSinceNow > 0.0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+	BOOL timedOut = task.isRunning;
+	if (timedOut) [task terminate];
+	[task waitUntilExit];
+	[logHandle closeFile];
+	NSString *logText = [[NSString alloc] initWithData:[NSData dataWithContentsOfFile:logPath] encoding:NSUTF8StringEncoding] ?: @"";
+	if (timedOut || task.terminationStatus != 0) {
+		if (outError) *outError = [NSString stringWithFormat:@"fresh process exited %d timedOut=%d log=%@",
+								   task.terminationStatus, timedOut, logText.lastPathComponent];
+		return NO;
+	}
+	NSData *outputData = [NSData dataWithContentsOfFile:outputPath];
+	NSDictionary *observed = outputData != nil
+		? [NSJSONSerialization JSONObjectWithData:outputData options:0 error:NULL] : nil;
+	if (![observed isKindOfClass:[NSDictionary class]]) {
+		if (outError) *outError = [NSString stringWithFormat:@"fresh process produced no JSON: %@", logText.lastPathComponent];
+		return NO;
+	}
+	if (![observed isEqual:expected]) {
+		if (outError) *outError = [NSString stringWithFormat:@"fresh process observed %@ expected %@", observed, expected];
+		return NO;
+	}
+	return YES;
 }
 
 static BOOL MADRenderTestAddAggregateForField(MADHeadlessDocument *document,
@@ -7943,5 +8287,125 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 - (void)testLayoutCacheUnrecoverableFailurePreservesDestination {
 	MADLayoutCacheUnrecoverableTestRun();
 }
+
+#pragma mark - Corrective pass: real formatter and disk-backed page aggregates
+
+- (void)testLayoutBackedPageAggregatesTrackMembershipOrderWarmReopenAndOfflineFreshProcess {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+	NSURL *sourceURL = nil;
+	NSURL *documentURL = nil;
+	NSString *errorDescription = nil;
+	NSDictionary *expectedInitial = MADLayoutAggregateExpected(@[@[@10, @20]], @[@[@100, @200]]);
+	NSDictionary *expectedReversed = MADLayoutAggregateExpected(@[@[@20, @10]], @[@[@200, @100]]);
+	NSDictionary *expectedFinal = MADLayoutAggregateExpected(@[@[@30, @25], @[@10]], @[@[@200, @300], @[@100]]);
+	NSString *cacheDirectory = nil;
+	NSDictionary<NSString *, NSData *> *filesBeforeChildren = nil;
+	@autoreleasepool {
+		MADHeadlessDocument *document = MADLayoutAggregateFixtureCreate(directory, &sourceURL, &documentURL, &errorDescription);
+		XCTAssertNotNil(document, @"%@", errorDescription ?: @"layout aggregate document");
+		if (document == nil) return;
+		XCTAssertEqualObjects(MADLayoutAggregateState(document, NULL), expectedInitial,
+							  @"initial page membership and totals follow the ascending rows");
+		XCTAssertGreaterThanOrEqual(MADLayoutVersionedFiles(document).count, (NSUInteger)2,
+									@"the real formatter published disk-backed versioned layout records");
+
+		// Warm access after discarding decoded pages reads validated records again.
+		[document.reportFormatter purgeDecodedLayoutCaches];
+		XCTAssertEqualObjects(MADLayoutAggregateState(document, NULL), expectedInitial,
+							  @"warm validated access returns the same page and totals");
+
+		// Same membership, reversed display order at the same page index.
+		XCTAssertTrue(MADLayoutAggregateSetSortAscending(document, NO, &errorDescription), @"%@",
+					  errorDescription ?: @"sort descending");
+		XCTAssertTrue(MADLayoutAggregateRefreshAndFormat(document, &errorDescription), @"%@",
+					  errorDescription ?: @"format reversed");
+		XCTAssertEqualObjects(MADLayoutAggregateState(document, NULL), expectedReversed,
+							  @"reversing page order changes First/Last at page 0 while SUM stays exact");
+
+		// Membership changes at the same page index: one row moves out, one new row enters.
+		XCTAssertTrue(MADCompositionCreateSource(sourceURL, @[
+			@"UPDATE items SET seq = 30 WHERE id = 2;",
+			@"INSERT INTO items VALUES (3, 25, 300);",
+		]), @"source membership updated");
+		XCTAssertTrue(MADLayoutAggregateRefreshAndFormat(document, &errorDescription), @"%@",
+					  errorDescription ?: @"format membership");
+		XCTAssertEqualObjects(MADLayoutAggregateState(document, NULL), expectedFinal,
+							  @"repagination changes page 0 membership and totals");
+		[document.reportFormatter purgeDecodedLayoutCaches];
+		XCTAssertEqualObjects(MADLayoutAggregateState(document, NULL), expectedFinal,
+							  @"discarded decoded pages reload the same membership from disk");
+
+		// File-URL save; a second renderer in this process recreates the formatter and reuses the disk layout.
+		NSError *writeError = nil;
+		XCTAssertTrue([document writeToURL:documentURL reproducible:NO error:&writeError], @"%@",
+					  writeError ? writeError.description : @"saved document");
+		cacheDirectory = [document.cachedFilesDirectory.path copy];
+		NSArray<NSString *> *filesBefore = MADLayoutVersionedFiles(document);
+		XCTAssertGreaterThanOrEqual(filesBefore.count, (NSUInteger)2,
+									@"final layout store exists before renderer recreation");
+	}
+	{
+		NSError *openError = nil;
+		MADHeadlessDocument *reopened = [MADHeadlessDocument documentWithContentsOfURL:documentURL error:&openError];
+		XCTAssertNotNil(reopened, @"%@", openError ? openError.description : @"same-process renderer recreation opened");
+		if (reopened != nil) {
+			[reopened resetCache];
+			[reopened prepareForQuery];
+			[reopened format];
+			XCTAssertNil(reopened.reportFormatter.renderError, @"recreated renderer formats cleanly");
+			XCTAssertEqualObjects(MADLayoutAggregateState(reopened, NULL), expectedFinal,
+								  @"recreated renderer has the same page membership and totals");
+			XCTAssertGreaterThanOrEqual(MADLayoutVersionedFiles(reopened).count, (NSUInteger)2,
+										@"recreated renderer uses disk-backed layout files");
+		}
+	}
+	filesBeforeChildren = MADLayoutAggregateVersionedFilesInDirectory(cacheDirectory);
+	XCTAssertGreaterThanOrEqual(filesBeforeChildren.count, (NSUInteger)2,
+								@"versioned files captured before fresh-process checks");
+
+	// Source removed: both child processes are offline.
+	NSError *removeError = nil;
+	XCTAssertTrue(![[NSFileManager defaultManager] fileExistsAtPath:sourceURL.path] ||
+				  [[NSFileManager defaultManager] removeItemAtURL:sourceURL error:&removeError], @"%@",
+				  removeError ? removeError.description : @"source removed for offline fresh-process checks");
+	XCTAssertTrue(MADLayoutAggregateRunFreshProcess(documentURL, directory, expectedFinal, &errorDescription), @"%@",
+				  errorDescription ?: @"warm offline fresh-process reopen");
+	XCTAssertEqualObjects(MADLayoutAggregateVersionedFilesInDirectory(cacheDirectory), filesBeforeChildren,
+						  @"warm fresh-process reopen reads disk layout records without rewriting them");
+
+	// Cold offline: delete the derived layout records; the fresh process must rebuild them from verified rows offline.
+	for (NSString *name in filesBeforeChildren.allKeys) {
+		[[NSFileManager defaultManager] removeItemAtPath:[cacheDirectory stringByAppendingPathComponent:name] error:NULL];
+	}
+	XCTAssertEqual(MADLayoutAggregateVersionedFilesInDirectory(cacheDirectory).count, (NSUInteger)0,
+				   @"versioned layout files removed before cold offline reopen");
+	XCTAssertTrue(MADLayoutAggregateRunFreshProcess(documentURL, directory, expectedFinal, &errorDescription), @"%@",
+				  errorDescription ?: @"cold offline fresh-process reopen");
+	XCTAssertGreaterThanOrEqual(MADLayoutAggregateVersionedFilesInDirectory(cacheDirectory).count, (NSUInteger)2,
+								@"cold offline fresh-process reopen rebuilt disk layout records from persisted rows");
+}
+
+- (void)testLayoutBackedAggregateOfflineChild {
+	NSDictionary<NSString *, NSString *> *environment = NSProcessInfo.processInfo.environment;
+	NSString *documentPath = environment[@"MAD_LAYOUT_AGGREGATE_CHILD_DOCUMENT"];
+	NSString *outputPath = environment[@"MAD_LAYOUT_AGGREGATE_CHILD_OUTPUT"];
+	if (documentPath.length == 0 || outputPath.length == 0) return;
+	NSError *error = nil;
+	NSDictionary *state = nil;
+	MADHeadlessDocument *document = [MADHeadlessDocument documentWithContentsOfURL:[NSURL fileURLWithPath:documentPath] error:&error];
+	if (document == nil) {
+		state = @{ @"error": error.description ?: @"open failed" };
+	} else {
+		[document resetCache];
+		[document prepareForQuery];
+		[document format];
+		NSError *stateError = nil;
+		state = MADLayoutAggregateState(document, &stateError);
+		if (state == nil) state = @{ @"error": stateError.description ?: @"state failed" };
+	}
+	NSData *data = [NSJSONSerialization dataWithJSONObject:state options:0 error:NULL];
+	[data writeToFile:outputPath atomically:YES];
+}
+
 
 @end

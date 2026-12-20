@@ -41,14 +41,25 @@
 - (MADDataTable *)dataTableForQuery:(MADQuery *)query { return self.dataTable; }
 @end
 
+/// Test double for a report formatter with synthetic page membership.  The
+/// production formatter validates records through validatedRowIDsForPage:error:;
+/// this double answers that same validated entry point with the rows the test
+/// supplies, without reading a layout store.
 @interface MADReviewFormatter : MADReportFormatter
 @property (nonatomic, assign) NSUInteger reviewGroupCount;
+@property (nonatomic, strong) NSDictionary<NSNumber *, NSArray<NSNumber *> *> *reviewPageRows;
 @end
 
 @implementation MADReviewFormatter
 - (NSUInteger)numberOfGroups { return self.reviewGroupCount; }
 - (NSUInteger)numberOfPages { return 0; }
-- (NSArray<NSNumber *> *)rowIDsForPage:(NSUInteger)pageIndex { return @[]; }
+- (NSArray<NSNumber *> *)rowIDsForPage:(NSUInteger)pageIndex {
+	return self.reviewPageRows[@(pageIndex)] ?: @[];
+}
+- (NSArray<NSNumber *> *)validatedRowIDsForPage:(NSUInteger)pageIndex error:(NSError * __autoreleasing *)error {
+	if (error != NULL) *error = nil;
+	return self.reviewPageRows[@(pageIndex)] ?: @[];
+}
 @end
 
 #if TARGET_OS_IPHONE
@@ -89,6 +100,12 @@
 @end
 
 @implementation MADReviewPageDataSource
+- (void)setReviewPageRows:(NSDictionary<NSNumber *, NSArray<NSNumber *> *> *)reviewPageRows {
+	_reviewPageRows = reviewPageRows;
+	if ([self.reportFormatter isKindOfClass:[MADReviewFormatter class]]) {
+		((MADReviewFormatter *)self.reportFormatter).reviewPageRows = reviewPageRows;
+	}
+}
 - (NSArray<NSNumber *> *)rowIDsForPage:(NSUInteger)pageIndex {
 	return self.reviewPageRows[@(pageIndex)] ?: @[];
 }
