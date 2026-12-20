@@ -124,6 +124,7 @@
 		4CB98E191F47BA720043B583 /* MADOperationConditionTestConnectionSuccess.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CB98E0C1F47BA720043B583 /* MADOperationConditionTestConnectionSuccess.m */; };
 		4CB98E1D1F47BBED0043B583 /* MADOperationTestResults.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CB98E1C1F47BBED0043B583 /* MADOperationTestResults.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CB9AAEB1C8C2D3B00420CFF /* MADDataType.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CB9AAE91C8C2D3B00420CFF /* MADDataType.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE5B3A10000000000000001 /* MADAggregateDiagnostics.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE5B3A10000000000000002 /* MADAggregateDiagnostics.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CB9AAEC1C8C2D3B00420CFF /* MADDataType.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CB9AAEA1C8C2D3B00420CFF /* MADDataType.m */; };
 		4CDA62DA1D0803ED00E95859 /* MADURLFactory.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA62D81D0803ED00E95859 /* MADURLFactory.m */; };
 		4CDA62DB1D0803ED00E95859 /* MADURLFactory.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CDA62D91D0803ED00E95859 /* MADURLFactory.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -269,6 +270,7 @@
 		4CB98E0C1F47BA720043B583 /* MADOperationConditionTestConnectionSuccess.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADOperationConditionTestConnectionSuccess.m; sourceTree = "<group>"; };
 		4CB98E1C1F47BBED0043B583 /* MADOperationTestResults.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADOperationTestResults.h; sourceTree = "<group>"; };
 		4CB9AAE91C8C2D3B00420CFF /* MADDataType.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADDataType.h; sourceTree = "<group>"; };
+		4CE5B3A10000000000000002 /* MADAggregateDiagnostics.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADAggregateDiagnostics.h; sourceTree = "<group>"; };
 		4CB9AAEA1C8C2D3B00420CFF /* MADDataType.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADDataType.m; sourceTree = "<group>"; };
 		4CDA62D81D0803ED00E95859 /* MADURLFactory.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADURLFactory.m; sourceTree = "<group>"; };
 		4CDA62D91D0803ED00E95859 /* MADURLFactory.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADURLFactory.h; sourceTree = "<group>"; };
@@ -396,6 +398,7 @@
 				4CB98E0C1F47BA720043B583 /* MADOperationConditionTestConnectionSuccess.m */,
 				4CB98D921F43D5310043B583 /* NSOperation+CompletionBlock.h */,
 				4CB98D931F43D5310043B583 /* NSOperation+CompletionBlock.m */,
+				4CE5B3A10000000000000002 /* MADAggregateDiagnostics.h */,
 				4CB9AAE91C8C2D3B00420CFF /* MADDataType.h */,
 				4CB9AAEA1C8C2D3B00420CFF /* MADDataType.m */,
 				4CB98DA21F43EBA90043B583 /* MADCredential.h */,
@@ -493,6 +496,7 @@
 				4C93729E1BACFC9200D6BD62 /* MADFoundation.h in Headers */,
 				A1B2C3D60000000000000004 /* MADProgressTracker.h in Headers */,
 				4C6C0A041F5D30B400EDA039 /* MADKeyChain.h in Headers */,
+				4CE5B3A10000000000000001 /* MADAggregateDiagnostics.h in Headers */,
 				4CB9AAEB1C8C2D3B00420CFF /* MADDataType.h in Headers */,
 				4CDA62DB1D0803ED00E95859 /* MADURLFactory.h in Headers */,
 				4CB98D801F43D48E0043B583 /* MADGroupOperation.h in Headers */,

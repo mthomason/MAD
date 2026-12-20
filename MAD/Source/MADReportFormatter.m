@@ -44,6 +44,7 @@
 #import <MADFoundation/NSData+Comparison.h>
 #import <MADFoundation/NSString+Comparison.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADCacheProtocol.h>
 #import <MADCocoaExtensions/CGGeometry+Extras.h>
@@ -920,6 +921,8 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 					[self dropIndexes];
 				}
 				[self formatDocument];
+			} else {
+				MAD_AGGREGATE_DIAG_INC(MADDiag_layout_skips);
 			}
 		}
 	} else {
@@ -960,6 +963,7 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 
 - (void)formatDocument {
 
+	MAD_AGGREGATE_DIAG_INC(MADDiag_layout_passes);
 	os_log_debug(OS_LOG_DEFAULT, "%s: BEGIN", __PRETTY_FUNCTION__);
 	id <MADDocumentRenderProtocol> layout = _layout;
 	self.sections = nil;
@@ -1124,6 +1128,7 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 		}
 		lastResultRow = resultRow;
 	}
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_formatter_rows_scanned, _machineState.rowCounter);
 	//Need to account for the last set of group footers.
 	if (!lastResultRow) return;
 	

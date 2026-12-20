@@ -75,10 +75,31 @@ static void testTheCCoreComparesExplicitByteLengths(void) {
 	MAD_PASS(MADStringOrderedCompareUTF8("a", 1, "\xff", 1) == NSOrderedAscending, "an invalid byte compares as itself");
 }
 
+static void testFoldedUTF8DataMatchesTheComparisonOrder(void) {
+	NSData *aUpper = MADStringOrderedFoldedUTF8Data(@"A");
+	NSData *aLower = MADStringOrderedFoldedUTF8Data(@"a");
+	MAD_PASS(aUpper != nil && aLower != nil, "folded data is available for ASCII");
+	MAD_PASS([aUpper isEqualToData:aLower], "A and a fold to the same UTF-8 data");
+	MAD_PASS([MADStringOrderedFoldedUTF8Data(@"Å") isEqualToData:MADStringOrderedFoldedUTF8Data(@"å")],
+			 "A-ring folds to a-ring");
+	MAD_PASS(![MADStringOrderedFoldedUTF8Data(@"e") isEqualToData:MADStringOrderedFoldedUTF8Data(@"é")],
+			 "the fold does not strip diacritics");
+	NSString *nulLower = [NSString stringWithFormat:@"a%cb", (char)0];
+	NSString *nulUpper = [NSString stringWithFormat:@"A%cB", (char)0];
+	NSString *nulOther = [NSString stringWithFormat:@"a%cc", (char)0];
+	MAD_PASS([MADStringOrderedFoldedUTF8Data(nulLower) isEqualToData:MADStringOrderedFoldedUTF8Data(nulUpper)],
+			 "an embedded NUL is an ordinary byte");
+	MAD_PASS(![MADStringOrderedFoldedUTF8Data(nulLower) isEqualToData:MADStringOrderedFoldedUTF8Data(nulOther)],
+			 "and the suffix after NUL still participates");
+	MAD_PASS([MADStringOrderedFoldedUTF8Data(nil) isEqualToData:[NSData data]],
+			 "nil folds as the empty data");
+}
+
 MAD_TEST_MAIN("NSStringComparisonTests",
 	MAD_TEST(testCaseFoldingMakesKeysEqual),
 	MAD_TEST(testPunctuationComparesAsItsOwnCodePoint),
 	MAD_TEST(testTheFoldIsUnicodeSimpleCaseFolding),
 	MAD_TEST(testACodePointOrderIsAUTF8Order),
 	MAD_TEST(testAPrefixSortsBeforeItsExtension),
-	MAD_TEST(testTheCCoreComparesExplicitByteLengths));
+	MAD_TEST(testTheCCoreComparesExplicitByteLengths),
+	MAD_TEST(testFoldedUTF8DataMatchesTheComparisonOrder));

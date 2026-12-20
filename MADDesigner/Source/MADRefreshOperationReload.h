@@ -10,6 +10,9 @@
 #define MAD_Designer_MADRefreshOperationReload_h
 
 #import <MADFoundation/MADOperation.h>
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+#import <MADFoundation/MADAggregateDiagnostics.h>
+#endif
 
 @class NSObject, MADocument;
 
@@ -23,6 +26,13 @@
 /// The refresh group that owns this reload, when it was created inside one.
 /// Nil for a standalone reload (opening the Viewer).
 @property (nonatomic, weak, nullable) NSOperation *groupOperation;
+
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+/// Operation-owned diagnostic context for the formatting work this reload
+/// performs on its own queue thread.  The owner sets it before enqueueing and
+/// reads the combined counters only after the operation has finished.
+@property (nonatomic, assign, nullable) MADAggregateDiagnosticContext *diagnosticContext;
+#endif
 
 @end
 

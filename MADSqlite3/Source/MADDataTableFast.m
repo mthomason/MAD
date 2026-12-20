@@ -22,6 +22,7 @@
 #import <MADFoundation/MADDataProtocol.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 
 #import <MADDataStructures/MADIndex.h>
 #import <Foundation/NSIndexSet.h>
@@ -1717,6 +1718,7 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 
 - (NSArray <__kindof NSDictionary *> *)objectsForGroupKeys:(NSArray *)groupKeys
 													 error:(NSError * __autoreleasing *)error {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_calls);
 	NSArray *whereClause = [[self whereClauseForGroupKeys:groupKeys] copy];
 
 	NSNumber *selectFieldKeys = [[NSNumber alloc] initWithShort: MADQuerySelectFieldKeys];
@@ -1769,8 +1771,11 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		}
 		return nil;
 	}
+	MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_prepares);
 	int prepareResult = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
 	if (prepareResult != SQLITE_OK) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_prepare_failures);
+		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_failures);
 		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
 		if (statement != NULL) sqlite3_finalize(statement);
 		sqlite3_free(queryString);
@@ -1798,6 +1803,8 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		}
 	}
 	if (!bound) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_bind_failures);
+		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_failures);
 		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
 		sqlite3_clear_bindings(statement);
 		sqlite3_finalize(statement);
@@ -1822,6 +1829,8 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		}
 		[results addObject:result];
 	}
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_group_lookup_rows_materialized, results.count);
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_group_lookup_step_calls, results.count + 1);
 	if (stepError == nil && stepResult != SQLITE_DONE) {
 		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
 		stepError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
@@ -1844,6 +1853,7 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	}
 	sqlite3_free(queryString);
 	if (stepError != nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_failures);
 		if (error != NULL) *error = stepError;
 		os_log_error(mlog, "%s SQL Error: %@", __PRETTY_FUNCTION__, stepError);
 		return nil;
@@ -2075,8 +2085,10 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		}
 		return nil;
 	}
+	MAD_AGGREGATE_DIAG_INC(MADDiag_sql_prepare_attempts);
 	int prepareResult = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
 	if (prepareResult != SQLITE_OK) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_sql_prepare_failures);
 		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
 		if (statement != NULL) sqlite3_finalize(statement);
 		sqlite3_free(queryString);
@@ -2104,6 +2116,7 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		}
 	}
 	if (!bound) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_sql_bind_failures);
 		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
 		sqlite3_clear_bindings(statement);
 		sqlite3_finalize(statement);
@@ -2119,7 +2132,13 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		return nil;
 	}
 
+	MAD_AGGREGATE_DIAG_INC(MADDiag_sql_step_calls);
 	int stepResult = sqlite3_step(statement);
+	if (stepResult == SQLITE_ROW) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_sql_rows_returned);
+	}
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_sql_vm_steps, sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_VM_STEP, 0));
+	MAD_AGGREGATE_DIAG_ADD(MADDiag_sql_fullscan_steps, sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_FULLSCAN_STEP, 0));
 	NSObject <NSCopying, NSSecureCoding> *result = nil;
 	NSError *resultError = nil;
 	if (stepResult == SQLITE_ROW) {
@@ -2179,6 +2198,7 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	}
 	sqlite3_free(queryString);
 	if (resultError != nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_sql_execution_failures);
 		if (error != NULL) *error = resultError;
 		os_log_error(mlog, "[MADDataTableFast %p runSelectQuery] %@", self, resultError);
 		return nil;

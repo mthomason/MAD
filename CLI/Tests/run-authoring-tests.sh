@@ -2873,6 +2873,13 @@ else
 	fail data-integrity-3e3b "$(tail -20 "${WORK}/data-integrity-3e3b.out" | tr '\n' ' ')"
 fi
 
+# ------------------------------------------- Stage 3E.3B.1 aggregates -------
+if python3 -I "${SCRIPT_DIR}/run-aggregate-render-tests.py" --mad "${MAD}" >"${WORK}/aggregate-render-3e3b1.out" 2>&1; then
+	pass aggregate-render-3e3b1
+else
+	fail aggregate-render-3e3b1 "$(tail -20 "${WORK}/aggregate-render-3e3b1.out" | tr '\n' ' ')"
+fi
+
 echo
 echo "MADAUTHOR $((${PASS})) passed, $((${FAIL})) failed"
 [[ ${FAIL} -eq 0 ]]

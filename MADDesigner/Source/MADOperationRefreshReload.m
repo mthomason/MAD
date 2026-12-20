@@ -33,6 +33,9 @@
 #import <MAD/MADQLDocumentPersistence.h>
 #import <MAD/MADQLDocumentAuthoring.h>
 #import <MAD/MADQLDocumentRefresh.h>
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+#import <MADFoundation/MADAggregateDiagnostics.h>
+#endif
 
 #import <Foundation/NSArray.h>
 
@@ -63,6 +66,9 @@ static NSError *MADRefreshReloadCancelledError(void) {
 
 @implementation MADOperationRefreshReload {
 	NSUInteger _skipCount, _displayCount;
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	MADAggregateDiagnosticContext _diagnosticContext;
+#endif
 }
 
 - (void)dealloc {
@@ -161,6 +167,9 @@ static NSError *MADRefreshReloadCancelledError(void) {
 - (NSUInteger)lastDeliveredRowCount { return self.rowProgressTracker.lastDeliveredValue; }
 
 - (void)execute {
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	MADAggregateDiagnosticContextReset(&_diagnosticContext);
+#endif
 	if (self.cancelled) {
 		[self cancelRowProgress];
 		return [self finish];
@@ -200,6 +209,9 @@ static NSError *MADRefreshReloadCancelledError(void) {
 	MADRefreshOperationReload *reload = [[MADRefreshOperationReload alloc] initWithDocument: document
 																			 viewController: (NSObject <MADOperationRefreshReloadProtocol> *)_viewController];
 	reload.groupOperation = self;
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	reload.diagnosticContext = &_diagnosticContext;
+#endif
 	[reload addDependency:refresh];
 	
 	NSArray <__kindof NSOperation *> *operations = [[NSArray alloc] initWithObjects: getCredentials, initializeMainDataTable, initialize, reload, refresh, nil];
@@ -368,6 +380,9 @@ static NSError *MADRefreshReloadCancelledError(void) {
 	MADRefreshOperationReload *reload = [[MADRefreshOperationReload alloc] initWithDocument: document
 																			viewController: (NSObject <MADOperationRefreshReloadProtocol> *)_viewController];
 	reload.groupOperation = self;
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	reload.diagnosticContext = &_diagnosticContext;
+#endif
 	[reload addDependency: refresh];
 
 	NSBlockOperation *finishingOperation = [NSBlockOperation blockOperationWithBlock:^{
@@ -393,6 +408,12 @@ static NSError *MADRefreshReloadCancelledError(void) {
 	[self addOperations: @[ getCredentials, refresh, reload ] finishingOperation: finishingOperation];
 	[super execute];
 }
+
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+- (MADAggregateDiagnosticCounters)diagnosticCounters {
+	return _diagnosticContext.counters;
+}
+#endif
 
 - (void)reportDocumentDidReadRows:(NSNotification *)sender {
 	if (self.isCancelled) return;

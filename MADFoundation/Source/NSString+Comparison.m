@@ -1614,8 +1614,8 @@ static uint32_t MADStringOrderingNextFolded(const uint8_t *bytes, NSUInteger len
 	return MADStringOrderingFold(codePoint);
 }
 
-NSComparisonResult MADStringOrderedCompareUTF8(const char *bytes1, NSUInteger length1,
-											   const char *bytes2, NSUInteger length2) {
+NSComparisonResult MADStringOrderedCompareUTF8(const char * _Nullable bytes1, NSUInteger length1,
+											   const char * _Nullable bytes2, NSUInteger length2) {
 	NSUInteger index1 = 0;
 	NSUInteger index2 = 0;
 	while (index1 < length1 && index2 < length2) {
@@ -1632,6 +1632,42 @@ NSComparisonResult MADStringOrderedCompareUTF8(const char *bytes1, NSUInteger le
 		return NSOrderedAscending;
 	}
 	return NSOrderedSame;
+}
+
+NSData *MADStringOrderedFoldedUTF8Data(NSString * _Nullable string) {
+	if (string == nil) return [NSData data];
+	NSData *utf8 = [string dataUsingEncoding: NSUTF8StringEncoding];
+	if (utf8 == nil) return nil;
+	const uint8_t *bytes = (const uint8_t *)utf8.bytes;
+	NSUInteger length = utf8.length;
+	NSMutableData *folded = [[NSMutableData alloc] initWithCapacity: length];
+	NSUInteger index = 0;
+	while (index < length) {
+		uint32_t codePoint = MADStringOrderingNextFolded(bytes, length, &index);
+		uint8_t buffer[4];
+		NSUInteger count = 0;
+		if (codePoint <= 0x7F) {
+			buffer[0] = (uint8_t)codePoint;
+			count = 1;
+		} else if (codePoint <= 0x7FF) {
+			buffer[0] = (uint8_t)(0xC0 | (codePoint >> 6));
+			buffer[1] = (uint8_t)(0x80 | (codePoint & 0x3F));
+			count = 2;
+		} else if (codePoint <= 0xFFFF) {
+			buffer[0] = (uint8_t)(0xE0 | (codePoint >> 12));
+			buffer[1] = (uint8_t)(0x80 | ((codePoint >> 6) & 0x3F));
+			buffer[2] = (uint8_t)(0x80 | (codePoint & 0x3F));
+			count = 3;
+		} else {
+			buffer[0] = (uint8_t)(0xF0 | (codePoint >> 18));
+			buffer[1] = (uint8_t)(0x80 | ((codePoint >> 12) & 0x3F));
+			buffer[2] = (uint8_t)(0x80 | ((codePoint >> 6) & 0x3F));
+			buffer[3] = (uint8_t)(0x80 | (codePoint & 0x3F));
+			count = 4;
+		}
+		[folded appendBytes: buffer length: count];
+	}
+	return [folded copy];
 }
 
 @implementation NSString (Comparison)

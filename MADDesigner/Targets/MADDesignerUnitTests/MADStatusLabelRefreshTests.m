@@ -42,9 +42,16 @@
 #import <MAD/MADPublicationReceipt.h>
 #import <MAD/MADocumentResult.h>
 #import <MAD/MADReportFormatter.h>
+#import <MAD/MADReportSectionRepresentation.h>
+#import <MAD/MADReportTextRepresentation.h>
+#import <MAD/MADDocumentObjectType.h>
+#import <MAD/MADocumentSectionType.h>
 #import <MAD/MADSectionRepresentation.h>
 #import <MAD/RptqDocumentSection.h>
 #import <MADFoundation/MADKeyChain.h>
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+#import <MADFoundation/MADAggregateDiagnostics.h>
+#endif
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseConnection.h>
@@ -81,6 +88,96 @@
 #import <UIKit/UIWindowScene.h>
 #import <QuartzCore/CADisplayLink.h>
 #import <objc/runtime.h>
+
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+static NSString *MADAggregateDiagTake(NSString *tag) {
+	char buffer[16384];
+	MADAggregateDiagnosticContext *context = MADAggregateDiagnosticCurrentContext();
+	size_t written = MADAggregateDiagnosticsFormatSummaryForContext(context, buffer, sizeof(buffer), tag.UTF8String);
+	MADAggregateDiagnosticContextReset(context);
+	return [[NSString alloc] initWithBytes:buffer length:written encoding:NSUTF8StringEncoding] ?: @"";
+}
+#endif
+
+@class MADReportLineRepresentation;
+@interface MADReportPageRepresentation : NSObject
+- (NSArray<__kindof MADReportSectionRepresentation *> *)allSections;
+@end
+@interface MADReportSectionRowsRepresentation : NSObject
+- (NSArray<MADReportLineRepresentation *> *)allLines;
+@end
+@interface MADReportLineRepresentation : NSObject
+@property (nonatomic, readonly) MADPrintPageElementType elementType;
+- (nullable NSString *)text;
+@end
+
+static NSArray<NSDictionary *> *MADUxB1PageSections(MADReportPageRepresentation *page) {
+	NSMutableArray<NSDictionary *> *sections = [NSMutableArray array];
+	if (page == nil) return sections;
+	for (MADReportSectionRepresentation *section in [page allSections]) {
+		NSMutableArray<NSDictionary *> *lines = [NSMutableArray array];
+		for (MADReportSectionRowsRepresentation *row in [section allRows]) {
+			for (MADReportLineRepresentation *line in [row allLines]) {
+				NSString *text = line.text;
+				if (text != nil) {
+					[lines addObject:@{ @"text": text, @"kind": @((long long)line.elementType) }];
+				}
+			}
+		}
+		[sections addObject:@{
+			@"type": @((NSInteger)section.type),
+			@"groupLevel": @(section.groupLevel),
+			@"lines": lines,
+		}];
+	}
+	return sections;
+}
+
+static NSArray<NSString *> *MADUxB1TextsForSectionKind(NSArray<NSDictionary *> *sections,
+													   MADDocumentSectionType type,
+													   NSInteger groupLevelOrMinusOne) {
+	NSMutableArray<NSString *> *texts = [NSMutableArray array];
+	for (NSDictionary *section in sections) {
+		if ([section[@"type"] integerValue] != (NSInteger)type) continue;
+		if (groupLevelOrMinusOne >= 0 &&
+			[section[@"groupLevel"] integerValue] != groupLevelOrMinusOne) continue;
+		for (NSDictionary *line in section[@"lines"]) {
+			NSString *text = line[@"text"];
+			if (text != nil) [texts addObject:text];
+		}
+	}
+	return texts;
+}
+
+static NSArray<NSString *> *MADUxB1BodyIdTexts(NSArray<NSDictionary *> *sections) {
+	NSMutableArray<NSString *> *ids = [NSMutableArray array];
+	for (NSDictionary *section in sections) {
+		if ([section[@"type"] integerValue] != (NSInteger)MADDocumentSectionTypeBody) continue;
+		NSArray<NSDictionary *> *lines = section[@"lines"];
+		if (lines.count > 0 && [lines[0][@"text"] isKindOfClass:[NSString class]]) {
+			[ids addObject:lines[0][@"text"]];
+		}
+	}
+	return ids;
+}
+
+static NSDictionary *MADUxB1FooterSummary(NSArray<NSDictionary *> *sections) {
+	NSMutableDictionary *summary = [NSMutableDictionary dictionary];
+	for (NSDictionary *section in sections) {
+		NSInteger type = [section[@"type"] integerValue];
+		NSString *key = type == (NSInteger)MADDocumentSectionTypeGroupFooter ? @"GroupFooter" :
+			type == (NSInteger)MADDocumentSectionTypeReportFooter ? @"ReportFooter" : nil;
+		if (key == nil) continue;
+		NSMutableArray *lines = [NSMutableArray array];
+		for (NSDictionary *line in section[@"lines"]) {
+			[lines addObject:@{ @"text": line[@"text"] ?: @"", @"kind": line[@"kind"] }];
+		}
+		NSMutableArray *existing = summary[key] ?: [NSMutableArray array];
+		[existing addObjectsFromArray:lines];
+		summary[key] = existing;
+	}
+	return summary;
+}
 
 #pragma mark - App interfaces (reached through the host)
 
@@ -556,6 +653,9 @@
 @property (readonly) NSUInteger lastDeliveredRowCount;
 - (void)reportDocumentDidReadRows:(NSNotification *)sender;
 - (void)finishRowProgressWithValue:(NSUInteger)value success:(BOOL)success;
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+- (MADAggregateDiagnosticCounters)diagnosticCounters;
+#endif
 @end
 
 @interface MADProgressProgressDocument : MADocument
@@ -2084,6 +2184,12 @@ static NSString *MADLiveColumnKeyEnding(NSArray<NSString *> *keys, NSString *fie
 	[queue addOperation:refresh];
 	[self waitForOperation:refresh timeout:timeout];
 	[self runMainLoopFor:0.5];
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	if (refresh != nil) {
+		MADAggregateDiagnosticCounters workerCounters = [refresh diagnosticCounters];
+		MADAggregateDiagnosticsMergeCounters(MADAggregateDiagnosticCurrentContext(), &workerCounters);
+	}
+#endif
 	if (outErrors) *outErrors = refresh.errors ?: @[];
 	(void)queue;
 	return refresh;
@@ -3946,6 +4052,10 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	if (![[NSFileManager defaultManager] fileExistsAtPath:madURL.path]) {
 		XCTSkip(@"Stage the synthetic document in the app-group Documents/MADUX3LiveEmployees directory.");
 	}
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	MADAggregateDiagnosticsReset();
+	NSMutableDictionary<NSString *, NSString *> *diagSummaries = [NSMutableDictionary dictionary];
+#endif
 	NSError *error = nil;
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
 	XCTAssertTrue([self liveOpenDocument:document], @"open failed: %@", error);
@@ -3976,6 +4086,10 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	NSLog(@"UX3 SYNTHETIC phase refresh-done rows=%lu pages=%lu", (unsigned long)rows, (unsigned long)pages);
 	XCTAssertFalse(viewer.labelStatus.isDisplayingErrorStatus,
 				   @"benchmark viewer error: %@", viewer.labelStatus.attributedText.string);
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	diagSummaries[@"refresh"] = MADAggregateDiagTake(@"ios-large-refresh");
+	NSLog(@"UX3 DIAG %@", diagSummaries[@"refresh"]);
+#endif
 
 	// Indexed page-layout lookup, controller/view lookup and visible bitmap draw.
 	MADReportFormatter *formatter = document.reportFormatter;
@@ -4037,6 +4151,11 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 			@"controllerLookup": MADLiveLatencyStats(controllerLookupSamples),
 			@"visibleDraw": MADLiveLatencyStats(drawSamples),
 		}];
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+		NSString *diagKey = [NSString stringWithFormat:@"layoutPass%lu", (unsigned long)pass];
+		diagSummaries[diagKey] = MADAggregateDiagTake(diagKey);
+		NSLog(@"UX3 DIAG %@", diagSummaries[diagKey]);
+#endif
 	}
 	NSLog(@"UX3 SYNTHETIC phase layout-passes-done");
 	// Sequential 10-page draw near the middle.
@@ -4060,6 +4179,10 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 		[sequentialSamples addObject:@(MADLiveUptimeMs() - t0)];
 	}
 	NSLog(@"UX3 SYNTHETIC phase sequential-done");
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	diagSummaries[@"sequential"] = MADAggregateDiagTake(@"ios-large-sequential");
+	NSLog(@"UX3 DIAG %@", diagSummaries[@"sequential"]);
+#endif
 	// Visible page navigation settlement through the real viewer window.
 	NSMutableArray<NSNumber *> *settlementSamples = [NSMutableArray arrayWithCapacity:10];
 	NSUInteger settlementCorrect = 0;
@@ -4111,9 +4234,13 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	NSLog(@"UX3 SYNTHETIC phase settlement-done correct=%lu failures=%lu", (unsigned long)settlementCorrect, (unsigned long)settlementFailures);
 	XCTAssertEqual(settlementFailures, (NSUInteger)0, @"visible page navigation did not settle correctly");
 	XCTAssertEqual(settlementCorrect, (NSUInteger)10);
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	diagSummaries[@"settlement"] = MADAggregateDiagTake(@"ios-large-settlement");
+	NSLog(@"UX3 DIAG %@", diagSummaries[@"settlement"]);
+#endif
 
 	NSString *tag = NSProcessInfo.processInfo.environment[@"MAD_3E3B_UX3_TAG"] ?: @"run";
-	NSDictionary *results = @{
+	NSMutableDictionary *results = [@{
 		@"platform": @"iOS Simulator (not physical device)",
 		@"simulatorDevice": NSProcessInfo.processInfo.environment[@"SIMULATOR_MODEL_IDENTIFIER"] ?: @"unknown",
 		@"tag": tag,
@@ -4132,7 +4259,10 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 		},
 		@"sourceActivity": @"synthetic refresh published verified cache; page measurement reads cache only",
 		@"memoryMB": @(MADLivePhysFootprintMB()),
-	};
+	} mutableCopy];
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	results[@"diagnostics"] = [diagSummaries copy];
+#endif
 	NSURL *outputURL = [directory URLByAppendingPathComponent:
 		[NSString stringWithFormat:@"ux3-synthetic-%@.plist", tag]];
 	XCTAssertTrue([results writeToURL:outputURL atomically:YES]);
@@ -4141,6 +4271,689 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 		  MADLiveLatencyStats(settlementSamples), outputURL.path);
 	window.hidden = YES;
 	[self liveCloseDocument:document];
+}
+
+
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	#define MAD_UXB1_TAKE_DIAG(tag) MADAggregateDiagTake(tag)
+#else
+	#define MAD_UXB1_TAKE_DIAG(tag) nil
+#endif
+
+- (NSDictionary *)uxb1DrawPageIndex:(NSUInteger)pageIndex
+						   category:(NSString *)category
+							 phase:(NSString *)phase
+						  renderer:(MADPrintPageRenderer *)renderer
+						  document:(MADocument *)document {
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	MADAggregateDiagnosticsReset();
+#endif
+	CGRect pageRect = CGRectMake(0.0, 0.0, document.paperSize.width, document.paperSize.height);
+	NSError *drawError = nil;
+	double t0 = MADLiveUptimeMs();
+	UIGraphicsBeginImageContextWithOptions(pageRect.size, YES, 1.0);
+	[[UIColor whiteColor] setFill];
+	CGContextFillRect(UIGraphicsGetCurrentContext(), pageRect);
+	BOOL drew = [renderer drawPageAtIndex:(NSInteger)pageIndex inRect:pageRect error:&drawError];
+	UIGraphicsEndImageContext();
+	double elapsedMs = MADLiveUptimeMs() - t0;
+	MADReportPageRepresentation *page = [renderer.textRepresentation pageIndex:pageIndex];
+	NSArray<NSDictionary *> *sections = MADUxB1PageSections(page);
+	NSMutableDictionary *result = [@{
+		@"pageIndex": @(pageIndex),
+		@"category": category ?: @"",
+		@"phase": phase ?: @"",
+		@"drew": @(drew),
+		@"latencyMs": @(elapsedMs),
+		@"sectionCount": @(sections.count),
+		@"sectionTypes": [sections valueForKey:@"type"] ?: @[],
+		@"bodyIds": MADUxB1BodyIdTexts(sections),
+		@"footerLines": MADUxB1FooterSummary(sections),
+		@"pageRepresentationIdentity": page != nil ? [NSString stringWithFormat:@"%p", page] : @"",
+		@"renderError": drawError.localizedDescription ?: @"",
+	} mutableCopy];
+	if ([[NSProcessInfo processInfo].environment[@"MAD_3E3B1_CAPTURE_SECTIONS"] isEqualToString:@"1"]) {
+		result[@"sections"] = sections;
+	}
+	NSString *diag = MAD_UXB1_TAKE_DIAG(phase ?: @"page");
+	if (diag != nil) result[@"diagnostics"] = diag;
+	return [result copy];
+}
+
+- (void)testStage3E3B1AggregateControlsAndPageOrder {
+	NSString *samplesParam = NSProcessInfo.processInfo.environment[@"MAD_3E3B1_CONTROL_SAMPLES"];
+	if (samplesParam.length == 0) {
+		XCTSkip(@"Set MAD_3E3B1_CONTROL_SAMPLES to staged synthetic sample names.");
+	}
+	NSString *orderName = NSProcessInfo.processInfo.environment[@"MAD_3E3B1_CONTROL_ORDER"] ?: @"final-first";
+	NSString *tag = NSProcessInfo.processInfo.environment[@"MAD_3E3B1_CONTROL_TAG"] ?: orderName;
+	NSURL *group = [[NSFileManager defaultManager]
+		containerURLForSecurityApplicationGroupIdentifier:@"group.everydayapps.mad.local"];
+	NSURL *directory = [[group URLByAppendingPathComponent:@"Documents" isDirectory:YES]
+		URLByAppendingPathComponent:@"MADUX3LiveEmployees" isDirectory:YES];
+	NSMutableDictionary *sampleResults = [NSMutableDictionary dictionary];
+	for (NSString *sample in [samplesParam componentsSeparatedByString:@","]) {
+		NSString *name = [sample stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+		if (name.length == 0) continue;
+		NSURL *madURL = [directory URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"mad"]];
+		if (![[NSFileManager defaultManager] fileExistsAtPath:madURL.path]) {
+			XCTSkip(@"Stage the synthetic control document in the app-group Documents/MADUX3LiveEmployees directory.");
+		}
+		MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+		XCTAssertTrue([self liveOpenDocument:document], @"open %@ failed", name);
+		MADViewerController *viewer = [MADViewerController newViewerController:document];
+		UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+		UIWindow *window = scene != nil ? [[UIWindow alloc] initWithWindowScene:scene]
+										: [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+		window.frame = CGRectMake(0, 0, 402, 874);
+		window.rootViewController = viewer;
+		[viewer loadViewIfNeeded];
+		[window makeKeyAndVisible];
+		[self runMainLoopFor:0.25];
+		if ([[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue] == 0) {
+			[viewer viewDidAppear:NO];
+		}
+		NSArray<NSError *> *errors = nil;
+		double refreshStartMs = MADLiveUptimeMs();
+		MADOperationRefreshReload *refresh = [self liveRefreshDocument:document viewer:viewer
+																timeout:240.0 errorsOut:&errors];
+		double refreshDoneMs = MADLiveUptimeMs();
+		XCTAssertTrue(refresh.isFinished && refresh.completedSuccessfully, @"%@ refresh failed: %@", name, errors);
+		XCTAssertEqual(errors.count, (NSUInteger)0);
+		XCTAssertTrue(document.resultVerified, @"%@ result not verified", name);
+		[self liveWaitForPages:viewer timeout:180.0];
+		double pagesReadyMs = MADLiveUptimeMs();
+		NSUInteger rows = document.currentResult.numberOfRows;
+		NSUInteger pages = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+		XCTAssertEqual(rows, (NSUInteger)331603, @"%@ rows", name);
+		XCTAssertEqual(pages, (NSUInteger)7541, @"%@ pages", name);
+		MADReportFormatter *formatter = document.reportFormatter;
+		NSUInteger firstPage = 0, finalPage = pages > 0 ? pages - 1 : 0;
+		NSUInteger penultimatePage = pages > 1 ? pages - 2 : finalPage;
+		NSUInteger ordinaryPage = NSNotFound, groupEndingPage = NSNotFound;
+		for (NSUInteger pageIndex = 0; pageIndex < pages; pageIndex++) {
+			BOOL hasGroupFooter = NO, hasReportFooter = NO, hasBody = NO;
+			for (__kindof MADSectionRepresentation *section in [formatter layoutEnumerator:pageIndex]) {
+				if (section.sectionType == MADDocumentSectionTypeGroupFooter) hasGroupFooter = YES;
+				if (section.sectionType == MADDocumentSectionTypeReportFooter) hasReportFooter = YES;
+				if (section.sectionType == MADDocumentSectionTypeBody) hasBody = YES;
+			}
+			if (hasBody && !hasGroupFooter && !hasReportFooter && pageIndex != firstPage &&
+				pageIndex != finalPage && ordinaryPage == NSNotFound) {
+				ordinaryPage = pageIndex;
+			}
+			if (hasGroupFooter && !hasReportFooter && pageIndex != firstPage && pageIndex != finalPage &&
+				groupEndingPage == NSNotFound) {
+				groupEndingPage = pageIndex;
+			}
+		}
+		XCTAssertNotEqual(ordinaryPage, NSNotFound, @"%@ ordinary page", name);
+		XCTAssertNotEqual(groupEndingPage, NSNotFound, @"%@ group-ending page", name);
+		NSArray<NSDictionary *> *finalFirst = @[
+			@{ @"category": @"final", @"index": @(finalPage) },
+			@{ @"category": @"ordinary", @"index": @(ordinaryPage) },
+			@{ @"category": @"group-ending", @"index": @(groupEndingPage) },
+			@{ @"category": @"penultimate", @"index": @(penultimatePage) },
+			@{ @"category": @"first", @"index": @(firstPage) },
+		];
+		NSArray<NSDictionary *> *firstFirst = @[
+			@{ @"category": @"first", @"index": @(firstPage) },
+			@{ @"category": @"ordinary", @"index": @(ordinaryPage) },
+			@{ @"category": @"group-ending", @"index": @(groupEndingPage) },
+			@{ @"category": @"penultimate", @"index": @(penultimatePage) },
+			@{ @"category": @"final", @"index": @(finalPage) },
+		];
+		NSArray<NSDictionary *> *order = [orderName isEqualToString:@"first-first"] ? firstFirst : finalFirst;
+		MADPrintPageRenderer *renderer = [[MADPrintPageRenderer alloc] initWithDataSource:document];
+		NSMutableArray<NSDictionary *> *draws = [NSMutableArray array];
+		for (NSDictionary *spec in order) {
+			[draws addObject:[self uxb1DrawPageIndex:[spec[@"index"] unsignedIntegerValue]
+											category:spec[@"category"]
+											   phase:[NSString stringWithFormat:@"%@-%@-first", orderName, spec[@"category"]]
+											renderer:renderer
+											document:document]];
+		}
+		[draws addObject:[self uxb1DrawPageIndex:finalPage
+										category:@"final"
+										   phase:[NSString stringWithFormat:@"%@-final-repeat", orderName]
+										renderer:renderer
+										document:document]];
+		MADPrintPageRenderer *recreated = [[MADPrintPageRenderer alloc] initWithDataSource:document];
+		[draws addObject:[self uxb1DrawPageIndex:finalPage
+										category:@"final"
+										   phase:[NSString stringWithFormat:@"%@-final-recreated-renderer", orderName]
+										renderer:recreated
+										document:document]];
+		// Verify control/aggregate elements actually drew on the final page.
+		NSDictionary *finalFirstDraw = nil;
+		for (NSDictionary *draw in draws) {
+			if ([draw[@"category"] isEqualToString:@"final"]) { finalFirstDraw = draw; break; }
+		}
+		XCTAssertNotNil(finalFirstDraw);
+		NSArray<NSDictionary *> *finalGroupFooter = finalFirstDraw[@"footerLines"][@"GroupFooter"] ?: @[];
+		NSArray<NSDictionary *> *finalReportFooter = finalFirstDraw[@"footerLines"][@"ReportFooter"] ?: @[];
+		BOOL hasGroupAggregate = NO, hasReportAggregate = NO;
+		BOOL hasGroupControl = NO, hasReportControl = NO;
+		for (NSDictionary *line in finalGroupFooter) {
+			if ([line[@"kind"] integerValue] == (NSInteger)MADPrintPageElementTypeAggregate) hasGroupAggregate = YES;
+			if ([line[@"text"] isEqualToString:@"GROUP-CONTROL"]) hasGroupControl = YES;
+		}
+		for (NSDictionary *line in finalReportFooter) {
+			if ([line[@"kind"] integerValue] == (NSInteger)MADPrintPageElementTypeAggregate) hasReportAggregate = YES;
+			if ([line[@"text"] isEqualToString:@"REPORT-CONTROL"]) hasReportControl = YES;
+		}
+		if ([name containsString:@"both"] || [name containsString:@"group"]) {
+			XCTAssertTrue(hasGroupAggregate, @"%@ group footer aggregate did not draw", name);
+			XCTAssertFalse(hasGroupControl, @"%@ group footer must not draw the control", name);
+		} else {
+			XCTAssertFalse(hasGroupAggregate, @"%@ group footer must be the fixed control", name);
+			XCTAssertTrue(hasGroupControl, @"%@ group footer control did not draw", name);
+		}
+		if ([name containsString:@"both"] || [name containsString:@"report"]) {
+			XCTAssertTrue(hasReportAggregate, @"%@ report footer aggregate did not draw", name);
+			XCTAssertFalse(hasReportControl, @"%@ report footer must not draw the control", name);
+		} else {
+			XCTAssertFalse(hasReportAggregate, @"%@ report footer must be the fixed control", name);
+			XCTAssertTrue(hasReportControl, @"%@ report footer control did not draw", name);
+		}
+		NSMutableDictionary *sampleResult = [@{
+			@"rows": @(rows),
+			@"pages": @(pages),
+			@"refreshMs": @(refreshDoneMs - refreshStartMs),
+			@"pagesReadyMs": @(pagesReadyMs - refreshStartMs),
+			@"categories": @{
+				@"first": @(firstPage),
+				@"ordinary": @(ordinaryPage),
+				@"groupEnding": @(groupEndingPage),
+				@"penultimate": @(penultimatePage),
+				@"final": @(finalPage),
+			},
+			@"draws": draws,
+		} mutableCopy];
+		NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
+		for (NSDictionary *draw in draws) {
+			[targets addObject:@{ @"pageIndex": draw[@"pageIndex"], @"category": draw[@"category"],
+				@"bodyIds": draw[@"bodyIds"], @"footerLines": draw[@"footerLines"] }];
+		}
+		sampleResult[@"targets"] = targets;
+		sampleResults[name] = sampleResult;
+		window.hidden = YES;
+		[self liveCloseDocument:document];
+	}
+	NSDictionary *results = @{
+		@"platform": @"iOS Simulator (not physical device)",
+		@"tag": tag,
+		@"order": orderName,
+		@"samples": sampleResults,
+		@"sourceActivity": @"synthetic refresh published verified cache; control page draws read cache only",
+		@"memoryMB": @(MADLivePhysFootprintMB()),
+	};
+	NSURL *outputURL = [directory URLByAppendingPathComponent:
+		[NSString stringWithFormat:@"ux3b1-controls-%@.plist", tag]];
+	XCTAssertTrue([results writeToURL:outputURL atomically:YES]);
+	NSLog(@"UX3B1 CONTROLS %@ output=%@", tag, outputURL.path);
+}
+
+static BOOL MADUxB1TextsContain(NSArray<NSString *> *texts, NSArray<NSString *> *expected) {
+	for (NSString *value in expected) {
+		if (![texts containsObject:value]) return NO;
+	}
+	return YES;
+}
+
+- (void)testStage3E3B1SmallAggregatePlacementsVisiblePages {
+	setenv("MAD_3E3B1_CAPTURE_SECTIONS", "1", 1);
+	NSString *sample = NSProcessInfo.processInfo.environment[@"MAD_3E3B1_SMALL_SAMPLE"];
+	if (sample.length == 0) {
+		XCTSkip(@"Set MAD_3E3B1_SMALL_SAMPLE to a staged synthetic sample name.");
+	}
+	NSURL *group = [[NSFileManager defaultManager]
+		containerURLForSecurityApplicationGroupIdentifier:@"group.everydayapps.mad.local"];
+	NSURL *directory = [[group URLByAppendingPathComponent:@"Documents" isDirectory:YES]
+		URLByAppendingPathComponent:@"MADUX3LiveEmployees" isDirectory:YES];
+	NSURL *madURL = [directory URLByAppendingPathComponent:[sample stringByAppendingPathExtension:@"mad"]];
+	if (![[NSFileManager defaultManager] fileExistsAtPath:madURL.path]) {
+		XCTSkip(@"Stage the small synthetic document in the app-group Documents/MADUX3LiveEmployees directory.");
+	}
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self liveOpenDocument:document], @"open failed");
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+	UIWindow *window = scene != nil ? [[UIWindow alloc] initWithWindowScene:scene]
+									: [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+	window.frame = CGRectMake(0, 0, 402, 874);
+	window.rootViewController = viewer;
+	[viewer loadViewIfNeeded];
+	[window makeKeyAndVisible];
+	[self runMainLoopFor:0.25];
+	if ([[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue] == 0) {
+		[viewer viewDidAppear:NO];
+	}
+	NSArray<NSError *> *errors = nil;
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	MADAggregateDiagnosticsReset();
+#endif
+	double firstRefreshStartMs = MADLiveUptimeMs();
+	MADOperationRefreshReload *refresh = [self liveRefreshDocument:document viewer:viewer
+															timeout:60.0 errorsOut:&errors];
+	double firstRefreshMs = MADLiveUptimeMs() - firstRefreshStartMs;
+	XCTAssertTrue(refresh.isFinished && refresh.completedSuccessfully, @"refresh failed: %@", errors);
+	XCTAssertEqual(errors.count, (NSUInteger)0);
+	XCTAssertTrue(document.resultVerified, @"result not verified");
+	[self liveWaitForPages:viewer timeout:15.0];
+	NSString *firstRefreshDiag = MAD_UXB1_TAKE_DIAG(@"small-first-refresh") ?: @"";
+	NSUInteger rows = document.currentResult.numberOfRows;
+	NSUInteger pages = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+	XCTAssertEqual(rows, (NSUInteger)32);
+	XCTAssertEqual(pages, (NSUInteger)5);
+	NSString *firstGeneration = [document.currentResult.identifier copy];
+	MADPrintPageRenderer *renderer = [[MADPrintPageRenderer alloc] initWithDataSource:document];
+	NSMutableArray<NSDictionary *> *draws = [NSMutableArray array];
+	NSDictionary *page0First = [self uxb1DrawPageIndex:0 category:@"page-1" phase:@"small-page0-first"
+											 renderer:renderer document:document];
+	[draws addObject:page0First];
+	NSDictionary *page0Redraw = [self uxb1DrawPageIndex:0 category:@"page-1" phase:@"small-page0-redraw"
+											  renderer:renderer document:document];
+	[draws addObject:page0Redraw];
+	NSDictionary *page1First = [self uxb1DrawPageIndex:1 category:@"page-2" phase:@"small-page1-first"
+											  renderer:renderer document:document];
+	[draws addObject:page1First];
+	NSDictionary *page0Return = [self uxb1DrawPageIndex:0 category:@"page-1" phase:@"small-page0-return"
+											  renderer:renderer document:document];
+	[draws addObject:page0Return];
+	MADPrintPageRenderer *recreated = [[MADPrintPageRenderer alloc] initWithDataSource:document];
+	NSDictionary *page0Recreated = [self uxb1DrawPageIndex:0 category:@"page-1" phase:@"small-page0-recreated"
+												 renderer:recreated document:document];
+	[draws addObject:page0Recreated];
+	NSArray<NSError *> *secondErrors = nil;
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+	MADAggregateDiagnosticsReset();
+#endif
+	double secondRefreshStartMs = MADLiveUptimeMs();
+	MADOperationRefreshReload *second = [self liveRefreshDocument:document viewer:viewer
+														   timeout:60.0 errorsOut:&secondErrors];
+	double secondRefreshMs = MADLiveUptimeMs() - secondRefreshStartMs;
+	XCTAssertTrue(second.isFinished && second.completedSuccessfully, @"second refresh failed: %@", secondErrors);
+	XCTAssertTrue(document.resultVerified, @"second result not verified");
+	[self liveWaitForPages:viewer timeout:15.0];
+	NSString *secondRefreshDiag = MAD_UXB1_TAKE_DIAG(@"small-second-refresh") ?: @"";
+	NSString *secondGeneration = [document.currentResult.identifier copy];
+	XCTAssertNotEqualObjects(firstGeneration, secondGeneration, @"refresh must publish a new generation");
+	MADPrintPageRenderer *afterRefresh = [[MADPrintPageRenderer alloc] initWithDataSource:document];
+	NSDictionary *page0AfterRefresh = [self uxb1DrawPageIndex:0 category:@"page-1" phase:@"small-page0-after-refresh"
+													renderer:afterRefresh document:document];
+	[draws addObject:page0AfterRefresh];
+
+	NSArray<NSDictionary *> *sections0 = page0First[@"sections"] ?: @[];
+	NSArray<NSDictionary *> *sections0Redraw = page0Redraw[@"sections"] ?: @[];
+	NSArray<NSDictionary *> *sections1 = page1First[@"sections"] ?: @[];
+	NSArray<NSDictionary *> *sections0Return = page0Return[@"sections"] ?: @[];
+	NSArray<NSDictionary *> *sections0Recreated = page0Recreated[@"sections"] ?: @[];
+	NSArray<NSDictionary *> *sections0AfterRefresh = page0AfterRefresh[@"sections"] ?: @[];
+	XCTAssertEqualObjects(page0First[@"bodyIds"], (@[ @"1", @"2", @"3", @"4", @"5", @"6", @"7" ]));
+	XCTAssertEqualObjects(page1First[@"bodyIds"], (@[ @"8", @"9", @"10", @"11", @"12", @"13", @"14" ]));
+	XCTAssertEqualObjects(page0Redraw[@"bodyIds"], page0First[@"bodyIds"]);
+	XCTAssertEqualObjects(page0Return[@"bodyIds"], page0First[@"bodyIds"]);
+	XCTAssertEqualObjects(page0Recreated[@"bodyIds"], page0First[@"bodyIds"]);
+	XCTAssertEqualObjects(page0AfterRefresh[@"bodyIds"], page0First[@"bodyIds"]);
+	XCTAssertNotEqualObjects(page0Redraw[@"pageRepresentationIdentity"], page0First[@"pageRepresentationIdentity"]);
+	XCTAssertEqualObjects(sections0Redraw, sections0, @"repeated redraw must render the same values");
+	XCTAssertEqualObjects(sections0Return, sections0, @"returned page must render the same values");
+	XCTAssertEqualObjects(sections0Recreated, sections0, @"recreated renderer must render the same values");
+	XCTAssertEqualObjects(sections0AfterRefresh, sections0, @"refreshed snapshot must render the same values");
+	NSArray<NSString *> *reportHeader0 = MADUxB1TextsForSectionKind(sections0, MADDocumentSectionTypeReportHeader, -1);
+	XCTAssertTrue(MADUxB1TextsContain(reportHeader0, (@[ @"$1,254.72", @"1.254,7178\u00a0€", @"32", @"39.2099",
+		@"-100.0000", @"1000.0001", @"100.0000", @"12.1212" ])), @"report header: %@", reportHeader0);
+	NSArray<NSString *> *pageHeader0 = MADUxB1TextsForSectionKind(sections0, MADDocumentSectionTypePageHeader, -1);
+	XCTAssertTrue(MADUxB1TextsContain(pageHeader0, (@[ @"1094.7258", @"7", @"156.3894", @"-25.5000", @"1000.0001",
+		@"100.0000", @"1254.7178" ])), @"page header: %@", pageHeader0);
+	NSArray<NSString *> *groupHeader0 = MADUxB1TextsForSectionKind(sections0, MADDocumentSectionTypeGroupHeader, 0);
+	XCTAssertTrue(MADUxB1TextsContain(groupHeader0, (@[ @"Alpha", @"1128.0591", @"8", @"141.0074", @"-25.5000",
+		@"1000.0001", @"100.0000", @"33.3333", @"1254.7178" ])), @"group header: %@", groupHeader0);
+	NSArray<NSString *> *teamHeaderCore = MADUxB1TextsForSectionKind(sections0, MADDocumentSectionTypeGroupHeader, 1);
+	XCTAssertTrue(MADUxB1TextsContain(teamHeaderCore, (@[ @"Core", @"86.8456", @"4", @"1254.7178" ])), @"team header: %@", teamHeaderCore);
+	NSArray<NSString *> *teamFooterCore = MADUxB1TextsForSectionKind(sections0, MADDocumentSectionTypeGroupFooter, 1);
+	XCTAssertTrue(MADUxB1TextsContain(teamFooterCore, (@[ @"86.8456", @"100.0000", @"12.3456", @"4" ])), @"team footer: %@", teamFooterCore);
+	NSArray<NSString *> *pageFooter0 = MADUxB1TextsForSectionKind(sections0, MADDocumentSectionTypePageFooter, -1);
+	XCTAssertTrue(MADUxB1TextsContain(pageFooter0, (@[ @"1094.7258", @"7", @"156.3894", @"1254.7178" ])), @"page footer: %@", pageFooter0);
+	XCTAssertEqual(MADUxB1TextsForSectionKind(sections0, MADDocumentSectionTypeReportFooter, -1).count, (NSUInteger)0);
+	for (NSDictionary *section in sections0) {
+		if ([section[@"type"] integerValue] != (NSInteger)MADDocumentSectionTypeBody) continue;
+		NSArray<NSString *> *bodyTexts = [section[@"lines"] valueForKey:@"text"];
+		XCTAssertTrue(MADUxB1TextsContain(bodyTexts, (@[ @"1254.7178", @"1094.7258", @"8", @"39.2099", @"12.1212" ])),
+					  @"detail row: %@", bodyTexts);
+	}
+	NSArray<NSString *> *pageHeader1 = MADUxB1TextsForSectionKind(sections1, MADDocumentSectionTypePageHeader, -1);
+	XCTAssertTrue(MADUxB1TextsContain(pageHeader1, (@[ @"12.4167", @"7", @"1.7738", @"-100.0000", @"50.5000",
+		@"33.3333", @"2.2222", @"1254.7178" ])), @"page 2 header: %@", pageHeader1);
+	NSArray<NSString *> *alphaFooter = MADUxB1TextsForSectionKind(sections1, MADDocumentSectionTypeGroupFooter, 0);
+	XCTAssertTrue(MADUxB1TextsContain(alphaFooter, (@[ @"1128.0591", @"8", @"141.0074", @"-25.5000", @"1000.0001",
+		@"100.0000", @"33.3333" ])), @"alpha footer: %@", alphaFooter);
+	NSArray<NSString *> *betaHeader = MADUxB1TextsForSectionKind(sections1, MADDocumentSectionTypeGroupHeader, 0);
+	XCTAssertTrue(MADUxB1TextsContain(betaHeader, (@[ @"Beta", @"-13.1389", @"-1.6424", @"0.0001", @"4.4444" ])),
+				  @"beta header: %@", betaHeader);
+	NSArray<NSString *> *betaCoreFooter = MADUxB1TextsForSectionKind(sections1, MADDocumentSectionTypeGroupFooter, 1);
+	XCTAssertTrue(MADUxB1TextsContain(betaCoreFooter, (@[ @"-24.2499", @"0.0001", @"25.2500", @"4" ])),
+				  @"beta core footer: %@", betaCoreFooter);
+	NSArray<NSString *> *betaFieldHeader = MADUxB1TextsForSectionKind(sections1, MADDocumentSectionTypeGroupHeader, 1);
+	XCTAssertTrue(MADUxB1TextsContain(betaFieldHeader, (@[ @"Field", @"11.1110", @"4" ])),
+				  @"beta field header: %@", betaFieldHeader);
+	NSArray<NSString *> *pageFooter1 = MADUxB1TextsForSectionKind(sections1, MADDocumentSectionTypePageFooter, -1);
+	XCTAssertTrue(MADUxB1TextsContain(pageFooter1, (@[ @"12.4167", @"7", @"1.7738", @"1254.7178" ])), @"page 2 footer: %@", pageFooter1);
+	NSDictionary *results = @{
+		@"platform": @"iOS Simulator (not physical device)",
+		@"rows": @(rows),
+		@"pages": @(pages),
+		@"firstGeneration": firstGeneration ?: @"",
+		@"secondGeneration": secondGeneration ?: @"",
+		@"firstRefreshMs": @(firstRefreshMs),
+		@"secondRefreshMs": @(secondRefreshMs),
+		@"firstRefreshDiag": firstRefreshDiag ?: @"",
+		@"secondRefreshDiag": secondRefreshDiag ?: @"",
+		@"draws": draws,
+		@"memoryMB": @(MADLivePhysFootprintMB()),
+	};
+	NSString *tag = NSProcessInfo.processInfo.environment[@"MAD_3E3B1_SMALL_TAG"] ?: @"run";
+	NSURL *outputURL = [directory URLByAppendingPathComponent:
+		[NSString stringWithFormat:@"ux3b1-small-%@.plist", tag]];
+	XCTAssertTrue([results writeToURL:outputURL atomically:YES]);
+	NSLog(@"UX3B1 SMALL %@ rows=%lu pages=%lu output=%@", tag,
+		  (unsigned long)rows, (unsigned long)pages, outputURL.path);
+	window.hidden = YES;
+	[self liveCloseDocument:document];
+}
+
+/// Stage 3E.3B.1: the existing UX.3 rapid, reverse and near-end scrub checks
+/// against an aggregate-free and an aggregate-bearing control layout.  Skipped
+/// unless MAD_3E3B1_SCRUB_SAMPLES names staged synthetic samples.
+- (void)testStage3E3B1ScrubChecksOnAggregatePages {
+	NSString *samplesParam = NSProcessInfo.processInfo.environment[@"MAD_3E3B1_SCRUB_SAMPLES"] ?: @"agg_none,agg_both";
+	NSString *tag = NSProcessInfo.processInfo.environment[@"MAD_3E3B1_SCRUB_TAG"] ?: @"run";
+	NSURL *group = [[NSFileManager defaultManager]
+		containerURLForSecurityApplicationGroupIdentifier:@"group.everydayapps.mad.local"];
+	NSURL *directory = [[group URLByAppendingPathComponent:@"Documents" isDirectory:YES]
+		URLByAppendingPathComponent:@"MADUX3LiveEmployees" isDirectory:YES];
+	NSMutableDictionary *sampleResults = [NSMutableDictionary dictionary];
+	for (NSString *sample in [samplesParam componentsSeparatedByString:@","]) {
+		NSString *name = [sample stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+		if (name.length == 0) continue;
+		NSURL *madURL = [directory URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"mad"]];
+		if (![[NSFileManager defaultManager] fileExistsAtPath:madURL.path]) {
+			XCTSkip(@"Stage the synthetic scrub document in the app-group Documents/MADUX3LiveEmployees directory.");
+		}
+		MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+		XCTAssertTrue([self liveOpenDocument:document], @"open %@ failed", name);
+		MADViewerController *viewer = [MADViewerController newViewerController:document];
+		UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+		UIWindow *window = scene != nil ? [[UIWindow alloc] initWithWindowScene:scene]
+										: [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+		window.frame = CGRectMake(0, 0, 402, 874);
+		window.rootViewController = viewer;
+		[viewer loadViewIfNeeded];
+		[window makeKeyAndVisible];
+		[self runMainLoopFor:0.25];
+		if ([[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue] == 0) {
+			[viewer viewDidAppear:NO];
+		}
+		NSArray<NSError *> *errors = nil;
+		double scrubRefreshStartMs = MADLiveUptimeMs();
+		MADOperationRefreshReload *refresh = [self liveRefreshDocument:document viewer:viewer
+																timeout:240.0 errorsOut:&errors];
+		double scrubRefreshMs = MADLiveUptimeMs() - scrubRefreshStartMs;
+		XCTAssertTrue(refresh.isFinished && refresh.completedSuccessfully, @"%@ refresh failed: %@", name, errors);
+		XCTAssertEqual(errors.count, (NSUInteger)0);
+		XCTAssertTrue(document.resultVerified, @"%@ result not verified", name);
+		[self liveWaitForPages:viewer timeout:180.0];
+		NSUInteger rows = document.currentResult.numberOfRows;
+		NSUInteger pages = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+		XCTAssertEqual(rows, (NSUInteger)331603, @"%@ rows", name);
+		XCTAssertEqual(pages, (NSUInteger)7541, @"%@ pages", name);
+		XCTAssertFalse(viewer.labelStatus.isDisplayingErrorStatus,
+					   @"%@ viewer error: %@", name, viewer.labelStatus.attributedText.string);
+
+		Method originalMove = class_getInstanceMethod([MADViewerController class], @selector(moveToPageAtIndex:));
+		Method replacementMove = class_getInstanceMethod([MADViewerController class], @selector(madbench_moveToPageAtIndex:));
+		Method originalDraw = class_getInstanceMethod([MADReportPageView class], @selector(drawRect:));
+		Method replacementDraw = class_getInstanceMethod([MADReportPageView class], @selector(madbench_drawRect:));
+		BOOL moveSwizzled = NO, drawSwizzled = NO;
+		if (originalMove != NULL && replacementMove != NULL) {
+			method_exchangeImplementations(originalMove, replacementMove);
+			moveSwizzled = YES;
+		}
+		if (originalDraw != NULL && replacementDraw != NULL) {
+			method_exchangeImplementations(originalDraw, replacementDraw);
+			drawSwizzled = YES;
+		}
+		NSMutableDictionary<NSString *, id> *scenarios = [NSMutableDictionary dictionary];
+		@try {
+			__block uint64_t randomState = 0;
+			NSUInteger (^randomIndex)(NSUInteger, NSUInteger) = ^NSUInteger(NSUInteger lower, NSUInteger span) {
+				randomState = randomState * 6364136223846793005ULL + 1442695040888963407ULL;
+				uint64_t r = randomState >> 33;
+				return span > 0 ? lower + (NSUInteger)(r % (uint64_t)span) : lower;
+			};
+			randomState = 0x12345ULL;
+			scenarios[@"rapidScrub"] = [self liveRunInteractiveScenarioNamed:@"rapidScrub"
+				viewer:viewer pages:pages frameCount:180 eventsPerFrame:1
+				indexProvider:^NSUInteger(NSUInteger __unused frameIndex) {
+					return randomIndex(0, pages);
+				}] ?: @{};
+			randomState = 0xABCDEFULL;
+			scenarios[@"nearEndScrub"] = [self liveRunInteractiveScenarioNamed:@"nearEndScrub"
+				viewer:viewer pages:pages frameCount:120 eventsPerFrame:1
+				indexProvider:^NSUInteger(NSUInteger frameIndex) {
+					NSUInteger lower = pages > 500 ? pages - 500 : 0;
+					if (frameIndex + 1 == 120) return pages - 1;
+					return randomIndex(lower, pages - lower);
+				}] ?: @{};
+			// A second identical near-end pass observes revisits to the same
+			// aggregate-bearing group-ending and final pages within one render.
+			randomState = 0xABCDEFULL;
+			scenarios[@"nearEndScrubRepeat"] = [self liveRunInteractiveScenarioNamed:@"nearEndScrubRepeat"
+				viewer:viewer pages:pages frameCount:120 eventsPerFrame:1
+				indexProvider:^NSUInteger(NSUInteger frameIndex) {
+					NSUInteger lower = pages > 500 ? pages - 500 : 0;
+					if (frameIndex + 1 == 120) return pages - 1;
+					return randomIndex(lower, pages - lower);
+				}] ?: @{};
+			randomState = 0;
+			scenarios[@"reverseScrub"] = [self liveRunInteractiveScenarioNamed:@"reverseScrub"
+				viewer:viewer pages:pages frameCount:120 eventsPerFrame:1
+				indexProvider:^NSUInteger(NSUInteger frameIndex) {
+					NSUInteger start = MIN((NSUInteger)5000, pages - 1);
+					NSUInteger step = MIN((NSUInteger)20, start);
+					NSUInteger offset = frameIndex * step;
+					return offset >= start ? 0 : start - offset;
+				}] ?: @{};
+			id preZoomVisible = [viewer visiblePageViewController];
+			UIScrollView *preZoomScroller = [preZoomVisible isKindOfClass:[MADDocumentPageController class]]
+				? [(MADDocumentPageController *)preZoomVisible documentScroller] : nil;
+			[self runMainLoopFor:0.1];
+			if (preZoomScroller == nil && [preZoomVisible isKindOfClass:[MADDocumentPageController class]]) {
+				preZoomScroller = [(MADDocumentPageController *)preZoomVisible documentScroller];
+			}
+			[preZoomScroller setZoomScale:2.0 animated:NO];
+			[self runMainLoopFor:0.1];
+			double initialZoomScale = preZoomScroller.zoomScale;
+			NSMutableDictionary *zoomScenario = [[self liveRunInteractiveScenarioNamed:@"scrubAfterZoom"
+				viewer:viewer pages:pages frameCount:60 eventsPerFrame:1
+				indexProvider:^NSUInteger(NSUInteger frameIndex) {
+					NSUInteger start = MIN((NSUInteger)3000, pages - 1);
+					return MIN(start + frameIndex * 50, pages - 1);
+				}] mutableCopy] ?: [NSMutableDictionary dictionary];
+			id postZoomVisible = [viewer visiblePageViewController];
+			UIScrollView *postZoomScroller = [postZoomVisible isKindOfClass:[MADDocumentPageController class]]
+				? [(MADDocumentPageController *)postZoomVisible documentScroller] : nil;
+			double finalZoomScale = postZoomScroller.zoomScale;
+			zoomScenario[@"initialZoomScale"] = @(initialZoomScale);
+			zoomScenario[@"finalZoomScale"] = @(finalZoomScale);
+			zoomScenario[@"zoomPreserved"] = @(initialZoomScale >= 1.99 && fabs(finalZoomScale - 2.0) < 0.05);
+			scenarios[@"scrubAfterZoom"] = zoomScenario;
+			for (NSString *scenarioName in @[@"rapidScrub", @"nearEndScrub", @"nearEndScrubRepeat",
+											 @"reverseScrub", @"scrubAfterZoom"]) {
+				NSDictionary *scenario = scenarios[scenarioName];
+				XCTAssertGreaterThan(scenario.count, 0u, @"%@ %@ missing scenario", name, scenarioName);
+				[self runMainLoopFor:0.15];
+				NSMutableDictionary *drained = [scenario mutableCopy];
+				drained[@"memoryDrainedMB"] = @(MADLivePhysFootprintMB());
+				scenarios[scenarioName] = [drained copy];
+				XCTAssertEqualObjects(scenario[@"finalPageCorrect"], @YES,
+									  @"%@ %@ final visible page: %@", name, scenarioName, scenario);
+				XCTAssertEqualObjects(scenario[@"finalStatusSliderAgree"], @YES,
+									  @"%@ %@ status/slider disagree", name, scenarioName);
+				XCTAssertEqualObjects(scenario[@"finalRenderedPageMatchesVisible"], @YES,
+									  @"%@ %@ rendered/visible mismatch", name, scenarioName);
+				XCTAssertEqualObjects(scenario[@"finalStableAfterDrain"], @YES,
+									  @"%@ %@ not stable after drain", name, scenarioName);
+				XCTAssertGreaterThanOrEqual([scenario[@"settlementLatencyMs"] doubleValue], 0.0,
+											@"%@ %@ missing settlement", name, scenarioName);
+			}
+			XCTAssertEqualObjects(scenarios[@"scrubAfterZoom"][@"zoomPreserved"], @YES,
+								  @"%@ zoom not preserved: %@", name, scenarios[@"scrubAfterZoom"]);
+		} @finally {
+			if (drawSwizzled) method_exchangeImplementations(replacementDraw, originalDraw);
+			if (moveSwizzled) method_exchangeImplementations(replacementMove, originalMove);
+			MADBenchClearVisibilityRecorders();
+		}
+		sampleResults[name] = @{
+			@"rows": @(rows),
+			@"pages": @(pages),
+			@"refreshMs": @(scrubRefreshMs),
+			@"scenarios": scenarios,
+			@"memoryStartMB": @(MADLivePhysFootprintMB()),
+		};
+		window.hidden = YES;
+		[self liveCloseDocument:document];
+	}
+	NSDictionary *results = @{
+		@"platform": @"iOS Simulator (not physical device)",
+		@"tag": tag,
+		@"samples": sampleResults,
+		@"sourceActivity": @"synthetic refresh published verified cache; scrub scenarios navigate and draw the visible page",
+		@"memoryMB": @(MADLivePhysFootprintMB()),
+	};
+	NSURL *outputURL = [directory URLByAppendingPathComponent:
+		[NSString stringWithFormat:@"ux3b1-scrub-%@.plist", tag]];
+	XCTAssertTrue([results writeToURL:outputURL atomically:YES]);
+	NSLog(@"UX3B1 SCRUB %@ output=%@", tag, outputURL.path);
+}
+
+/// Stage 3E.3B.1 review: cold full-table total on page one and on the last
+/// page, measured as a synchronous main-thread page build (stall) with repeat
+/// reuse, plus in-flight refresh cancellation and preserved generation/values.
+/// Skipped unless MAD_3E3B1_COLD_SAMPLES names staged synthetic samples.
+- (void)testStage3E3B1ColdTotalResponsiveness {
+	NSString *samplesParam = NSProcessInfo.processInfo.environment[@"MAD_3E3B1_COLD_SAMPLES"];
+	if (samplesParam.length == 0) {
+		XCTSkip(@"Set MAD_3E3B1_COLD_SAMPLES to staged synthetic sample names.");
+	}
+	setenv("MAD_3E3B1_CAPTURE_SECTIONS", "1", 1);
+	NSString *tag = NSProcessInfo.processInfo.environment[@"MAD_3E3B1_COLD_TAG"] ?: @"run";
+	NSURL *group = [[NSFileManager defaultManager]
+		containerURLForSecurityApplicationGroupIdentifier:@"group.everydayapps.mad.local"];
+	NSURL *directory = [[group URLByAppendingPathComponent:@"Documents" isDirectory:YES]
+		URLByAppendingPathComponent:@"MADUX3LiveEmployees" isDirectory:YES];
+	NSMutableDictionary *sampleResults = [NSMutableDictionary dictionary];
+	for (NSString *sample in [samplesParam componentsSeparatedByString:@","]) {
+		NSString *name = [sample stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+		if (name.length == 0) continue;
+		NSURL *madURL = [directory URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"mad"]];
+		if (![[NSFileManager defaultManager] fileExistsAtPath:madURL.path]) {
+			XCTSkip(@"Stage the synthetic cold-total document in the app-group Documents/MADUX3LiveEmployees directory.");
+		}
+		MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+		XCTAssertTrue([self liveOpenDocument:document], @"open %@ failed", name);
+		// Keep the viewer off-screen through the refresh so page one is not
+		// drawn (and its total not evaluated) before the cold measurement.
+		MADViewerController *viewer = [MADViewerController newViewerController:document];
+		[viewer loadViewIfNeeded];
+		NSArray<NSError *> *errors = nil;
+		double refreshStart = MADLiveUptimeMs();
+		MADOperationRefreshReload *refresh = [self liveRefreshDocument:document viewer:viewer
+																	timeout:240.0 errorsOut:&errors];
+		double refreshMs = MADLiveUptimeMs() - refreshStart;
+		XCTAssertTrue(refresh.isFinished && refresh.completedSuccessfully, @"%@ refresh failed: %@", name, errors);
+		XCTAssertEqual(errors.count, (NSUInteger)0);
+		XCTAssertTrue(document.resultVerified, @"%@ result not verified", name);
+		[self liveWaitForPages:viewer timeout:180.0];
+		NSUInteger rows = document.currentResult.numberOfRows;
+		NSUInteger pages = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+		XCTAssertEqual(rows, (NSUInteger)331603, @"%@ rows", name);
+		XCTAssertEqual(pages, (NSUInteger)7541, @"%@ pages", name);
+		NSString *generation = [document.currentResult.identifier copy];
+		BOOL headerSample = [name containsString:@"header"];
+		NSUInteger targetPage = headerSample ? 0 : pages - 1;
+		MADPrintPageRenderer *renderer = [[MADPrintPageRenderer alloc] initWithDataSource:document];
+		double coldStart = MADLiveUptimeMs();
+		NSDictionary *cold = [self uxb1DrawPageIndex:targetPage
+											category:headerSample ? @"page-1" : @"final"
+											   phase:[name stringByAppendingString:@"-cold-first"]
+											renderer:renderer document:document];
+		double coldWallMs = MADLiveUptimeMs() - coldStart;
+		NSDictionary *warm = [self uxb1DrawPageIndex:targetPage
+											category:headerSample ? @"page-1" : @"final"
+											   phase:[name stringByAppendingString:@"-cold-repeat"]
+											renderer:renderer document:document];
+		XCTAssertEqualObjects(cold[@"drew"], @YES);
+		XCTAssertEqualObjects(warm[@"drew"], @YES);
+		XCTAssertEqualObjects(cold[@"renderError"], @"");
+		XCTAssertEqualObjects(cold[@"sections"], warm[@"sections"]);
+		XCTAssertEqualObjects(cold[@"bodyIds"], warm[@"bodyIds"]);
+		NSMutableArray<NSString *> *allTexts = [NSMutableArray array];
+		for (NSDictionary *section in cold[@"sections"] ?: @[]) {
+			for (NSDictionary *line in section[@"lines"] ?: @[]) {
+				if ([line[@"text"] isKindOfClass:[NSString class]]) [allTexts addObject:line[@"text"]];
+			}
+		}
+		if (!headerSample) {
+			for (NSDictionary *line in cold[@"footerLines"][@"ReportFooter"] ?: @[]) {
+				if ([line[@"text"] isKindOfClass:[NSString class]]) [allTexts addObject:line[@"text"]];
+			}
+		}
+		XCTAssertTrue([allTexts containsObject:@"83728901.1800"], @"%@ missing report total: %@", name, allTexts);
+
+		// Cancel an in-flight refresh and confirm the published result stays.
+		MADOperationRefreshReload *cancelled = [[MADOperationRefreshReload alloc]
+			initWithDocument:document viewController:(id)viewer
+	  databaseConnection:document.database.databaseConnection];
+		MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+		queue.maxConcurrentOperationCount = 1;
+		[queue addOperation:cancelled];
+		[self runMainLoopFor:0.05];
+		double cancelStart = MADLiveUptimeMs();
+		[cancelled cancel];
+		[self waitForOperation:cancelled timeout:60.0];
+		double cancelMs = MADLiveUptimeMs() - cancelStart;
+		XCTAssertFalse(cancelled.completedSuccessfully, @"%@ cancelled refresh must not report success", name);
+		XCTAssertTrue(document.resultVerified, @"%@ cancelled refresh damaged previous result", name);
+		XCTAssertEqualObjects(document.currentResult.identifier, generation,
+							  @"%@ cancelled refresh replaced the published generation", name);
+		NSUInteger pagesAfterCancel = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+		XCTAssertEqual(pagesAfterCancel, pages, @"%@ cancelled refresh changed page count", name);
+
+		sampleResults[name] = @{
+			@"rows": @(rows), @"pages": @(pages), @"refreshMs": @(refreshMs),
+			@"targetPage": @(targetPage),
+			@"coldLatencyMs": cold[@"latencyMs"] ?: @0,
+			@"coldWallMs": @(coldWallMs),
+			@"warmLatencyMs": warm[@"latencyMs"] ?: @0,
+			@"coldDiagnostics": cold[@"diagnostics"] ?: @"",
+			@"warmDiagnostics": warm[@"diagnostics"] ?: @"",
+			@"cancelLatencyMs": @(cancelMs),
+			@"sampleStatus": @{ @"ok": @YES },
+		};
+		[self liveCloseDocument:document];
+	}
+	NSDictionary *results = @{
+		@"platform": @"iOS Simulator (not physical device)",
+		@"tag": tag,
+		@"samples": sampleResults,
+		@"memoryMB": @(MADLivePhysFootprintMB()),
+	};
+	NSURL *outputURL = [directory URLByAppendingPathComponent:
+		[NSString stringWithFormat:@"ux3b1-cold-%@.plist", tag]];
+	XCTAssertTrue([results writeToURL:outputURL atomically:YES]);
+	NSLog(@"UX3B1 COLD %@ output=%@", tag, outputURL.path);
 }
 
 @end

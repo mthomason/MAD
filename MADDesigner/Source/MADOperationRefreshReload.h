@@ -10,6 +10,9 @@
 #define MAD_Designer_MADRefreshReloadOperation_h
 
 #import <MADFoundation/MADGroupOperation.h>
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+#import <MADFoundation/MADAggregateDiagnostics.h>
+#endif
 
 @class UIViewController, MADocument, MADDatabaseConnection;
 @protocol MADOperationRefreshReloadProtocol;
@@ -24,6 +27,13 @@
 - (instancetype)initWithDocument: (MADocument *)document
 				  viewController: (UIViewController <MADOperationRefreshReloadProtocol> *)viewController
 			  databaseConnection: (MADDatabaseConnection *)databaseConnection;
+
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+/// Counters accumulated by this refresh's formatting work on its worker queue.
+/// Read only after the operation has finished; combine with the caller's own
+/// context once the operation is joined.
+- (MADAggregateDiagnosticCounters)diagnosticCounters;
+#endif
 
 @end
 

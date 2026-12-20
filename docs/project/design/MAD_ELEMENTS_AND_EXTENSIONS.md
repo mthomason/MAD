@@ -199,10 +199,22 @@ decision package; no shared descriptor or registry is adopted here.
   pins the node result and refuses to borrow the root table when absent; a root
   render pins one generation for the pass.
 - **Aggregates:** `MADPrintPageElementAggregate` handles FIRST/LAST in memory via
-  datasource group/page/report rows; SUM/MEAN/COUNT/MIN/MAX read the cache
-  through `dataForRows:column:groups:function:groupBy:error:`; exact-decimal
-  parse/finite checks produce `MADReportRenderErrorAggregateValueUnrepresentable`.
-  Group/page/report scope selects row IDs and group keys accordingly.
+  the datasource's typed `firstLastAggregateValueForField:...` selector (falling
+  back to group/page/report rows for test doubles); SUM/MEAN/COUNT/MIN/MAX read
+  the cache through `dataForRows:column:groups:function:groupBy:error:`;
+  exact-decimal parse/finite checks produce
+  `MADReportRenderErrorAggregateValueUnrepresentable`. Group/page/report scope
+  selects row IDs and group keys accordingly. `MADDocumentRenderDataSource`
+  caches typed results in a 256-entry render-local LRU keyed by generation,
+  query/field/function/scope, typed ancestor group keys and ordered group
+  columns, page membership and sort signature; report-scope entries are
+  protected from page/group displacement within the same 256 bound. It clears
+  on pin change and never stores failures. Invalid functions/scopes and
+  nonnumeric SUM/AVG are refused (Enum remains accepted as integer-backed);
+  text MIN/MAX use the report LSASC collation. New aggregate functions and
+  native UI changes remain owner decisions in `DESIGN-012`; bounded First/Last
+  and remaining exact-decimal first-evaluation costs are recorded in
+  `DEBT-013`/`DEBT-014`, with near-limit AVG precision in `BUG-062`.
 
 ### Bounds and the eleven-column sample
 

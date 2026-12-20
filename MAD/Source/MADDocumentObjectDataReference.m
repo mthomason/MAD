@@ -10,6 +10,7 @@
 #import "MADImageResource.h"
 #import "MADValueProvider.h"
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 #import <MADFoundation/MADDataColumn.h>
 #include <math.h>
 #import "RptqDocumentElement+Extras.h"
@@ -509,6 +510,7 @@ static NSError *MADAggregateDefinitionError(MADDocumentObjectDataReferenceAggreg
 }
 
 - (NSString *)formattedStringForValue:(id)value error:(NSError * __autoreleasing *)error {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_format_calls);
 	RptqDocumentElementAggregate *aggItem = self.item;
 	RptqDatabaseSchemaField *schemaField = aggItem.aggregateField.databaseSchemaField;
 	if (!aggItem || !schemaField) {

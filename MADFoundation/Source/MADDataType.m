@@ -7,6 +7,7 @@
 //
 
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 #import <MADFoundation/NSData+Comparison.h>
 #import <MADFoundation/NSString+Comparison.h>
 #import <Foundation/NSString.h>
@@ -134,7 +135,9 @@ NSString *MADDecimalCanonicalString(NSString *text) {
 	if (i != length) return nil;
 
 	size_t totalDigits = intLen + fracLen;
-	char *digits = (char *)malloc(totalDigits + 1);
+	char digitsStack[256];
+	BOOL digitsHeap = totalDigits + 1 > sizeof(digitsStack);
+	char *digits = digitsHeap ? (char *)malloc(totalDigits + 1) : digitsStack;
 	if (digits == NULL) return nil;
 	if (intLen > 0) memcpy(digits, bytes + intStart, intLen);
 	if (fracLen > 0) memcpy(digits + intLen, bytes + fracStart, fracLen);
@@ -144,7 +147,7 @@ NSString *MADDecimalCanonicalString(NSString *text) {
 	size_t lead = 0;
 	while (lead < totalDigits && digits[lead] == '0') lead++;
 	if (lead == totalDigits) {
-		free(digits);
+		if (digitsHeap) free(digits);
 		return @"0";
 	}
 	long long normalizedPoint = point - (long long)lead;
@@ -152,7 +155,7 @@ NSString *MADDecimalCanonicalString(NSString *text) {
 	while (end > lead + 1 && digits[end - 1] == '0') end--;
 	size_t sigLen = end - lead;
 	if (sigLen == 0 || sigLen > 38) {
-		free(digits);
+		if (digitsHeap) free(digits);
 		return nil;
 	}
 	long long integerDigits = normalizedPoint > 0 ? normalizedPoint : 0;
@@ -160,14 +163,16 @@ NSString *MADDecimalCanonicalString(NSString *text) {
 	if (normalizedPoint < 0) fractionDigits = sigLen - normalizedPoint;
 	else if (normalizedPoint < (long long)sigLen) fractionDigits = (long long)sigLen - normalizedPoint;
 	if (integerDigits > 38 || fractionDigits > 38) {
-		free(digits);
+		if (digitsHeap) free(digits);
 		return nil;
 	}
 	size_t outLen = (negative ? 1 : 0) + (integerDigits > 0 ? (size_t)integerDigits : 1) +
 		(fractionDigits > 0 ? (size_t)fractionDigits + 1 : 0) + 1;
-	char *out = (char *)malloc(outLen);
+	char outStack[128];
+	BOOL outHeap = outLen > sizeof(outStack);
+	char *out = outHeap ? (char *)malloc(outLen) : outStack;
 	if (out == NULL) {
-		free(digits);
+		if (digitsHeap) free(digits);
 		return nil;
 	}
 	size_t pos = 0;
@@ -196,9 +201,15 @@ NSString *MADDecimalCanonicalString(NSString *text) {
 		}
 	}
 	out[pos] = '\0';
-	free(digits);
-	NSString *result = [[NSString alloc] initWithBytes:out length:pos encoding:NSUTF8StringEncoding];
-	free(out);
+	NSString *result = nil;
+	if (range.location == 0 && range.length == byteLength && pos == byteLength &&
+		memcmp(out, raw, pos) == 0) {
+		result = [text copy];
+	} else {
+		result = [[NSString alloc] initWithBytes:out length:pos encoding:NSUTF8StringEncoding];
+	}
+	if (outHeap) free(out);
+	if (digitsHeap) free(digits);
 	return result;
 }
 
@@ -338,7 +349,10 @@ NSDecimalNumber *MADDecimalNumberFromString(NSString *text) {
 	if (byteLength == 0 || byteLength > (NSUInteger)INT_MAX) return nil;
 	const char *raw = canonical.UTF8String;
 	if (raw == NULL) return nil;
-	char *buffer = (char *)malloc(byteLength + 32);
+	char stackBuffer[512];
+	size_t bufferSize = byteLength + 32;
+	BOOL bufferHeap = bufferSize > sizeof(stackBuffer);
+	char *buffer = bufferHeap ? (char *)malloc(bufferSize) : stackBuffer;
 	if (buffer == NULL) return nil;
 	size_t out = 0;
 	size_t index = 0;
@@ -362,20 +376,20 @@ NSDecimalNumber *MADDecimalNumberFromString(NSString *text) {
 		} else if (c == '.' && !sawPoint) {
 			sawPoint = YES;
 		} else {
-			free(buffer);
+			if (bufferHeap) free(buffer);
 			return nil;
 		}
 	}
 	if (!sawDigit) {
-		free(buffer);
+		if (bufferHeap) free(buffer);
 		return nil;
 	}
 	if (!started) buffer[out++] = '0';
 	size_t exactLength = out;
 	if (fractionalDigits > 0) {
-		int written = snprintf(buffer + out, byteLength + 32 - out, "e-%lu", (unsigned long)fractionalDigits);
+		int written = snprintf(buffer + out, bufferSize - out, "e-%lu", (unsigned long)fractionalDigits);
 		if (written < 0) {
-			free(buffer);
+			if (bufferHeap) free(buffer);
 			return nil;
 		}
 		exactLength += (size_t)written;
@@ -383,10 +397,10 @@ NSDecimalNumber *MADDecimalNumberFromString(NSString *text) {
 		buffer[out] = '\0';
 	}
 	NSString *exact = [[NSString alloc] initWithBytes: buffer length: exactLength encoding: NSUTF8StringEncoding];
-	free(buffer);
+	if (bufferHeap) free(buffer);
 	if (exact == nil) return nil;
 	NSDecimalNumber *number = [NSDecimalNumber decimalNumberWithString:exact
-																locale:@{ NSLocaleDecimalSeparator: @"." }];
+																	locale:@{ NSLocaleDecimalSeparator: @"." }];
 	if (number == nil || [number isEqualToNumber:[NSDecimalNumber notANumber]]) return nil;
 	return number;
 }
@@ -552,3 +566,111 @@ SEL MADDataTypeSelectorForSorting(MADDataType dataType) {
 			break;
 	}
 }
+
+#if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#define MAD_AGGREGATE_DIAGNOSTIC_TLS __declspec(thread)
+#else
+#define MAD_AGGREGATE_DIAGNOSTIC_TLS _Thread_local
+#endif
+
+static MAD_AGGREGATE_DIAGNOSTIC_TLS MADAggregateDiagnosticContext *MADAggregateDiagnosticActiveContext;
+static MAD_AGGREGATE_DIAGNOSTIC_TLS MADAggregateDiagnosticContext MADAggregateDiagnosticDefaultContext;
+
+static const char * const MADAggregateDiagnosticCounterNames[MADDiag_counter_count] = {
+#define MAD_AGGREGATE_DIAG_NAME(name) #name,
+	MAD_AGGREGATE_DIAGNOSTIC_COUNTERS(MAD_AGGREGATE_DIAG_NAME)
+#undef MAD_AGGREGATE_DIAG_NAME
+};
+
+MADAggregateDiagnosticContext *MADAggregateDiagnosticCurrentContext(void) {
+	MADAggregateDiagnosticContext *context = MADAggregateDiagnosticActiveContext;
+	return context != NULL ? context : &MADAggregateDiagnosticDefaultContext;
+}
+
+void MADAggregateDiagnosticContextEnter(MADAggregateDiagnosticContext *context,
+										MADAggregateDiagnosticSave *save) {
+	if (save == NULL) return;
+	save->previous = MADAggregateDiagnosticActiveContext;
+	if (context != NULL) {
+		MADAggregateDiagnosticActiveContext = context;
+	}
+}
+
+void MADAggregateDiagnosticContextLeave(MADAggregateDiagnosticSave *save) {
+	if (save == NULL) return;
+	MADAggregateDiagnosticActiveContext = save->previous;
+}
+
+void MADAggregateDiagnosticContextReset(MADAggregateDiagnosticContext *context) {
+	if (context == NULL) return;
+	for (size_t index = 0; index < (size_t)MADDiag_counter_count; index++) {
+		context->counters.values[index] = 0;
+	}
+}
+
+void MADAggregateDiagnosticsReset(void) {
+	MADAggregateDiagnosticContextReset(MADAggregateDiagnosticCurrentContext());
+}
+
+void MADAggregateDiagnosticContextMerge(MADAggregateDiagnosticContext *destination,
+										const MADAggregateDiagnosticContext *source) {
+	if (destination == NULL || source == NULL) return;
+	MADAggregateDiagnosticsMergeCounters(destination, &source->counters);
+}
+
+void MADAggregateDiagnosticsMergeCounters(MADAggregateDiagnosticContext *destination,
+										  const MADAggregateDiagnosticCounters *source) {
+	if (destination == NULL || source == NULL) return;
+	for (size_t index = 0; index < (size_t)MADDiag_counter_count; index++) {
+		destination->counters.values[index] += source->values[index];
+	}
+}
+
+size_t MADAggregateDiagnosticsFormatSummaryForContext(const MADAggregateDiagnosticContext *context,
+													  char *buffer, size_t capacity, const char *tag) {
+	if (buffer == NULL || capacity == 0) return 0;
+	if (context == NULL) {
+		buffer[0] = '\0';
+		return 0;
+	}
+	size_t used = 0;
+	int written = snprintf(buffer, capacity, "MAD_AGG_DIAG tag=%s", tag != NULL && tag[0] != '\0' ? tag : "run");
+	if (written < 0) { buffer[0] = '\0'; return 0; }
+	used = (size_t)written < capacity ? (size_t)written : capacity - 1;
+	for (size_t index = 0; index < (size_t)MADDiag_counter_count; index++) {
+		uint64_t value = context->counters.values[index];
+		if (value == 0) continue;
+		if (used + 3 >= capacity) break;
+		written = snprintf(buffer + used, capacity - used, " %s=%llu",
+						   MADAggregateDiagnosticCounterNames[index], (unsigned long long)value);
+		if (written < 0) break;
+		size_t step = (size_t)written;
+		if (used + step >= capacity) { used = capacity - 1; break; }
+		used += step;
+	}
+	buffer[used] = '\0';
+	return used;
+}
+
+size_t MADAggregateDiagnosticsFormatSummary(char *buffer, size_t capacity, const char *tag) {
+	return MADAggregateDiagnosticsFormatSummaryForContext(MADAggregateDiagnosticCurrentContext(),
+														  buffer, capacity, tag);
+}
+
+void MADAggregateDiagnosticsWriteSummaryForContext(FILE *stream,
+												   const MADAggregateDiagnosticContext *context,
+												   const char *tag) {
+	if (stream == NULL) return;
+	char buffer[8192];
+	MADAggregateDiagnosticsFormatSummaryForContext(context, buffer, sizeof(buffer), tag);
+	fprintf(stream, "%s\n", buffer);
+	fflush(stream);
+}
+
+void MADAggregateDiagnosticsWriteSummary(FILE *stream, const char *tag) {
+	MADAggregateDiagnosticsWriteSummaryForContext(stream, MADAggregateDiagnosticCurrentContext(), tag);
+}
+
+#endif

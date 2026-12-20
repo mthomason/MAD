@@ -96,9 +96,6 @@ static void testAggregateFunctionNameMapping(void) {
 		@(MTAggregateFunctionTypeMean): @"AVG",
 		@(MTAggregateFunctionTypeMin): @"MIN",
 		@(MTAggregateFunctionTypeSum): @"SUM",
-		// Unknown and unset fall through to the SUM default.
-		@(MTAggregateFunctionTypeUnknown): @"SUM",
-		@(MTAggregateFunctionTypeNotSet): @"SUM",
 	};
 
 	// GNUstep types the enumeration block as (id<NSCopying>, id, BOOL *), so the
@@ -156,6 +153,97 @@ static void testExactDecimalColumnsUseExactAggregateFunctions(void) {
 	}
 }
 
+
+#pragma mark - Invalid function, scope and field type
+
+static NSDictionary *parametersWithColumnType(MADDataType type,
+											  MTAggregateFunctionType function,
+											  MTAggregateGroupByType groupBy) {
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"main.tbl.amount"];
+	column.type = type;
+	return @{
+		@(MADParametersQueryCacheAggregateTableName): @"main.tbl",
+		@(MADParametersQueryCacheAggregateGroupByType): @(groupBy),
+		@(MADParametersQueryCacheAggregateAggregateFunctionType): @(function),
+		@(MADParametersQueryCacheAggregateFieldKey): @"main.tbl.amount",
+		@(MADParametersQueryCacheAggregatePredicates): @[],
+		@(MADParametersQueryCacheAggregateFieldDescriptors): @{ @"main.tbl.amount": column },
+		@(MADParametersQueryCacheAggregateRowids): @[ @1 ],
+	};
+}
+
+static void testUnknownAndUnsetAggregateFunctionsAreRefused(void) {
+	MTAggregateFunctionType invalid[] = {
+		MTAggregateFunctionTypeUnknown,
+		MTAggregateFunctionTypeNotSet,
+		(MTAggregateFunctionType)1,
+		(MTAggregateFunctionType)99,
+	};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		NSDictionary *parameters = parametersWithGroupBy(MTAggregateGroupByTypePage,
+														 invalid[i], nil, @[ @1 ]);
+		MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
+		NSError *error = nil;
+		NSString *sql = [query getSql:&error];
+		MAD_PASS(sql == nil, "unsupported function %d must not become SQL", (int)invalid[i]);
+		MAD_PASS(error != nil, "unsupported function reports an error");
+		MAD_PASS_EQUAL(error.domain, NSStringFromClass([MADQueryCacheAggregateFunction class]), "unsupported function error domain");
+	}
+}
+
+static void testUnsupportedAggregateScopeIsRefused(void) {
+	NSDictionary *parameters = parametersWithGroupBy(MTAggregateGroupByUnknown,
+													 MTAggregateFunctionTypeSum, nil, nil);
+	MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
+	NSError *error = nil;
+	MAD_PASS([query getSql:&error] == nil, "an unknown scope must not become an unfiltered report aggregate");
+	MAD_PASS(error != nil, "unknown scope reports an error");
+}
+
+static void testArithmeticAggregatesRequireNumericField(void) {
+	MADDataType unsupported[] = { MADDataTypeString, MADDataTypeBlob, MADDataTypeDate, MADDataTypeUnknown };
+	for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
+		for (int f = 0; f < 2; f++) {
+			MTAggregateFunctionType function = f == 0 ? MTAggregateFunctionTypeSum : MTAggregateFunctionTypeMean;
+			NSDictionary *parameters = parametersWithColumnType(unsupported[i], function, MTAggregateGroupByTypePage);
+			MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
+			NSError *error = nil;
+			MAD_PASS([query getSql:&error] == nil, "%d over %s must be refused", (int)function,
+					 [NSStringFromMADDataType(unsupported[i]) UTF8String]);
+			MAD_PASS(error != nil, "unsupported aggregate type reports an error");
+		}
+		NSDictionary *countParameters = parametersWithColumnType(unsupported[i], MTAggregateFunctionTypeCount,
+																 MTAggregateGroupByTypePage);
+		MADQueryCacheAggregateFunction *countQuery = [[MADQueryCacheAggregateFunction alloc] initWithObject:countParameters];
+		MAD_PASS([countQuery getSql:NULL] != nil, "COUNT supports %s", [NSStringFromMADDataType(unsupported[i]) UTF8String]);
+	}
+	MADDataType supported[] = { MADDataTypeInteger, MADDataTypeDouble, MADDataTypeDecimal };
+	for (size_t i = 0; i < sizeof(supported) / sizeof(supported[0]); i++) {
+		NSDictionary *parameters = parametersWithColumnType(supported[i], MTAggregateFunctionTypeSum,
+															MTAggregateGroupByTypePage);
+		MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
+		MAD_PASS([query getSql:NULL] != nil, "SUM supports %s", [NSStringFromMADDataType(supported[i]) UTF8String]);
+	}
+}
+
+static void testTextMinMaxUseReportCollation(void) {
+	NSDictionary *minParameters = parametersWithColumnType(MADDataTypeString,
+														   MTAggregateFunctionTypeMin, MTAggregateGroupByTypePage);
+	MADQueryCacheAggregateFunction *minQuery = [[MADQueryCacheAggregateFunction alloc] initWithObject:minParameters];
+	MAD_PASS_EQUAL([minQuery getSql:NULL],
+		@"SELECT MIN(main.tbl.amount COLLATE LSASC) FROM main.tbl WHERE rowid = 1", "text MIN uses LSASC");
+	NSDictionary *maxParameters = parametersWithColumnType(MADDataTypeString,
+														   MTAggregateFunctionTypeMax, MTAggregateGroupByTypePage);
+	MADQueryCacheAggregateFunction *maxQuery = [[MADQueryCacheAggregateFunction alloc] initWithObject:maxParameters];
+	MAD_PASS_EQUAL([maxQuery getSql:NULL],
+		@"SELECT MAX(main.tbl.amount COLLATE LSASC) FROM main.tbl WHERE rowid = 1", "text MAX uses LSASC");
+	NSDictionary *numericParameters = parametersWithColumnType(MADDataTypeInteger,
+															   MTAggregateFunctionTypeMin, MTAggregateGroupByTypePage);
+	MADQueryCacheAggregateFunction *numericQuery = [[MADQueryCacheAggregateFunction alloc] initWithObject:numericParameters];
+	MAD_PASS_EQUAL([numericQuery getSql:NULL],
+		@"SELECT MIN(main.tbl.amount) FROM main.tbl WHERE rowid = 1", "numeric MIN needs no collate");
+}
+
 #pragma mark - Enum string mappers
 
 static void testNSStringFromMADAggregateFunctionType(void) {
@@ -202,6 +290,10 @@ MAD_TEST_MAIN("MADQueryCacheAggregateFunctionTests",
 	MAD_TEST(testAggregateFunctionNameMapping),
 	MAD_TEST(testAggregateQueryType),
 	MAD_TEST(testExactDecimalColumnsUseExactAggregateFunctions),
+	MAD_TEST(testUnknownAndUnsetAggregateFunctionsAreRefused),
+	MAD_TEST(testUnsupportedAggregateScopeIsRefused),
+	MAD_TEST(testArithmeticAggregatesRequireNumericField),
+	MAD_TEST(testTextMinMaxUseReportCollation),
 	MAD_TEST(testNSStringFromMADAggregateFunctionType),
 	MAD_TEST(testNSStringFromMADAggregateGroupByType),
 	MAD_TEST(testNSStringFromMADParametersQueryCacheAggregate),

@@ -55870,6 +55870,402 @@
           }
         }
       }
+    },
+    "Only First and Last are evaluated from their scope's rows.": {
+      "comment": "Failure reason when a non-First/Last aggregate reaches the in-memory path.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur FIRST und LAST werden aus den Zeilen ihres Bereichs ausgewertet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo FIRST y LAST se evalúan a partir de las filas de su ámbito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FIRST と LAST のみがそのスコープの行から評価されます。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Somente FIRST e LAST são avaliados a partir das linhas de seu escopo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有 FIRST 和 LAST 会从其范围的行中计算。"
+          }
+        }
+      }
+    },
+    "The aggregate %@ could not read its scope's rows.": {
+      "comment": "Error when an in-memory aggregate cannot read rows because the report has no result table; %@ is the function name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation %@ konnte die Zeilen ihres Bereichs nicht lesen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación %@ no pudo leer las filas de su ámbito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計 %@ がそのスコープの行を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação %@ não pôde ler as linhas de seu escopo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合 %@ 无法读取其范围的行。"
+          }
+        }
+      }
+    },
+    "The aggregate %@ requires a numeric field.": {
+      "comment": "Error when SUM or AVG is used on a non-numeric field; %@ is the function name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation %@ erfordert ein numerisches Feld."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación %@ requiere un campo numérico."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計 %@ には数値フィールドが必要です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação %@ requer um campo numérico."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合 %@ 需要数值字段。"
+          }
+        }
+      }
+    },
+    "The aggregate could not read its scope's rows because the scope is unavailable.": {
+      "comment": "Error when an aggregate's group-by scope is not one of report, page or group.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation konnte die Zeilen ihres Bereichs nicht lesen, weil der Bereich nicht verfügbar ist."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación no pudo leer las filas de su ámbito porque el ámbito no está disponible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スコープを利用できないため、集計がそのスコープの行を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação não pôde ler as linhas de seu escopo porque o escopo não está disponível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "范围不可用，因此聚合无法读取其范围的行。"
+          }
+        }
+      }
+    },
+    "The aggregate does not name a supported scope.": {
+      "comment": "Failure reason when an aggregate group-by type is unknown.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregation bezeichnet keinen unterstützten Bereich."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La agregación no indica un ámbito compatible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計がサポートされているスコープを指定していません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A agregação não indica um escopo compatível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合未指定支持的范围。"
+          }
+        }
+      }
+    },
+    "The aggregate function is not supported for this calculation.": {
+      "comment": "Error when an aggregate has an unsupported function.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregatfunktion wird für diese Berechnung nicht unterstützt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La función de agregado no es compatible con este cálculo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この計算ではこの集計関数はサポートされていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A função de agregação não é compatível com este cálculo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此计算不支持该聚合函数。"
+          }
+        }
+      }
+    },
+    "The aggregate function is not supported.": {
+      "comment": "Error when an aggregate element names an unknown function.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Aggregatfunktion wird nicht unterstützt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La función de agregado no es compatible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この集計関数はサポートされていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A função de agregação não é compatível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持该聚合函数。"
+          }
+        }
+      }
+    },
+    "The aggregate function type %d is not one of SUM, AVG, COUNT, MIN, MAX, FIRST or LAST.": {
+      "comment": "Failure reason naming an unsupported aggregate function type.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Aggregatfunktionstyp %d ist keiner von SUM, AVG, COUNT, MIN, MAX, FIRST oder LAST."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El tipo de función de agregado %d no es SUM, AVG, COUNT, MIN, MAX, FIRST ni LAST."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計関数タイプ %d は SUM、AVG、COUNT、MIN、MAX、FIRST、LAST のいずれでもありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O tipo de função de agregação %d não é SUM, AVG, COUNT, MIN, MAX, FIRST nem LAST."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合函数类型 %d 不是 SUM、AVG、COUNT、MIN、MAX、FIRST 或 LAST 之一。"
+          }
+        }
+      }
+    },
+    "The aggregate group-by type %d is not report, page or group.": {
+      "comment": "Failure reason naming an unsupported aggregate scope.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Gruppierungstyp %d der Aggregation ist nicht Bericht, Seite oder Gruppe."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El tipo de agrupación de agregado %d no es informe, página ni grupo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "集計のグループ化タイプ %d はレポート、ページ、グループのいずれでもありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O tipo de agrupamento da agregação %d não é relatório, página nem grupo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚合的分组类型 %d 不是报表、页面或分组。"
+          }
+        }
+      }
+    },
+    "The aggregate scope is not supported.": {
+      "comment": "Error when an aggregate element names an unknown scope.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Aggregationsbereich wird nicht unterstützt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El ámbito del agregado no es compatible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この集計スコープはサポートされていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O escopo da agregação não é compatível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持该聚合范围。"
+          }
+        }
+      }
+    },
+    "The field '%1$@' has type %2$@; %3$@ supports only numeric fields.": {
+      "comment": "Failure reason when an aggregate function is applied to an incompatible field type; %1$@ is the field key, %2$@ the type, %3$@ the function.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Feld '%1$@' hat den Typ %2$@; %3$@ unterstützt nur numerische Felder."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El campo '%1$@' tiene el tipo %2$@; %3$@ solo admite campos numéricos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フィールド '%1$@' の型は %2$@ です。%3$@ は数値フィールドのみをサポートします。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O campo '%1$@' tem o tipo %2$@; %3$@ suporta apenas campos numéricos."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字段 '%1$@' 的类型为 %2$@；%3$@ 仅支持数值字段。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
