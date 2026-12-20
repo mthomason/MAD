@@ -25,6 +25,17 @@
 #define MAD_AGGREGATE_DIAGNOSTIC_COUNTERS(X) \
 	X(layout_passes) \
 	X(layout_skips) \
+	X(layout_identity_computes) \
+	X(layout_record_encodes) \
+	X(layout_record_decodes) \
+	X(layout_record_legacy_decodes) \
+	X(layout_record_validation_failures) \
+	X(layout_decoded_cache_hits) \
+	X(layout_decoded_cache_misses) \
+	X(layout_decoded_cache_evictions) \
+	X(layout_decoded_cache_oversized) \
+	X(layout_decoded_cache_clears) \
+	X(layout_decoded_cache_peak_bytes) \
 	X(formatter_rows_scanned) \
 	X(page_builds) \
 	X(page_build_failures) \

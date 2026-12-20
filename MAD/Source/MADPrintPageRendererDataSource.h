@@ -40,6 +40,9 @@ typedef NS_ENUM(NSInteger, MADReportRenderErrorCode) {
 	/// The page-index or page-layout cache database could not be opened or
 	/// initialized.  No pages are reported; the shared cache is untouched.
 	MADReportRenderErrorCacheInitializationFailed = 6,
+	/// A derived layout record or store failed validation and could not be
+	/// rebuilt from the pinned verified rows; no partial page is presented.
+	MADReportRenderErrorDerivedLayoutCorrupt = 7,
 };
 
 /// The affected element's store identifier (NSNumber), when one is available.

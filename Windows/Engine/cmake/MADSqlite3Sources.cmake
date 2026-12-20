@@ -20,6 +20,7 @@
 
 set(MADSQLITE3_SOURCES
 	"${SOURCE_DIR}/MADArrayCaching.m"
+	"${SOURCE_DIR}/MADLayoutRecord.m"
 	"${SOURCE_DIR}/MADDataTableFast.m"
 	"${SOURCE_DIR}/MADDataTableObjectEnumerator.m"
 	"${SOURCE_DIR}/MADDataTableSingleColumnEnumerator.m"
