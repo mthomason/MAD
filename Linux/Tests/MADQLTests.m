@@ -723,46 +723,84 @@ static BOOL MADQLWorkspacePathsAllRemoved(NSArray<NSString *> *paths, NSString *
 }
 
 @interface MADQLTestWorkspaceConcurrentWorker : NSObject
-@property (nonatomic, strong) MADQLBoundStatement *boundStatement;
+@property (nonatomic, copy) NSString *query;
 @property (nonatomic, copy) NSDictionary<NSString *, NSURL *> *urls;
 @property (nonatomic, assign) BOOL finished;
 @property (nonatomic, assign) BOOL succeeded;
 @property (nonatomic, copy) NSString *failure;
+- (BOOL)isFinished;
+- (BOOL)isSucceeded;
+- (NSString *)failureMessage;
 @end
 
 @implementation MADQLTestWorkspaceConcurrentWorker
 - (void)run:(id)__unused unused {
 	@autoreleasepool {
+		BOOL succeeded = NO;
+		NSString *failure = nil;
 		@try {
 			NSUInteger mark = [MADQLTestWorkspaceObserver mark];
 			NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(self.urls);
-			NSError *error = nil;
-			MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
-			provider.urls = self.urls;
-			MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: self.boundStatement
-																		 bindings: bindings
-																		 provider: provider
-																		  options: nil];
-			MADQueryResult *result = self.boundStatement != nil ? [executor executeWithError: &error] : nil;
-			NSArray<NSArray *> *rows = result.rows;
-			NSArray<NSString *> *paths = [MADQLTestWorkspaceObserver createdPathsSinceMark: mark];
-			NSString *leaked = nil;
-			BOOL removed = MADQLWorkspacePathsAllRemoved(paths, &leaked);
-			BOOL succeeded = (self.boundStatement != nil && result != nil && error == nil &&
-							  result.rowCount > 0 && rows.count == result.rowCount &&
-							  paths.count > 0 && removed);
-			self.succeeded = succeeded;
-			if (!succeeded) {
-				self.failure = [NSString stringWithFormat: @"bound=%d result=%d error=%@ rows=%lu workspaces=%lu removed=%d leaked=%@",
-								self.boundStatement != nil ? 1 : 0, result != nil ? 1 : 0,
-								error.localizedDescription ?: @"none", (unsigned long)rows.count,
-								(unsigned long)paths.count, removed ? 1 : 0, leaked ?: @"none"];
+			MADQLStatementParseResult *parsed = MADQLParseStatement(self.query);
+			MADQLBoundStatement *bound = parsed.succeeded
+				? [MADQLBinder bindStatement: parsed.statement bindings: bindings catalog: nil]
+				: nil;
+			if (!parsed.succeeded) {
+				failure = [NSString stringWithFormat: @"query parse failed: %@", parsed.diagnostics];
+			} else if (bound == nil || !bound.succeeded) {
+				failure = [NSString stringWithFormat: @"query bind failed: %@", bound.diagnostics ?: @[]];
+			} else {
+				NSError *error = nil;
+				MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+				provider.urls = self.urls;
+				MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																				 bindings: bindings
+																				 provider: provider
+																				  options: nil];
+				MADQueryResult *result = [executor executeWithError: &error];
+				NSArray<NSArray *> *rows = result.rows;
+				NSArray<NSString *> *paths = [MADQLTestWorkspaceObserver createdPathsSinceMark: mark];
+				NSString *leaked = nil;
+				BOOL removed = MADQLWorkspacePathsAllRemoved(paths, &leaked);
+				succeeded = (result != nil && error == nil &&
+							 result.rowCount > 0 && rows.count == result.rowCount &&
+							 paths.count > 0 && removed);
+				if (!succeeded) {
+					failure = [NSString stringWithFormat: @"result=%d error=%@ rows=%lu workspaces=%lu removed=%d leaked=%@",
+							   result != nil ? 1 : 0,
+							   error.localizedDescription ?: @"none", (unsigned long)rows.count,
+							   (unsigned long)paths.count, removed ? 1 : 0, leaked ?: @"none"];
+				}
 			}
 		} @catch (NSException *exception) {
-			self.failure = [NSString stringWithFormat: @"exception: %@", exception.reason ?: exception.name];
+			succeeded = NO;
+			failure = [NSString stringWithFormat: @"exception: %@", exception.reason ?: exception.name];
 		}
-		self.finished = YES;
+		@synchronized(self) {
+			self.succeeded = succeeded;
+			self.failure = failure;
+			self.finished = YES;
+		}
 	}
+}
+
+- (BOOL)isFinished {
+	@synchronized(self) { return self.finished; }
+}
+
+- (BOOL)isSucceeded {
+	@synchronized(self) { return self.succeeded; }
+}
+
+- (NSString *)failureMessage {
+	NSString *failure = nil;
+	@synchronized(self) {
+		failure = self.failure;
+#if !__has_feature(objc_arc)
+		failure = [[failure retain] autorelease];
+#endif
+	}
+	return failure;
 }
 @end
 
@@ -3824,36 +3862,28 @@ static void testWorkspaceOwnershipIsolatesRepeatedConcurrentExecutions(void) {
 	for (NSUInteger index = 0; index < workerCount; index++) {
 		[workerURLs addObject: MADQLBigFixture(80, [NSString stringWithFormat: @"workspace-observation-%lu.sqlite3", (unsigned long)index])];
 	}
-	MADQLStatementParseResult *parsed = MADQLParseStatement(query);
-	MAD_PASS(parsed.succeeded, "concurrent workspace query parses");
-	if (!parsed.succeeded) return;
-	MADQLBoundStatement *bound = [MADQLBinder bindStatement: parsed.statement
-													bindings: MADQLBindingsForSources(workerURLs[0])
-													 catalog: nil];
-	MAD_PASS(bound.succeeded, "concurrent workspace query binds: %s", [[bound.diagnostics description] UTF8String] ?: "(nil)");
-	if (bound == nil || !bound.succeeded) return;
 	NSMutableArray<NSString *> *failures = [NSMutableArray array];
 	NSUInteger rounds = 8;
 	for (NSUInteger round = 0; round < rounds; round++) {
 		NSMutableArray<MADQLTestWorkspaceConcurrentWorker *> *workers = [NSMutableArray arrayWithCapacity: workerCount];
 		for (NSUInteger index = 0; index < workerCount; index++) {
 			MADQLTestWorkspaceConcurrentWorker *worker = [[MADQLTestWorkspaceConcurrentWorker alloc] init];
-			worker.boundStatement = bound;
+			worker.query = query;
 			worker.urls = workerURLs[index];
 			[workers addObject: worker];
 			[NSThread detachNewThreadSelector: @selector(run:) toTarget: worker withObject: nil];
 		}
 		NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow: 30.0];
 		for (MADQLTestWorkspaceConcurrentWorker *worker in workers) {
-			while (!worker.finished && deadline.timeIntervalSinceNow > 0) {
+			while (![worker isFinished] && deadline.timeIntervalSinceNow > 0) {
 				[NSThread sleepForTimeInterval: 0.001];
 			}
-			if (!worker.finished) {
+			if (![worker isFinished]) {
 				[failures addObject: [NSString stringWithFormat: @"round %lu worker timed out", (unsigned long)round]];
 				break;
 			}
-			if (!worker.succeeded) {
-				[failures addObject: [NSString stringWithFormat: @"round %lu: %@", (unsigned long)round, worker.failure ?: @"unknown"]];
+			if (![worker isSucceeded]) {
+				[failures addObject: [NSString stringWithFormat: @"round %lu: %@", (unsigned long)round, [worker failureMessage] ?: @"unknown"]];
 			}
 		}
 		if (failures.count > 0) break;
