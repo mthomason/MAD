@@ -37,6 +37,7 @@
 #import "RptqDocumentSectionRows.h"
 #import "RptqQuery.h"
 #import "RptqQuery+Extras.h"
+#import <MAD/RptqStoreContext.h>
 
 #import <MADFoundation/madlog.h>
 #import <MADFoundation/MADAggregateDiagnostics.h>
@@ -92,9 +93,85 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 @interface MADReportPageBuilder () <MADDocumentObjectDataReferenceProtocol>
 @end
 
+// Prepared placement inputs for one stable element definition: the element's own
+// local frame (before the section origin is added) and its immutable line style.
+// Held only while the owning store context's edit revision is unchanged.  The
+// element key is weak so a deleted definition can be released; the pointer-keyed
+// map is never trusted across a revision or a context change.
+@interface MADPreparedElementDefinition : NSObject
+@property (nonatomic, weak, nullable) RptqDocumentElement *element;
+@property (nonatomic, assign) CGRect localFrame;
+@property (nonatomic, strong, nullable) MADReportLineStyle *style;
+@end
+@implementation MADPreparedElementDefinition
+@end
+
+// Upper bound on retained prepared definitions per builder; beyond it a definition
+// is prepared for the placement without being stored, so retained memory cannot
+// grow without bound on a pathological layout.
+static const NSUInteger MADReportPageBuilderPreparedDefinitionLimit = 8192;
+
 @implementation MADReportPageBuilder {
 	__weak NSObject <MADPrintPageRendererDataSourceProtocol> *_dataSource;
 	MADImageResourceStore *_imageResources;
+	NSMapTable<id, MADPreparedElementDefinition *> *_preparedDefinitions;
+	__weak RptqStoreContext *_preparedDefinitionsContext;
+	NSUInteger _preparedDefinitionsRevision;
+}
+
+// Starts a cached preparation generation for `context`, clearing prepared values
+// whenever the definition revision or the owning context changed.  Answers NO
+// when the document has no store context (synthetic or detached models), in which
+// case each placement is prepared directly without retaining anything.
+- (BOOL)prepareDefinitionCacheForContext:(nullable RptqStoreContext *)context {
+	if (context == nil) {
+		[_preparedDefinitions removeAllObjects];
+		_preparedDefinitions = nil;
+		_preparedDefinitionsContext = nil;
+		_preparedDefinitionsRevision = 0;
+		return NO;
+	}
+	NSUInteger revision = context.changeRevision;
+	if (_preparedDefinitions == nil) {
+		_preparedDefinitions = [NSMapTable mapTableWithKeyOptions: (NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality)
+													valueOptions: NSPointerFunctionsStrongMemory];
+		_preparedDefinitionsContext = context;
+		_preparedDefinitionsRevision = revision;
+		return YES;
+	}
+	if (_preparedDefinitionsContext != context || _preparedDefinitionsRevision != revision) {
+		[_preparedDefinitions removeAllObjects];
+		_preparedDefinitionsContext = context;
+		_preparedDefinitionsRevision = revision;
+	}
+	return YES;
+}
+
+- (void)prepareElement:(RptqDocumentElement *)item
+				cached:(BOOL)cached
+			localFrame:(CGRect *)outLocalFrame
+				 style:(MADReportLineStyle * _Nullable * _Nonnull)outStyle {
+	if (cached) {
+		MADPreparedElementDefinition *prepared = [_preparedDefinitions objectForKey: item];
+		if (prepared != nil && prepared.element == item) {
+			*outLocalFrame = prepared.localFrame;
+			*outStyle = prepared.style;
+			return;
+		}
+		if (prepared != nil) [_preparedDefinitions removeObjectForKey: item];
+		if (_preparedDefinitions.count < MADReportPageBuilderPreparedDefinitionLimit) {
+			MADPreparedElementDefinition *entry = [[MADPreparedElementDefinition alloc] init];
+			entry.element = item;
+			entry.localFrame = item.frame;
+			entry.style = [MADReportLineStyle styleForElement: item];
+			[_preparedDefinitions setObject: entry forKey: item];
+			*outLocalFrame = entry.localFrame;
+			*outStyle = entry.style;
+			return;
+		}
+	}
+	*outLocalFrame = item.frame;
+	*outStyle = [MADReportLineStyle styleForElement: item];
 }
 
 #pragma mark - The render side's geometry and preparation
@@ -423,6 +500,8 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 	sectionRepresentation.elementOffset = offsetElement;
 	sectionRepresentation.visibility = documentSection.visibility;
 
+	BOOL cacheDefinitions = [self prepareDefinitionCacheForContext: document.storeContext];
+
 	if (sectionRepresentation.visibility) {
 		NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = _dataSource;
 		NSEnumerator <RptqDocumentSectionRows *> *rowsEnumerator = documentSection.hasRows.objectEnumerator;
@@ -446,10 +525,14 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 					return nil;
 				}
 
-				// Where the element sits on the page: its own frame, offset by the
-				// section it lives in.  The line carries this frame, so a format that
-				// reads the walk places the line where the drawing would.
-				CGRect frame = ElementBounds(item.frame, rect.origin);
+				// Prepare the definition's own local frame and immutable style once per
+				// stable definition and context revision; each placement adds the actual
+				// section origin.  The line carries this frame, so a format that reads the
+				// walk places the line where the drawing would.
+				CGRect localFrame = CGRectZero;
+				MADReportLineStyle *lineStyle = nil;
+				[self prepareElement: item cached: cacheDefinitions localFrame: &localFrame style: &lineStyle];
+				CGRect frame = ElementBounds(localFrame, rect.origin);
 
 				// The element is built either way -- its text is resolved in its
 				// initializer -- and drawn only when there is a page to draw on.
@@ -463,7 +546,7 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 				// The element's styling is read here, while the page's read transaction
 				// is open, so a format that is not Core Graphics can spell the line the
 				// way MADElementStylizedText would have drawn it.
-				line.style = [MADReportLineStyle styleForElement: item];
+				line.style = lineStyle;
 				line.elementOffset = offsetElement;
 				offsetElement++;
 
