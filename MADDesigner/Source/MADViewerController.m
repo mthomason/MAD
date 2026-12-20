@@ -40,6 +40,16 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 @dynamic tabBarController;
 @synthesize document = _document, title = _title;
 
+- (void)didReceiveMemoryWarning {
+	[super didReceiveMemoryWarning];
+	// Release decoded derived-layout pages; they are disposable and re-read
+	// from the verified publication's layout store on demand.
+	MADocument *document = self.document;
+	if (document != nil) {
+		[document.reportFormatter purgeDecodedLayoutCaches];
+	}
+}
+
 + (BOOL)isRefreshCancellationError:(nullable NSError *)error {
 	return error != nil &&
 		[error.domain isEqualToString:MADOperationRefreshErrorDomain] &&

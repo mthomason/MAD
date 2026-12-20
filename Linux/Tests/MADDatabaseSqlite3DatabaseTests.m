@@ -16,6 +16,7 @@
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADSqlite3/MADArrayCaching.h>
+#import <MADSqlite3/MADLayoutRecord.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDataTableObjectEnumerator.h>
 #import <MADSqlite3/MADDataTableSingleColumnEnumerator.h>
@@ -1320,6 +1321,541 @@ static void testExecuteSQLIntoFastTablePreservesMixedTypesAndNonFiniteValidation
 	removeTempDirectory(tempDirectory);
 }
 
+static NSData *MADLayoutPortHex(NSString *hex) {
+	NSMutableData *data = [NSMutableData dataWithCapacity:hex.length / 2];
+	for (NSUInteger i = 0; i + 1 < hex.length; i += 2) {
+		NSUInteger high = [hex characterAtIndex:i], low = [hex characterAtIndex:i + 1];
+		unsigned v = (unsigned)((high <= '9' ? high - '0' : high - 'a' + 10) * 16 + (low <= '9' ? low - '0' : low - 'a' + 10));
+		uint8_t byte = (uint8_t)v;
+		[data appendBytes:&byte length:1];
+	}
+	return data;
+}
+
+static void MADLayoutPortExecSQL(NSURL *url, NSString *sql) {
+	sqlite3 *handle = NULL;
+	if (sqlite3_open(url.path.UTF8String, &handle) != SQLITE_OK) { sqlite3_close(handle); return; }
+	sqlite3_exec(handle, sql.UTF8String, NULL, NULL, NULL);
+	sqlite3_close(handle);
+}
+
+static NSString *MADLayoutPortDigestA(void) {
+	return @"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+}
+
+static NSString *MADLayoutPortDigestB(void) {
+	return @"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+}
+
+static MADArrayCaching *MADLayoutPortCache(NSURL *tempDirectory, MADArrayCachingDirectoryDouble *delegate,
+										   MADLayoutRecordKind kind, NSString *digest, NSUInteger budget, NSString *identifier) {
+	delegate.directory = tempDirectory;
+	NSSet *types = [NSSet setWithObjects:[NSArray class], [NSNumber class], nil];
+	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:identifier
+														  cachedDelegate:delegate
+																   types:types
+															  recordKind:kind
+														  identityDigest:digest
+													   decodedByteBudget:budget];
+	MAD_PASS([cache initializeDatabaseWithError:NULL], "layout cache initializes");
+	return cache;
+}
+
+static NSArray<NSNumber *> *MADLayoutPortPage(NSUInteger page) {
+	return @[ @(page * 100 + 1), @(page * 100 + 2), @(page * 100 + 3) ];
+}
+
+static void testLayoutRecordGoldenAndMalformed(void) {
+	const uint64_t values[] = { 0, 1, 0xffffffffffffffffULL, 0x0020000000000001ULL };
+	uint64_t hash = MADLayoutRecordHashIdentityString(@"abc");
+	MAD_PASS(hash == 0xe71fa2190541574bULL, "FNV-1a identity hash matches the reference value");
+	NSData *raw = MADLayoutRecordEncodeRowIDValues(values, 4, 7, 0x0102030405060708ULL, NULL);
+	NSData *fromNumbers = MADLayoutRecordEncodeRowIDs(@[ @0, @1, @(-1LL), @9007199254740993LL ], 7, 0x0102030405060708ULL, NULL);
+	NSData *golden = MADLayoutPortHex(@"4d414450473030310101000004000000070000000000000008070605040302013c3ec2373a9cd09100000000000000000100000000000000ffffffffffffffff0100000000002000");
+	MAD_PASS_EQUAL(raw, golden, "portable golden row-ID record");
+	MAD_PASS_EQUAL(fromNumbers, golden, "NSNumber row IDs use the exact same bits");
+	MAD_PASS(MADLayoutRecordIsModernRecord(golden), "modern record magic is recognized");
+	NSError *error = nil;
+	NSArray<NSNumber *> *decoded = MADLayoutRecordDecodeRowIDs(golden, 7, 0x0102030405060708ULL, &error);
+	MAD_PASS(decoded != nil, "golden row record decodes");
+	if (decoded != nil) {
+		MAD_PASS(decoded.count == 4 && decoded[2].unsignedLongLongValue == 0xffffffffffffffffULL &&
+				 decoded[3].unsignedLongLongValue == 0x0020000000000001ULL, "decoded row IDs preserve exact bits");
+	}
+	NSData *empty = MADLayoutRecordEncodeRowIDValues(NULL, 0, 0, 0, NULL);
+	MAD_PASS_EQUAL(empty, MADLayoutPortHex(@"4d414450473030310101000000000000000000000000000000000000000000003f4a5672840d2fd4"), "empty row record is golden");
+	NSError *inputError = nil;
+	MAD_PASS(MADLayoutRecordEncodeRowIDs(@[ @1.5 ], 0, 1, &inputError) == nil && inputError.code == MADLayoutRecordErrorInvalidInput,
+			 "floating-point row IDs are refused");
+	MADLayoutRecordSection sections[2] = {
+		{ (int16_t)5, 0xffffffffffffffffULL, 0xffffffffffffffffULL },
+		{ (int16_t)1, 0, 42 },
+	};
+	NSData *sectionData = MADLayoutRecordEncodeSectionValues(sections, 2, 2, 0xfedcba9876543210ULL, NULL);
+	NSData *sectionGolden = MADLayoutPortHex(@"4d41445047303031010200000200000002000000000000001032547698badcfe442ae6c1b9e0a07805000000ffffffffffffffffffffffffffffffff0100000000000000000000002a00000000000000");
+	MAD_PASS_EQUAL(sectionData, sectionGolden, "portable golden section record");
+	uint32_t count = 0;
+	const uint8_t *payload = NULL;
+	error = nil;
+	MAD_PASS(MADLayoutRecordValidate(sectionGolden, MADLayoutRecordKindSections, 2, 0xfedcba9876543210ULL, &count, &payload, &error),
+			 "golden section record validates");
+	if (payload != NULL) {
+		MADLayoutRecordSection first, second;
+		MADLayoutRecordReadSectionAt(payload, 0, &first);
+		MADLayoutRecordReadSectionAt(payload, 1, &second);
+		MAD_PASS(first.sectionType == 5 && first.groupLevel == UINT64_MAX && first.rowID == UINT64_MAX &&
+				 second.sectionType == 1 && second.groupLevel == 0 && second.rowID == 42, "section fields decode exactly");
+	}
+	MADLayoutRecordSection invalid = { (int16_t)8, 0, 0 };
+	error = nil;
+	MAD_PASS(MADLayoutRecordEncodeSectionValues(&invalid, 1, 0, 0, &error) == nil && error.code == MADLayoutRecordErrorInvalidSectionType,
+			 "out-of-range section type is refused on encode");
+
+	// Malformed records fail closed with the specific rejection reason.
+	MAD_PASS(!MADLayoutRecordValidate(nil, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error), "nil record rejected");
+	MAD_PASS(!MADLayoutRecordValidate(golden, MADLayoutRecordKindSections, 7, 0x0102030405060708ULL, &count, &payload, &error) &&
+			 error.code == MADLayoutRecordErrorInvalidKind, "kind mismatch rejected");
+	MAD_PASS(!MADLayoutRecordValidate(golden, MADLayoutRecordKindRowIDs, 8, 0x0102030405060708ULL, &count, &payload, &error) &&
+			 error.code == MADLayoutRecordErrorPageIdentityMismatch, "page identity mismatch rejected");
+	MAD_PASS(!MADLayoutRecordValidate(golden, MADLayoutRecordKindRowIDs, 7, 1ULL, &count, &payload, &error) &&
+			 error.code == MADLayoutRecordErrorContentIdentityMismatch, "content identity mismatch rejected");
+	NSMutableData *mutated = [golden mutableCopy];
+	((uint8_t *)mutated.mutableBytes)[40] ^= 0x01;
+	MAD_PASS(!MADLayoutRecordValidate(mutated, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error) &&
+			 error.code == MADLayoutRecordErrorChecksumMismatch, "payload corruption fails checksum");
+	NSMutableData *badVersion = [golden mutableCopy];
+	((uint8_t *)badVersion.mutableBytes)[8] = 2;
+	MAD_PASS(!MADLayoutRecordValidate(badVersion, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error) &&
+			 error.code == MADLayoutRecordErrorUnsupportedVersion, "unsupported version rejected");
+	NSMutableData *badFlags = [golden mutableCopy];
+	((uint8_t *)badFlags.mutableBytes)[10] = 1;
+	MAD_PASS(!MADLayoutRecordValidate(badFlags, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error) &&
+			 error.code == MADLayoutRecordErrorUnsupportedFlags, "unknown flags rejected");
+	NSData *truncated = [golden subdataWithRange:NSMakeRange(0, golden.length - 1)];
+	MAD_PASS(!MADLayoutRecordValidate(truncated, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error) &&
+			 error.code == MADLayoutRecordErrorInvalidLength, "truncated record rejected");
+	NSMutableData *overflow = [golden mutableCopy];
+	((uint8_t *)overflow.mutableBytes)[12] = 0xff;
+	((uint8_t *)overflow.mutableBytes)[13] = 0xff;
+	((uint8_t *)overflow.mutableBytes)[14] = 0xff;
+	((uint8_t *)overflow.mutableBytes)[15] = 0xff;
+	MAD_PASS(!MADLayoutRecordValidate(overflow, MADLayoutRecordKindRowIDs, 7, 0x0102030405060708ULL, &count, &payload, &error) &&
+			 error.code == MADLayoutRecordErrorCountOverflow, "count overflow rejected before allocation");
+	MADLayoutRecordSection one = { (int16_t)5, UINT64_MAX, 1 };
+	NSMutableData *badSection = [MADLayoutRecordEncodeSectionValues(&one, 1, 0, 9, NULL) mutableCopy];
+	uint8_t *sectionBytes = (uint8_t *)badSection.mutableBytes;
+	sectionBytes[40] = 9;
+	uint64_t checksum = MADLayoutRecordHashBytes(sectionBytes + 8, 24, MADLayoutRecordChecksumSeed);
+	checksum = MADLayoutRecordHashBytes(sectionBytes + MADLayoutRecordHeaderSize, 20, checksum);
+	for (unsigned i = 0; i < 8; i++) sectionBytes[32 + i] = (uint8_t)((checksum >> (8u * i)) & 0xffu);
+	MAD_PASS(!MADLayoutRecordValidate(badSection, MADLayoutRecordKindSections, 0, 9, &count, &payload, &error) &&
+			 error.code == MADLayoutRecordErrorInvalidSectionType, "invalid section type rejected after checksum");
+}
+
+static void testLayoutStoreGoldenNamespacePublicationAndDamage(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	MADArrayCaching *cache = MADLayoutPortCache(tempDirectory, delegate, MADLayoutRecordKindRowIDs, MADLayoutPortDigestA(), 1048576, @"docHashih{612, 792}_gen");
+	MAD_PASS(cache.usesLayoutRecords, "versioned layout mode enabled");
+	MAD_PASS([cache.storeURL.lastPathComponent hasSuffix:@".madac"], "store is a .madac file");
+	MAD_PASS([cache.storeURL.lastPathComponent rangeOfString:@"_v2_"].location != NSNotFound, "store uses the isolated v2 namespace");
+	MAD_PASS(cache.state == MADArrayCachingStateEmpty, "new layout store is empty");
+	[cache beginBulkInserts];
+	for (NSUInteger i = 0; i < 3; i++) [cache addObject:MADLayoutPortPage(i)];
+	[cache endBulkInserts];
+	MAD_PASS(cache.bulkInsertError == nil, "bulk publication succeeds");
+	MAD_PASS(cache.count == 3 && cache.state == MADArrayCachingStateLoaded, "published store reports three pages");
+	NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:tempDirectory.path error:NULL];
+	MAD_PASS(files.count == 1, "only the versioned namespace file exists");
+	MAD_PASS_EQUAL([cache objectAtIndex:1], MADLayoutPortPage(1), "published page decodes exactly");
+	NSURL *storeURL = cache.storeURL;
+	[cache finalizeDatabase];
+	MAD_PASS(cache.decodedByteUsage == 0, "teardown clears decoded usage");
+
+	MADArrayCachingDirectoryDouble *delegate2 = [[MADArrayCachingDirectoryDouble alloc] init];
+	MADArrayCaching *reopened = MADLayoutPortCache(tempDirectory, delegate2, MADLayoutRecordKindRowIDs, MADLayoutPortDigestA(), 1048576, @"docHashih{612, 792}_gen");
+	MAD_PASS(reopened.count == 3 && reopened.state == MADArrayCachingStateLoaded, "unchanged publication reopens as a hit");
+	MAD_PASS_EQUAL([reopened objectAtIndex:1], MADLayoutPortPage(1), "reopened page decodes exactly");
+	[reopened finalizeDatabase];
+
+	// Damage page 0 payload without changing its length: open checks metadata
+	// only; the damaged page fails at access with a checksum error.
+	sqlite3 *handle = NULL;
+	if (sqlite3_open(storeURL.path.UTF8String, &handle) == SQLITE_OK) {
+		sqlite3_stmt *select = NULL;
+		if (sqlite3_prepare_v2(handle, "SELECT record FROM layout_pages_v1 WHERE page_index = 0;", -1, &select, NULL) == SQLITE_OK &&
+			sqlite3_step(select) == SQLITE_ROW) {
+			const void *blob = sqlite3_column_blob(select, 0);
+			int length = sqlite3_column_bytes(select, 0);
+			NSMutableData *broken = [NSMutableData dataWithBytes:blob length:(NSUInteger)length];
+			((uint8_t *)broken.mutableBytes)[45] ^= 0x5a;
+			sqlite3_stmt *update = NULL;
+			if (sqlite3_prepare_v2(handle, "UPDATE layout_pages_v1 SET record = ?1 WHERE page_index = 0;", -1, &update, NULL) == SQLITE_OK) {
+				sqlite3_bind_blob(update, 1, broken.bytes, (int)broken.length, SQLITE_TRANSIENT);
+				sqlite3_step(update);
+				sqlite3_finalize(update);
+			}
+		}
+		if (select != NULL) sqlite3_finalize(select);
+		sqlite3_close(handle);
+	}
+	MADArrayCachingDirectoryDouble *delegate3 = [[MADArrayCachingDirectoryDouble alloc] init];
+	MADArrayCaching *damaged = MADLayoutPortCache(tempDirectory, delegate3, MADLayoutRecordKindRowIDs, MADLayoutPortDigestA(), 1048576, @"docHashih{612, 792}_gen");
+	MAD_PASS(damaged.count == 3, "open validates metadata without scanning payloads");
+	id value = nil;
+	NSError *readError = nil;
+	MAD_PASS(![damaged objectAtIndex:0 object:&value error:&readError] && value == nil, "damaged page fails closed");
+	MAD_PASS_EQUAL(readError.domain, MADLayoutRecordErrorDomain, "damaged page error uses the layout record domain");
+	MAD_PASS(readError.code == MADLayoutRecordErrorChecksumMismatch, "damaged page reports checksum mismatch");
+	MAD_PASS_EQUAL([damaged objectAtIndex:1], MADLayoutPortPage(1), "undamaged pages remain readable");
+	MAD_PASS([damaged objectAtIndex:99 object:&value error:&readError] && value == nil && readError == nil, "out-of-range page is expected absence");
+	[damaged finalizeDatabase];
+	removeTempDirectory(tempDirectory);
+}
+
+static void testLayoutStoreRejectsIncompletePublicationAndRollsBack(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = tempDirectory;
+	NSSet *types = [NSSet setWithObjects:[NSArray class], [NSNumber class], nil];
+	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:@"atomicih{612, 792}_gen"
+														  cachedDelegate:delegate types:types
+															  recordKind:MADLayoutRecordKindRowIDs
+														  identityDigest:MADLayoutPortDigestA()
+													   decodedByteBudget:1048576];
+	MAD_PASS([cache initializeDatabaseWithError:NULL], "atomic layout cache opens");
+	NSArray<NSArray<NSNumber *> *> *original = @[ MADLayoutPortPage(0), MADLayoutPortPage(1) ];
+	[cache beginBulkInserts];
+	for (NSArray<NSNumber *> *page in original) [cache addObject:page];
+	[cache endBulkInserts];
+	MAD_PASS(cache.bulkInsertError == nil, "initial publication succeeds");
+	NSURL *storeURL = cache.storeURL;
+
+	// Failed replacement (encode error) rolls back and leaves the prior complete generation.
+	[cache beginBulkInserts];
+	[cache removeAllObjects];
+	[cache addObject:@[ @1, @2 ]];
+	[cache addObject:@[ @1.5 ]];
+	[cache endBulkInserts];
+	MAD_PASS(cache.bulkInsertError != nil, "failed replacement reports a bulk error");
+	MAD_PASS(cache.count == 2, "rollback preserves the published page count");
+	MAD_PASS_EQUAL([cache objectAtIndex:0], original[0], "rollback preserves page 0");
+	MAD_PASS_EQUAL([cache objectAtIndex:1], original[1], "rollback preserves page 1");
+	[cache purgeDecodedCache];
+
+	// Connection close before commit (process death) rolls back the open transaction.
+	[cache beginBulkInserts];
+	[cache removeAllObjects];
+	[cache addObject:@[ @9, @10 ]];
+	[cache finalizeDatabase];
+	MADArrayCachingDirectoryDouble *delegate2 = [[MADArrayCachingDirectoryDouble alloc] init];
+	MADArrayCaching *reopened = MADLayoutPortCache(tempDirectory, delegate2, MADLayoutRecordKindRowIDs, MADLayoutPortDigestA(), 1048576, @"atomicih{612, 792}_gen");
+	MAD_PASS(reopened.count == 2, "interrupted write keeps the previous publication");
+	MAD_PASS_EQUAL([reopened objectAtIndex:0], original[0], "interrupted write keeps page 0 content");
+	MAD_PASS_EQUAL([reopened objectAtIndex:1], original[1], "interrupted write keeps page 1 content");
+	[reopened finalizeDatabase];
+
+	// Manifest/coverage validation rejects damaged metadata.
+	NSData *good = [NSData dataWithContentsOfURL:storeURL];
+	struct { NSString *sql; MADLayoutRecordErrorCode code; } cases[] = {
+		{ @"UPDATE layout_manifest_v1 SET completed = 0;", MADLayoutRecordErrorStoreManifest },
+		{ @"UPDATE layout_manifest_v1 SET manifest_checksum = manifest_checksum + 1;", MADLayoutRecordErrorStoreManifest },
+		{ @"DELETE FROM layout_pages_v1 WHERE page_index = 1;", MADLayoutRecordErrorStoreCoverage },
+		{ @"INSERT INTO layout_pages_v1 (page_index, kind, record) VALUES (3, 1, x'00');", MADLayoutRecordErrorStoreCoverage },
+		{ @"UPDATE layout_pages_v1 SET kind = 2 WHERE page_index = 0;", MADLayoutRecordErrorStoreCoverage },
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		[good writeToURL:storeURL options:NSDataWritingAtomic error:NULL];
+		MADLayoutPortExecSQL(storeURL, cases[i].sql);
+		MADArrayCachingDirectoryDouble *probeDelegate = [[MADArrayCachingDirectoryDouble alloc] init];
+		probeDelegate.directory = tempDirectory;
+		MADArrayCaching *probe = [[MADArrayCaching alloc] initWithIdentifier:@"atomicih{612, 792}_gen"
+															  cachedDelegate:probeDelegate types:types
+																  recordKind:MADLayoutRecordKindRowIDs
+															  identityDigest:MADLayoutPortDigestA()
+														   decodedByteBudget:1048576];
+		NSError *initError = nil;
+		MAD_PASS(![probe initializeDatabaseWithError:&initError], "damaged metadata is rejected at open");
+		MAD_PASS(initError != nil && initError.code == cases[i].code, "damaged metadata reports the expected code");
+	}
+	removeTempDirectory(tempDirectory);
+}
+
+static NSData *MADLayoutPortReadRecord(NSURL *url, NSUInteger page) {
+	sqlite3 *handle = NULL;
+	if (sqlite3_open(url.path.UTF8String, &handle) != SQLITE_OK) { sqlite3_close(handle); return nil; }
+	sqlite3_stmt *select = NULL;
+	NSData *result = nil;
+	if (sqlite3_prepare_v2(handle, "SELECT record FROM layout_pages_v1 WHERE page_index = ?1;", -1, &select, NULL) == SQLITE_OK) {
+		sqlite3_bind_int64(select, 1, (sqlite3_int64)page);
+		if (sqlite3_step(select) == SQLITE_ROW) {
+			const void *blob = sqlite3_column_blob(select, 0);
+			int length = sqlite3_column_bytes(select, 0);
+			if (blob != NULL && length > 0) result = [NSData dataWithBytes:blob length:(NSUInteger)length];
+		}
+	}
+	if (select != NULL) sqlite3_finalize(select);
+	sqlite3_close(handle);
+	return result;
+}
+
+static BOOL MADLayoutPortWriteRecord(NSURL *url, NSUInteger page, NSData *record) {
+	sqlite3 *handle = NULL;
+	if (sqlite3_open(url.path.UTF8String, &handle) != SQLITE_OK) { sqlite3_close(handle); return NO; }
+	sqlite3_stmt *update = NULL;
+	BOOL ok = NO;
+	if (sqlite3_prepare_v2(handle, "UPDATE layout_pages_v1 SET record = ?1 WHERE page_index = ?2;", -1, &update, NULL) == SQLITE_OK) {
+		sqlite3_bind_blob(update, 1, record.bytes, (int)record.length, SQLITE_TRANSIENT);
+		sqlite3_bind_int64(update, 2, (sqlite3_int64)page);
+		ok = sqlite3_step(update) == SQLITE_DONE;
+	}
+	if (update != NULL) sqlite3_finalize(update);
+	sqlite3_close(handle);
+	return ok;
+}
+
+static void testLayoutStoreStressMutatedDuplicatedReorderedForeignAndLegacy(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	NSString *identifier = @"stressih{612, 792}_gen";
+	MADArrayCaching *cache = MADLayoutPortCache(tempDirectory, delegate, MADLayoutRecordKindRowIDs, MADLayoutPortDigestA(), 1048576, identifier);
+	[cache beginBulkInserts];
+	for (NSUInteger i = 0; i < 3; i++) [cache addObject:MADLayoutPortPage(i)];
+	[cache endBulkInserts];
+	MAD_PASS(cache.bulkInsertError == nil, "stress layout publication succeeds");
+	NSURL *storeURL = cache.storeURL;
+	[cache finalizeDatabase];
+	NSData *original = [NSData dataWithContentsOfURL:storeURL];
+	MAD_PASS(original != nil, "stress baseline store captured");
+
+	MADArrayCachingDirectoryDouble *otherDelegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	MADArrayCaching *other = MADLayoutPortCache(tempDirectory, otherDelegate, MADLayoutRecordKindRowIDs, MADLayoutPortDigestB(), 1048576, @"stress-otherih{612, 792}_gen");
+	[other beginBulkInserts];
+	[other addObject:@[ @701, @702 ]];
+	[other addObject:@[ @801, @802 ]];
+	[other addObject:@[ @901, @902 ]];
+	[other endBulkInserts];
+	NSURL *otherURL = other.storeURL;
+	[other finalizeDatabase];
+	NSData *foreignPageOne = MADLayoutPortReadRecord(otherURL, 1);
+	NSData *foreignPageZero = MADLayoutPortReadRecord(otherURL, 0);
+	MAD_PASS(foreignPageOne != nil && foreignPageZero != nil, "foreign records captured");
+
+	NSSet *types = [NSSet setWithObjects:[NSArray class], [NSNumber class], nil];
+	MADArrayCaching *(^openProbe)(void) = ^MADArrayCaching *{
+		MADArrayCachingDirectoryDouble *probeDelegate = [[MADArrayCachingDirectoryDouble alloc] init];
+		probeDelegate.directory = tempDirectory;
+		return [[MADArrayCaching alloc] initWithIdentifier:identifier
+										   cachedDelegate:probeDelegate
+													types:types
+											   recordKind:MADLayoutRecordKindRowIDs
+										   identityDigest:MADLayoutPortDigestA()
+										decodedByteBudget:1048576];
+	};
+	void (^restore)(void) = ^{
+		[original writeToURL:storeURL options:NSDataWritingAtomic error:NULL];
+	};
+
+	// Missing page: rejected at open.
+	restore();
+	MADLayoutPortExecSQL(storeURL, @"DELETE FROM layout_pages_v1 WHERE page_index = 2;");
+	MADArrayCaching *missing = openProbe();
+	NSError *error = nil;
+	MAD_PASS(![missing initializeDatabaseWithError:&error] && error != nil &&
+			 error.code == MADLayoutRecordErrorStoreCoverage, "missing page is rejected as incomplete coverage");
+
+	// Truncated record fails at access; valid siblings stay readable.
+	restore();
+	MADLayoutPortExecSQL(storeURL, @"UPDATE layout_pages_v1 SET record = substr(record, 1, length(record) - 1) WHERE page_index = 1;");
+	MADArrayCaching *truncated = openProbe();
+	MAD_PASS([truncated initializeDatabaseWithError:NULL], "truncated record opens with metadata intact");
+	id value = nil;
+	error = nil;
+	MAD_PASS(![truncated objectAtIndex:1 object:&value error:&error] && value == nil &&
+			 error.code == MADLayoutRecordErrorInvalidLength, "truncated record fails closed");
+	MAD_PASS_EQUAL([truncated objectAtIndex:0], MADLayoutPortPage(0), "sibling remains readable");
+	[truncated finalizeDatabase];
+
+	// Duplicated page 0 record at page 1 fails page identity.
+	restore();
+	MAD_PASS(MADLayoutPortWriteRecord(storeURL, 1, MADLayoutPortReadRecord(storeURL, 0)), "duplicate write succeeded");
+	MADArrayCaching *duplicated = openProbe();
+	MAD_PASS([duplicated initializeDatabaseWithError:NULL], "duplicated record opens");
+	error = nil;
+	MAD_PASS(![duplicated objectAtIndex:1 object:&value error:&error] && value == nil &&
+			 error.code == MADLayoutRecordErrorPageIdentityMismatch, "duplicate fails page identity");
+	MAD_PASS_EQUAL([duplicated objectAtIndex:2], MADLayoutPortPage(2), "other page remains readable");
+	[duplicated finalizeDatabase];
+
+	// Reordered records fail page identity.
+	restore();
+	NSData *zero = MADLayoutPortReadRecord(storeURL, 0);
+	NSData *one = MADLayoutPortReadRecord(storeURL, 1);
+	MAD_PASS(MADLayoutPortWriteRecord(storeURL, 0, one) && MADLayoutPortWriteRecord(storeURL, 1, zero), "swap write succeeded");
+	MADArrayCaching *reordered = openProbe();
+	MAD_PASS([reordered initializeDatabaseWithError:NULL], "reordered record opens");
+	error = nil;
+	MAD_PASS(![reordered objectAtIndex:0 object:&value error:&error] &&
+			 error.code == MADLayoutRecordErrorPageIdentityMismatch, "reordered pages fail page identity");
+	MAD_PASS_EQUAL([reordered objectAtIndex:2], MADLayoutPortPage(2), "unaffected page remains readable");
+	[reordered finalizeDatabase];
+
+	// Structurally valid record from another digest at the same page number fails content identity.
+	restore();
+	MAD_PASS(MADLayoutPortWriteRecord(storeURL, 1, foreignPageOne), "foreign digest write succeeded");
+	MADArrayCaching *foreign = openProbe();
+	MAD_PASS([foreign initializeDatabaseWithError:NULL], "foreign digest record opens");
+	error = nil;
+	MAD_PASS(![foreign objectAtIndex:1 object:&value error:&error] && value == nil &&
+			 error.code == MADLayoutRecordErrorContentIdentityMismatch, "foreign report record fails content identity");
+	MAD_PASS_EQUAL([foreign objectAtIndex:0], MADLayoutPortPage(0), "own page remains readable");
+	[foreign finalizeDatabase];
+
+	// Structurally valid record from another page number fails page identity.
+	restore();
+	MAD_PASS(MADLayoutPortWriteRecord(storeURL, 1, foreignPageZero), "foreign page write succeeded");
+	MADArrayCaching *foreignPage = openProbe();
+	MAD_PASS([foreignPage initializeDatabaseWithError:NULL], "foreign page record opens");
+	error = nil;
+	MAD_PASS(![foreignPage objectAtIndex:1 object:&value error:&error] &&
+			 error.code == MADLayoutRecordErrorPageIdentityMismatch, "foreign page number fails page identity");
+	[foreignPage finalizeDatabase];
+
+	// Corrupt late page leaves earlier pages exact.
+	restore();
+	NSMutableData *late = [MADLayoutPortReadRecord(storeURL, 2) mutableCopy];
+	((uint8_t *)late.mutableBytes)[late.length - 1] ^= 0x5a;
+	MAD_PASS(MADLayoutPortWriteRecord(storeURL, 2, late), "late corruption write succeeded");
+	MADArrayCaching *lateProbe = openProbe();
+	MAD_PASS([lateProbe initializeDatabaseWithError:NULL], "late corrupted store opens");
+	error = nil;
+	MAD_PASS(![lateProbe objectAtIndex:2 object:&value error:&error] &&
+			 error.code == MADLayoutRecordErrorChecksumMismatch, "late page fails checksum");
+	MAD_PASS_EQUAL([lateProbe objectAtIndex:0], MADLayoutPortPage(0), "earlier page 0 exact");
+	MAD_PASS_EQUAL([lateProbe objectAtIndex:1], MADLayoutPortPage(1), "earlier page 1 exact");
+	[lateProbe finalizeDatabase];
+
+	// Missing store file creates an empty store that can be rebuilt.
+	restore();
+	[[NSFileManager defaultManager] removeItemAtURL:storeURL error:NULL];
+	MADArrayCaching *missingFile = openProbe();
+	MAD_PASS([missingFile initializeDatabaseWithError:NULL] && missingFile.count == 0 &&
+			 missingFile.state == MADArrayCachingStateEmpty, "missing store file opens empty");
+	[missingFile beginBulkInserts];
+	for (NSUInteger i = 0; i < 3; i++) [missingFile addObject:MADLayoutPortPage(i)];
+	[missingFile endBulkInserts];
+	MAD_PASS(missingFile.bulkInsertError == nil && [[missingFile objectAtIndex:1] isEqual:MADLayoutPortPage(1)],
+			 "empty store rebuilds from rows");
+	[missingFile finalizeDatabase];
+
+	// Missing schema table fails schema validation.
+	restore();
+	MADLayoutPortExecSQL(storeURL, @"DROP TABLE layout_manifest_v1;");
+	MADArrayCaching *schema = openProbe();
+	error = nil;
+	MAD_PASS(![schema initializeDatabaseWithError:&error] && error != nil &&
+			 error.code == MADLayoutRecordErrorStoreSchema, "missing schema table is rejected");
+
+	// Legacy namespace refuses modern records and never opens the v2 file.
+	restore();
+	NSString *legacyDirPath = [tempDirectory.path stringByAppendingPathComponent:@"legacy-isolation"];
+	[[NSFileManager defaultManager] createDirectoryAtPath:legacyDirPath withIntermediateDirectories:YES attributes:NULL error:NULL];
+	MADArrayCachingDirectoryDouble *legacyDelegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	legacyDelegate.directory = [NSURL fileURLWithPath:legacyDirPath isDirectory:YES];
+	NSURL *legacyURL = [[legacyDelegate cachedFilesDirectory] URLByAppendingPathComponent:@"legacy.madac"];
+	sqlite3 *legacyHandle = NULL;
+	if (sqlite3_open(legacyURL.path.UTF8String, &legacyHandle) == SQLITE_OK) {
+		sqlite3_exec(legacyHandle, "CREATE TABLE ac (ci INTEGER PRIMARY KEY, ck BLOB NOT NULL);", NULL, NULL, NULL);
+		sqlite3_stmt *insert = NULL;
+		if (sqlite3_prepare_v2(legacyHandle, "INSERT INTO ac (ci, ck) VALUES (0, ?1);", -1, &insert, NULL) == SQLITE_OK) {
+			NSData *modern = MADLayoutRecordEncodeRowIDs(@[ @1, @2 ], 0, 7, NULL);
+			sqlite3_bind_blob(insert, 1, modern.bytes, (int)modern.length, SQLITE_TRANSIENT);
+			MAD_PASS(sqlite3_step(insert) == SQLITE_DONE, "legacy modern-record fixture inserted");
+		}
+		if (insert != NULL) sqlite3_finalize(insert);
+		sqlite3_close(legacyHandle);
+	}
+	MADArrayCaching *legacy = [[MADArrayCaching alloc] initWithIdentifier:@"legacy"
+														   cachedDelegate:legacyDelegate
+																	types:types];
+	MAD_PASS([legacy initializeDatabaseWithError:NULL] && legacy.count == 1, "legacy store opens");
+	id legacyValue = [NSNull null];
+	MAD_PASS([legacy objectAtIndex:0 object:&legacyValue error:NULL] && legacyValue == nil,
+			 "legacy reader refuses a modern record");
+	[legacy finalizeDatabase];
+	removeTempDirectory(tempDirectory);
+}
+
+static void testLayoutDecodedCacheBudgetZeroOversizeEvictionAndConcurrency(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	MADArrayCaching *zero = MADLayoutPortCache(tempDirectory, delegate, MADLayoutRecordKindRowIDs, MADLayoutPortDigestA(), 0, @"zeroih{612, 792}_gen");
+	[zero beginBulkInserts]; [zero addObject:MADLayoutPortPage(0)]; [zero endBulkInserts];
+	id zeroFirst = [zero objectAtIndex:0];
+	id zeroSecond = [zero objectAtIndex:0];
+	MAD_PASS(zeroFirst != nil && zeroFirst != zeroSecond, "zero budget never retains a decoded page");
+	MAD_PASS(zero.decodedByteUsage == 0, "zero budget accounts no bytes");
+	[zero finalizeDatabase];
+
+	NSUInteger pageCost = [MADArrayCaching estimatedDecodedCostForKind:MADLayoutRecordKindRowIDs elementCount:3];
+	MAD_PASS(pageCost == 64 + MADArrayCachingMetadataBytesPerEntry + 3 * 40, "decoded cost includes arrays, elements and metadata");
+	MADArrayCachingDirectoryDouble *delegate2 = [[MADArrayCachingDirectoryDouble alloc] init];
+	MADArrayCaching *cache = MADLayoutPortCache(tempDirectory, delegate2, MADLayoutRecordKindRowIDs, MADLayoutPortDigestA(), pageCost, @"lruih{612, 792}_gen");
+	[cache beginBulkInserts];
+	for (NSUInteger i = 0; i < 4; i++) [cache addObject:MADLayoutPortPage(i)];
+	[cache endBulkInserts];
+	id page0 = [cache objectAtIndex:0];
+	MAD_PASS(cache.decodedByteUsage == pageCost, "one retained page equals the budget");
+	MAD_PASS([cache objectAtIndex:0] == page0, "repeated read is an LRU hit");
+	id page1 = [cache objectAtIndex:1];
+	MAD_PASS(page1 != page0 && cache.decodedByteUsage == pageCost, "next page evicts at the one-page budget");
+	id page0Reloaded = [cache objectAtIndex:0];
+	MAD_PASS(page0Reloaded != page0, "least recently used page was evicted");
+	[cache purgeDecodedCache];
+	MAD_PASS(cache.decodedByteUsage == 0, "purge releases decoded pages");
+	MAD_PASS([cache objectAtIndex:0] != page0Reloaded, "post-purge read decodes again");
+	[cache finalizeDatabase];
+
+	NSUInteger twoCost = [MADArrayCaching estimatedDecodedCostForKind:MADLayoutRecordKindRowIDs elementCount:2];
+	MADArrayCachingDirectoryDouble *delegate3 = [[MADArrayCachingDirectoryDouble alloc] init];
+	MADArrayCaching *tinyCache = MADLayoutPortCache(tempDirectory, delegate3, MADLayoutRecordKindRowIDs, MADLayoutPortDigestB(), twoCost, @"oversizeih{612, 792}_gen");
+	[tinyCache beginBulkInserts];
+	[tinyCache addObject:@[ @1, @2 ]];
+	[tinyCache addObject:@[ @1, @2, @3, @4, @5, @6, @7, @8 ]];
+	[tinyCache endBulkInserts];
+	id kept = [tinyCache objectAtIndex:0];
+	MAD_PASS(tinyCache.decodedByteUsage == twoCost, "tinyCache page admitted");
+	MAD_PASS([tinyCache objectAtIndex:1] != [tinyCache objectAtIndex:1], "oversized page skipped admission");
+	MAD_PASS(tinyCache.decodedByteUsage == twoCost && [tinyCache objectAtIndex:0] == kept, "oversized page does not evict retained page");
+	[tinyCache finalizeDatabase];
+
+	NSUInteger sharedCost = [MADArrayCaching estimatedDecodedCostForKind:MADLayoutRecordKindRowIDs elementCount:3];
+	MADArrayCachingDirectoryDouble *delegate4 = [[MADArrayCachingDirectoryDouble alloc] init];
+	MADArrayCaching *shared = MADLayoutPortCache(tempDirectory, delegate4, MADLayoutRecordKindRowIDs, MADLayoutPortDigestA(), sharedCost * 4, @"concurrentih{612, 792}_gen");
+	[shared beginBulkInserts];
+	for (NSUInteger i = 0; i < 12; i++) [shared addObject:MADLayoutPortPage(i)];
+	[shared endBulkInserts];
+	int32_t *mismatches = (int32_t *)calloc(1, sizeof(int32_t));
+	if (mismatches == NULL) return;
+	MADArrayCaching *sharedCache = shared;
+	dispatch_apply(8, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t worker) {
+		for (NSUInteger iteration = 0; iteration < 20; iteration++) {
+			NSUInteger index = (worker * 3 + iteration) % 12;
+			@autoreleasepool {
+				NSArray<NSNumber *> *values = [sharedCache objectAtIndex:index];
+				NSArray<NSNumber *> *expected = @[ @(index * 100 + 1), @(index * 100 + 2), @(index * 100 + 3) ];
+				if (![values isEqualToArray:expected]) __sync_fetch_and_add(mismatches, 1);
+			}
+		}
+	});
+	MAD_PASS(*mismatches == 0, "concurrent fills return complete decoded pages");
+	free(mismatches);
+	MAD_PASS(shared.decodedByteUsage <= sharedCost * 4, "concurrent fills stay within the byte budget");
+	[shared finalizeDatabase];
+	MAD_PASS(shared.decodedByteUsage == 0, "teardown clears concurrent cache usage");
+	removeTempDirectory(tempDirectory);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDatabaseHandleNilBeforeOpen),
 	MAD_TEST(testOpenDatabaseCreatesHandleAndFile),
@@ -1359,4 +1895,9 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testExecuteSQLWithParametersBindsExactValues),
 	MAD_TEST(testExecuteSQLWithParametersFiltersRepeatedAndRejectsBadBindings),
 	MAD_TEST(testExecuteSQLWithParametersCancellationStopsTheStatement),
-	MAD_TEST(testExecuteSQLIntoFastTablePreservesMixedTypesAndNonFiniteValidation));
+	MAD_TEST(testExecuteSQLIntoFastTablePreservesMixedTypesAndNonFiniteValidation),
+	MAD_TEST(testLayoutRecordGoldenAndMalformed),
+	MAD_TEST(testLayoutStoreGoldenNamespacePublicationAndDamage),
+	MAD_TEST(testLayoutStoreRejectsIncompletePublicationAndRollsBack),
+	MAD_TEST(testLayoutDecodedCacheBudgetZeroOversizeEvictionAndConcurrency),
+	MAD_TEST(testLayoutStoreStressMutatedDuplicatedReorderedForeignAndLegacy));

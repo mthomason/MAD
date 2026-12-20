@@ -1,0 +1,749 @@
+{
+  "twins": {
+    "A": {
+      "ordered_ids": [
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "pages": [
+        [
+          "1",
+          "2"
+        ],
+        [
+          "3",
+          "4"
+        ]
+      ],
+      "rows": [
+        {
+          "id": "1",
+          "grp": "A",
+          "seq": "10",
+          "amount": "10.25",
+          "note": null
+        },
+        {
+          "id": "2",
+          "grp": "A",
+          "seq": "20",
+          "amount": "20.25",
+          "note": ""
+        },
+        {
+          "id": "3",
+          "grp": "B",
+          "seq": "30",
+          "amount": "30.25",
+          "note": "0"
+        },
+        {
+          "id": "4",
+          "grp": "B",
+          "seq": "40",
+          "amount": "39.25",
+          "note": "x"
+        }
+      ],
+      "grand_total": "100.00",
+      "page_totals": [
+        "30.50",
+        "69.50"
+      ],
+      "html_tokens": [
+        "10.25",
+        "20.25",
+        "30.25",
+        "39.25"
+      ],
+      "pdf_tokens": [
+        "10.25",
+        "20.25",
+        "30.25",
+        "39.25"
+      ]
+    },
+    "B": {
+      "ordered_ids": [
+        "2",
+        "4",
+        "1",
+        "3"
+      ],
+      "pages": [
+        [
+          "2",
+          "4"
+        ],
+        [
+          "1",
+          "3"
+        ]
+      ],
+      "rows": [
+        {
+          "id": "2",
+          "grp": "A",
+          "seq": "10",
+          "amount": "20.25",
+          "note": "0"
+        },
+        {
+          "id": "4",
+          "grp": "B",
+          "seq": "20",
+          "amount": "40.25",
+          "note": "x"
+        },
+        {
+          "id": "1",
+          "grp": "A",
+          "seq": "30",
+          "amount": "15.25",
+          "note": null
+        },
+        {
+          "id": "3",
+          "grp": "B",
+          "seq": "40",
+          "amount": "24.25",
+          "note": ""
+        }
+      ],
+      "grand_total": "100.00",
+      "page_totals": [
+        "60.50",
+        "39.50"
+      ],
+      "html_tokens": [
+        "20.25",
+        "40.25",
+        "15.25",
+        "24.25"
+      ],
+      "pdf_tokens": [
+        "20.25",
+        "40.25",
+        "15.25",
+        "24.25"
+      ]
+    }
+  },
+  "tiny_decimal_pair": {
+    "C": {
+      "rows": [
+        {
+          "id": "1",
+          "amount": "100.00000000000000000000000000000000001"
+        },
+        {
+          "id": "2",
+          "amount": "1.50000000000000000000000000000000000"
+        }
+      ],
+      "sum": "101.50000000000000000000000000000000001",
+      "display_rounded": "101.50"
+    },
+    "D": {
+      "rows": [
+        {
+          "id": "1",
+          "amount": "100.00000000000000000000000000000000002"
+        },
+        {
+          "id": "2",
+          "amount": "1.50000000000000000000000000000000000"
+        }
+      ],
+      "sum": "101.50000000000000000000000000000000002",
+      "display_rounded": "101.50"
+    }
+  },
+  "page_aggregates": {
+    "ordered_ids": [
+      "101",
+      "102",
+      "103",
+      "104",
+      "105",
+      "106"
+    ],
+    "pages": [
+      [
+        "101",
+        "102"
+      ],
+      [
+        "103",
+        "104"
+      ],
+      [
+        "105",
+        "106"
+      ]
+    ],
+    "page": [
+      {
+        "sum_amount": "10.5",
+        "avg_amount": "5.25",
+        "min_amount": "0",
+        "max_amount": "10.5",
+        "count_amount": "2",
+        "sum_units": "10",
+        "count_note": "1",
+        "first_amount": "10.5",
+        "last_amount": "0",
+        "first_note": null,
+        "last_note": "",
+        "formatted_sum_amount": "10.5000",
+        "formatted_count_note": "1"
+      },
+      {
+        "sum_amount": "-2.25",
+        "avg_amount": "-2.25",
+        "min_amount": "-2.25",
+        "max_amount": "-2.25",
+        "count_amount": "1",
+        "sum_units": "-2",
+        "count_note": "2",
+        "first_amount": null,
+        "last_amount": "-2.25",
+        "first_note": "0",
+        "last_note": "z",
+        "formatted_sum_amount": "-2.2500",
+        "formatted_count_note": "2"
+      },
+      {
+        "sum_amount": "3.25",
+        "avg_amount": "1.625",
+        "min_amount": "1.25",
+        "max_amount": "2",
+        "count_amount": "2",
+        "sum_units": "3",
+        "count_note": "1",
+        "first_amount": "1.25",
+        "last_amount": "2",
+        "first_note": "y",
+        "last_note": null,
+        "formatted_sum_amount": "3.2500",
+        "formatted_count_note": "1"
+      }
+    ],
+    "report": {
+      "sum_amount": "11.5",
+      "avg_amount": "2.3",
+      "min_amount": "-2.25",
+      "max_amount": "10.5",
+      "count_amount": "5",
+      "count_note": "4",
+      "sum_units": "11",
+      "first_amount": "10.5",
+      "last_amount": "2",
+      "first_note": null,
+      "last_note": null,
+      "formatted_sum_amount": "11.5000",
+      "formatted_count_note": "4"
+    }
+  },
+  "identity_order": {
+    "ascending_pages": [
+      [
+        "below53",
+        "neg1"
+      ],
+      [
+        "zero",
+        "min"
+      ],
+      [
+        "above53",
+        "max"
+      ],
+      [
+        "above53dup",
+        "zero2"
+      ]
+    ],
+    "descending_pages": [
+      [
+        "zero2",
+        "above53dup"
+      ],
+      [
+        "max",
+        "above53"
+      ],
+      [
+        "min",
+        "neg1"
+      ],
+      [
+        "zero",
+        "below53"
+      ]
+    ],
+    "ascending_order": [
+      "below53",
+      "neg1",
+      "zero",
+      "min",
+      "above53",
+      "max",
+      "above53dup",
+      "zero2"
+    ],
+    "descending_order": [
+      "zero2",
+      "above53dup",
+      "max",
+      "above53",
+      "min",
+      "neg1",
+      "zero",
+      "below53"
+    ],
+    "expected_by_label": {
+      "below53": {
+        "id": "-9007199254740993",
+        "sortkey": "10",
+        "amount": "2.0000"
+      },
+      "neg1": {
+        "id": "-1",
+        "sortkey": "20",
+        "amount": "3.0000"
+      },
+      "zero": {
+        "id": "0",
+        "sortkey": "20",
+        "amount": "4.0000"
+      },
+      "min": {
+        "id": "-9223372036854775808",
+        "sortkey": "30",
+        "amount": "1.0000"
+      },
+      "above53": {
+        "id": "9007199254740993",
+        "sortkey": "40",
+        "amount": "5.0000"
+      },
+      "max": {
+        "id": "9223372036854775807",
+        "sortkey": "50",
+        "amount": "6.0000"
+      },
+      "above53dup": {
+        "id": "9007199254740993",
+        "sortkey": "60",
+        "amount": "7.0000"
+      },
+      "zero2": {
+        "id": "0",
+        "sortkey": "70",
+        "amount": "8.0000"
+      }
+    }
+  },
+  "grouped": {
+    "section": {
+      "A_x": {
+        "sum_amount": "13.5",
+        "count_amount": "3",
+        "sum_units": "13",
+        "count_note": "2",
+        "min_amount": "0",
+        "max_amount": "10.5",
+        "formatted_sum_amount": "13.5000"
+      },
+      "A_y": {
+        "sum_amount": "-2.25",
+        "count_amount": "1",
+        "sum_units": "-2",
+        "count_note": "2",
+        "min_amount": "-2.25",
+        "max_amount": "-2.25"
+      },
+      "B_x": {
+        "sum_amount": "3.25",
+        "count_amount": "2",
+        "sum_units": "3",
+        "count_note": "1",
+        "min_amount": "1.25",
+        "max_amount": "2"
+      },
+      "empty_x": {
+        "sum_amount": "0",
+        "count_amount": "1",
+        "sum_units": "0",
+        "count_note": "1",
+        "min_amount": "0",
+        "max_amount": "0"
+      },
+      "null_x": {
+        "sum_amount": null,
+        "count_amount": "0",
+        "sum_units": null,
+        "count_note": "1",
+        "min_amount": null,
+        "max_amount": null
+      }
+    },
+    "report": {
+      "sum_amount": "14.5",
+      "avg_amount": "2.071429",
+      "min_amount": "-2.25",
+      "max_amount": "10.5",
+      "count_amount": "7",
+      "count_note": "7",
+      "sum_units": "14"
+    }
+  },
+  "lifecycle": {
+    "baseline_asc_pages": [
+      [
+        "1",
+        "2"
+      ],
+      [
+        "3",
+        "4"
+      ]
+    ],
+    "baseline_asc_page_sums": [
+      "30.50",
+      "69.50"
+    ],
+    "baseline_total": "100.00",
+    "desc_pages": [
+      [
+        "4",
+        "3"
+      ],
+      [
+        "2",
+        "1"
+      ]
+    ],
+    "desc_page_sums": [
+      "69.50",
+      "30.50"
+    ],
+    "tall_pages": [
+      [
+        "1"
+      ],
+      [
+        "2"
+      ],
+      [
+        "3"
+      ],
+      [
+        "4"
+      ]
+    ],
+    "tall_page_sums": [
+      "10.25",
+      "20.25",
+      "30.25",
+      "39.25"
+    ],
+    "gen2_amounts_by_id": {
+      "1": "11.25",
+      "2": "21.25",
+      "3": "31.25",
+      "4": "40.25"
+    },
+    "gen2_asc_pages": [
+      [
+        "1",
+        "2"
+      ],
+      [
+        "3",
+        "4"
+      ]
+    ],
+    "gen2_asc_page_sums": [
+      "32.50",
+      "71.50"
+    ],
+    "gen2_desc_pages": [
+      [
+        "4",
+        "3"
+      ],
+      [
+        "2",
+        "1"
+      ]
+    ],
+    "gen2_desc_page_sums": [
+      "71.50",
+      "32.50"
+    ],
+    "gen2_total": "104.00",
+    "gen3_amounts_by_id": {
+      "1": "12.00",
+      "2": "22.00",
+      "3": "32.00",
+      "4": "42.00"
+    },
+    "gen3_asc_pages": [
+      [
+        "1",
+        "2"
+      ],
+      [
+        "3",
+        "4"
+      ]
+    ],
+    "gen3_asc_page_sums": [
+      "34.00",
+      "74.00"
+    ],
+    "gen3_total": "108.00"
+  },
+  "rendered_groups": {
+    "top": {
+      "A": {
+        "sum_amount": "11.2500",
+        "sum_units": "11",
+        "count_note": "4"
+      },
+      "B": {
+        "sum_amount": "3.2500",
+        "sum_units": "3",
+        "count_note": "1"
+      },
+      "empty": {
+        "sum_amount": "0.0000",
+        "sum_units": "0",
+        "count_note": "1"
+      },
+      "null": {
+        "sum_amount": "",
+        "sum_units": "",
+        "count_note": "1"
+      }
+    },
+    "sub": {
+      "A/x": {
+        "sum_amount": "13.5000",
+        "sum_units": "13",
+        "count_note": "2"
+      },
+      "A/y": {
+        "sum_amount": "-2.2500",
+        "sum_units": "-2",
+        "count_note": "2"
+      },
+      "B/x": {
+        "sum_amount": "3.2500",
+        "sum_units": "3",
+        "count_note": "1"
+      },
+      "empty/x": {
+        "sum_amount": "0.0000",
+        "sum_units": "0",
+        "count_note": "1"
+      },
+      "null/x": {
+        "sum_amount": "",
+        "sum_units": "",
+        "count_note": "1"
+      }
+    },
+    "report": {
+      "sum_amount": "14.5000",
+      "sum_units": "14",
+      "count_note": "7"
+    },
+    "detail_cells_by_id": {
+      "1": [
+        "D",
+        "1",
+        "10.5000",
+        "10.5000"
+      ],
+      "2": [
+        "D",
+        "2",
+        "0.0000",
+        "0.0000"
+      ],
+      "3": [
+        "D",
+        "3",
+        "",
+        ""
+      ],
+      "4": [
+        "D",
+        "4",
+        "-2.2500",
+        "-2.2500"
+      ],
+      "5": [
+        "D",
+        "5",
+        "1.2500",
+        "1.2500"
+      ],
+      "6": [
+        "D",
+        "6",
+        "2.0000",
+        "2.0000"
+      ],
+      "7": [
+        "D",
+        "7",
+        "3.0000",
+        "3.0000"
+      ],
+      "8": [
+        "D",
+        "8",
+        "0.0000",
+        "0.0000"
+      ],
+      "9": [
+        "D",
+        "9",
+        "",
+        ""
+      ]
+    },
+    "source_rows": {
+      "1": {
+        "amount_scaled_1e4": 105000,
+        "units": 10,
+        "note_present": false
+      },
+      "2": {
+        "amount_scaled_1e4": 0,
+        "units": 0,
+        "note_present": true
+      },
+      "3": {
+        "amount_scaled_1e4": null,
+        "units": null,
+        "note_present": true
+      },
+      "4": {
+        "amount_scaled_1e4": -22500,
+        "units": -2,
+        "note_present": true
+      },
+      "5": {
+        "amount_scaled_1e4": 12500,
+        "units": 1,
+        "note_present": true
+      },
+      "6": {
+        "amount_scaled_1e4": 20000,
+        "units": 2,
+        "note_present": false
+      },
+      "7": {
+        "amount_scaled_1e4": 30000,
+        "units": 3,
+        "note_present": true
+      },
+      "8": {
+        "amount_scaled_1e4": 0,
+        "units": 0,
+        "note_present": true
+      },
+      "9": {
+        "amount_scaled_1e4": null,
+        "units": null,
+        "note_present": true
+      }
+    }
+  },
+  "currency": {
+    "exact_amount": "1234.50",
+    "en_US_contains": [
+      "$",
+      "1,234.50"
+    ],
+    "de_DE_contains": [
+      "\u20ac",
+      "1.234,50"
+    ],
+    "plain_contains": [
+      "1234.50"
+    ]
+  },
+  "madql": {
+    "min103": {
+      "rows": [
+        {
+          "id": "103",
+          "amount": null,
+          "note": "0"
+        },
+        {
+          "id": "104",
+          "amount": "-2.2500",
+          "note": "z"
+        },
+        {
+          "id": "105",
+          "amount": "1.2500",
+          "note": "y"
+        },
+        {
+          "id": "106",
+          "amount": "2.0000",
+          "note": null
+        }
+      ],
+      "absent_ids": [
+        "101",
+        "102"
+      ]
+    },
+    "min101": {
+      "rows": [
+        {
+          "id": "101",
+          "amount": "10.5000",
+          "note": null
+        },
+        {
+          "id": "102",
+          "amount": "0.0000",
+          "note": ""
+        },
+        {
+          "id": "103",
+          "amount": null,
+          "note": "0"
+        },
+        {
+          "id": "104",
+          "amount": "-2.2500",
+          "note": "z"
+        },
+        {
+          "id": "105",
+          "amount": "1.2500",
+          "note": "y"
+        },
+        {
+          "id": "106",
+          "amount": "2.0000",
+          "note": null
+        }
+      ],
+      "absent_ids": []
+    }
+  }
+}

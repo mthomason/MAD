@@ -47,7 +47,12 @@
 #import <MADFoundation/MADAggregateDiagnostics.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADCacheProtocol.h>
+#import <MADFoundation/MADSHA256.h>
 #import <MADCocoaExtensions/CGGeometry+Extras.h>
+
+#import "MADStoreSchema.h"
+#import "MADStoreObject.h"
+#import "RptqObject.h"
 
 #import <MADSqlite3/MADArrayCaching.h>
 #import <MADSqlite3/MADDataTableFast.h>
@@ -132,6 +137,19 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 
 @interface MADReportFormatter ()
 
+@property (nonatomic, readwrite, assign)    NSUInteger derivedLayoutRevision;
+@property (nonatomic, readwrite, assign)    BOOL derivedLayoutRecoveryAttempted;
+@property (nonatomic, readwrite, copy, nullable) NSString *layoutIdentityDigest;
+@property (nonatomic, readwrite, copy, nullable) NSString *layoutIndexBaseIdentifier;
+@property (nonatomic, readwrite, copy, nullable) NSString *layoutBaseIdentifier;
+@property (nonatomic, readwrite, assign) BOOL layoutCachesUseScratch;
+@property (nonatomic, readwrite, assign)    NSUInteger validatedPageIndex;
+@property (nonatomic, readwrite, strong, nullable) NSArray <MADSectionRepresentation *> *validatedPageSections;
+@property (nonatomic, readwrite, strong, nullable) NSArray <NSNumber *> *validatedPageRowIDs;
+@property (nonatomic, readwrite, assign)    NSUInteger layoutDependencyDigestCachedRevision;
+@property (nonatomic, readwrite, strong, nullable) NSData *layoutDependencyDigestGraph;
+@property (nonatomic, readwrite, weak, nullable) RptqStoreContext *layoutDependencyDigestContext;
+
 @property (nonatomic, readwrite, weak)      id <MADDocumentRenderProtocol> layout;
 @property (nonatomic, strong, nullable) MADReportFormatterScratchCache *scratchCache;
 @property (nonatomic, strong, nullable) NSURL *scratchCacheDirectory;
@@ -168,6 +186,268 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 
 @end
 
+static NSUInteger MADLayoutDecodedByteBudgetForFormatter(NSUInteger configuredBudget) {
+#if defined(MAD_TEST_HOOKS)
+	const char *raw = getenv("MAD_TEST_LAYOUT_DECODED_BUDGET");
+	if (raw != NULL && raw[0] != '\0') {
+		char *end = NULL;
+		long long parsed = strtoll(raw, &end, 10);
+		if (end != raw && *end == '\0' && parsed >= 0) return (NSUInteger)parsed;
+	}
+#endif
+	return configuredBudget;
+}
+
+#pragma mark - Layout dependency identity
+
+static void MADLayoutDigestAppendU64(NSMutableData *data, uint64_t value) {
+	uint8_t bytes[8];
+	for (unsigned i = 0; i < 8; i++) bytes[i] = (uint8_t)((value >> (56u - 8u * i)) & 0xffu);
+	[data appendBytes:bytes length:sizeof(bytes)];
+}
+
+static void MADLayoutDigestAppendI64(NSMutableData *data, int64_t value) {
+	MADLayoutDigestAppendU64(data, (uint64_t)value);
+}
+
+static void MADLayoutDigestAppendString(NSMutableData *data, uint8_t tag, NSString * _Nullable string) {
+	uint8_t header[2] = { tag, string != nil ? 1 : 0 };
+	[data appendBytes:header length:2];
+	if (string == nil) return;
+	NSData *utf8 = [string dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+	MADLayoutDigestAppendU64(data, (uint64_t)utf8.length);
+	if (utf8.length > 0) [data appendData:utf8];
+}
+
+static void MADLayoutDigestAppendData(NSMutableData *data, uint8_t tag, NSData * _Nullable bytes) {
+	uint8_t header[2] = { tag, bytes != nil ? 1 : 0 };
+	[data appendBytes:header length:2];
+	if (bytes == nil) return;
+	MADLayoutDigestAppendU64(data, (uint64_t)bytes.length);
+	if (bytes != nil && bytes.length > 0) [data appendData:(NSData *)bytes];
+}
+
+static void MADLayoutDigestAppendDouble(NSMutableData *data, double value) {
+	uint64_t bits = 0;
+	memcpy(&bits, &value, sizeof(bits));
+	MADLayoutDigestAppendU64(data, bits);
+}
+
+static void MADLayoutDigestAppendGenericValue(NSMutableData *data, id _Nullable value);
+
+static void MADLayoutDigestAppendGenericDictionary(NSMutableData *data, NSDictionary *dictionary) {
+	NSArray *keys = [dictionary.allKeys sortedArrayUsingComparator:^NSComparisonResult(id left, id right) {
+		return [[left description] compare:[right description]];
+	}];
+	MADLayoutDigestAppendU64(data, (uint64_t)keys.count);
+	for (id key in keys) {
+		MADLayoutDigestAppendGenericValue(data, key);
+		MADLayoutDigestAppendGenericValue(data, dictionary[key]);
+	}
+}
+
+static void MADLayoutDigestAppendGenericValue(NSMutableData *data, id _Nullable value) {
+	uint8_t tag = 0;
+	if (value == nil || value == (id)[NSNull null]) {
+		[data appendBytes:&tag length:1];
+		return;
+	}
+	if ([value isKindOfClass:[NSString class]]) {
+		MADLayoutDigestAppendString(data, 1, (NSString *)value);
+		return;
+	}
+	if ([value isKindOfClass:[NSNumber class]]) {
+		NSNumber *number = (NSNumber *)value;
+		const char *type = number.objCType;
+		uint8_t header[2] = { 2, (uint8_t)(type != NULL && type[0] != '\0' ? type[0] : '?') };
+		[data appendBytes:header length:2];
+		char first = (char)header[1];
+		if (first == 'f' || first == 'd') {
+			MADLayoutDigestAppendDouble(data, number.doubleValue);
+		} else if (first == 'C' || first == 'S' || first == 'I' || first == 'L' || first == 'Q') {
+			MADLayoutDigestAppendU64(data, number.unsignedLongLongValue);
+		} else {
+			MADLayoutDigestAppendI64(data, number.longLongValue);
+		}
+		return;
+	}
+	if ([value isKindOfClass:[NSData class]]) {
+		MADLayoutDigestAppendData(data, 3, (NSData *)value);
+		return;
+	}
+	if ([value isKindOfClass:[NSDate class]]) {
+		tag = 4;
+		[data appendBytes:&tag length:1];
+		MADLayoutDigestAppendDouble(data, [(NSDate *)value timeIntervalSinceReferenceDate]);
+		return;
+	}
+	if ([value isKindOfClass:[NSLocale class]]) {
+		MADLayoutDigestAppendString(data, 5, [(NSLocale *)value localeIdentifier]);
+		return;
+	}
+	if ([value isKindOfClass:[NSArray class]]) {
+		NSArray *array = (NSArray *)value;
+		tag = 6;
+		[data appendBytes:&tag length:1];
+		MADLayoutDigestAppendU64(data, (uint64_t)array.count);
+		for (id item in array) MADLayoutDigestAppendGenericValue(data, item);
+		return;
+	}
+	if ([value isKindOfClass:[NSDictionary class]]) {
+		tag = 7;
+		[data appendBytes:&tag length:1];
+		MADLayoutDigestAppendGenericDictionary(data, (NSDictionary *)value);
+		return;
+	}
+	tag = 8;
+	[data appendBytes:&tag length:1];
+	Class valueClass = [value class] ?: [NSObject class];
+	MADLayoutDigestAppendString(data, 9, NSStringFromClass(valueClass));
+	MADLayoutDigestAppendString(data, 10, [value description]);
+}
+
+static void MADLayoutDigestAppendAttributeValue(NSMutableData *data, MADStoreValueType type, id _Nullable value) {
+	uint8_t absent = 0;
+	if (value == nil) {
+		[data appendBytes:&absent length:1];
+		return;
+	}
+	uint8_t present = 1;
+	[data appendBytes:&present length:1];
+	switch (type) {
+		case MADStoreValueTypeInteger:
+			if ([value isKindOfClass:[NSNumber class]]) {
+				uint8_t tag = 1;
+				[data appendBytes:&tag length:1];
+				MADLayoutDigestAppendI64(data, (int64_t)[(NSNumber *)value longLongValue]);
+			} else {
+				MADLayoutDigestAppendGenericValue(data, value);
+			}
+			break;
+		case MADStoreValueTypeReal:
+			if ([value isKindOfClass:[NSNumber class]]) {
+				uint8_t tag = 2;
+				[data appendBytes:&tag length:1];
+				MADLayoutDigestAppendDouble(data, [(NSNumber *)value doubleValue]);
+			} else {
+				MADLayoutDigestAppendGenericValue(data, value);
+			}
+			break;
+		case MADStoreValueTypeText:
+			if ([value isKindOfClass:[NSString class]]) {
+				uint8_t tag = 3;
+				[data appendBytes:&tag length:1];
+				NSData *utf8 = [(NSString *)value dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+				MADLayoutDigestAppendU64(data, (uint64_t)utf8.length);
+				if (utf8.length > 0) [data appendData:utf8];
+			} else if ([value isKindOfClass:[NSLocale class]]) {
+				uint8_t tag = 4;
+				[data appendBytes:&tag length:1];
+				NSData *utf8 = [[(NSLocale *)value localeIdentifier] dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+				MADLayoutDigestAppendU64(data, (uint64_t)utf8.length);
+				if (utf8.length > 0) [data appendData:utf8];
+			} else {
+				MADLayoutDigestAppendGenericValue(data, value);
+			}
+			break;
+		case MADStoreValueTypeBlob:
+			if ([value isKindOfClass:[NSData class]]) {
+				uint8_t tag = 5;
+				[data appendBytes:&tag length:1];
+				NSData *bytes = (NSData *)value;
+				MADLayoutDigestAppendU64(data, (uint64_t)bytes.length);
+				if (bytes.length > 0) [data appendData:bytes];
+			} else {
+				MADLayoutDigestAppendGenericValue(data, value);
+			}
+			break;
+	}
+}
+
+static void MADLayoutDigestAppendStoreObject(NSMutableData *data, MADStoreObject *object, MADStoreSchema *schema, NSString *ownerEntityName) {
+	MADLayoutDigestAppendString(data, 0x20, object.entity);
+	MADLayoutDigestAppendI64(data, object.identifier);
+	MADStoreEntity *entity = [schema entityNamed:object.entity] ?: [schema entityNamed:ownerEntityName];
+	NSMutableSet<NSString *> *attributeNames = [NSMutableSet set];
+	for (MADStoreAttribute *attribute in entity.allAttributes) [attributeNames addObject:attribute.name];
+	[attributeNames addObjectsFromArray:object.values.allKeys];
+	NSArray<NSString *> *sortedAttributes = [attributeNames.allObjects sortedArrayUsingSelector:@selector(compare:)];
+	MADLayoutDigestAppendU64(data, (uint64_t)sortedAttributes.count);
+	for (NSString *name in sortedAttributes) {
+		MADLayoutDigestAppendString(data, 0x21, name);
+		MADStoreAttribute *attribute = [entity anyAttributeNamed:name];
+		id value = [object attributeValue:name];
+		if (attribute != nil) {
+			MADLayoutDigestAppendAttributeValue(data, attribute.type, value);
+		} else {
+			MADLayoutDigestAppendGenericValue(data, value);
+		}
+	}
+	NSMutableSet<NSString *> *relationshipNames = [NSMutableSet set];
+	for (MADStoreRelationship *relationship in entity.allRelationships) [relationshipNames addObject:relationship.name];
+	NSArray<NSString *> *sortedRelationships = [relationshipNames.allObjects sortedArrayUsingSelector:@selector(compare:)];
+	MADLayoutDigestAppendU64(data, (uint64_t)sortedRelationships.count);
+	for (NSString *name in sortedRelationships) {
+		MADLayoutDigestAppendString(data, 0x22, name);
+		MADStoreRelationship *relationship = [entity anyRelationshipNamed:name];
+		if (relationship.isToMany) {
+			NSArray<NSNumber *> *identifiers = [object existingCollectionForName:name] ?: @[];
+			if (!relationship.isOrdered && identifiers.count > 1) {
+				identifiers = [identifiers sortedArrayUsingComparator:^NSComparisonResult(NSNumber *left, NSNumber *right) {
+					long long l = left.longLongValue, r = right.longLongValue;
+					return l < r ? NSOrderedAscending : (l > r ? NSOrderedDescending : NSOrderedSame);
+				}];
+			}
+			MADLayoutDigestAppendU64(data, (uint64_t)identifiers.count);
+			for (NSNumber *identifier in identifiers) MADLayoutDigestAppendI64(data, identifier.longLongValue);
+		} else {
+			NSNumber *reference = [object referenceForName:name];
+			uint8_t present = reference != nil ? 1 : 0;
+			[data appendBytes:&present length:1];
+			if (reference != nil) MADLayoutDigestAppendI64(data, reference.longLongValue);
+		}
+	}
+}
+
+static NSData *MADLayoutCanonicalDefinitionDigest(RptqStoreContext *context) {
+	if (context == nil) return [MADSHA256 digestOfString:@"MAD-LAYOUT-DEFINITION-NO-STORE-V1"];
+	static NSArray<NSString *> *entityNames = nil;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		entityNames = @[
+			@"RptqDatabase", @"RptqDatabaseSchemaField", @"RptqDatabaseSchemaTable",
+			@"RptqDocument", @"RptqDocumentSection", @"RptqDocumentSectionRows",
+			@"RptqDocumentElement", @"RptqAlignment", @"RptqBorder",
+			@"RptqDirectionalAsymmetry", @"RptqDirectionalProperty", @"RptqNumericFormat",
+			@"RptqPoint", @"RptqRect", @"RptqSize", @"RptqTextStyle",
+			@"RptqQuery", @"RptqQueryField", @"RptqQueryGroup", @"RptqQueryLinks",
+			@"RptqQueryPredicate", @"RptqQuerySort", @"RptqQueryTable",
+		];
+	});
+	MADStoreSchema *schema = [MADStoreSchema sharedSchema];
+	NSMutableArray<MADStoreObject *> *objects = [NSMutableArray array];
+	for (NSString *entityName in entityNames) {
+		for (RptqObject *object in [context objectsForEntity:entityName]) {
+			MADStoreObject *backing = object.backingObject;
+			if (backing != nil) [objects addObject:backing];
+		}
+	}
+	[objects sortUsingComparator:^NSComparisonResult(MADStoreObject *left, MADStoreObject *right) {
+		NSComparisonResult entityOrder = [left.entity compare:right.entity];
+		if (entityOrder != NSOrderedSame) return entityOrder;
+		if (left.identifier < right.identifier) return NSOrderedAscending;
+		if (left.identifier > right.identifier) return NSOrderedDescending;
+		return NSOrderedSame;
+	}];
+	NSMutableData *data = [NSMutableData data];
+	MADLayoutDigestAppendString(data, 0x30, @"MAD-LAYOUT-DEFINITION-V1");
+	MADLayoutDigestAppendU64(data, (uint64_t)objects.count);
+	for (MADStoreObject *object in objects) {
+		MADLayoutDigestAppendStoreObject(data, object, schema, object.entity);
+	}
+	return [MADSHA256 digestOfData:data];
+}
+
 @implementation MADReportFormatter {
 	NSUInteger _numberOfGroups;
 	NSString *_filename;
@@ -178,6 +458,21 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 	NSUInteger _groupComparatorsCount;
 	uint8_t *_changedLevels;
 	NSUInteger _changedLevelsCount;
+	NSUInteger _decodedLayoutByteBudget;
+}
+
+- (NSUInteger)decodedLayoutByteBudget {
+	@synchronized (self) {
+		return _decodedLayoutByteBudget;
+	}
+}
+
+- (void)setDecodedLayoutByteBudget:(NSUInteger)decodedLayoutByteBudget {
+	@synchronized (self) {
+		_decodedLayoutByteBudget = decodedLayoutByteBudget;
+		self.reportIndexes.decodedByteBudget = decodedLayoutByteBudget;
+		self.reportLayout.decodedByteBudget = decodedLayoutByteBudget;
+	}
 }
 
 - (void)discardScratchCaches {
@@ -185,6 +480,13 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 	[self.reportLayout finalizeDatabase];
 	self.reportIndexes = nil;
 	self.reportLayout = nil;
+	self.validatedPageIndex = NSUIntegerMax;
+	self.validatedPageSections = nil;
+	self.validatedPageRowIDs = nil;
+	self.layoutIdentityDigest = nil;
+	self.layoutIndexBaseIdentifier = nil;
+	self.layoutBaseIdentifier = nil;
+	self.layoutCachesUseScratch = NO;
 	if (_scratchCacheDirectory == nil) {
 		self.scratchCache = nil;
 		return;
@@ -252,7 +554,8 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 		self.pageIndexesTemporary = temporaryDataForPage;
 		self.options = options;
 		self.didRefresh = NO;
-		
+		self.validatedPageIndex = NSUIntegerMax;
+		_decodedLayoutByteBudget = MADArrayCachingDefaultDecodedByteBudget;
 	}
 	return self;
 }
@@ -292,7 +595,7 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 }
 
 - (NSEnumerator <__kindof MADSectionRepresentation *> *)layoutEnumerator:(NSUInteger)pageIndex {
-	NSArray <MADSectionRepresentation *> *pageLayout = self.reportLayout[pageIndex];
+	NSArray <MADSectionRepresentation *> *pageLayout = [self validatedLayoutForPage:pageIndex error:NULL];
 	return pageLayout.objectEnumerator;
 }
 
@@ -600,9 +903,7 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 #pragma mark Accessors
 
 - (NSArray <MADSectionRepresentation *> *)layoutForPage:(NSUInteger)page {
-	NSArray <MADSectionRepresentation *> *result;
-	result = page < (NSUInteger)_reportLayout.count ? _reportLayout[page] : nil;
-	return result;
+	return [self validatedLayoutForPage:page error:NULL];
 }
 
 - (void)setMarginUsingPrintableRect:(CGRect)printableRect {
@@ -622,7 +923,14 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 }
 
 - (NSArray <NSNumber *> *)rowIDsForPage:(NSUInteger)pageIndex {
-	return _reportIndexes[pageIndex];
+	NSError *error = nil;
+	NSArray <NSNumber *> *rows = [self validatedRowIDsForPage:pageIndex error:&error];
+	if (rows == nil && error != nil && self.renderError == nil) {
+		self.renderError = error;
+		os_log_error(GetMadLog(), "%s: derived layout page %lu failed validation: %@",
+					 __PRETTY_FUNCTION__, (unsigned long)pageIndex, error.localizedDescription);
+	}
+	return rows;
 }
 
 - (CGFloat)heightSection:(NSNumber *)objectID {
@@ -787,11 +1095,11 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 
 - (BOOL)loadLayoutAndIndexesFromCache {
 
-	[self.reportIndexes finalizeDatabase];
-	[self.reportLayout finalizeDatabase];
-	self.reportIndexes = nil;
-	self.reportLayout = nil;
+	[self finalizeLayoutCaches];
 	self.renderError = nil;
+	self.validatedPageIndex = NSUIntegerMax;
+	self.validatedPageSections = nil;
+	self.validatedPageRowIDs = nil;
 
 	BOOL hasOverride = self.overrideIdentifier.length > 0;
 	id <MADCacheProtocol> cachedDelegate = nil;
@@ -822,51 +1130,393 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 		self.renderError = [self cacheInitializationErrorWithUnderlying:nil];
 		return NO;
 	}
-	
-	NSString *nixarray = [self newStringNameCurrentReportIndexes: _page.layoutSize
-														 andHash: (unsigned long)[self layoutIdentifier]];
-	
-	NSSet <Class> *ixClasses = [[NSSet alloc] initWithObjects: [NSArray class], [NSNumber class], nil];
-	MADArrayCaching <NSArray <NSNumber *> *> *ixarray = [[MADArrayCaching alloc] initWithIdentifier: nixarray
-																					 cachedDelegate: cachedDelegate
-																							  types: ixClasses];
+
+	NSString *digest = [self layoutDependencyDigest];
+	self.layoutIdentityDigest = digest;
+	self.layoutCachesUseScratch = hasOverride;
+	self.layoutIndexBaseIdentifier = [self newStringNameCurrentReportIndexes: _page.layoutSize
+																	  andHash: (unsigned long)[self layoutIdentifier]];
+	self.layoutBaseIdentifier = [self newStringNameCurrentReportLayout: _page.layoutSize
+															   andHash: (unsigned long)[self layoutIdentifier]];
+	NSUInteger budget = MADLayoutDecodedByteBudgetForFormatter([self decodedLayoutByteBudget]);
 	NSError *initError = nil;
-	if (![ixarray initializeDatabaseWithError: &initError]) {
-		self.renderError = [self cacheInitializationErrorWithUnderlying: initError];
-		os_log_error(OS_LOG_DEFAULT, "Report formatter page-index cache unavailable: %@",
+	BOOL initialized = [self createLayoutCachesWithDelegate:cachedDelegate digest:digest budget:budget error:&initError];
+	BOOL pairMatched = initialized && self.reportIndexes.count == self.reportLayout.count;
+	if ((!initialized || !pairMatched) && !hasOverride) {
+		// A damaged or mismatched derived generation is disposable: discard only
+		// this identity's versioned namespace and rebuild it once from rows.
+		[self finalizeLayoutCaches];
+		[self removeVersionedLayoutFilesForDelegate:cachedDelegate digest:digest];
+		initError = nil;
+		initialized = [self createLayoutCachesWithDelegate:cachedDelegate digest:digest budget:budget error:&initError];
+		pairMatched = initialized && self.reportIndexes.count == self.reportLayout.count;
+	}
+	if (!initialized) {
+		self.renderError = [self cacheInitializationErrorWithUnderlying:initError];
+		os_log_error(OS_LOG_DEFAULT, "Report formatter layout cache unavailable: %@",
 					 self.renderError.localizedDescription);
 		if (hasOverride) [self discardScratchCaches];
 		return NO;
 	}
-	self.reportIndexes = ixarray;
-	
-	NSSet <Class> *nlClasses = [[NSSet alloc] initWithObjects:[NSArray class], [MADSectionRepresentation class], nil];
-	NSString *nlyarray = [self newStringNameCurrentReportLayout: _page.layoutSize
-														andHash: (unsigned long)[self layoutIdentifier]];
-	MADArrayCaching *lyarray = [[MADArrayCaching alloc] initWithIdentifier: nlyarray
-															cachedDelegate: cachedDelegate
-																	 types:nlClasses];
-	initError = nil;
-	if (![lyarray initializeDatabaseWithError: &initError]) {
-		[ixarray finalizeDatabase];
-		self.reportIndexes = nil;
-		self.reportLayout = nil;
-		self.renderError = [self cacheInitializationErrorWithUnderlying: initError];
-		os_log_error(OS_LOG_DEFAULT, "Report formatter page-layout cache unavailable: %@",
-					 self.renderError.localizedDescription);
+	if (!pairMatched) {
+		self.renderError = [NSError errorWithDomain:MADReportRenderErrorDomain
+												code:MADReportRenderErrorCacheInitializationFailed
+											userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The report could not be rendered.", @"Error when the page index and layout caches disagree.") }];
+		[self finalizeLayoutCaches];
 		if (hasOverride) [self discardScratchCaches];
 		return NO;
 	}
-	self.reportLayout = lyarray;
-	
+
 	[self cleanupTemporaryIndexes];
 	self.sections = nil;
 	self.groupDataTypes = nil;
 	return YES;
 }
 
+- (void)finalizeLayoutCaches {
+	[self.reportIndexes finalizeDatabase];
+	[self.reportLayout finalizeDatabase];
+	self.reportIndexes = nil;
+	self.reportLayout = nil;
+}
+
+- (BOOL)createLayoutCachesWithDelegate:(id <MADCacheProtocol>)cachedDelegate
+								digest:(NSString *)digest
+								budget:(NSUInteger)budget
+								 error:(NSError * _Nullable __autoreleasing *)error {
+	NSString *nixarray = self.layoutIndexBaseIdentifier ?: [self newStringNameCurrentReportIndexes: _page.layoutSize
+																			 andHash: (unsigned long)[self layoutIdentifier]];
+	NSSet <Class> *ixClasses = [[NSSet alloc] initWithObjects: [NSArray class], [NSNumber class], nil];
+	MADArrayCaching <NSArray <NSNumber *> *> *ixarray = [[MADArrayCaching alloc] initWithIdentifier: nixarray
+																					 cachedDelegate: cachedDelegate
+																							  types: ixClasses
+																						 recordKind: MADLayoutRecordKindRowIDs
+																					 identityDigest: digest
+																				  decodedByteBudget: budget];
+	if (![ixarray initializeDatabaseWithError: error]) {
+		[ixarray finalizeDatabase];
+		return NO;
+	}
+	NSString *nlyarray = self.layoutBaseIdentifier ?: [self newStringNameCurrentReportLayout: _page.layoutSize
+																			   andHash: (unsigned long)[self layoutIdentifier]];
+	NSSet <Class> *nlClasses = [[NSSet alloc] initWithObjects:[NSArray class], [MADSectionRepresentation class], nil];
+	MADArrayCaching *lyarray = [[MADArrayCaching alloc] initWithIdentifier: nlyarray
+															cachedDelegate: cachedDelegate
+																	 types:nlClasses
+																recordKind: MADLayoutRecordKindSections
+															identityDigest: digest
+														 decodedByteBudget: budget];
+	if (![lyarray initializeDatabaseWithError: error]) {
+		[ixarray finalizeDatabase];
+		[lyarray finalizeDatabase];
+		return NO;
+	}
+	self.reportIndexes = ixarray;
+	self.reportLayout = lyarray;
+	return YES;
+}
+
+- (NSURL *)versionedLayoutFileURLForBaseIdentifier:(NSString *)baseIdentifier
+											delegate:(id <MADCacheProtocol>)delegate
+											  digest:(NSString *)digest {
+	NSURL *directory = delegate.cachedFilesDirectory;
+	if (directory == nil) return nil;
+	NSString *base = [[NSString alloc] initWithFormat:@"%@_v2_%@", baseIdentifier, digest];
+	NSString *fileName = [base stringByAppendingPathExtension:@"madac"];
+	return fileName != nil ? [directory URLByAppendingPathComponent:fileName isDirectory:NO] : nil;
+}
+
+- (void)removeVersionedLayoutFilesForDelegate:(id <MADCacheProtocol>)delegate digest:(NSString *)digest {
+	if (delegate == nil || digest.length == 0) return;
+	NSArray<NSString *> *bases = @[
+		self.layoutIndexBaseIdentifier ?: [self newStringNameCurrentReportIndexes: _page.layoutSize andHash: (unsigned long)[self layoutIdentifier]],
+		self.layoutBaseIdentifier ?: [self newStringNameCurrentReportLayout: _page.layoutSize andHash: (unsigned long)[self layoutIdentifier]],
+	];
+	NSFileManager *manager = [NSFileManager defaultManager];
+	for (NSString *base in bases) {
+		NSURL *url = [self versionedLayoutFileURLForBaseIdentifier:base delegate:delegate digest:digest];
+		NSString *path = url.path;
+		if (path.length == 0) continue;
+		for (NSString *suffix in @[ @"", @"-journal", @"-wal", @"-shm" ]) {
+			NSString *candidate = [path stringByAppendingString:suffix];
+			if ([manager fileExistsAtPath:candidate]) [manager removeItemAtPath:candidate error:NULL];
+		}
+	}
+}
+
+- (void)purgeDecodedLayoutCaches {
+	[self.reportIndexes purgeDecodedCache];
+	[self.reportLayout purgeDecodedCache];
+	self.validatedPageIndex = NSUIntegerMax;
+	self.validatedPageSections = nil;
+	self.validatedPageRowIDs = nil;
+}
+
+- (NSData *)layoutDefinitionDigestData {
+	RptqStoreContext *context = self.layout.storeContext;
+	NSUInteger revision = context != nil ? context.changeRevision : 0;
+	if (self.layoutDependencyDigestGraph != nil &&
+		self.layoutDependencyDigestContext == context &&
+		self.layoutDependencyDigestCachedRevision == revision) {
+		return self.layoutDependencyDigestGraph;
+	}
+	NSData *digest = MADLayoutCanonicalDefinitionDigest(context);
+	self.layoutDependencyDigestContext = context;
+	self.layoutDependencyDigestCachedRevision = revision;
+	self.layoutDependencyDigestGraph = digest;
+	return digest;
+}
+
+- (NSString *)layoutDependencyDigest {
+	MAD_AGGREGATE_DIAG_INC(MADDiag_layout_identity_computes);
+	NSMutableData *data = [NSMutableData data];
+	MADLayoutDigestAppendString(data, 0x40, @"MAD-LAYOUT-DEPENDENCY-V1");
+	MADLayoutDigestAppendString(data, 0x41, @"engine-revision-1");
+#if defined(__APPLE__)
+	MADLayoutDigestAppendString(data, 0x42, @"platform-apple");
+#elif defined(_WIN32)
+	MADLayoutDigestAppendString(data, 0x42, @"platform-windows");
+#else
+	MADLayoutDigestAppendString(data, 0x42, @"platform-linux");
+#endif
+#if defined(__APPLE__)
+	NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
+	MADLayoutDigestAppendI64(data, os.majorVersion);
+	MADLayoutDigestAppendI64(data, os.minorVersion);
+	MADLayoutDigestAppendI64(data, os.patchVersion);
+#else
+	MADLayoutDigestAppendString(data, 0x42, NSProcessInfo.processInfo.operatingSystemVersionString ?: @"");
+#endif
+	NSString *localeIdentifier = nil;
+	@try { localeIdentifier = NSLocale.currentLocale.localeIdentifier; } @catch (__unused NSException *exception) { localeIdentifier = nil; }
+	MADLayoutDigestAppendString(data, 0x43, localeIdentifier ?: @"");
+
+	id <MADDocumentRenderProtocol> layout = self.layout;
+	MADLayoutDigestAppendString(data, 0x44, layout.filename ?: _filename);
+	NSString *documentPath = @"";
+	if ([layout respondsToSelector:@selector(fileURL)]) {
+		NSURL *fileURL = layout.fileURL;
+		if ([fileURL isKindOfClass:[NSURL class]]) documentPath = fileURL.standardizedURL.path ?: @"";
+	}
+	MADLayoutDigestAppendString(data, 0x45, documentPath);
+	MADLayoutDigestAppendString(data, 0x46, self.overrideIdentifier ?: @"");
+	int64_t renderQueryIdentifier = [layout respondsToSelector:@selector(renderQueryIdentifier)] ? layout.renderQueryIdentifier : 0;
+	MADLayoutDigestAppendI64(data, renderQueryIdentifier);
+	RptqDocument *model = layout.activeDocumentModel;
+	MADLayoutDigestAppendI64(data, model != nil ? model.identifier : 0);
+	RptqQuery *rootQuery = model.rootQuery;
+	MADLayoutDigestAppendI64(data, rootQuery != nil ? rootQuery.identifier : 0);
+	MADLayoutDigestAppendI64(data, model.defaultDatabase != nil ? model.defaultDatabase.identifier : 0);
+	MADLayoutDigestAppendI64(data, model.defaultDatabase.defaultQuery != nil ? model.defaultDatabase.defaultQuery.identifier : 0);
+	MADDatabase *database = [self databaseForQuery:(rootQuery ?: model.defaultDatabase.defaultQuery)] ?: layout.database;
+	MADLayoutDigestAppendString(data, 0x47, database != nil ? NSStringFromClass([database class]) : @"");
+
+	MADDataResult *result = [self renderResult];
+	MADLayoutDigestAppendString(data, 0x48, result != nil && result.identifier.length > 0 ? result.identifier : @"none");
+	MADDataTableFast *table = result.dataTable ?: layout.dataTable;
+	MADLayoutDigestAppendU64(data, table != nil ? (uint64_t)table.rowCounter : 0);
+	NSArray<NSString *> *columnKeys = table.columnKeys;
+	NSDictionary<NSString *, MADDataColumn *> *columns = table.columns;
+	MADLayoutDigestAppendU64(data, (uint64_t)columnKeys.count);
+	for (NSString *key in columnKeys) {
+		MADLayoutDigestAppendString(data, 0x49, key);
+		MADDataColumn *column = columns[key];
+		MADLayoutDigestAppendString(data, 0x4a, column.identifier ?: @"");
+		MADLayoutDigestAppendString(data, 0x4b, column.fieldName ?: @"");
+		MADLayoutDigestAppendI64(data, column != nil ? (int64_t)column.type : 0);
+		MADLayoutDigestAppendI64(data, column != nil ? (int64_t)column.nativeType : 0);
+		MADLayoutDigestAppendI64(data, column != nil ? (int64_t)column.dataPercision : 0);
+		MADLayoutDigestAppendI64(data, column != nil ? column.dataLength : 0);
+	}
+
+	MADLayoutDigestAppendU64(data, (uint64_t)self.options);
+	MADLayoutDigestAppendDouble(data, (double)self.page.layoutSize.width);
+	MADLayoutDigestAppendDouble(data, (double)self.page.layoutSize.height);
+	MADLayoutDigestAppendDouble(data, (double)self.page.margins.top);
+	MADLayoutDigestAppendDouble(data, (double)self.page.margins.bottom);
+	MADLayoutDigestAppendDouble(data, (double)self.page.margins.left);
+	MADLayoutDigestAppendDouble(data, (double)self.page.margins.right);
+	if ([layout respondsToSelector:@selector(paperSize)]) {
+		CGSize paper = layout.paperSize;
+		MADLayoutDigestAppendDouble(data, (double)paper.width);
+		MADLayoutDigestAppendDouble(data, (double)paper.height);
+	} else {
+		MADLayoutDigestAppendDouble(data, 0.0);
+		MADLayoutDigestAppendDouble(data, 0.0);
+	}
+
+	MADLayoutDigestAppendData(data, 0x4c, [self layoutDefinitionDigestData]);
+	return [MADSHA256 hexStringForDigest:[MADSHA256 digestOfData:data]];
+}
+
+- (NSError *)derivedLayoutCorruptionErrorWithPageIndex:(NSUInteger)pageIndex underlying:(NSError *)underlying {
+	NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+	userInfo[NSLocalizedDescriptionKey] = NSLocalizedString(@"The report could not be rendered.", @"Error when a derived layout page fails validation and cannot be rebuilt.");
+	userInfo[MADReportRenderPageIndexErrorKey] = @(pageIndex);
+	if (underlying != nil) userInfo[NSUnderlyingErrorKey] = underlying;
+	return [NSError errorWithDomain:MADReportRenderErrorDomain
+							   code:MADReportRenderErrorDerivedLayoutCorrupt
+						   userInfo:userInfo];
+}
+
+static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
+	if (![sections isKindOfClass:[NSArray class]] || ![rowIDs isKindOfClass:[NSArray class]]) return NO;
+	NSUInteger rowIndex = 0;
+	for (id section in sections) {
+		if (![section isKindOfClass:[MADSectionRepresentation class]]) return NO;
+		MADSectionRepresentation *representation = (MADSectionRepresentation *)section;
+		int16_t type = (int16_t)representation.sectionType;
+		if (type < 0 || type > 7) return NO;
+		if (type == MADDocumentSectionTypeBody) {
+			if (rowIndex >= rowIDs.count) return NO;
+			id row = rowIDs[rowIndex];
+			if (![row isKindOfClass:[NSNumber class]]) return NO;
+			if ([row unsignedLongLongValue] != (uint64_t)representation.detailRowId) return NO;
+			rowIndex++;
+		}
+	}
+	return rowIndex == rowIDs.count;
+}
+
+- (BOOL)recoverDerivedLayoutFromFailureForPage:(NSUInteger)pageIndex
+							   underlyingError:(NSError *)underlying
+										 error:(NSError * _Nullable __autoreleasing *)error {
+	if (self.derivedLayoutRecoveryAttempted) {
+		if (error != NULL) *error = [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex underlying:underlying];
+		return NO;
+	}
+	self.derivedLayoutRecoveryAttempted = YES;
+	NSUInteger expectedPageCount = (NSUInteger)self.reportLayout.count;
+	// Use the namespace and delegate the live caches were opened with: an export
+	// restores overrideIdentifier after formatting while the scratch caches keep
+	// serving its pages.
+	id <MADCacheProtocol> cachedDelegate = self.layoutCachesUseScratch ? self.scratchCache : self.cachedDelegate;
+	if (cachedDelegate == nil) {
+		if (error != NULL) *error = [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex underlying:underlying];
+		return NO;
+	}
+	NSString *digest = self.layoutIdentityDigest ?: [self layoutDependencyDigest];
+	if (digest.length == 0) {
+		if (error != NULL) *error = [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex underlying:underlying];
+		return NO;
+	}
+	[self finalizeLayoutCaches];
+	self.validatedPageIndex = NSUIntegerMax;
+	self.validatedPageSections = nil;
+	self.validatedPageRowIDs = nil;
+	[self removeVersionedLayoutFilesForDelegate:cachedDelegate digest:digest];
+	NSError *initError = nil;
+	NSUInteger budget = MADLayoutDecodedByteBudgetForFormatter([self decodedLayoutByteBudget]);
+	if (![self createLayoutCachesWithDelegate:cachedDelegate digest:digest budget:budget error:&initError]) {
+		[self finalizeLayoutCaches];
+		if (error != NULL) *error = [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex underlying:initError ?: underlying];
+		return NO;
+	}
+	NSError *previousError = self.renderError;
+	self.renderError = nil;
+	[self formatDocument];
+	if (self.renderError != nil) {
+		NSError *rebuildError = self.renderError;
+		self.renderError = previousError;
+		[self finalizeLayoutCaches];
+		if (error != NULL) *error = [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex underlying:rebuildError];
+		return NO;
+	}
+	if ((NSUInteger)self.reportLayout.count != expectedPageCount ||
+		(NSUInteger)self.reportIndexes.count != expectedPageCount) {
+		NSError *mismatch = [self layoutErrorWithCode:MADLayoutRecordErrorStoreCoverage];
+		[self finalizeLayoutCaches];
+		if (error != NULL) *error = [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex underlying:mismatch];
+		return NO;
+	}
+	self.renderError = nil;
+	return YES;
+}
+
+- (NSError *)layoutErrorWithCode:(MADLayoutRecordErrorCode)code {
+	return [NSError errorWithDomain:MADLayoutRecordErrorDomain
+							   code:code
+						   userInfo:@{ NSLocalizedDescriptionKey:
+		NSLocalizedString(@"The report could not be rendered.", @"Error when a derived layout record fails validation.") }];
+}
+
+- (nullable NSArray <MADSectionRepresentation *> *)validatedLayoutForPage:(NSUInteger)pageIndex
+																	 error:(NSError * _Nullable __autoreleasing *)error {
+	if (error != NULL) *error = nil;
+	if (self.reportLayout == nil || self.reportIndexes == nil) {
+		if (error != NULL) *error = self.renderError ?: [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema];
+		return nil;
+	}
+	NSUInteger pageCount = (NSUInteger)self.reportLayout.count;
+	if (pageIndex >= pageCount) return nil;
+	if (self.validatedPageIndex == pageIndex && self.validatedPageSections != nil && self.validatedPageRowIDs != nil) {
+		return self.validatedPageSections;
+	}
+	id sectionsObject = nil;
+	id rowsObject = nil;
+	NSError *readError = nil;
+	BOOL sectionsOK = [self.reportLayout objectAtIndex:pageIndex object:&sectionsObject error:&readError];
+	NSError *rowsError = nil;
+	BOOL rowsOK = sectionsOK && [self.reportIndexes objectAtIndex:pageIndex object:&rowsObject error:&rowsError];
+	BOOL valid = sectionsOK && rowsOK &&
+		[sectionsObject isKindOfClass:[NSArray class]] &&
+		[rowsObject isKindOfClass:[NSArray class]] &&
+		MADLayoutSectionsMatchRowIDs((NSArray *)sectionsObject, (NSArray *)rowsObject);
+	NSError *underlying = nil;
+	if (!valid) {
+		underlying = readError ?: rowsError;
+		if (underlying == nil && sectionsOK && rowsOK) {
+			underlying = [self layoutErrorWithCode:MADLayoutRecordErrorStoreCoverage];
+		} else if (underlying == nil) {
+			underlying = [self layoutErrorWithCode:MADLayoutRecordErrorStoreRead];
+		}
+		if (![self recoverDerivedLayoutFromFailureForPage:pageIndex underlyingError:underlying error:error]) {
+			return nil;
+		}
+		// Read the rebuilt page once; no second recovery attempt is allowed.
+		sectionsObject = nil;
+		rowsObject = nil;
+		readError = nil;
+		rowsError = nil;
+		sectionsOK = [self.reportLayout objectAtIndex:pageIndex object:&sectionsObject error:&readError];
+		rowsOK = sectionsOK && [self.reportIndexes objectAtIndex:pageIndex object:&rowsObject error:&rowsError];
+		if (!(sectionsOK && rowsOK &&
+			  [sectionsObject isKindOfClass:[NSArray class]] &&
+			  [rowsObject isKindOfClass:[NSArray class]] &&
+			  MADLayoutSectionsMatchRowIDs((NSArray *)sectionsObject, (NSArray *)rowsObject))) {
+			if (error != NULL) *error = [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex
+																			underlying:readError ?: rowsError ?: underlying];
+			return nil;
+		}
+	}
+	self.validatedPageIndex = pageIndex;
+	self.validatedPageSections = (NSArray <MADSectionRepresentation *> *)sectionsObject;
+	self.validatedPageRowIDs = (NSArray <NSNumber *> *)rowsObject;
+	return self.validatedPageSections;
+}
+
+- (nullable NSArray <NSNumber *> *)validatedRowIDsForPage:(NSUInteger)pageIndex
+													error:(NSError * _Nullable __autoreleasing *)error {
+	if (error != NULL) *error = nil;
+	if (self.reportLayout == nil || self.reportIndexes == nil) {
+		if (error != NULL) *error = self.renderError ?: [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema];
+		return nil;
+	}
+	if (pageIndex >= (NSUInteger)self.reportLayout.count) return nil;
+	if (self.validatedPageIndex == pageIndex && self.validatedPageRowIDs != nil) {
+		return self.validatedPageRowIDs;
+	}
+	if ([self validatedLayoutForPage:pageIndex error:error] == nil) return nil;
+	return self.validatedPageRowIDs;
+}
+
 - (BOOL)loadFromCache:(CGSize)printableSize {
 	self.didRefresh = NO;
+	self.derivedLayoutRecoveryAttempted = NO;
+	self.validatedPageIndex = NSUIntegerMax;
+	self.validatedPageSections = nil;
+	self.validatedPageRowIDs = nil;
 	[self setLayoutSize: printableSize];
 	return [self loadLayoutAndIndexesFromCache];
 }
@@ -893,6 +1543,10 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 
 	if (contextChanged == NO || self.needsFormat) {
 		@synchronized(self) {
+			self.derivedLayoutRecoveryAttempted = NO;
+			self.validatedPageIndex = NSUIntegerMax;
+			self.validatedPageSections = nil;
+			self.validatedPageRowIDs = nil;
 			// Pin this pass to one published generation before the page-index and
 			// layout cache key, the group types or any row is read.  It is pinned
 			// exactly once here; -formatDocument must not re-pin, or a refresh that
@@ -916,9 +1570,9 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 						 __PRETTY_FUNCTION__, contextChanged, needsFormatNow,
 						 needsFormatNow ? @"formatDocument" : @"SKIP (no format)");
 			if (needsFormatNow) {
-				if (contextChanged) {
-					[self dropIndexes];
-				}
+				// The build itself clears and replaces the cached pages inside one
+				// publication transaction, so a failed or interrupted build leaves the
+				// previous complete derived generation intact.
 				[self formatDocument];
 			} else {
 				MAD_AGGREGATE_DIAG_INC(MADDiag_layout_skips);
@@ -978,12 +1632,27 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	self.machineState.cumulativePageHeight += self.page.margins.top;
 	
 	[self cleanupTemporaryIndexes];
+	self.validatedPageIndex = NSUIntegerMax;
+	self.validatedPageSections = nil;
+	self.validatedPageRowIDs = nil;
+	// The build transaction opens before any clear so a versioned layout store
+	// replaces its complete publication atomically: a failure or interrupted
+	// write rolls back and leaves the previous complete generation intact.
+	[self.reportIndexes beginBulkInserts];
+	[self.reportLayout beginBulkInserts];
+	if (self.reportIndexes.bulkInsertError != nil || self.reportLayout.bulkInsertError != nil) {
+		NSError *underlying = self.reportIndexes.bulkInsertError ?: self.reportLayout.bulkInsertError;
+		[self.reportIndexes endBulkInserts];
+		[self.reportLayout endBulkInserts];
+		self.renderError = [self cacheInitializationErrorWithUnderlying:underlying];
+		os_log_error(GetMadLog(), "%s: layout build could not begin: %@", __PRETTY_FUNCTION__,
+					 self.renderError.localizedDescription);
+		return;
+	}
 	// Clear any previously cached pages before the report header and page header
 	// are laid out; clearing inside the detail walk would discard a page already
 	// committed by a report-header page break.
 	[self clearReportLayoutContainers];
-	[self.reportIndexes beginBulkInserts];
-	[self.reportLayout beginBulkInserts];
 	
 	[self formatDocumentAddReportHeader];
 	[self formatDocumentAddPageHeader];
@@ -1000,6 +1669,14 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	[self.reportIndexes endBulkInserts];
 
 	[self cleanupTemporaryIndexes];
+	NSError *writeError = self.reportIndexes.bulkInsertError ?: self.reportLayout.bulkInsertError;
+	if (writeError != nil) {
+		self.renderError = [self cacheInitializationErrorWithUnderlying:writeError];
+		os_log_error(GetMadLog(), "%s: layout build failed: %@", __PRETTY_FUNCTION__,
+					 self.renderError.localizedDescription);
+		return;
+	}
+	self.derivedLayoutRevision++;
 	os_log_debug(OS_LOG_DEFAULT, "%s: END pageCounter=%lu", __PRETTY_FUNCTION__,
 				 (unsigned long)self.machineState.pageCounter);
 }

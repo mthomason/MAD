@@ -5,11 +5,12 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-20. **Integrated master at this date:** `68530a4e6`
+**Snapshot date:** 2026-12-20. **Integrated master at this date:** `66e75c637`
 (Stage 3E.3B.1 exact aggregate corrections, Stage 3E.3B.2 measured rendering
-improvements and the Stage 3E.3B.3 continuity orientation PR merged). The remaining
-Stage 3E.3B.3 production corrections are a review candidate, not yet merged; later
-stages remain unmerged until their pull requests are reviewed and merged.
+improvements, continuity orientation and PR #132 exact signed row-id corrections
+merged). Stage 3E.3B.4 layout-cache changes are a review candidate
+(`fix/3e3b4-layout-cache`, code commit `4ae98a70e`), not yet merged; later stages
+remain unmerged until their pull requests are reviewed and merged.
 
 ## Merged facts
 
@@ -36,11 +37,17 @@ stages remain unmerged until their pull requests are reviewed and merged.
   share the engine contracts. Platform-specific UI remains in each app target.
 - **Layout cache.** Published rows and receipts are authoritative. Layout pages
   (`reportIndexes` membership and `reportLayout` placements) are derived caches in
-  `.madac` stores keyed by layout identity, size and publication generation; scratch
-  overrides keep preview and export pagination isolated. The on-disk layout encoding is
-  still NSKeyedArchiver. Experiments confirmed cache-identity and damaged-page gaps
-  (BUG-065, BUG-066) and are recorded under open DESIGN-013; no compact encoding is
-  merged.
+  `.madac` stores; scratch overrides keep preview and export pagination isolated. On
+  merged master the on-disk layout encoding remains NSKeyedArchiver. The Stage 3E.3B.4
+  candidate (`fix/3e3b4-layout-cache`, commit `4ae98a70e`) replaces it with compact
+  `MADPG001` records in a versioned namespace, canonical dependency identity,
+  open-vs-access validation, one offline rebuild from pinned rows or explicit failure,
+  and a 64 KiB decoded-page LRU; see `docs/project/design/MAD_LAYOUT_CACHE.md`. BUG-065,
+  BUG-066 and DESIGN-013 record the candidate resolution pending PR review/merge. The
+  corrective pass adds a checked-in independent correctness oracle, record/store
+  corruption and receipt-preservation stress tests, concurrent export/stream contract
+  coverage, ASan+UBSan and TSan checks, and a corrected-head cold/warm/budget performance
+  recheck matching prior candidate measurements.
 - **Contracts in force.** Publication pinning, offline reads, private operation scratch,
   credential separation, exact numeric/NULL/date semantics and the shared engine
   boundaries in `AGENTS.md` apply to all interfaces.
@@ -76,17 +83,17 @@ These are evidenced candidates, not authorization to start them:
   generated layouts and printable bounds (3E.4), and a bounded data grid over a
   reviewed result (3F). User-controlled MADQL exchange (3G) remains the end-to-end
   acceptance direction.
-- **Cache encoding decision (DESIGN-013).** Disposable 3E.3B.3 experiments compare
-  archive, compact per-page SQLite records and an indexed-file alternative with bounded
-  decoded-page caching; BUG-065/066 document the dependency-identity and damaged-record
-  gaps, and corrected access-pattern experiments are next-assignment work. No
-  production format change is authorized pending owner review.
+- **Layout-cache candidate review.** The Stage 3E.3B.4 assignment approved the compact
+  per-page SQLite direction (DESIGN-013) and dependency identity/rebuild rules
+  (BUG-065/066); the candidate PR remains subject to review and merge. The indexed-file
+  and whole-report memory alternatives remain excluded.
 
 ## Owner decisions needed
 
 - SQLite linkage and build-flag changes, if ownership evidence supports them.
-- Whether to adopt a new derived-layout encoding and its compatibility/rollback policy
-  (DESIGN-013), including the BUG-065 dependency identity and BUG-066 rebuild rules.
+- Review and merge the Stage 3E.3B.4 derived-layout candidate (DESIGN-013, BUG-065/066);
+  the encoding, compatibility/rollback and 64 KiB per-cache default are recorded in
+  `docs/project/design/MAD_LAYOUT_CACHE.md`.
 - Field interpretation and temporal representation (DESIGN-008), group hierarchy and
   detail ordering (DESIGN-011), formula evaluation (DESIGN-004, DESIGN-007), generated
   layout overflow (DESIGN-005), selected-result grid (DESIGN-006), arrangement
