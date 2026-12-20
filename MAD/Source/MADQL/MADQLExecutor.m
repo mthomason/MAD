@@ -3525,6 +3525,15 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	_testingLocalSQLWillStepBlock = [block copy];
 }
 
+// Test-only readiness seam: lets a test arm the timeout deadline when the local
+// statement is actually ready to execute, after preparation has finished.  The
+// production deadline is set once at execute entry and is never re-armed here.
+- (void)testingArmTimeoutWithDuration:(NSTimeInterval)duration {
+	_maximumTimeout = duration;
+	NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + duration;
+	_deadline = deadline;
+}
+
 - (unsigned long long)testingPeakWorkspaceBytes {
 	return _peakWorkspaceBytes;
 }

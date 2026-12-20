@@ -75,6 +75,9 @@ gitignored local-only scratch; they are not in version control.
 * [MAD_ELEMENTS_AND_EXTENSIONS.md](design/MAD_ELEMENTS_AND_EXTENSIONS.md) —
   report element and extension boundary map, verified element behavior and
   open findings.
+* [MAD_CLEANUP_RELIABILITY.md](design/MAD_CLEANUP_RELIABILITY.md) — SQLite
+  header alignment for the CLI, MADQL timeout test readiness and malformed
+  binding fail-closed proposal.
 
 ## Build
 

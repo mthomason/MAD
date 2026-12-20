@@ -107,6 +107,7 @@ compile_tool() {
 		-g -O0 \
 		-target arm64-apple-ios15.0-simulator \
 		-DNS_BLOCK_ASSERTIONS=1 \
+		-I "${PRODUCTS}/include" \
 		-I "${SCRIPT_DIR}/Source" \
 		-I "${SCRIPT_DIR}/Source/Core" \
 		-I "${SCRIPT_DIR}/Source/Commands" \
@@ -169,6 +170,7 @@ compile_fixture_maker() {
 		-g -O0 \
 		-target arm64-apple-ios15.0-simulator \
 		-DNS_BLOCK_ASSERTIONS=1 \
+		-I "${PRODUCTS}/include" \
 		-I "${SCRIPT_DIR}/Source" \
 		-I "${SCRIPT_DIR}/Source/Core" \
 		-I "${SCRIPT_DIR}/Source/Commands" \
