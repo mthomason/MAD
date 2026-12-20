@@ -108,6 +108,26 @@ def cache_files(work: Path) -> list[Path]:
     return sorted(p for p in (work / "home").rglob("*.maddb"))
 
 
+def published_row_files(mad: Path, work: Path, env: dict, document: str) -> list[Path]:
+    """Locate the published row database through inspect so GNUstep's cache root works."""
+    proc, payload = run_json(mad, ["inspect", document, "--json"], work, env, expect_exit=None)
+    cache = payload.get("cache") if isinstance(payload, dict) else None
+    if isinstance(cache, dict):
+        path = cache.get("path") or ""
+        generation = cache.get("generation") or ""
+        if path:
+            directory = Path(path).parent
+            if generation:
+                candidate = directory / f"{generation}.maddb"
+                if candidate.is_file():
+                    return [candidate]
+            if directory.is_dir():
+                found = sorted(directory.glob("*.maddb"))
+                if found:
+                    return found
+    return cache_files(work)
+
+
 def row_table(connection: sqlite3.Connection) -> str:
     names = [row[0] for row in connection.execute(
         "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
@@ -118,8 +138,8 @@ def row_table(connection: sqlite3.Connection) -> str:
     return row_tables[0]
 
 
-def mutate_rowids(work: Path, expected_rows: int) -> list[int]:
-    files = cache_files(work)
+def mutate_rowids(mad: Path, work: Path, env: dict, document: str, expected_rows: int) -> list[int]:
+    files = published_row_files(mad, work, env, document)
     if len(files) != 1:
         raise RuntimeError(f"expected one row database, found {files}")
     connection = sqlite3.connect(files[0])
@@ -368,7 +388,7 @@ def verify_classic(mad: Path, work: Path, env: dict) -> None:
     ok, detail = verify_page_aggregates(payload, "PFFIRST", "PFLAST", 2, 3)
     check("classic page FIRST/LAST match the visible page rows", ok, detail)
     # Mutate the published row file's rowids.
-    targets = mutate_rowids(work, 412)
+    targets = mutate_rowids(mad, work, env, doc.name, 412)
     check("classic rowids rewritten to sparse/boundary/extreme values",
           len(targets) == 412 and 9007199254740993 in targets and -9223372036854775808 in targets)
     rc_after_json, after_json = export(mad, work, env, doc.name, "json-report", "classic_after.json")
@@ -523,7 +543,7 @@ def verify_revision5(mad: Path, work: Path, env: dict) -> None:
           pairs.get("RFSUM") == {f"{total:.4f}"}, pairs.get("RFSUM"))
     ok, detail = verify_page_aggregates(payload, "PFFIRST", "PFLAST", 2, 4)
     check("revision-5 page FIRST/LAST match the visible page rows", ok, detail)
-    targets = mutate_rowids(work, 40)
+    targets = mutate_rowids(mad, work, env, out.name, 40)
     check("revision-5 rowids rewritten to sparse/boundary/extreme values",
           len(targets) == 40 and 9007199254740993 in targets and -9223372036854775808 in targets)
     rc_after_json, after_json = export(mad, work, env, out.name, "json-report", "orders_after.json")
