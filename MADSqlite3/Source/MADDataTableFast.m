@@ -332,6 +332,24 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	return nil;
 }
 
+// SQLite row ids are signed 64-bit values.  Project the rowid as an explicit
+// column and read it from a validated position: SQLite answers 0 for an
+// out-of-range column, and earlier int boxing truncated anything beyond 32 bits.
+static NSNumber * _Nullable MADDataTableFastRowIDValue(sqlite3_stmt *statement, int columnIndex) {
+	if (statement == NULL) return nil;
+	int columnCount = sqlite3_column_count(statement);
+	if (columnIndex < 0 || columnIndex >= columnCount) return nil;
+	return [[NSNumber alloc] initWithLongLong: sqlite3_column_int64(statement, columnIndex)];
+}
+
+static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
+	os_log_error(mlog, "[MADDataTableFast] unexpected result column layout: %@", detail ?: @"?");
+	return [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+							   code:MADDatabaseSqlite3ErrorExecuteFailed
+						   userInfo:@{ NSLocalizedDescriptionKey:
+		NSLocalizedString(@"The query result could not be represented.", @"Error when a query result value cannot be converted.") }];
+}
+
 @implementation MADDataTableFast {
 	sqlite3_stmt *_statementInsert;
 	NSArray<MADDataColumn *> *_bulkInsertColumns;
@@ -1416,9 +1434,9 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		stepResult = sqlite3_step(statement);
 	}
 	if (stepResult == SQLITE_ROW) {
-		result = [self newCurrentObject:statement fieldKey:columnName];
+		result = [self newCurrentObject:statement fieldKey:columnName error:error];
 		MADDataColumn *column = self.columns[columnName];
-		MADResult *value = column != nil ? result[column.identifier] : nil;
+		MADResult *value = (result != nil && column != nil) ? result[column.identifier] : nil;
 		if (column != nil && MADDataTableFastValueIsUnrepresentable(value, column.type)) {
 			if (error != NULL) *error = MADDataTableFastColumnRepresentationError(column.identifier ?: columnName);
 			result = nil;
@@ -1455,7 +1473,9 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 	}
 
 	NSString *tableName = [self tableName];
-	NSString *sql = [[NSString alloc] initWithFormat:@"SELECT %@ FROM %@ WHERE rowid = ?", columnName, tableName];
+	// Project rowid as an explicit second column so -newCurrentObject:fieldKey:error:
+	// can read it at a known, validated position as a signed 64-bit integer.
+	NSString *sql = [[NSString alloc] initWithFormat:@"SELECT %@, rowid FROM %@ WHERE rowid = ?", columnName, tableName];
 	char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
 
 	int prepareResult = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
@@ -1686,6 +1706,22 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 - (nullable NSDictionary *)newCurrentObjectForGroupLookup:(sqlite3_stmt *)statement
 													error:(NSError * __autoreleasing *)error {
 	NSMutableDictionary *currentObject = [[NSMutableDictionary alloc] initWithCapacity:self.columns.count + 1];
+	int expectedColumns = (int)self.columnKeys.count + 1;
+	if (sqlite3_column_count(statement) != expectedColumns) {
+		if (error != NULL) *error = MADDataTableFastUnexpectedColumnLayoutError(
+			[NSString stringWithFormat:@"group lookup returned %d columns for %lu keys plus rowid",
+				sqlite3_column_count(statement), (unsigned long)self.columnKeys.count]);
+		return nil;
+	}
+	NSNumber *rowid = MADDataTableFastRowIDValue(statement, expectedColumns - 1);
+	if (rowid == nil) {
+		if (error != NULL) *error = MADDataTableFastUnexpectedColumnLayoutError(@"group lookup rowid column unavailable");
+		return nil;
+	}
+	// Write the rowid before the group key fields so a column literally named
+	// MADIdentifierROWID keeps its value; the query projects rowid last, so it
+	// never masks a real column of the row table (which are c<hash> names).
+	[currentObject setValue:rowid forKey:MADIdentifierROWID];
 	int columnCounter = 0;
 	for (NSString *key in self.columnKeys) {
 		MADDataColumn *dataColumn = self.columns[key];
@@ -1708,10 +1744,6 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		[currentObject setValue: columnValue
 						 forKey: dataColumn.identifier];
 		columnCounter++;
-	}
-	if (sqlite3_column_count(statement) >= columnCounter) {
-		NSNumber *rowid = [[NSNumber alloc] initWithInt:sqlite3_column_int(statement, columnCounter)];
-		[currentObject setValue:rowid forKey:MADIdentifierROWID];
 	}
 	return currentObject;
 }
@@ -2210,9 +2242,27 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 //	return [self.columnKeys indexOfObject:key];
 //}
 
-- (id)newCurrentObject:(sqlite3_stmt *)statement fieldKey:(NSString *)fieldKey {
-	NSDictionary *currentObject = [[NSMutableDictionary alloc] initWithCapacity:2];
+- (id)newCurrentObject:(sqlite3_stmt *)statement
+			  fieldKey:(NSString *)fieldKey
+				 error:(NSError * __autoreleasing *)error {
 	MADDataColumn *dataColumn = self.columns[fieldKey];
+	if (dataColumn == nil) {
+		if (error != NULL) *error = MADDataTableFastUnexpectedColumnLayoutError(@"missing column metadata");
+		return nil;
+	}
+	if (sqlite3_column_count(statement) != 2) {
+		if (error != NULL) *error = MADDataTableFastUnexpectedColumnLayoutError(@"single-column select did not return value and rowid");
+		return nil;
+	}
+	NSMutableDictionary *currentObject = [[NSMutableDictionary alloc] initWithCapacity:2];
+	// The rowid key is written first so a column whose own public identifier is
+	// MADIdentifierROWID keeps its value instead of being overwritten by the id.
+	NSNumber *rowid = MADDataTableFastRowIDValue(statement, 1);
+	if (rowid == nil) {
+		if (error != NULL) *error = MADDataTableFastUnexpectedColumnLayoutError(@"single-column rowid column unavailable");
+		return nil;
+	}
+	[currentObject setValue:rowid forKey:MADIdentifierROWID];
 	NSObject <NSCopying, NSSecureCoding> *columnValue = [MADDatabaseSqlite3 databaseResultValue: statement
 																				   columnNumber: 0
 																					   dataType: dataColumn.type];
@@ -2220,13 +2270,25 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		[currentObject setValue: columnValue
 						 forKey: dataColumn.identifier];
 	}
-	NSNumber *rowid = [[NSNumber alloc] initWithInt:sqlite3_column_int(statement, 1)];
-	[currentObject setValue:rowid forKey:MADIdentifierROWID];
 	return currentObject;
 }
 
 - (NSDictionary <NSString *, MADResult *> *)newCurrentObject:(sqlite3_stmt *)statement {
-	NSDictionary *currentObject = [[NSMutableDictionary alloc] initWithCapacity:self.columns.count + 1];
+	NSMutableDictionary *currentObject = [[NSMutableDictionary alloc] initWithCapacity:self.columns.count + 1];
+	// The select projects the columns in self.columnKeys order followed by rowid
+	// as the final explicit column; validate that position before reading it.
+	// Write the rowid first so a conflicting column identifier keeps its own value.
+	int rowidColumn = (int)self.columnKeys.count;
+	int columnCount = sqlite3_column_count(statement);
+	if (columnCount == rowidColumn + 1) {
+		NSNumber *rowid = MADDataTableFastRowIDValue(statement, rowidColumn);
+		if (rowid != nil) {
+			[currentObject setValue:rowid forKey:MADIdentifierROWID];
+		}
+	} else {
+		os_log_error(mlog, "[MADDataTableFast %p] row select returned %d columns for %lu keys; rowid omitted",
+					 self, columnCount, (unsigned long)self.columnKeys.count);
+	}
 	int columnCounter = 0;
 	for (NSString *key in self.columnKeys) {
 		//@autoreleasepool {
@@ -2241,16 +2303,27 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		columnCounter++;
 		//}
 	}
-	if (sqlite3_column_count(statement) >= columnCounter) {
-		NSNumber *rowid = [[NSNumber alloc] initWithInt:sqlite3_column_int(statement, columnCounter)];
-		[currentObject setValue:rowid forKey:MADIdentifierROWID];
-	}
 	return currentObject;
 }
 
 - (nullable NSDictionary <NSString *, MADResult *> *)newCurrentObject:(sqlite3_stmt *)statement
 																 error:(NSError * __autoreleasing *)error {
 	NSMutableDictionary *currentObject = [[NSMutableDictionary alloc] initWithCapacity:self.columns.count + 1];
+	int expectedColumns = (int)self.columnKeys.count + 1;
+	if (sqlite3_column_count(statement) != expectedColumns) {
+		if (error != NULL) *error = MADDataTableFastUnexpectedColumnLayoutError(
+			[NSString stringWithFormat:@"row select returned %d columns for %lu keys plus rowid",
+				sqlite3_column_count(statement), (unsigned long)self.columnKeys.count]);
+		return nil;
+	}
+	NSNumber *rowid = MADDataTableFastRowIDValue(statement, expectedColumns - 1);
+	if (rowid == nil) {
+		if (error != NULL) *error = MADDataTableFastUnexpectedColumnLayoutError(@"rowid column unavailable");
+		return nil;
+	}
+	// The rowid key is written before the column values so a column whose own
+	// identifier is MADIdentifierROWID keeps its value rather than being replaced.
+	[currentObject setValue:rowid forKey:MADIdentifierROWID];
 	int columnCounter = 0;
 	for (NSString *key in self.columnKeys) {
 		MADDataColumn *dataColumn = self.columns[key];
@@ -2263,10 +2336,6 @@ static NSError *MADDataTableFastBindingErrorFromError(NSError *error) {
 		}
 		[currentObject setValue: columnValue forKey: dataColumn.identifier];
 		columnCounter++;
-	}
-	if (sqlite3_column_count(statement) >= columnCounter) {
-		NSNumber *rowid = [[NSNumber alloc] initWithInt:sqlite3_column_int(statement, columnCounter)];
-		[currentObject setValue:rowid forKey:MADIdentifierROWID];
 	}
 	return currentObject;
 }

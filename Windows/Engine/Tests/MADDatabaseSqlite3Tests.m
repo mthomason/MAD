@@ -26,6 +26,8 @@
 #import <MADSqlite3/MADQueryCacheSelectRowIds.h>
 #import <MADSqlite3/MADQuerySelectParameters.h>
 #import <MADSqlite3/MADQuery+Sqlite3.h>
+#include <limits.h>
+#include <stdint.h>
 
 #import <MADSqlite3/MADQueryCacheAddColumn.h>
 #import <MADSqlite3/MADQueryCacheAddRow.h>
@@ -562,7 +564,7 @@ static void testSelectRowId(void) {
 		@(MADQuerySelectRowId): @5,
 	};
 	MADQueryCacheSelectRowId *query = [[MADQueryCacheSelectRowId alloc] initWithObject:object];
-	MAD_PASS_EQUAL([query getSql:nil], @"SELECT a, b FROM tbl WHERE rowid = 5", "the select-by-rowid SQL");
+	MAD_PASS_EQUAL([query getSql:nil], @"SELECT a, b, rowid FROM tbl WHERE rowid = 5", "the select-by-rowid SQL");
 	MAD_PASS([query type] == MADQueryTypeCacheSelectRowId, "the type is select-rowid");
 }
 
@@ -573,7 +575,33 @@ static void testSelectRowIdWildcard(void) {
 		@(MADQuerySelectRowId): @7,
 	};
 	MADQueryCacheSelectRowId *query = [[MADQueryCacheSelectRowId alloc] initWithObject:object];
-	MAD_PASS_EQUAL([query getSql:nil], @"SELECT * FROM tbl WHERE rowid = 7", "an empty key list selects the wildcard");
+	MAD_PASS_EQUAL([query getSql:nil], @"SELECT rowid FROM tbl WHERE rowid = 7", "an empty key list selects only the rowid");
+}
+
+static void testSelectRowIdPreservesSigned64BitValues(void) {
+	uint64_t high = UINT64_MAX; // (NSUInteger)-1 round-trips as signed -1
+	NSNumber *minimum = [NSNumber numberWithLongLong:LLONG_MIN];
+	NSDictionary *negative = @{
+		@(MADQuerySelectFieldKeys): @[@"a"],
+		@(MADQuerySelectTableName): @"tbl",
+		@(MADQuerySelectRowId): [NSNumber numberWithUnsignedLongLong:high],
+	};
+	MADQueryCacheSelectRowId *negativeQuery = [[MADQueryCacheSelectRowId alloc] initWithObject:negative];
+	MAD_PASS_EQUAL([negativeQuery getSql:nil], @"SELECT a, rowid FROM tbl WHERE rowid = -1", "a negative rowid prints signed");
+	NSDictionary *minimumObject = @{
+		@(MADQuerySelectFieldKeys): @[@"a"],
+		@(MADQuerySelectTableName): @"tbl",
+		@(MADQuerySelectRowId): minimum,
+	};
+	MADQueryCacheSelectRowId *minimumQuery = [[MADQueryCacheSelectRowId alloc] initWithObject:minimumObject];
+	MAD_PASS_EQUAL([minimumQuery getSql:nil], @"SELECT a, rowid FROM tbl WHERE rowid = -9223372036854775808", "the minimum rowid prints in full");
+	NSDictionary *largeObject = @{
+		@(MADQuerySelectFieldKeys): @[@"a"],
+		@(MADQuerySelectTableName): @"tbl",
+		@(MADQuerySelectRowId): @(9007199254740993LL),
+	};
+	MADQueryCacheSelectRowId *largeQuery = [[MADQueryCacheSelectRowId alloc] initWithObject:largeObject];
+	MAD_PASS_EQUAL([largeQuery getSql:nil], @"SELECT a, rowid FROM tbl WHERE rowid = 9007199254740993", "rowids above 2^53 print exactly");
 }
 
 static void testSelectRowIds(void) {
@@ -775,6 +803,7 @@ MAD_TEST_MAIN("MADDatabaseSqlite3Tests",
 	MAD_TEST(testSelectLimitOffsetLimitAndOrderBy),
 	MAD_TEST(testSelectRowId),
 	MAD_TEST(testSelectRowIdWildcard),
+	MAD_TEST(testSelectRowIdPreservesSigned64BitValues),
 	MAD_TEST(testSelectRowIds),
 	MAD_TEST(testSelectRowIdsEmpty),
 	MAD_TEST(testSelectItemsForGroup),

@@ -1187,6 +1187,321 @@ static BOOL MADSelectRawSetTextValue(MADDataTableFast *table, const char *bytes,
 }
 
 
+#pragma mark - Row identifiers
+
+// Rewrites one row's SQLite rowid through a bound statement, so the test can
+// exercise ordinary, sparse, 32-bit-boundary and signed-extreme ids without
+// depending on the insert path's allocation scheme.
+static BOOL MADSelectUpdateRowID(MADDataTableFast *table, sqlite3_int64 oldRowID, sqlite3_int64 newRowID) {
+	if (table.rowDatabaseURL.path.UTF8String == NULL) return NO;
+	sqlite3 *database = NULL;
+	if (sqlite3_open(table.rowDatabaseURL.path.UTF8String, &database) != SQLITE_OK) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	BOOL updated = NO;
+	sqlite3_stmt *statement = NULL;
+	NSString *sql = [NSString stringWithFormat:@"UPDATE \"%@\" SET rowid = ? WHERE rowid = ?;", table.tableName];
+	if (sqlite3_prepare_v2(database, sql.UTF8String, -1, &statement, NULL) == SQLITE_OK) {
+		if (sqlite3_bind_int64(statement, 1, newRowID) == SQLITE_OK &&
+			sqlite3_bind_int64(statement, 2, oldRowID) == SQLITE_OK &&
+			sqlite3_step(statement) == SQLITE_DONE) {
+			updated = sqlite3_changes(database) == 1;
+		}
+	}
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
+	return updated;
+}
+
+- (MADDataTableFast *)rowIDTableWithId:(NSUInteger)tableId
+							columnNames:(NSArray<NSString *> *)names
+									 rows:(NSArray<NSArray<id> *> *)rows {
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:tableId cacheDirectory:self.directory];
+	for (NSString *name in names) {
+		MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:name];
+		column.fieldName = name;
+		column.type = MADDataTypeString;
+		column.primaryKey = NO;
+		column.notNull = NO;
+		[table addColumn:column];
+	}
+	[table beginBulkInsert];
+	for (NSArray<id> *row in rows) {
+		NSMutableDictionary *values = [NSMutableDictionary dictionaryWithCapacity:names.count];
+		[names enumerateObjectsUsingBlock:^(NSString *name, NSUInteger index, BOOL * __unused stop) {
+			values[name] = row[index];
+		}];
+		XCTAssertTrue([table addRowWithDataForFieldKeys:values error:NULL]);
+	}
+	[table endBulkInsert];
+	return table;
+}
+
+- (void)testRowIDReadsReturnExactSigned64BitValues {
+	MADDataTableFast *table = [self rowIDTableWithId:301
+										columnNames:@[@"name", @"note"]
+											   rows:@[
+		@[@"Alice", @"one"],
+		@[@"Bob", @"two"],
+		@[@"Cy", @"three"],
+		@[@"Dee", @"four"],
+	]];
+	// Ordinary, above 32-bit, above 2^53 and the signed maximum.
+	NSArray<NSNumber *> *rowIDs = @[
+		[NSNumber numberWithLongLong:1LL],
+		[NSNumber numberWithLongLong:2147483648LL],
+		[NSNumber numberWithLongLong:9007199254740993LL],
+		[NSNumber numberWithLongLong:9223372036854775807LL],
+	];
+	for (NSUInteger index = 0; index < rowIDs.count; index++) {
+		XCTAssertTrue(MADSelectUpdateRowID(table, (sqlite3_int64)(index + 1), rowIDs[index].longLongValue));
+	}
+	NSArray<NSString *> *names = @[@"Alice", @"Bob", @"Cy", @"Dee"];
+	NSArray<NSString *> *notes = @[@"one", @"two", @"three", @"four"];
+
+	for (NSUInteger pass = 0; pass < 2; pass++) {
+		for (NSUInteger index = 0; index < rowIDs.count; index++) {
+			NSNumber *rowID = rowIDs[index];
+			NSUInteger unsignedRowID = (NSUInteger)rowID.longLongValue;
+			NSError *error = nil;
+			NSDictionary *cell = [table dataForRow:unsignedRowID column:@"name" error:&error];
+			XCTAssertNil(error);
+			XCTAssertEqualObjects(cell[@"name"], names[index]);
+			XCTAssertEqualObjects(cell[MADIdentifierROWID], rowID);
+			XCTAssertEqual(cell.count, (NSUInteger)2);
+
+			error = nil;
+			NSDictionary *row = [table dataForRow:unsignedRowID error:&error];
+			XCTAssertNil(error);
+			XCTAssertEqualObjects(row[@"name"], names[index]);
+			XCTAssertEqualObjects(row[@"note"], notes[index]);
+			XCTAssertEqualObjects(row[MADIdentifierROWID], rowID);
+			XCTAssertEqual(row.count, (NSUInteger)3);
+		}
+	}
+
+	// Enumerators and positional reads agree with the stored rowid.
+	NSUInteger index = 0;
+	for (NSDictionary *row in [table objectEnumerator]) {
+		XCTAssertEqualObjects(row[@"name"], names[index]);
+		XCTAssertEqualObjects(row[MADIdentifierROWID], rowIDs[index]);
+		index++;
+	}
+	XCTAssertEqual(index, (NSUInteger)4);
+	index = 0;
+	for (NSDictionary *row in [table enumeratorForAllObjectsSorted]) {
+		XCTAssertEqualObjects(row[@"name"], names[index]);
+		XCTAssertEqualObjects(row[MADIdentifierROWID], rowIDs[index]);
+		index++;
+	}
+	XCTAssertEqual(index, (NSUInteger)4);
+	NSMutableSet *enumeratedRowIDs = [NSMutableSet set];
+	for (NSNumber *rowID in [table enumeratorForAllObjectsSortedRowIdOnly]) {
+		[enumeratedRowIDs addObject:rowID];
+	}
+	XCTAssertEqualObjects(enumeratedRowIDs, [NSSet setWithArray:rowIDs]);
+	for (NSUInteger position = 0; position < rowIDs.count; position++) {
+		NSDictionary *row = [table objectAtRow:position];
+		XCTAssertEqualObjects(row[@"name"], names[position]);
+		XCTAssertEqualObjects(row[MADIdentifierROWID], rowIDs[position]);
+		XCTAssertEqualObjects([table objectAtRow:position column:0], names[position]);
+	}
+
+	// Reordered results keep the rowid attached to the same row.
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:NO]]];
+	NSArray<NSString *> *reversedNames = @[@"Dee", @"Cy", @"Bob", @"Alice"];
+	NSArray<NSNumber *> *reversedRowIDs = @[rowIDs[3], rowIDs[2], rowIDs[1], rowIDs[0]];
+	index = 0;
+	for (NSDictionary *row in [table enumeratorForKeyObjectsSorted]) {
+		XCTAssertEqualObjects(row[@"name"], reversedNames[index]);
+		XCTAssertEqualObjects(row[MADIdentifierROWID], reversedRowIDs[index]);
+		index++;
+	}
+	XCTAssertEqual(index, (NSUInteger)4);
+	XCTAssertEqualObjects([table objectAtRow:0 column:0], @"Dee");
+	XCTAssertEqualObjects([table objectAtRow:0][MADIdentifierROWID], rowIDs[3]);
+
+	NSError *error = nil;
+	NSArray<NSDictionary *> *groupRows = [table objectsForGroupKeys:@[@"Cy"] error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqual(groupRows.count, (NSUInteger)1);
+	XCTAssertEqualObjects(groupRows.firstObject[@"name"], @"Cy");
+	XCTAssertEqualObjects(groupRows.firstObject[@"note"], @"three");
+	XCTAssertEqualObjects(groupRows.firstObject[MADIdentifierROWID], rowIDs[2]);
+
+	// A missing row is absent, not an error, through both read shapes.
+	error = nil;
+	XCTAssertNil([table dataForRow:(NSUInteger)9007199254740992ULL error:&error]);
+	XCTAssertNil(error);
+	error = nil;
+	XCTAssertNil([table dataForRow:(NSUInteger)9007199254740992ULL column:@"name" error:&error]);
+	XCTAssertNil(error);
+}
+
+- (void)testRowIDReadsPreserveSignedBoundariesAndNegativeIDs {
+	MADDataTableFast *table = [self rowIDTableWithId:302
+										columnNames:@[@"name", @"note"]
+											   rows:@[
+		@[@"A", @"1"],
+		@[@"B", @"2"],
+		@[@"C", @"3"],
+		@[@"D", @"4"],
+		@[@"E", @"5"],
+		@[@"F", @"6"],
+	]];
+	NSArray<NSNumber *> *rowIDs = @[
+		[NSNumber numberWithLongLong:-2147483649LL],
+		[NSNumber numberWithLongLong:-2147483648LL],
+		[NSNumber numberWithLongLong:2147483647LL],
+		[NSNumber numberWithLongLong:4294967295LL],
+		[NSNumber numberWithLongLong:LLONG_MIN],
+		[NSNumber numberWithLongLong:LLONG_MAX],
+	];
+	for (NSUInteger index = 0; index < rowIDs.count; index++) {
+		XCTAssertTrue(MADSelectUpdateRowID(table, (sqlite3_int64)(index + 1), rowIDs[index].longLongValue));
+	}
+	NSMutableSet *enumeratedRowIDs = [NSMutableSet set];
+	for (NSNumber *rowID in [table enumeratorForAllObjectsSortedRowIdOnly]) {
+		[enumeratedRowIDs addObject:rowID];
+	}
+	XCTAssertEqualObjects(enumeratedRowIDs, [NSSet setWithArray:rowIDs]);
+	NSArray<NSString *> *names = @[@"A", @"B", @"C", @"D", @"E", @"F"];
+	for (NSUInteger index = 0; index < rowIDs.count; index++) {
+		NSNumber *rowID = rowIDs[index];
+		NSUInteger unsignedRowID = (NSUInteger)rowID.longLongValue;
+		NSError *error = nil;
+		NSDictionary *cell = [table dataForRow:unsignedRowID column:@"name" error:&error];
+		XCTAssertNil(error);
+		XCTAssertEqualObjects(cell[@"name"], names[index]);
+		XCTAssertEqualObjects(cell[MADIdentifierROWID], rowID);
+		error = nil;
+		NSDictionary *row = [table dataForRow:unsignedRowID error:&error];
+		XCTAssertNil(error);
+		XCTAssertEqualObjects(row[@"name"], names[index]);
+		XCTAssertEqualObjects(row[MADIdentifierROWID], rowID);
+	}
+	// The last row is LLONG_MAX: negative minimum and maximum both round-trip.
+	NSError *error = nil;
+	NSDictionary *minimum = [table dataForRow:(NSUInteger)LLONG_MIN column:@"name" error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(minimum[@"name"], @"E");
+	XCTAssertEqualObjects(minimum[MADIdentifierROWID], [NSNumber numberWithLongLong:LLONG_MIN]);
+	NSDictionary *maximum = [table dataForRow:(NSUInteger)LLONG_MAX error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(maximum[@"name"], @"F");
+	XCTAssertEqualObjects(maximum[MADIdentifierROWID], [NSNumber numberWithLongLong:LLONG_MAX]);
+
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:NO]]];
+	NSArray<NSDictionary *> *groupRows = [table objectsForGroupKeys:@[@"E"] error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqual(groupRows.count, (NSUInteger)1);
+	XCTAssertEqualObjects(groupRows.firstObject[@"name"], @"E");
+	XCTAssertEqualObjects(groupRows.firstObject[MADIdentifierROWID], [NSNumber numberWithLongLong:LLONG_MIN]);
+}
+
+- (void)testRowIDReadsPreserveNullErrorAndRepeatedReadSemantics {
+	MADDataTableFast *table = [self rowIDTableWithId:303
+										columnNames:@[@"name", @"note"]
+											   rows:@[
+		@[[NSNull null], @"null-name"],
+		@[@"Bob", [NSNull null]],
+	]];
+	XCTAssertTrue(MADSelectUpdateRowID(table, 1, 9007199254740993LL));
+
+	NSError *error = nil;
+	NSDictionary *cell = [table dataForRow:(NSUInteger)9007199254740993ULL column:@"name" error:&error];
+	XCTAssertNil(error);
+	XCTAssertTrue(cell[@"name"] == [NSNull null]);
+	XCTAssertEqualObjects(cell[MADIdentifierROWID], @(9007199254740993LL));
+	XCTAssertEqual(cell.count, (NSUInteger)2);
+	NSDictionary *row = [table dataForRow:(NSUInteger)9007199254740993ULL error:&error];
+	XCTAssertNil(error);
+	XCTAssertTrue(row[@"name"] == [NSNull null]);
+	XCTAssertEqualObjects(row[@"note"], @"null-name");
+	XCTAssertEqualObjects(row[MADIdentifierROWID], @(9007199254740993LL));
+
+	NSDictionary *secondRow = [table dataForRow:2 error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(secondRow[@"name"], @"Bob");
+	XCTAssertTrue(secondRow[@"note"] == [NSNull null]);
+	XCTAssertEqualObjects(secondRow[MADIdentifierROWID], @2);
+
+	// Repeated read after another row and after a miss still answers the truth
+	// through both the cached-statement and last-row paths.
+	error = nil;
+	XCTAssertNil([table dataForRow:77 error:&error]);
+	XCTAssertNil(error);
+	error = nil;
+	NSDictionary *repeat = [table dataForRow:(NSUInteger)9007199254740993ULL column:@"note" error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(repeat[@"note"], @"null-name");
+	XCTAssertEqualObjects(repeat[MADIdentifierROWID], @(9007199254740993LL));
+
+	error = nil;
+	XCTAssertNil([table dataForRow:1 column:@"no-such-column" error:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, (NSInteger)8927);
+	error = nil;
+	XCTAssertNil([table dataForRow:77 column:@"name" error:&error]);
+	XCTAssertNil(error);
+}
+
+static NSString *MADSelectStringValue(NSString *name) {
+	return [@"value-" stringByAppendingString:name];
+}
+
+- (void)testRowIDReadsDoNotConfuseRowidLikeColumnNames {
+	// SQLite's rowid aliases (rowid, oid, _rowid_) and case variants are ordinary
+	// public field names here: the cache stores them in generated c<hash> columns,
+	// so neither they nor their values can shadow the projected rowid.
+	NSArray<NSString *> *names = @[@"rowid", @"oid", @"_rowid_", @"RowId", @"row_id", @"rowid_value"];
+	NSMutableArray *values = [NSMutableArray array];
+	for (NSString *name in names) [values addObject:MADSelectStringValue(name)];
+	MADDataTableFast *table = [self rowIDTableWithId:304
+										columnNames:names
+											   rows:@[values]];
+	XCTAssertTrue(MADSelectUpdateRowID(table, 1, 9007199254740993LL));
+
+	NSError *error = nil;
+	NSDictionary *row = [table dataForRow:(NSUInteger)9007199254740993ULL error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(row[MADIdentifierROWID], @(9007199254740993LL));
+	for (NSString *name in names) {
+		XCTAssertEqualObjects(row[name], MADSelectStringValue(name));
+		NSError *cellError = nil;
+		NSDictionary *cell = [table dataForRow:(NSUInteger)9007199254740993ULL column:name error:&cellError];
+		XCTAssertNil(cellError);
+		XCTAssertEqualObjects(cell[name], MADSelectStringValue(name));
+		XCTAssertEqualObjects(cell[MADIdentifierROWID], @(9007199254740993LL));
+	}
+	NSDictionary *enumerated = [[table objectEnumerator] nextObject];
+	XCTAssertEqualObjects(enumerated[MADIdentifierROWID], @(9007199254740993LL));
+	for (NSString *name in names) {
+		XCTAssertEqualObjects(enumerated[name], MADSelectStringValue(name));
+	}
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"oid" ascending:YES]]];
+	NSDictionary *groupRow = [table objectsForGroupKeys:@[MADSelectStringValue(@"oid")] error:&error].firstObject;
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(groupRow[@"oid"], MADSelectStringValue(@"oid"));
+	XCTAssertEqualObjects(groupRow[MADIdentifierROWID], @(9007199254740993LL));
+
+	// A column whose public identifier is literally MADIdentifierROWID still
+	// preserves its value in the row dictionary: the rowid key is written first
+	// and the column value takes precedence, so content reads never see the id.
+	MADDataTableFast *colliding = [self rowIDTableWithId:305
+											columnNames:@[@"ROWID", @"other"]
+												   rows:@[@[@"field-value", @"other-value"]]];
+	XCTAssertTrue(MADSelectUpdateRowID(colliding, 1, 9007199254740993LL));
+	NSDictionary *collidingRow = [colliding dataForRow:(NSUInteger)9007199254740993ULL error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(collidingRow[@"ROWID"], @"field-value");
+	XCTAssertEqualObjects(collidingRow[@"other"], @"other-value");
+	NSDictionary *collidingCell = [colliding dataForRow:(NSUInteger)9007199254740993ULL column:@"ROWID" error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(collidingCell[@"ROWID"], @"field-value");
+}
+
 #pragma mark - Exact value policy on the optimized and reference paths
 
 - (MADDataTableFast *)singleColumnTableWithId:(NSUInteger)tableId
