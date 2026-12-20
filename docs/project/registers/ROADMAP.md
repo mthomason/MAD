@@ -39,24 +39,24 @@ and `TODO.md` is never edited by agents.
 - The portable `.mad` container/store, shared Objective-C/C engine, drivers, exporters,
   `mad` CLI and all four platform surfaces exist; 0.8.0 shipped composition reports and
   the version manifest governs intended releases.
-- Integrated master at this date (`66e75c637`) includes the Stage 3E.3B.1 exact
+- Integrated master at this date (`0868ba04f`) includes the Stage 3E.3B.1 exact
   aggregate corrections (exact decimal AVG/SUM and scale-six rounding across Apple and
   GNUstep), the Stage 3E.3B.2 measured rendering improvements (prepared element
   definitions scoped by revision, page-index builder snapshots, UTF-16 export run
   appending and Viewer navigation/lifecycle tests), the continuity package merged by
-  PR #131 and PR #132 exact signed row-id corrections. Live-provider suites remain
+  PR #131, PR #132 exact signed row-id/type/rendering corrections, PR #134 cleanup
+  reliability and PR #133 derived layout cache. Live-provider suites remain
   conditional on available test servers.
 - Verified result publication, pinned/offline reads, private operation scratch and
   shared-engine contracts are in force across UIKit, AppKit, WPF/serve and the headless
   Linux/Windows builds.
-- Layout index/placement caches are derived, disposable and keyed to publication and
-  layout identity; merged master still uses NSKeyedArchiver. The Stage 3E.3B.4 layout
-  candidate (`fix/3e3b4-layout-cache`, code commit `4ae98a70e`) implements DESIGN-013:
-  canonical dependency identity, compact `MADPG001` records in a versioned namespace,
-  open/access validation, one offline rebuild or explicit failure, and a 64 KiB
-  decoded-page LRU (BUG-065/066 fixed on the candidate, pending PR review/merge);
-  the corrective pass adds the independent oracle, corruption/receipt/stream stress
-  coverage, ASan+UBSan/TSan checks and a corrected-head performance recheck.
+- Layout index/placement caches are derived, disposable and keyed to publication,
+  layout identity and a canonical dependency digest. PR #133 (merged at master
+  `0868ba04f`) implements DESIGN-013: compact `MADPG001` records in a versioned
+  namespace, open/access validation, one offline rebuild or explicit failure, and a
+  64 KiB decoded-page LRU (BUG-065/066 fixed and moved to `BUGS_FIXED.md`). The
+  corrected head includes the independent oracle, corruption/receipt/stream stress
+  coverage, ASan+UBSan/TSan checks and a cold/warm/budget performance recheck.
 
 ### Candidates
 
@@ -66,12 +66,12 @@ and `TODO.md` is never edited by agents.
   shared-exporter live-layout preservation (`BUG-068`) and synchronous
   headless/print/export fallback (`docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`),
   verified by live Release simulator ledger acceptance and full Apple MAD tests;
-  pending review/merge.
-- **Stage 3E.3B.4 cleanup candidate (`fix/3e3b4-cleanup-reliability`).** CLI SQLite
-  header alignment with bundled 3.53.3, removal of stale `libsqlite3.tbd` references,
-  deterministic MADQL timeout-test readiness plus independent preparation-deadline
-  coverage, and malformed binding fail-closed characterization (`BUG-067`,
-  `docs/project/design/MAD_CLEANUP_RELIABILITY.md`), pending review/merge.
+  `DEBT-015` records the measured serial-worker head-of-line blocking and obsolete
+  worker computation; pending review/merge.
+- **Stage 3E.3B.4 fail-closed binding candidate.** The independently published
+  `BUG-067` canonical binding fix remains an unmerged correction candidate pending
+  review; the cleanup reliability PR #134 (CLI SQLite header alignment, timeout-test
+  readiness and binding characterization) merged at master `b04ccd3aa`.
 
 Candidates are evidenced directions awaiting scope approval, not self-starting tasks:
 
@@ -99,10 +99,10 @@ Candidates are evidenced directions awaiting scope approval, not self-starting t
    before adding indexes (DESIGN-006).
 9. **3G MADQL exchange.** User-controlled MADQL round trips and the two-database
    acceptance demonstration.
-10. **Layout-cache and scheduling review.** Review the Stage 3E.3B.4 layout candidate
-    (`docs/project/design/MAD_LAYOUT_CACHE.md`; DESIGN-013 resolved on the candidate,
-    BUG-065/066 pending merge); aggregate visible-page scheduling remains a separate
-    review change. Do not ship a format or scheduling change before review.
+10. **Scheduling review.** Derived layout cache work merged in PR #133
+    (`docs/project/design/MAD_LAYOUT_CACHE.md`; DESIGN-013 resolved, BUG-065/066
+    fixed). Visible-page aggregate scheduling remains a separate candidate listed
+    above and awaits review; do not ship further scheduling changes before review.
 
 ### Owner decisions
 
@@ -110,16 +110,15 @@ Michael retains architecture and merge authority. Decisions that block or reshap
 candidates:
 
 - SQLite vendor/linkage/flag changes, if the ownership evidence justifies them.
-- Review and merge the Stage 3E.3B.4 derived-layout candidate (DESIGN-013, BUG-065/066);
-  compatibility, rollback and the 64 KiB per-cache default are in
-  `docs/project/design/MAD_LAYOUT_CACHE.md`.
 - DESIGN-008 temporal/type fidelity contract; DESIGN-003 financial decimal mappings;
   DESIGN-011 group hierarchy/detail ordering; DESIGN-010 UIKit result trust boundary;
   DESIGN-012 aggregate authoring surface.
 - DESIGN-004/007 formula representation and conditional appearance; DESIGN-005 generated
   overflow policy; DESIGN-006 bounded grid contract; DESIGN-009 arrangement persistence.
-- Any bounded scheduling strategy for expensive first-page aggregates (no shared mutable
-  renderer state across queues, no added stall on every open).
+- Review and merge the Stage 3E.3B.4 visible-page scheduler candidate (PR #135,
+  `BUG-068`, `DEBT-015`); any bounded scheduling strategy for expensive first-page
+  aggregates must avoid shared mutable renderer state across queues and added stalls
+  on every open.
 
 ### Proposals
 

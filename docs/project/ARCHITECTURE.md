@@ -38,13 +38,16 @@ static dependencies.
   to exports. Offline reads never contact a provider or acquire credentials. A modern
   integrity failure never falls back to a legacy cache.
 - **Derived layout cache:** `.madac` stores hold page membership (`reportIndexes`) and
-  placement records (`reportLayout`) keyed by formatter identity, page size and
-  generation (`MADReportFormatter` cache keys and `needsFormat`). `MADArrayCaching`
-  stores per-page objects in SQLite. Layout is disposable: losing it forces local
-  re-pagination from verified rows, not a provider refresh. The current on-disk layout
-  encoding is NSKeyedArchiver; BUG-065/BUG-066 record dependency-identity and damaged
-  page-read gaps, and DESIGN-013 holds the open encoding/validation/decoded-cache
-  decision. Alternative encodings remain evaluated candidates, not shipped behavior.
+  placement records (`reportLayout`) in a versioned SQLite namespace keyed by formatter
+  identity, page size, generation and a canonical dependency digest (`MADReportFormatter`).
+  `MADArrayCaching` stores validated compact `MADPG001` per-page records in SQLite with
+  a byte-budgeted decoded-page LRU (64 KiB per cache default; 0 disables). Layout is
+  disposable: a missing, stale or damaged generation is discarded and rebuilt once
+  offline from verified rows, or rendering fails explicitly without partial output; it
+  never triggers a provider refresh or falls back to a legacy archive. Dependency
+  identity, validation, recovery and bounds are recorded in
+  `docs/project/design/MAD_LAYOUT_CACHE.md` (DESIGN-013; BUG-065/BUG-066 fixed and
+  merged in PR #133).
 - **Scratch isolation and lifetime:** preview, export and print paths use operation-
   private scratch overrides rather than mutating shared cached layout. Temporary
   directories have an owner and cleanup path. Closing the document releases in-memory
@@ -84,7 +87,7 @@ leak across renders, undo/redo, offline reopen or overlapping builders.
 | MADQL | `.claude/skills/mad-madql/SKILL.md`, `docs/developers/madql-spec.md`, DESIGN-011; save/emit/apply round trips and render grouping. |
 | Expressions/formulas | `STATUS.md` (3E.3E), DESIGN-004/007, `.claude/skills/mad-report-element/SKILL.md`; bind once and evaluate in defined contexts. |
 | Data grid | `STATUS.md` (3F), DESIGN-006; bounded views over a reviewed result, comparing sorting before indexes. |
-| Layout cache experiments/decisions | `STATUS.md` cache candidate, `DESIGN_ISSUES.md`, `mad-cache`/`mad-reporting`; no production encoding or scheduling change without owner review. |
+| Derived layout cache and scheduling decisions | `docs/project/design/MAD_LAYOUT_CACHE.md` (merged PR #133, DESIGN-013), `DESIGN_ISSUES.md`, `mad-cache`/`mad-reporting`; scheduling changes remain subject to owner review. |
 
 ## Interfaces and contracts
 

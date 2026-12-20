@@ -44,3 +44,37 @@ summary and policy differ.
     hot loops. Record material findings and decisions in the registers; keep `TASKS.md`
     as the approved queue and never edit `TODO.md`. Update `STATUS.md` and `ROADMAP.md`
     as part of substantial PRs so the next person can resume from the repository alone.
+
+## Report Integrity
+
+> **MAD must never silently represent incomplete, corrupted, stale or incorrectly calculated results as a successful current report.**
+
+This principle is the foundation of the correctness and data-integrity rules above. The
+same guarantee applies wherever MAD produces or presents report content:
+
+- **Platforms.** UIKit, AppKit, WPF/serve and the headless Linux/Windows engine and CLI
+  share the engine contracts. No platform may turn missing, pending, stale, damaged or
+  failed work into a normal-looking report, and platform presentation adapters do not
+  weaken shared validation or error reporting.
+- **Views.** Viewer and Designer pages show an explicit pending state or actionable
+  error instead of formatting a placeholder as zero or NULL. A pending, incomplete or
+  stale value is never presented as settled content, copied into thumbnails or
+  announced as the final report value.
+- **Exports.** Print, PDF, HTML, JSON-report, CSV and flow exports run outside
+  interactive pending deferral; they must emit complete verified values or fail
+  explicitly. A failed, cancelled, stale or incomplete report produces no successful
+  export artifact, and an existing destination is preserved on pre-commit failure.
+- **Cached results and derived data.** Materialized rows and receipts must match the
+  intended definition, source identities, parameters, generation and integrity checks
+  before reuse. Damage or invalidity is rebuilt from verified data only when allowed;
+  otherwise MAD fails explicitly. A modern cache failure never falls back to a legacy
+  archive, and derived layout caches are never promoted to verified data.
+- **Offline operation.** Offline reads use only verified published rows and receipts;
+  they never silently refresh, acquire credentials, contact a provider or present stale
+  data as current. If required verified data or cache integrity cannot be established
+  offline, MAD reports an actionable failure rather than a partial or fabricated
+  report.
+
+This applies to every result path, including asynchronous evaluation, refresh,
+cancellation, reopen, composition and export; tests and evidence must exercise the
+failure and stale paths, not only successful rendering.
