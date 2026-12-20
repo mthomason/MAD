@@ -26,6 +26,8 @@
 #import <MADSqlite3/MADQueryCacheSelectRowIds.h>
 #import <MADSqlite3/MADQuerySelectParameters.h>
 #import <MADSqlite3/MADQuery+Sqlite3.h>
+#include <limits.h>
+#include <stdint.h>
 
 #import "MADQueryCacheAddColumn.h"
 #import "MADQueryCacheAddRow.h"
@@ -561,7 +563,7 @@
 		@(MADQuerySelectRowId): @5,
 	};
 	MADQueryCacheSelectRowId *query = [[MADQueryCacheSelectRowId alloc] initWithObject:object];
-	XCTAssertEqualObjects([query getSql:nil], @"SELECT a, b FROM tbl WHERE rowid = 5");
+	XCTAssertEqualObjects([query getSql:nil], @"SELECT a, b, rowid FROM tbl WHERE rowid = 5");
 	XCTAssertEqual([query type], MADQueryTypeCacheSelectRowId);
 }
 
@@ -572,7 +574,33 @@
 		@(MADQuerySelectRowId): @7,
 	};
 	MADQueryCacheSelectRowId *query = [[MADQueryCacheSelectRowId alloc] initWithObject:object];
-	XCTAssertEqualObjects([query getSql:nil], @"SELECT * FROM tbl WHERE rowid = 7");
+	XCTAssertEqualObjects([query getSql:nil], @"SELECT rowid FROM tbl WHERE rowid = 7");
+}
+
+- (void)testSelectRowIdPreservesSigned64BitValues {
+	uint64_t high = UINT64_MAX; // (NSUInteger)-1 round-trips as signed -1
+	NSNumber *minimum = [NSNumber numberWithLongLong:LLONG_MIN];
+	NSDictionary *negative = @{
+		@(MADQuerySelectFieldKeys): @[@"a"],
+		@(MADQuerySelectTableName): @"tbl",
+		@(MADQuerySelectRowId): [NSNumber numberWithUnsignedLongLong:high],
+	};
+	MADQueryCacheSelectRowId *negativeQuery = [[MADQueryCacheSelectRowId alloc] initWithObject:negative];
+	XCTAssertEqualObjects([negativeQuery getSql:nil], @"SELECT a, rowid FROM tbl WHERE rowid = -1");
+	NSDictionary *minimumObject = @{
+		@(MADQuerySelectFieldKeys): @[@"a"],
+		@(MADQuerySelectTableName): @"tbl",
+		@(MADQuerySelectRowId): minimum,
+	};
+	MADQueryCacheSelectRowId *minimumQuery = [[MADQueryCacheSelectRowId alloc] initWithObject:minimumObject];
+	XCTAssertEqualObjects([minimumQuery getSql:nil], @"SELECT a, rowid FROM tbl WHERE rowid = -9223372036854775808");
+	NSDictionary *largeObject = @{
+		@(MADQuerySelectFieldKeys): @[@"a"],
+		@(MADQuerySelectTableName): @"tbl",
+		@(MADQuerySelectRowId): @(9007199254740993LL),
+	};
+	MADQueryCacheSelectRowId *largeQuery = [[MADQueryCacheSelectRowId alloc] initWithObject:largeObject];
+	XCTAssertEqualObjects([largeQuery getSql:nil], @"SELECT a, rowid FROM tbl WHERE rowid = 9007199254740993");
 }
 
 - (void)testSelectRowIds {

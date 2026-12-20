@@ -109,6 +109,18 @@ static void testDecimalRoundingAndExactComparison(void) {
 	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"0.05e2", 2), @"5.00", "exponent leading zeros with a scale");
 	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"-0.05e2", 0), @"-5", "negative exponent leading zeros");
 	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"0.0049e3", 2), @"4.90", "fractional exponent leading zeros round at scale");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"0", 4), @"0.0000", "zero pads to the requested scale");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"0", 0), @"0", "zero at scale zero stays an integer");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"1234", 0), @"1234", "scale zero keeps an integer");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"-1234", 0), @"-1234", "negative scale zero keeps its sign");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"9.999", 2), @"10.00", "rounding carry grows the integer part");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"99999999999999999999.99995", 4), @"100000000000000000000.0000", "long carry grows the integer part");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"-99999999999999999999.99995", 4), @"-100000000000000000000.0000", "negative long carry keeps its sign");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"0.00009", 4), @"0.0001", "small fraction rounds up at the requested scale");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"0.00004", 4), @"0.0000", "small fraction rounds down at the requested scale");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"1", 38), @"1.00000000000000000000000000000000000000", "maximum scale pads");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"1.5e-40", 38), @"0.00000000000000000000000000000000000000", "tiny exponent rounds to zero at maximum scale");
+	MAD_PASS_EQUAL(MADDecimalStringAtScale(@"1.5e40", 4), @"15000000000000000000000000000000000000000.0000", "large exponent grows at scale");
 	unichar nul = 0;
 	NSString *embeddedNUL = [[@"1" stringByAppendingString: [NSString stringWithCharacters: &nul length: 1]] stringByAppendingString: @"tail"];
 	MAD_PASS(MADDecimalCanonicalString(embeddedNUL) == nil, "text after an embedded NUL is rejected");

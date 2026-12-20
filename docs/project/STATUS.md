@@ -5,9 +5,11 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-20. **Integrated master at this date:** `b6f5afdb9`
-(Stage 3E.3B.1 exact aggregate corrections merged). Later stages remain unmerged until
-their pull requests are reviewed and merged.
+**Snapshot date:** 2026-12-20. **Integrated master at this date:** `68530a4e6`
+(Stage 3E.3B.1 exact aggregate corrections, Stage 3E.3B.2 measured rendering
+improvements and the Stage 3E.3B.3 continuity orientation PR merged). The remaining
+Stage 3E.3B.3 production corrections are a review candidate, not yet merged; later
+stages remain unmerged until their pull requests are reviewed and merged.
 
 ## Merged facts
 
@@ -20,6 +22,15 @@ their pull requests are reviewed and merged.
 - **Aggregate correctness.** Exact decimal SUM/AVG checks and scale-six rounding have
   merged coverage on Apple and GNUstep (BUG-061/062/063 fixes). Live-provider suites
   still skip when no server is available; those skips are not integration proof.
+- **Measured rendering improvements.** Stage 3E.3B.2 merged prepared element
+  frame/style definitions scoped by definition revision, page-index builder snapshots,
+  UTF-16 export run appending and UIKit Viewer navigation/lifecycle measurement tests;
+  deterministic outputs stayed byte-identical with reduced page-walk/export cost.
+- **Continuity and candidate state.** The continuity orientation package and
+  `mad-continuity` guidance are merged. The Stage 3E.3B.3 production candidate (under
+  review, not merged) returns exact signed 64-bit row ids (BUG-064 fix), adds
+  render-scoped prepared field metadata, reduces decimal-presentation overhead and
+  records BUG-065/BUG-066 and DESIGN-013 in the registers.
 - **Platforms.** UIKit Designer/Viewer, AppKit Designer/Viewer, WPF Designer/Viewer
   through the shared engine and `serve`, and the Linux/Windows headless engine and CLI
   share the engine contracts. Platform-specific UI remains in each app target.
@@ -27,7 +38,9 @@ their pull requests are reviewed and merged.
   (`reportIndexes` membership and `reportLayout` placements) are derived caches in
   `.madac` stores keyed by layout identity, size and publication generation; scratch
   overrides keep preview and export pagination isolated. The on-disk layout encoding is
-  still NSKeyedArchiver. Experimental compact encodings are not merged.
+  still NSKeyedArchiver. Experiments confirmed cache-identity and damaged-page gaps
+  (BUG-065, BUG-066) and are recorded under open DESIGN-013; no compact encoding is
+  merged.
 - **Contracts in force.** Publication pinning, offline reads, private operation scratch,
   credential separation, exact numeric/NULL/date semantics and the shared engine
   boundaries in `AGENTS.md` apply to all interfaces.
@@ -36,9 +49,10 @@ their pull requests are reviewed and merged.
 
 These are evidenced candidates, not authorization to start them:
 
-- **SQLite ownership (3E.3C.1).** Resolve which SQLite library services each target
-  (Apple SDK versus bundled XCFramework), its compile flags, features and handle
-  ownership before proposing linkage or flag changes.
+- **SQLite ownership (3E.3C.1).** Evidence resolves bundled SQLite 3.53.3 across
+  targets and records the separately loaded system library, CLI SDK-header skew, flags,
+  features and handle ownership; any vendor/flag/header/linkage cleanup still needs
+  owner approval.
 - **Field types and storage (3E.3C.2).** Agree acquired values, explicit
   interpretation, typed comparison, cache encoding, receipt versioning and canonical
   export; preserve precision, original offsets where applicable and existing offline
@@ -55,14 +69,17 @@ These are evidenced candidates, not authorization to start them:
   generated layouts and printable bounds (3E.4), and a bounded data grid over a
   reviewed result (3F). User-controlled MADQL exchange (3G) remains the end-to-end
   acceptance direction.
-- **Cache encoding decision.** Disposable 3E.3B.3 experiments compare archive, compact
-  per-page SQLite records and an indexed-file alternative with bounded decoded-page
-  caching. No production format change is authorized pending owner review.
+- **Cache encoding decision (DESIGN-013).** Disposable 3E.3B.3 experiments compare
+  archive, compact per-page SQLite records and an indexed-file alternative with bounded
+  decoded-page caching; BUG-065/066 document the dependency-identity and damaged-record
+  gaps, and corrected access-pattern experiments are next-assignment work. No
+  production format change is authorized pending owner review.
 
 ## Owner decisions needed
 
 - SQLite linkage and build-flag changes, if ownership evidence supports them.
-- Whether to adopt a new derived-layout encoding and its compatibility/rollback policy.
+- Whether to adopt a new derived-layout encoding and its compatibility/rollback policy
+  (DESIGN-013), including the BUG-065 dependency identity and BUG-066 rebuild rules.
 - Field interpretation and temporal representation (DESIGN-008), group hierarchy and
   detail ordering (DESIGN-011), formula evaluation (DESIGN-004, DESIGN-007), generated
   layout overflow (DESIGN-005), selected-result grid (DESIGN-006), arrangement

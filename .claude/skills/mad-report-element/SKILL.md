@@ -26,5 +26,5 @@ Verify repeated rendering leaves content and document state intact. On failure c
 - `MAD/Source/MADDocumentObjectDataReference.m` — `MADPrintPageElementTypeBarcode`
 - `MAD/Source/MADPrintPageElement+Constructor.m` — `MADPrintPageElementBarcode`
 - `MAD/Source/MADReportPageBuilder.m` — `drawingObject.renderError`
-- `MAD/Source/MADReportPageBuilder.m` — `ElementBounds(item.frame, rect.origin)`
+- `MAD/Source/MADReportPageBuilder.m` — `ElementBounds(localFrame, rect.origin)`
 - `MAD/MADTests/MADReportExporterTests.m` — `testNodeScopedHTMLRendersTheNodeLayout`

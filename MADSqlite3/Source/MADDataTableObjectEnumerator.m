@@ -217,6 +217,16 @@
 - (__kindof NSObject <NSCopying, NSSecureCoding> *)currentObject {
 	//os_log_debug(GetSqlite3Log(), "Getting current object");
 	NSMutableDictionary *currentObject = [[NSMutableDictionary alloc] initWithCapacity:_columns.count];
+	int columnCount = sqlite3_column_count(_statement);
+	int rowidColumn = (int)_columnKeys.count;
+	if (rowidColumn >= 0 && rowidColumn < columnCount) {
+		// The query projects rowid as the explicit column after the selected keys;
+		// read the signed 64-bit value at that validated position before the key
+		// fields so a column literally named MADIdentifierROWID keeps its value.
+		NSNumber *rowid = [[NSNumber alloc] initWithLongLong: sqlite3_column_int64(_statement, rowidColumn)];
+		[currentObject setValue:rowid forKey:MADIdentifierROWID];
+		rowid = nil;
+	}
 	int columnCounter = 0;
 	for (NSString *key in _columnKeys) {
 		@autoreleasepool {
@@ -227,11 +237,6 @@
 			[currentObject setValue:columnValue forKey:dataColumn.identifier];
 			columnCounter++;
 		}
-	}
-	if (sqlite3_column_count(_statement) >= columnCounter) {
-		NSNumber *rowid = [[NSNumber alloc] initWithInt: sqlite3_column_int(_statement, columnCounter)];
-		[currentObject setValue:rowid forKey:MADIdentifierROWID];
-		rowid = nil;
 	}
 	//os_log_debug(GetSqlite3Log(), "Current object: %@", currentObject);
 	return currentObject;

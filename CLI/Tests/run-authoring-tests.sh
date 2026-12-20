@@ -2880,6 +2880,13 @@ else
 	fail aggregate-render-3e3b1 "$(tail -20 "${WORK}/aggregate-render-3e3b1.out" | tr '\n' ' ')"
 fi
 
+# ------------------------------------------- Stage 3E.3B.3 row ids ----------
+if python3 -I "${SCRIPT_DIR}/run-rowid-3e3b3-tests.py" --mad "${MAD}" >"${WORK}/rowid-render-3e3b3.out" 2>&1; then
+	pass rowid-render-3e3b3
+else
+	fail rowid-render-3e3b3 "$(tail -20 "${WORK}/rowid-render-3e3b3.out" | tr '\n' ' ')"
+fi
+
 echo
 echo "MADAUTHOR $((${PASS})) passed, $((${FAIL})) failed"
 [[ ${FAIL} -eq 0 ]]

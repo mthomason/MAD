@@ -94,6 +94,7 @@
 #import <MAD/RptqQueryField.h>
 #import <MAD/RptqQueryPredicate.h>
 #import <MAD/RptqDatabaseSchemaField.h>
+#import <MAD/RptqNumericFormat.h>
 #import <MAD/RptqStoreContext.h>
 #import <MAD/RptqObject.h>
 #import <MAD/MADArchiveManager.h>
@@ -6002,6 +6003,334 @@ static void MADPreparedTestRun(void) {
 static void testPageBuilderPreparedDefinitionsTrackDefinitionChanges(void) {
 	MADPreparedTestRun();
 }
+static NSArray<NSString *> *MADPreparedFieldTexts(MADReportPageBuilder *builder,
+												 MADReportFormatter *formatter,
+												 CGRect trim,
+												 NSError **outError) {
+	NSMutableArray<NSString *> *texts = [NSMutableArray array];
+	NSUInteger pageCount = formatter.numberOfPages;
+	for (NSUInteger pageIndex = 0; pageIndex < pageCount; pageIndex++) {
+		NSError *pageError = nil;
+		NSArray<MADReportLineRepresentation *> *lines =
+			MADPreparedTestPageLines(builder, pageIndex, trim, &pageError);
+		if (pageError != nil) {
+			if (outError != NULL) *outError = pageError;
+			return texts;
+		}
+		for (MADReportLineRepresentation *line in MADPreparedTestLinesOfType(lines, MADPrintPageElementTypeLabelDynamic)) {
+			[texts addObject: line.text != nil ? line.text : @""];
+		}
+	}
+	return texts;
+}
+
+static NSArray<NSString *> *MADPreparedFieldChunkForLabel(NSArray<NSString *> *texts,
+														  NSString *label,
+														  NSUInteger width) {
+	if (width == 0 || texts.count % width != 0) return nil;
+	for (NSUInteger start = 0; start + width <= texts.count; start += width) {
+		NSArray<NSString *> *chunk = [texts subarrayWithRange: NSMakeRange(start, width)];
+		if (width > 1 && [chunk[1] isEqualToString: label]) return chunk;
+	}
+	return nil;
+}
+
+static void MADPreparedFieldMetadataRun(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"fields.sqlite"]];
+	NSArray<NSString *> *statements = @[
+		@"CREATE TABLE records (id INTEGER, label TEXT, amount \"TEXT MAD_DECIMAL(38,4)\");",
+		@"INSERT INTO records VALUES (1, 'first', '12345678901234567890.1234');",
+		@"INSERT INTO records VALUES (2, NULL, '2.5000');",
+		@"INSERT INTO records VALUES (3, 'third', '-0.0001');",
+	];
+	MAD_PREP_CHECK(MADCompositionCreateSource(sourceURL, statements), "field-metadata source written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Fields.mad", sourceURL, @"records",
+														   @[@"id", @"label", @"amount"], &errorDescription);
+	MAD_PREP_CHECK(document != nil, "field-metadata document opened");
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *idField = query ? MADRenderTestFieldNamed(query, @"id") : nil;
+	RptqQueryField *labelField = query ? MADRenderTestFieldNamed(query, @"label") : nil;
+	RptqQueryField *amountField = query ? MADRenderTestFieldNamed(query, @"amount") : nil;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	MAD_PREP_CHECK(idField && labelField && amountField && detail != nil,
+				   "field-metadata fields and detail band exist");
+	if (!(idField && labelField && amountField && detail != nil)) return;
+	RptqDatabaseSchemaField *amountSchema = amountField.databaseSchemaField;
+
+	RptqDocumentElementLabelDataField *amountElement =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	amountElement.type = MADPrintPageElementTypeLabelDynamic;
+	amountElement.referencesQueryField = amountField;
+	amountElement.numericFormat.enabled = NO;
+	amountElement.numericFormat.decimalCount = 0;
+	amountElement.numericFormat.locale = @"en_US";
+	MADPreparedTestAddElement(context, detail, amountElement, 8, 2, 260, 14);
+
+	RptqDocumentElementLabelDataField *labelElement =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	labelElement.type = MADPrintPageElementTypeLabelDynamic;
+	labelElement.referencesQueryField = labelField;
+	labelElement.numericFormat.enabled = NO;
+	labelElement.numericFormat.decimalCount = 0;
+	labelElement.numericFormat.locale = @"en_US";
+	MADPreparedTestAddElement(context, detail, labelElement, 280, 2, 80, 14);
+
+	RptqDocumentElementLabelDataField *currencyElement =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	currencyElement.type = MADPrintPageElementTypeLabelDynamic;
+	currencyElement.referencesQueryField = amountField;
+	currencyElement.numericFormat.enabled = YES;
+	currencyElement.numericFormat.decimalCount = 2;
+	currencyElement.numericFormat.locale = @"en_US";
+	MADPreparedTestAddElement(context, detail, currencyElement, 8, 20, 260, 14);
+
+	NSError *error = nil;
+	MAD_PREP_CHECK([context save:&error], "field-metadata layout saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK(MAD_PREP_REFRESH(document, &error), "field-metadata document refreshed");
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "field-metadata document formatted");
+	CGRect trim = [MADReportPageBuilder pageTrimBoxForDocument:document];
+	MADReportFormatter *formatter = document.reportFormatter;
+	MADReportPageBuilder *builder = [[MADReportPageBuilder alloc] initWithDataSource:document];
+	NSString *exactAmount = @"12345678901234567890.1234";
+
+	error = nil;
+	NSArray<NSString *> *texts = MADPreparedFieldTexts(builder, formatter, trim, &error);
+	MAD_PREP_CHECK(error == nil && texts.count == 9, "field-metadata renders three rows of three labels");
+	NSArray<NSString *> *first = MADPreparedFieldChunkForLabel(texts, @"first", 3);
+	NSArray<NSString *> *second = MADPreparedFieldChunkForLabel(texts, @"", 3);
+	NSArray<NSString *> *third = MADPreparedFieldChunkForLabel(texts, @"third", 3);
+	MAD_PREP_CHECK(first != nil && second != nil && third != nil, "every row has its label chunk");
+	if (first == nil || second == nil || third == nil) return;
+	MAD_PREP_CHECK([first[0] isEqualToString: exactAmount], "plain Decimal label keeps every exact digit");
+	MAD_PREP_CHECK([second[0] isEqualToString: @"2.5000"] && [third[0] isEqualToString: @"-0.0001"],
+				   "Decimal labels preserve scale and negative values");
+	MAD_PREP_CHECK([second[1] isEqualToString: @""], "NULL label formats blank");
+	NSString *currencyUS = first[2];
+	MAD_PREP_CHECK(currencyUS.length > 0 && ![currencyUS isEqualToString: first[0]],
+				   "currency override formats differently from the plain label");
+
+	// Legacy Number recovery: the schema says Number while the materialized result
+	// column still declares exact Decimal storage.
+	MADDataType originalSchemaType = (MADDataType)amountSchema.dataType;
+	amountSchema.dataType = MADDataTypeNumber;
+	MAD_PREP_CHECK([context save:&error], "legacy Number schema saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "legacy Number document formatted");
+	texts = MADPreparedFieldTexts(builder, formatter, trim, &error);
+	first = MADPreparedFieldChunkForLabel(texts, @"first", 3);
+	MAD_PREP_CHECK(error == nil && first != nil && [first[0] isEqualToString: exactAmount],
+				   "legacy Number schema recovers exact Decimal from the result column");
+
+	// The result table schema changes in place: the legacy Number recovery must be
+	// invalidated (not stale from the previous snapshot).
+	MADDataTableFast *table = document.dataTable;
+	MADDataColumn *amountColumn = nil;
+	for (NSString *key in table.columnKeys) {
+		MADDataColumn *column = table.columns[key];
+		if ((column.identifier != nil && [column.identifier rangeOfString: @"amount"].location != NSNotFound) ||
+			[column.fieldName isEqualToString: @"amount"]) {
+			amountColumn = column;
+			break;
+		}
+	}
+	MAD_PREP_CHECK(amountColumn != nil && amountColumn.type == MADDataTypeDecimal,
+				   "result column is exact Decimal");
+	if (amountColumn == nil) return;
+	amountColumn.type = MADDataTypeNumber;
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "changed result schema reformats");
+	texts = MADPreparedFieldTexts(builder, formatter, trim, &error);
+	NSArray<NSString *> *changedFirst = MADPreparedFieldChunkForLabel(texts, @"first", 3);
+	NSArray<NSString *> *changedSecond = MADPreparedFieldChunkForLabel(texts, @"", 3);
+	MAD_PREP_CHECK(error == nil && changedFirst != nil && changedSecond != nil &&
+				   ![changedSecond[0] isEqualToString: @"2.5000"] &&
+				   ![changedFirst[2] isEqualToString: currencyUS],
+				   "changed result column type invalidates the prepared field metadata");
+	amountColumn.type = MADDataTypeDecimal;
+	amountSchema.dataType = originalSchemaType;
+	MAD_PREP_CHECK([context save:&error], "restored Decimal schema saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "restored Decimal formatted");
+	texts = MADPreparedFieldTexts(builder, formatter, trim, &error);
+	first = MADPreparedFieldChunkForLabel(texts, @"first", 3);
+	MAD_PREP_CHECK(error == nil && first != nil && [first[0] isEqualToString: exactAmount],
+				   "restored result schema returns to exact Decimal formatting");
+
+	// Locale and override changes are formatting-time inputs: the prepared metadata
+	// must not freeze them.
+	currencyElement.numericFormat.locale = @"de_DE";
+	MAD_PREP_CHECK([context save:&error], "German locale saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "German locale formatted");
+	texts = MADPreparedFieldTexts(builder, formatter, trim, &error);
+	first = MADPreparedFieldChunkForLabel(texts, @"first", 3);
+	MAD_PREP_CHECK(error == nil && first != nil && ![first[2] isEqualToString: currencyUS],
+				   "locale change updates currency formatting");
+	NSString *currencyDE = first[2];
+	currencyElement.numericFormat.enabled = NO;
+	currencyElement.numericFormat.decimalCount = 2;
+	MAD_PREP_CHECK([context save:&error], "decimal override saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "decimal override formatted");
+	texts = MADPreparedFieldTexts(builder, formatter, trim, &error);
+	first = MADPreparedFieldChunkForLabel(texts, @"first", 3);
+	MAD_PREP_CHECK(error == nil && first != nil && [first[2] isEqualToString: @"12345678901234567890.12"],
+				   "decimal-count override formats the exact Decimal at the requested scale");
+	MAD_PREP_CHECK(![first[2] isEqualToString: currencyDE], "override change replaces the prior formatting");
+	currencyElement.numericFormat.enabled = YES;
+	currencyElement.numericFormat.decimalCount = 2;
+	currencyElement.numericFormat.locale = @"en_US";
+
+	// Field replacement and revert: binding the element to another typed field must
+	// re-resolve its key, type and scale.
+	amountElement.referencesQueryField = idField;
+	MAD_PREP_CHECK([context save:&error], "replacement binding saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "replacement binding formatted");
+	texts = MADPreparedFieldTexts(builder, formatter, trim, &error);
+	first = MADPreparedFieldChunkForLabel(texts, @"first", 3);
+	MAD_PREP_CHECK(error == nil && first != nil && [first[0] isEqualToString: @"1"],
+				   "replacement binding resolves the new field type and key");
+	amountElement.referencesQueryField = amountField;
+	MAD_PREP_CHECK([context save:&error], "reverted binding saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "reverted binding formatted");
+	texts = MADPreparedFieldTexts(builder, formatter, trim, &error);
+	first = MADPreparedFieldChunkForLabel(texts, @"first", 3);
+	MAD_PREP_CHECK(error == nil && first != nil && [first[0] isEqualToString: exactAmount],
+				   "reverted binding restores the exact amount");
+
+	// Changed results: a new published generation must replace every visible value
+	// without stale metadata or row reads.
+	MADDataResult *resultA = document.currentResult;
+	MAD_PREP_CHECK(MADCompositionCreateSource(sourceURL, @[
+		@"UPDATE records SET label = 'changed', amount = '9.8765' WHERE id = 1;"]) &&
+		[context save:&error], "changed source and definition saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK(MAD_PREP_REFRESH(document, &error), "changed result refreshed");
+	MADDataResult *resultB = document.currentResult;
+	MAD_PREP_CHECK(resultA != nil && resultB != nil && resultB != resultA,
+				   "changed result publishes a new generation");
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "changed result formatted");
+	texts = MADPreparedFieldTexts(builder, formatter, trim, &error);
+	first = MADPreparedFieldChunkForLabel(texts, @"changed", 3);
+	MAD_PREP_CHECK(error == nil && first != nil && [first[0] isEqualToString: @"9.8765"],
+				   "changed result shows the new exact value");
+
+	// Explicit export pins: alternating pinned generations on shared builders never
+	// serve stale prepared metadata or rows.
+	MADReportPageBuilder *builderA = [[MADReportPageBuilder alloc] initWithDataSource:document];
+	MADReportPageBuilder *builderB = [[MADReportPageBuilder alloc] initWithDataSource:document];
+	[document pinRenderResult: resultA];
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "pinned prior generation formatted");
+	texts = MADPreparedFieldTexts(builderA, formatter, trim, &error);
+	first = MADPreparedFieldChunkForLabel(texts, @"first", 3);
+	MAD_PREP_CHECK(error == nil && first != nil && [first[0] isEqualToString: exactAmount],
+				   "pinned prior generation renders its rows");
+	[document pinRenderResult: resultB];
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "pinned current generation formatted");
+	texts = MADPreparedFieldTexts(builderB, formatter, trim, &error);
+	first = MADPreparedFieldChunkForLabel(texts, @"changed", 3);
+	MAD_PREP_CHECK(error == nil && first != nil && [first[0] isEqualToString: @"9.8765"],
+				   "overlapping second builder renders the pinned current generation");
+	texts = MADPreparedFieldTexts(builderA, formatter, trim, &error);
+	first = MADPreparedFieldChunkForLabel(texts, @"changed", 3);
+	MAD_PREP_CHECK(error == nil && first != nil && [first[0] isEqualToString: @"9.8765"],
+				   "shared builder invalidates prepared metadata when the pin switches");
+	[document unpinRenderResult];
+
+	// Cancellation: a cancelled export preserves its destination and leaves the
+	// prepared metadata usable for the next render.
+	NSURL *cancelURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"cancelled.json"]];
+	NSData *sentinel = [@"prior destination" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PREP_CHECK([sentinel writeToURL: cancelURL atomically: YES], "cancellation sentinel written");
+	MADReportExportCancellation *cancellation = [[MADReportExportCancellation alloc] init];
+	[cancellation cancel];
+	[MADReportExportCancellation pushCurrentCancellation: cancellation];
+	NSError *cancelError = nil;
+	BOOL cancelled = [[[MADReportExporterJSONReport alloc] init] exportDocument: document
+																		  toURL: cancelURL
+																		options: MADReportExportOptionsDeterministic
+																		  error: &cancelError];
+	[MADReportExportCancellation popCurrentCancellation];
+	MAD_PREP_CHECK(!cancelled && cancelError != nil &&
+				   cancelError.code == MADReportExportErrorCancelled,
+				   "cancelled export reports cancellation");
+	MAD_PREP_CHECK([[NSData dataWithContentsOfURL: cancelURL] isEqualToData: sentinel],
+				   "cancelled export preserves the destination");
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "render after cancellation formats");
+	texts = MADPreparedFieldTexts(builder, formatter, trim, &error);
+	first = MADPreparedFieldChunkForLabel(texts, @"changed", 3);
+	MAD_PREP_CHECK(error == nil && first != nil && [first[0] isEqualToString: @"9.8765"],
+				   "prepared metadata stays valid after cancellation");
+
+	// Offline reopen: persist, remove the source, reopen and render from the cache.
+	MAD_PREP_CHECK([document writeToURL: document.fileURL reproducible: NO error: &error],
+				   "field-metadata document saved");
+	[[NSFileManager defaultManager] removeItemAtURL: sourceURL error: NULL];
+	NSError *reopenError = nil;
+	MADHeadlessDocument *reopened = [MADHeadlessDocument documentWithContentsOfURL: document.fileURL
+																		   error: &reopenError];
+	MAD_PREP_CHECK(reopened != nil, "offline reopened document opened");
+	if (reopened == nil) return;
+	[reopened resetCache];
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:reopened error:&reopenError],
+				   "offline reopened document formatted");
+	MADReportFormatter *reopenedFormatter = reopened.reportFormatter;
+	MADReportPageBuilder *reopenedBuilder = [[MADReportPageBuilder alloc] initWithDataSource:reopened];
+	texts = MADPreparedFieldTexts(reopenedBuilder, reopenedFormatter,
+								  [MADReportPageBuilder pageTrimBoxForDocument:reopened], &reopenError);
+	first = MADPreparedFieldChunkForLabel(texts, @"changed", 3);
+	MAD_PREP_CHECK(reopenError == nil && first != nil && [first[0] isEqualToString: @"9.8765"],
+				   "offline reopen renders the persisted Decimal value");
+
+	// Bounded lifetime: builder-owned prepared metadata is released with the builder.
+#if __has_feature(objc_arc)
+	__weak MADReportPageBuilder *weakBuilder = nil;
+	@autoreleasepool {
+		MADReportPageBuilder *temporaryBuilder = [[MADReportPageBuilder alloc] initWithDataSource:reopened];
+		MADPreparedTestPageLines(temporaryBuilder, 0,
+								 [MADReportPageBuilder pageTrimBoxForDocument:reopened], NULL);
+		weakBuilder = temporaryBuilder;
+	}
+	MAD_PREP_CHECK(weakBuilder == nil, "prepared field metadata is released with its builder");
+#else
+	@autoreleasepool {
+		MADReportPageBuilder *temporaryBuilder = [[MADReportPageBuilder alloc] initWithDataSource:reopened];
+		NSArray<MADReportLineRepresentation *> *temporaryLines =
+			MADPreparedTestPageLines(temporaryBuilder, 0,
+									 [MADReportPageBuilder pageTrimBoxForDocument:reopened], NULL);
+		MAD_PREP_CHECK(temporaryLines.count > 0, "temporary builder serves its own prepared metadata");
+		[temporaryBuilder release];
+	}
+#endif
+}
+
+static void testPageBuilderPreparedFieldMetadataAndScopeInvalidation(void) {
+	MADPreparedFieldMetadataRun();
+}
+
 #define MAD_ESC_CHECK(condition, message) MAD_PASS((condition), "%s", message)
 #define MAD_ESC_EQUAL(actual, expected, message) MAD_PASS_EQUAL((actual), (expected), "%s", message)
 #define MAD_ESC_REFRESH(document, error) MADExporterRefreshDocument((document), (error))
@@ -6541,5 +6870,6 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testElementBarcodeDataSourceErrorPreservesDestination),
 	MAD_TEST(testElementMixedReportReadCountsWithPageBuilder),
 	MAD_TEST(testPageBuilderPreparedDefinitionsTrackDefinitionChanges),
+	MAD_TEST(testPageBuilderPreparedFieldMetadataAndScopeInvalidation),
 	MAD_TEST(testEscapingRunsMatchPriorBehaviorAcrossOutputs),
 	MAD_TEST(testFormatterPageIndexBuilderSnapshotsMembershipAndTotals));

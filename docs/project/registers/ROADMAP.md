@@ -39,24 +39,32 @@ and `TODO.md` is never edited by agents.
 - The portable `.mad` container/store, shared Objective-C/C engine, drivers, exporters,
   `mad` CLI and all four platform surfaces exist; 0.8.0 shipped composition reports and
   the version manifest governs intended releases.
-- Integrated master at this date includes the Stage 3E.3B.1 exact aggregate corrections
-  (exact decimal AVG/SUM and scale-six rounding across Apple and GNUstep). Live-provider
-  suites remain conditional on available test servers.
+- Integrated master at this date (`68530a4e6`) includes the Stage 3E.3B.1 exact
+  aggregate corrections (exact decimal AVG/SUM and scale-six rounding across Apple and
+  GNUstep), the Stage 3E.3B.2 measured rendering improvements (prepared element
+  definitions scoped by revision, page-index builder snapshots, UTF-16 export run
+  appending and Viewer navigation/lifecycle tests) and the continuity package merged by
+  PR #131. Live-provider suites remain conditional on available test servers.
 - Verified result publication, pinned/offline reads, private operation scratch and
   shared-engine contracts are in force across UIKit, AppKit, WPF/serve and the headless
   Linux/Windows builds.
 - Layout index/placement caches are derived, disposable and keyed to publication and
-  layout identity; the on-disk layout encoding remains NSKeyedArchiver. No production
+  layout identity; the on-disk layout encoding remains NSKeyedArchiver. Stage 3E.3B.3
+  experiments confirmed BUG-065 (missing layout/definition dependency identity) and
+  BUG-066 (damaged page yields partial output), recorded under DESIGN-013; no production
   layout encoding or scheduling change has been adopted.
+- The Stage 3E.3B.3 production candidate (exact signed 64-bit row ids for BUG-064,
+  render-scoped prepared field metadata, decimal-presentation reductions and register
+  entries) is under review, not yet merged.
 
 ### Candidates
 
 Candidates are evidenced directions awaiting scope approval, not self-starting tasks:
 
-1. **3E.3C.1 SQLite ownership — all targets.** Resolve compiler/link flags, headers,
-   linked images, runtime source IDs, compile options and handle ownership for Apple
-   device/simulator/AppKit/CLI and Linux/Windows before proposing any vendor, flag or
-   linkage change.
+1. **3E.3C.1 SQLite ownership — all targets.** Ownership evidence now identifies
+   bundled SQLite 3.53.3 across targets, the separately loaded macOS system library,
+   CLI SDK-header skew, flags, features and handle ownership; any vendor/flag/linkage or
+   header cleanup awaits owner approval.
 2. **3E.3C.2 Field types and storage.** Acquired values, explicit interpretation,
    typed comparison, cache encoding, receipt versioning and canonical export; preserve
    precision, temporal semantics, offsets where applicable and offline results.
@@ -78,8 +86,10 @@ Candidates are evidenced directions awaiting scope approval, not self-starting t
 9. **3G MADQL exchange.** User-controlled MADQL round trips and the two-database
    acceptance demonstration.
 10. **Cache and scheduling review.** Disposable 3E.3B.3 layout-storage, decoded-cache and
-    aggregate-scheduling experiments inform an owner decision; do not ship a format or
-    scheduling change before review.
+    aggregate-scheduling experiments inform an owner decision; BUG-065/066 and
+    DESIGN-013 record the confirmed gaps and open choices, and corrected access-pattern
+    experiments belong to the next assignment. Do not ship a format or scheduling change
+    before review.
 
 ### Owner decisions
 

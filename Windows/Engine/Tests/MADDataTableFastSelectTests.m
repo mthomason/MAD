@@ -724,6 +724,254 @@ static void testNonFiniteValidationFastWalkMatchesEnumerablePath(void) {
 }
 
 
+#pragma mark - Row identifiers
+
+// Rewrites one row's SQLite rowid through a bound statement so the tests can
+// exercise ordinary, sparse, 32-bit-boundary and signed-extreme ids.
+static BOOL MADSelectUpdateRowID(MADDataTableFast *table, sqlite3_int64 oldRowID, sqlite3_int64 newRowID) {
+	if (table.rowDatabaseURL.path.UTF8String == NULL) return NO;
+	sqlite3 *database = NULL;
+	if (sqlite3_open(table.rowDatabaseURL.path.UTF8String, &database) != SQLITE_OK) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	BOOL updated = NO;
+	sqlite3_stmt *statement = NULL;
+	NSString *sql = [NSString stringWithFormat:@"UPDATE \"%@\" SET rowid = ? WHERE rowid = ?;", table.tableName];
+	if (sqlite3_prepare_v2(database, sql.UTF8String, -1, &statement, NULL) == SQLITE_OK) {
+		if (sqlite3_bind_int64(statement, 1, newRowID) == SQLITE_OK &&
+			sqlite3_bind_int64(statement, 2, oldRowID) == SQLITE_OK &&
+			sqlite3_step(statement) == SQLITE_DONE) {
+			updated = sqlite3_changes(database) == 1;
+		}
+	}
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
+	return updated;
+}
+
+static MADDataTableFast *MADSelectRowIDTable(NSURL *directory, NSUInteger tableId,
+										   NSArray<NSString *> *names, NSArray<NSArray *> *rows) {
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:tableId cacheDirectory:directory];
+	for (NSString *name in names) {
+		MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:name];
+		column.fieldName = name;
+		column.type = MADDataTypeString;
+		column.primaryKey = NO;
+		column.notNull = NO;
+		[table addColumn:column];
+	}
+	[table beginBulkInsert];
+	for (NSArray *row in rows) {
+		NSMutableDictionary *values = [NSMutableDictionary dictionaryWithCapacity:names.count];
+		for (NSUInteger index = 0; index < names.count; index++) {
+			values[names[index]] = row[index];
+		}
+		[table addRowWithDataForFieldKeys:values];
+	}
+	[table endBulkInsert];
+	return table;
+}
+
+static void testRowIDReadsReturnExactSigned64BitValues(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectRowIDTable(directory, 301, @[@"name", @"note"], @[
+		@[@"Alice", @"one"], @[@"Bob", @"two"], @[@"Cy", @"three"], @[@"Dee", @"four"],
+	]);
+	NSArray<NSNumber *> *rowIDs = @[
+		[NSNumber numberWithLongLong:1LL],
+		[NSNumber numberWithLongLong:2147483648LL],
+		[NSNumber numberWithLongLong:9007199254740993LL],
+		[NSNumber numberWithLongLong:9223372036854775807LL],
+	];
+	for (NSUInteger index = 0; index < rowIDs.count; index++) {
+		MAD_PASS(MADSelectUpdateRowID(table, (sqlite3_int64)(index + 1), rowIDs[index].longLongValue), "rowid update %lu", (unsigned long)index);
+	}
+	NSArray<NSString *> *names = @[@"Alice", @"Bob", @"Cy", @"Dee"];
+	NSArray<NSString *> *notes = @[@"one", @"two", @"three", @"four"];
+	for (NSUInteger iteration = 0; iteration < 2; iteration++) {
+		for (NSUInteger index = 0; index < rowIDs.count; index++) {
+			NSNumber *rowID = rowIDs[index];
+			NSUInteger unsignedRowID = (NSUInteger)rowID.longLongValue;
+			NSError *error = nil;
+			NSDictionary *cell = [table dataForRow:unsignedRowID column:@"name" error:&error];
+			MAD_PASS(error == nil, "single-column read has no error");
+			MAD_PASS_EQUAL(cell[@"name"], names[index], "single-column value preserved");
+			MAD_PASS([cell[MADIdentifierROWID] isEqual:rowID], "single-column ROWID is exact");
+			MAD_PASS(cell.count == (NSUInteger)2, "single-column row has two keys");
+			error = nil;
+			NSDictionary *row = [table dataForRow:unsignedRowID error:&error];
+			MAD_PASS(error == nil, "whole-row read has no error");
+			MAD_PASS_EQUAL(row[@"name"], names[index], "whole-row name preserved");
+			MAD_PASS_EQUAL(row[@"note"], notes[index], "whole-row note preserved");
+			MAD_PASS([row[MADIdentifierROWID] isEqual:rowID], "whole-row ROWID is exact");
+			MAD_PASS(row.count == (NSUInteger)3, "whole row has three keys");
+		}
+	}
+	NSUInteger index = 0;
+	for (NSDictionary *row in [table objectEnumerator]) {
+		MAD_PASS_EQUAL(row[@"name"], names[index], "enumerator name preserved");
+		MAD_PASS([row[MADIdentifierROWID] isEqual:rowIDs[index]], "enumerator ROWID is exact");
+		index++;
+	}
+	MAD_PASS(index == (NSUInteger)4, "enumerator yields every row");
+	index = 0;
+	for (NSDictionary *row in [table enumeratorForAllObjectsSorted]) {
+		MAD_PASS_EQUAL(row[@"name"], names[index], "sorted enumerator name preserved");
+		MAD_PASS([row[MADIdentifierROWID] isEqual:rowIDs[index]], "sorted enumerator ROWID is exact");
+		index++;
+	}
+	MAD_PASS(index == (NSUInteger)4, "sorted enumerator yields every row");
+	NSMutableSet *enumerated = [NSMutableSet set];
+	for (NSNumber *rowID in [table enumeratorForAllObjectsSortedRowIdOnly]) {
+		[enumerated addObject:rowID];
+	}
+	MAD_PASS([enumerated isEqual:[NSSet setWithArray:rowIDs]], "rowid-only enumerator yields exact ids");
+	for (NSUInteger position = 0; position < rowIDs.count; position++) {
+		NSDictionary *row = [table objectAtRow:position];
+		MAD_PASS_EQUAL(row[@"name"], names[position], "positional row name");
+		MAD_PASS([row[MADIdentifierROWID] isEqual:rowIDs[position]], "positional row ROWID is exact");
+		MAD_PASS_EQUAL([table objectAtRow:position column:0], names[position], "positional column value");
+	}
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:NO]]];
+	NSArray<NSString *> *reversedNames = @[@"Dee", @"Cy", @"Bob", @"Alice"];
+	NSArray<NSNumber *> *reversedRowIDs = @[rowIDs[3], rowIDs[2], rowIDs[1], rowIDs[0]];
+	index = 0;
+	for (NSDictionary *row in [table enumeratorForKeyObjectsSorted]) {
+		MAD_PASS_EQUAL(row[@"name"], reversedNames[index], "reordered row name");
+		MAD_PASS([row[MADIdentifierROWID] isEqual:reversedRowIDs[index]], "reordered row ROWID is exact");
+		index++;
+	}
+	MAD_PASS(index == (NSUInteger)4, "reordered enumerator yields every row");
+	MAD_PASS_EQUAL([table objectAtRow:0 column:0], @"Dee", "reordered positional read");
+	NSError *error = nil;
+	NSArray<NSDictionary *> *groupRows = [table objectsForGroupKeys:@[@"Cy"] error:&error];
+	MAD_PASS(error == nil, "group lookup has no error");
+	MAD_PASS(groupRows.count == (NSUInteger)1, "group lookup returns one row");
+	MAD_PASS_EQUAL(groupRows.firstObject[@"name"], @"Cy", "group lookup value");
+	MAD_PASS([groupRows.firstObject[MADIdentifierROWID] isEqual:rowIDs[2]], "group lookup ROWID is exact");
+	error = nil;
+	MAD_PASS([table dataForRow:(NSUInteger)9007199254740992ULL error:&error] == nil && error == nil, "missing row is nil without error");
+	error = nil;
+	MAD_PASS([table dataForRow:(NSUInteger)9007199254740992ULL column:@"name" error:&error] == nil && error == nil, "missing cell is nil without error");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testRowIDReadsPreserveSignedBoundariesAndNegativeIDs(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectRowIDTable(directory, 302, @[@"name", @"note"], @[
+		@[@"A", @"1"], @[@"B", @"2"], @[@"C", @"3"], @[@"D", @"4"], @[@"E", @"5"], @[@"F", @"6"],
+	]);
+	NSArray<NSNumber *> *rowIDs = @[
+		[NSNumber numberWithLongLong:-2147483649LL],
+		[NSNumber numberWithLongLong:-2147483648LL],
+		[NSNumber numberWithLongLong:2147483647LL],
+		[NSNumber numberWithLongLong:4294967295LL],
+		[NSNumber numberWithLongLong:LLONG_MIN],
+		[NSNumber numberWithLongLong:LLONG_MAX],
+	];
+	for (NSUInteger index = 0; index < rowIDs.count; index++) {
+		MAD_PASS(MADSelectUpdateRowID(table, (sqlite3_int64)(index + 1), rowIDs[index].longLongValue), "negative/boundary rowid update %lu", (unsigned long)index);
+	}
+	NSMutableSet *enumerated = [NSMutableSet set];
+	for (NSNumber *rowID in [table enumeratorForAllObjectsSortedRowIdOnly]) {
+		[enumerated addObject:rowID];
+	}
+	MAD_PASS([enumerated isEqual:[NSSet setWithArray:rowIDs]], "rowid-only enumerator yields signed boundaries");
+	NSArray<NSString *> *names = @[@"A", @"B", @"C", @"D", @"E", @"F"];
+	for (NSUInteger index = 0; index < rowIDs.count; index++) {
+		NSNumber *rowID = rowIDs[index];
+		NSUInteger unsignedRowID = (NSUInteger)rowID.longLongValue;
+		NSError *error = nil;
+		NSDictionary *cell = [table dataForRow:unsignedRowID column:@"name" error:&error];
+		MAD_PASS(error == nil, "boundary single-column read has no error");
+		MAD_PASS_EQUAL(cell[@"name"], names[index], "boundary cell value");
+		MAD_PASS([cell[MADIdentifierROWID] isEqual:rowID], "boundary cell ROWID");
+		error = nil;
+		NSDictionary *row = [table dataForRow:unsignedRowID error:&error];
+		MAD_PASS(error == nil, "boundary whole-row read has no error");
+		MAD_PASS_EQUAL(row[@"name"], names[index], "boundary row value");
+		MAD_PASS([row[MADIdentifierROWID] isEqual:rowID], "boundary row ROWID");
+	}
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:NO]]];
+	NSError *error = nil;
+	NSArray<NSDictionary *> *groupRows = [table objectsForGroupKeys:@[@"E"] error:&error];
+	MAD_PASS(error == nil && groupRows.count == (NSUInteger)1, "negative-extreme group lookup");
+	MAD_PASS([groupRows.firstObject[MADIdentifierROWID] isEqual:[NSNumber numberWithLongLong:LLONG_MIN]], "group lookup preserves LLONG_MIN");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testRowIDReadsPreserveNullErrorAndRepeatedReadSemantics(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = MADSelectRowIDTable(directory, 303, @[@"name", @"note"], @[
+		@[[NSNull null], @"null-name"], @[@"Bob", [NSNull null]],
+	]);
+	MAD_PASS(MADSelectUpdateRowID(table, 1, 9007199254740993LL), "sparse rowid update");
+	NSError *error = nil;
+	NSDictionary *cell = [table dataForRow:(NSUInteger)9007199254740993ULL column:@"name" error:&error];
+	MAD_PASS(error == nil, "NULL cell read has no error");
+	MAD_PASS(cell[@"name"] == [NSNull null], "NULL cell value preserved");
+	MAD_PASS([cell[MADIdentifierROWID] isEqual:@(9007199254740993LL)], "NULL cell ROWID exact");
+	NSDictionary *row = [table dataForRow:(NSUInteger)9007199254740993ULL error:&error];
+	MAD_PASS(error == nil && row[@"name"] == [NSNull null], "NULL full-row value preserved");
+	MAD_PASS_EQUAL(row[@"note"], @"null-name", "full-row sibling preserved");
+	MAD_PASS([row[MADIdentifierROWID] isEqual:@(9007199254740993LL)], "NULL full-row ROWID exact");
+	NSDictionary *secondRow = [table dataForRow:2 error:&error];
+	MAD_PASS(error == nil && secondRow[@"note"] == [NSNull null], "second row NULL preserved");
+	MAD_PASS([secondRow[MADIdentifierROWID] isEqual:@2], "second row ROWID exact");
+	error = nil;
+	MAD_PASS([table dataForRow:77 error:&error] == nil && error == nil, "miss between reads is nil without error");
+	error = nil;
+	NSDictionary *repeat = [table dataForRow:(NSUInteger)9007199254740993ULL column:@"note" error:&error];
+	MAD_PASS(error == nil, "repeat read has no error");
+	MAD_PASS_EQUAL(repeat[@"note"], @"null-name", "repeat read value");
+	MAD_PASS([repeat[MADIdentifierROWID] isEqual:@(9007199254740993LL)], "repeat read ROWID exact");
+	error = nil;
+	MAD_PASS([table dataForRow:1 column:@"no-such-column" error:&error] == nil && error.code == (NSInteger)8927, "unknown column reports the existing error");
+	error = nil;
+	MAD_PASS([table dataForRow:77 column:@"name" error:&error] == nil && error == nil, "missing cell is nil without error");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testRowIDReadsDoNotConfuseRowidLikeColumnNames(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSArray<NSString *> *names = @[@"rowid", @"oid", @"_rowid_", @"RowId", @"row_id", @"rowid_value"];
+	NSMutableArray *values = [NSMutableArray array];
+	for (NSString *name in names) [values addObject:[@"value-" stringByAppendingString:name]];
+	MADDataTableFast *table = MADSelectRowIDTable(directory, 304, names, @[values]);
+	MAD_PASS(MADSelectUpdateRowID(table, 1, 9007199254740993LL), "rowid-like table rowid update");
+	NSError *error = nil;
+	NSDictionary *row = [table dataForRow:(NSUInteger)9007199254740993ULL error:&error];
+	MAD_PASS(error == nil, "rowid-like row read has no error");
+	MAD_PASS([row[MADIdentifierROWID] isEqual:@(9007199254740993LL)], "rowid-like row still returns true ROWID");
+	for (NSString *name in names) {
+		MAD_PASS_EQUAL(row[name], [@"value-" stringByAppendingString:name], "rowid-like field preserved");
+		NSDictionary *cell = [table dataForRow:(NSUInteger)9007199254740993ULL column:name error:&error];
+		MAD_PASS(error == nil, "rowid-like cell read has no error");
+		MAD_PASS_EQUAL(cell[name], [@"value-" stringByAppendingString:name], "rowid-like cell preserved");
+		MAD_PASS([cell[MADIdentifierROWID] isEqual:@(9007199254740993LL)], "rowid-like cell ROWID exact");
+	}
+	NSDictionary *enumerated = [[table objectEnumerator] nextObject];
+	MAD_PASS([enumerated[MADIdentifierROWID] isEqual:@(9007199254740993LL)], "rowid-like enumerator ROWID exact");
+	for (NSString *name in names) {
+		MAD_PASS_EQUAL(enumerated[name], [@"value-" stringByAppendingString:name], "rowid-like enumerator field preserved");
+	}
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"oid" ascending:YES]]];
+	NSDictionary *groupRow = [table objectsForGroupKeys:@[@"value-oid"] error:&error].firstObject;
+	MAD_PASS(error == nil && groupRow != nil, "rowid-like group lookup succeeds");
+	MAD_PASS_EQUAL(groupRow[@"oid"], @"value-oid", "rowid-like group field preserved");
+	MAD_PASS([groupRow[MADIdentifierROWID] isEqual:@(9007199254740993LL)], "rowid-like group ROWID exact");
+
+	MADDataTableFast *colliding = MADSelectRowIDTable(directory, 305, @[@"ROWID", @"other"], @[@[@"field-value", @"other-value"]]);
+	MAD_PASS(MADSelectUpdateRowID(colliding, 1, 9007199254740993LL), "colliding table rowid update");
+	NSDictionary *collidingRow = [colliding dataForRow:(NSUInteger)9007199254740993ULL error:&error];
+	MAD_PASS(error == nil && [collidingRow[@"ROWID"] isEqual:@"field-value"], "exact ROWID column value is preserved");
+	MAD_PASS_EQUAL(collidingRow[@"other"], @"other-value", "sibling column preserved");
+	NSDictionary *collidingCell = [colliding dataForRow:(NSUInteger)9007199254740993ULL column:@"ROWID" error:&error];
+	MAD_PASS(error == nil && [collidingCell[@"ROWID"] isEqual:@"field-value"], "exact ROWID column cell value is preserved");
+	MADSelectRemoveTempDirectory(directory);
+}
+
 #pragma mark - Exact value policy on the optimized and reference paths
 
 @interface MADFastTestOversizedData : NSData
@@ -1296,4 +1544,8 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testExactValueIntegerPathsRejectFractionsLimitsAndUnsignedOverflow),
 	MAD_TEST(testExactValueTextPathsPreserveEmbeddedNulUnicodeEmptyAndNull),
 	MAD_TEST(testExactValueBlobPathsDistinguishEmptyZeroByteAndNull),
-	MAD_TEST(testExactValueDecimalPathsPreserveExactAndScaleSensitiveValues));
+	MAD_TEST(testExactValueDecimalPathsPreserveExactAndScaleSensitiveValues),
+	MAD_TEST(testRowIDReadsReturnExactSigned64BitValues),
+	MAD_TEST(testRowIDReadsPreserveSignedBoundariesAndNegativeIDs),
+	MAD_TEST(testRowIDReadsPreserveNullErrorAndRepeatedReadSemantics),
+	MAD_TEST(testRowIDReadsDoNotConfuseRowidLikeColumnNames));

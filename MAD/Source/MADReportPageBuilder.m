@@ -16,6 +16,8 @@
 
 #import "MADImageResource.h"
 #import "MADDocumentRenderProtocol.h"
+#import "MADDocumentDataProtocol.h"
+#import <MADFoundation/MADDataColumn.h>
 #import "MADocumentSectionType.h"
 #import "MADDocumentObjectDataReference.h"
 #import "MADPrintPageElement.h"
@@ -94,16 +96,27 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 @end
 
 // Prepared placement inputs for one stable element definition: the element's own
-// local frame (before the section origin is added) and its immutable line style.
-// Held only while the owning store context's edit revision is unchanged.  The
-// element key is weak so a deleted definition can be released; the pointer-keyed
-// map is never trusted across a revision or a context change.
+// local frame (before the section origin is added), its immutable line style and
+// its render-scoped field metadata snapshot. Held only while the owning store
+// context's edit revision, render node, pinned result generation and result
+// table/schema are unchanged.  The element key is weak so a deleted definition
+// can be released; the pointer-keyed map is never trusted across a scope change.
 @interface MADPreparedElementDefinition : NSObject
 @property (nonatomic, weak, nullable) RptqDocumentElement *element;
 @property (nonatomic, assign) CGRect localFrame;
 @property (nonatomic, strong, nullable) MADReportLineStyle *style;
+@property (nonatomic, strong, nullable) id fieldMetadata;
 @end
 @implementation MADPreparedElementDefinition
+@end
+
+@interface MADReportFormatter (MADPreparedRenderScope)
+- (nullable MADDataResult *)renderResult;
+@end
+
+@interface MADDocumentObjectDataReference (MADPreparedFieldMetadataScope)
+- (nullable id)preparedFieldMetadataSnapshot;
+- (void)applyPreparedFieldMetadata:(nullable id)metadata;
 @end
 
 // Upper bound on retained prepared definitions per builder; beyond it a definition
@@ -111,43 +124,115 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 // grow without bound on a pathological layout.
 static const NSUInteger MADReportPageBuilderPreparedDefinitionLimit = 8192;
 
+static uint64_t MADPreparedMixString(uint64_t hash, NSString *string) {
+	hash = (hash ^ (uint64_t)(string != nil ? string.hash : 0)) * 1099511628211ULL;
+	return hash;
+}
+
+// Fingerprint of the render table's column metadata that field resolution reads
+// (physical order, public identifier, field name and declared type).
+static uint64_t MADPreparedTableSchemaFingerprint(MADDataTableFast *table) {
+	if (table == nil) return 0;
+	uint64_t hash = 1469598103934665603ULL;
+	NSArray<NSString *> *keys = table.columnKeys;
+	NSDictionary<NSString *, MADDataColumn *> *columns = table.columns;
+	hash = (hash ^ (uint64_t)keys.count) * 1099511628211ULL;
+	for (NSString *key in keys) {
+		hash = MADPreparedMixString(hash, key);
+		MADDataColumn *column = columns[key];
+		hash = MADPreparedMixString(hash, column.identifier);
+		hash = MADPreparedMixString(hash, column.fieldName);
+		hash = (hash ^ (uint64_t)(uint32_t)column.type) * 1099511628211ULL;
+	}
+	return hash;
+}
+
 @implementation MADReportPageBuilder {
 	__weak NSObject <MADPrintPageRendererDataSourceProtocol> *_dataSource;
 	MADImageResourceStore *_imageResources;
 	NSMapTable<id, MADPreparedElementDefinition *> *_preparedDefinitions;
 	__weak RptqStoreContext *_preparedDefinitionsContext;
 	NSUInteger _preparedDefinitionsRevision;
+	__weak id <MADPrintPageRendererDataSourceProtocol> _preparedDatasource;
+	__weak id <MADDocumentRenderProtocol> _preparedRenderDocument;
+	__weak MADDataResult *_preparedResult;
+	__weak MADDataTableFast *_preparedTable;
+	NSString *_preparedResultIdentifier;
+	int64_t _preparedRenderQueryIdentifier;
+	uint64_t _preparedTableSchemaFingerprint;
+	BOOL _preparedDefinitionsEnabled;
 }
 
-// Starts a cached preparation generation for `context`, clearing prepared values
-// whenever the definition revision or the owning context changed.  Answers NO
-// when the document has no store context (synthetic or detached models), in which
-// case each placement is prepared directly without retaining anything.
-- (BOOL)prepareDefinitionCacheForContext:(nullable RptqStoreContext *)context {
+- (void)resetPreparedDefinitionCache {
+	[_preparedDefinitions removeAllObjects];
+	_preparedDefinitions = nil;
+	_preparedDefinitionsContext = nil;
+	_preparedDefinitionsRevision = 0;
+	_preparedDatasource = nil;
+	_preparedRenderDocument = nil;
+	_preparedResult = nil;
+	_preparedTable = nil;
+	_preparedResultIdentifier = nil;
+	_preparedRenderQueryIdentifier = 0;
+	_preparedTableSchemaFingerprint = 0;
+	_preparedDefinitionsEnabled = NO;
+}
+
+// Starts a cached preparation generation for one render scope, clearing prepared
+// values whenever any dependency that can change prepared geometry, style or
+// field metadata changed: the store context and its edit revision (edits,
+// undo/redo, field replacement), the node being rendered, the pinned result
+// generation, the row table and its column schema, the render document and the
+// data source.  Answers NO when the document has no store context (synthetic or
+// detached models), in which case each placement is prepared directly without
+// retaining anything.
+- (BOOL)prepareDefinitionCacheForRenderDocument:(nullable id <MADDocumentRenderProtocol>)renderDocument
+									 datasource:(nullable id <MADPrintPageRendererDataSourceProtocol>)datasource
+									  formatter:(nullable MADReportFormatter *)formatter
+							renderQueryIdentifier:(int64_t)renderQueryIdentifier {
+	RptqStoreContext *context = renderDocument.storeContext;
 	if (context == nil) {
-		[_preparedDefinitions removeAllObjects];
-		_preparedDefinitions = nil;
-		_preparedDefinitionsContext = nil;
-		_preparedDefinitionsRevision = 0;
+		[self resetPreparedDefinitionCache];
 		return NO;
 	}
+	MADDataResult *result = [formatter renderResult];
+	MADDataTableFast *table = datasource.dataTable;
+	NSString *resultIdentifier = result.identifier ?: @"";
+	uint64_t fingerprint = MADPreparedTableSchemaFingerprint(table);
 	NSUInteger revision = context.changeRevision;
-	if (_preparedDefinitions == nil) {
-		_preparedDefinitions = [NSMapTable mapTableWithKeyOptions: (NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality)
-													valueOptions: NSPointerFunctionsStrongMemory];
-		_preparedDefinitionsContext = context;
-		_preparedDefinitionsRevision = revision;
-		return YES;
-	}
-	if (_preparedDefinitionsContext != context || _preparedDefinitionsRevision != revision) {
+	BOOL sameScope = _preparedDefinitions != nil &&
+		_preparedDefinitionsContext == context &&
+		_preparedDefinitionsRevision == revision &&
+		_preparedDatasource == datasource &&
+		_preparedRenderDocument == renderDocument &&
+		_preparedRenderQueryIdentifier == renderQueryIdentifier &&
+		_preparedResult == result &&
+		_preparedTable == table &&
+		_preparedTableSchemaFingerprint == fingerprint &&
+		(_preparedResultIdentifier == resultIdentifier ||
+		 [_preparedResultIdentifier isEqualToString: resultIdentifier]);
+	if (!sameScope) {
 		[_preparedDefinitions removeAllObjects];
+		if (_preparedDefinitions == nil) {
+			_preparedDefinitions = [NSMapTable mapTableWithKeyOptions: (NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality)
+														valueOptions: NSPointerFunctionsStrongMemory];
+		}
 		_preparedDefinitionsContext = context;
 		_preparedDefinitionsRevision = revision;
+		_preparedDatasource = datasource;
+		_preparedRenderDocument = renderDocument;
+		_preparedResult = result;
+		_preparedTable = table;
+		_preparedResultIdentifier = [resultIdentifier copy];
+		_preparedRenderQueryIdentifier = renderQueryIdentifier;
+		_preparedTableSchemaFingerprint = fingerprint;
 	}
+	_preparedDefinitionsEnabled = YES;
 	return YES;
 }
 
 - (void)prepareElement:(RptqDocumentElement *)item
+			 reference:(MADDocumentObjectDataReference *)reference
 				cached:(BOOL)cached
 			localFrame:(CGRect *)outLocalFrame
 				 style:(MADReportLineStyle * _Nullable * _Nonnull)outStyle {
@@ -156,6 +241,7 @@ static const NSUInteger MADReportPageBuilderPreparedDefinitionLimit = 8192;
 		if (prepared != nil && prepared.element == item) {
 			*outLocalFrame = prepared.localFrame;
 			*outStyle = prepared.style;
+			[reference applyPreparedFieldMetadata: prepared.fieldMetadata];
 			return;
 		}
 		if (prepared != nil) [_preparedDefinitions removeObjectForKey: item];
@@ -164,9 +250,11 @@ static const NSUInteger MADReportPageBuilderPreparedDefinitionLimit = 8192;
 			entry.element = item;
 			entry.localFrame = item.frame;
 			entry.style = [MADReportLineStyle styleForElement: item];
+			entry.fieldMetadata = [reference preparedFieldMetadataSnapshot];
 			[_preparedDefinitions setObject: entry forKey: item];
 			*outLocalFrame = entry.localFrame;
 			*outStyle = entry.style;
+			[reference applyPreparedFieldMetadata: entry.fieldMetadata];
 			return;
 		}
 	}
@@ -433,6 +521,11 @@ static const NSUInteger MADReportPageBuilderPreparedDefinitionLimit = 8192;
 		: nil;
 	BOOL nodeScoped = renderQuery != nil && ![renderQuery isLayoutRootInDocument: document];
 
+	[self prepareDefinitionCacheForRenderDocument:renderDocument
+									   datasource:datasource
+										formatter:reportFormatter
+						  renderQueryIdentifier:renderQueryIdentifier];
+
 	NSEnumerator *layoutEnumerator = [reportFormatter layoutEnumerator:pageIndex];
 	MADReportPageRepresentation *pageRepresentation = [[MADReportPageRepresentation alloc] initWithNumberOfSections:0];
 
@@ -500,7 +593,7 @@ static const NSUInteger MADReportPageBuilderPreparedDefinitionLimit = 8192;
 	sectionRepresentation.elementOffset = offsetElement;
 	sectionRepresentation.visibility = documentSection.visibility;
 
-	BOOL cacheDefinitions = [self prepareDefinitionCacheForContext: document.storeContext];
+	BOOL cacheDefinitions = _preparedDefinitionsEnabled;
 
 	if (sectionRepresentation.visibility) {
 		NSObject <MADPrintPageRendererDataSourceProtocol> *datasource = _dataSource;
@@ -519,20 +612,23 @@ static const NSUInteger MADReportPageBuilderPreparedDefinitionLimit = 8192;
 																														itemID: pageSection.detailRowId];
 				[dataReference setImageResourceStore: _imageResources];
 
+				// Prepare the definition's own local frame, immutable style and
+				// render-scoped field metadata once per stable definition and render
+				// scope; each placement adds the actual section origin.  The line
+				// carries this frame, so a format that reads the walk places the line
+				// where the drawing would.  Preparing before the element is built lets
+				// the element's initializer resolve and format its value with the
+				// prepared metadata.
+				CGRect localFrame = CGRectZero;
+				MADReportLineStyle *lineStyle = nil;
+				[self prepareElement: item reference: dataReference cached: cacheDefinitions localFrame: &localFrame style: &lineStyle];
+				CGRect frame = ElementBounds(localFrame, rect.origin);
+
 				__kindof MADPrintPageElement *drawingObject = [MADPrintPageElement newDocumentObject:dataReference];
 				if (drawingObject.renderError != nil) {
 					if (error != NULL) *error = drawingObject.renderError;
 					return nil;
 				}
-
-				// Prepare the definition's own local frame and immutable style once per
-				// stable definition and context revision; each placement adds the actual
-				// section origin.  The line carries this frame, so a format that reads the
-				// walk places the line where the drawing would.
-				CGRect localFrame = CGRectZero;
-				MADReportLineStyle *lineStyle = nil;
-				[self prepareElement: item cached: cacheDefinitions localFrame: &localFrame style: &lineStyle];
-				CGRect frame = ElementBounds(localFrame, rect.origin);
 
 				// The element is built either way -- its text is resolved in its
 				// initializer -- and drawn only when there is a page to draw on.

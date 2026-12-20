@@ -15,6 +15,8 @@
 #import <Foundation/NSException.h>
 #import <Foundation/NSNull.h>
 #import <Foundation/NSValue.h>
+#include <limits.h>
+#include <stdint.h>
 
 #import <MADFoundation/MADDataColumn.h>
 #import <MADAPI/MADDatabaseDataBinding.h>
@@ -94,13 +96,21 @@
 	return sql;
 }
 
+// Row ids are signed 64-bit values passed as NSUInteger; print the signed value
+// with a 64-bit format so Windows (32-bit long) cannot truncate it.
+static long long MADQuerySignedRowId(NSNumber *rowID) {
+	uint64_t bits = rowID != nil ? rowID.unsignedLongLongValue : 0;
+	if (bits <= (uint64_t)LLONG_MAX) return (long long)bits;
+	return -1 - (long long)(~bits);
+}
+
 - (NSString *)whereClauseWithRowIds:(NSArray <NSNumber *> *)rowids {
 	NSMutableString *sql = [[NSMutableString alloc] initWithString:@""];
 	BOOL firstTime = YES;
 	if (rowids.count > 0) {
 		for (NSNumber *rowido in rowids) {
 			[sql appendString: firstTime == NO ? @" OR " : @" WHERE "];
-			[sql appendFormat:@"rowid = %lu", (unsigned long)rowido.unsignedIntegerValue];
+			[sql appendFormat:@"rowid = %lld", MADQuerySignedRowId(rowido)];
 			firstTime = NO;
 		}
 	} else {
