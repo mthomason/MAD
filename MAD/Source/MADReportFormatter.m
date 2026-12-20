@@ -150,7 +150,7 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 @property (nonatomic, readwrite, strong)    MADArrayCaching <NSArray <MADSectionRepresentation *> *> *reportLayout;
 
 @property (nonatomic, readwrite, strong)    NSMutableArray <__kindof MADSectionRepresentation *> *pageLayoutTemporary;
-@property (nonatomic, readwrite, strong)    NSArray <NSNumber *> *pageIndexesTemporary;
+@property (nonatomic, readwrite, strong)    NSMutableArray <NSNumber *> *pageIndexesTemporary;
 
 //  The previous row's positional group-key values, as returned by
 //  -newObjectArrayKeyValuesForResultRow:; nil before the first row.  The elements
@@ -248,7 +248,7 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 		NSMutableArray <__kindof MADSectionRepresentation *> *temporaryLayoutForPage = [[NSMutableArray alloc] init];
 		self.pageLayoutTemporary = temporaryLayoutForPage;
 		
-		NSArray *temporaryDataForPage = [[NSArray alloc] init];
+		NSMutableArray <NSNumber *> *temporaryDataForPage = [[NSMutableArray alloc] init];
 		self.pageIndexesTemporary = temporaryDataForPage;
 		self.options = options;
 		self.didRefresh = NO;
@@ -593,8 +593,7 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 
 - (void)cleanupTemporaryIndexes {
 	[self.pageLayoutTemporary removeAllObjects];
-	NSArray *pageIndexesTemporary = [[NSArray alloc] init];
-	self.pageIndexesTemporary = pageIndexesTemporary;
+	[self.pageIndexesTemporary removeAllObjects];
 }
 
 #pragma mark -
@@ -1041,11 +1040,9 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	for (id resultRow in enumeratorForReportData) {
 		
 		// This `autoreleasepool` is important to prevent memory spike durning large page renders.
-		//    without it, an 8k page report is spiking 100 MB after render.  With this, it runs
-		//    smooth.  The core issue might be with `arrayByAddingObject:`.  It's intended as speed hack
-		//    to do this with the array instead of using a mutable array, but it may be creating the issue,
-		//    because the array may not be autoreleased until the loop finishes all report data.
-		//    The `autoreleasepool` gives it a chance to get rid of that array, and other stuff, early.
+		//    The per-row key arrays, row values and string temporaries are autoreleased; the
+		//    pool lets them go before the next row instead of retaining the whole report's
+		//    transient objects until the loop finishes.
 		@autoreleasepool {
 			
 			//Get row id
@@ -1119,7 +1116,7 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 																							  row: self.machineState.detailRowId];
 			[self.pageLayoutTemporary addObject: detail];
 			NSNumber *rowIDObject = @(self.machineState.detailRowId);
-			self.pageIndexesTemporary = [self.pageIndexesTemporary arrayByAddingObject:rowIDObject];
+			[self.pageIndexesTemporary addObject: rowIDObject];
 			[self formatDocumentAfterSection: self.sections.detail];
 			
 			self.lastComparsonValues = keyValuesForComparson;
@@ -1247,7 +1244,10 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	[self.reportLayout addObject:pageInfo];
 	
 	if (self.pageIndexesTemporary != nil) {
-		[self.reportIndexes addObject:self.pageIndexesTemporary];
+		// Snapshot the page's row membership; the mutable builder is reused for
+		// the next page, so a committed page must never alias it.
+		NSArray <NSNumber *> *pageIndexes = [self.pageIndexesTemporary copy];
+		[self.reportIndexes addObject:pageIndexes];
 	} else {
 		NSArray *emptyArray = [[NSArray alloc] init];
 		[self.reportIndexes addObject:emptyArray];

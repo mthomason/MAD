@@ -99,6 +99,11 @@
 #import <MAD/MADArchiveManager.h>
 #import <MAD/MADDocumentStore.h>
 #import <MAD/MADQueryLinkType.h>
+#import <MAD/RptqAlignment.h>
+#import <MAD/RptqDirectionalAsymmetry.h>
+#import <MAD/RptqRect.h>
+#import <MAD/RptqPoint.h>
+#import <MAD/MADReportLineStyle.h>
 
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADDataType.h>
@@ -5537,6 +5542,932 @@ static void testElementMixedReportReadCountsWithPageBuilder(void) {
 	MAD_PASS(decimalCount == (NSUInteger)24,
 			 "the two decimal placements per row keep their declared scale (%lu)", (unsigned long)decimalCount);
 }
+#define MAD_PREP_CHECK(condition, message) MAD_PASS((condition), "%s", message)
+#define MAD_PREP_EQUAL(actual, expected, message) MAD_PASS_EQUAL((actual), (expected), "%s", message)
+#define MAD_PREP_REFRESH(document, error) MADExporterRefreshDocument((document), (error))
+
+static void MADPreparedTestAddElement(RptqStoreContext *context, RptqDocumentSection *section,
+									  RptqDocumentElement *element, CGFloat x, CGFloat y,
+									  CGFloat width, CGFloat height) {
+	[element setSizeWidth:(float)width height:(float)height];
+	[section addDocumentObject:element withDropPoint:CGPointMake(x, y) managedObjectContext:context];
+	element.inSectionRow = section.hasRows.firstObject;
+}
+
+static NSArray<MADReportLineRepresentation *> *MADPreparedTestPageLines(
+		MADReportPageBuilder *builder, NSUInteger pageIndex, CGRect pageRect,
+		NSError **outError) {
+	NSError *error = nil;
+	MADReportPageRepresentation *page = [builder buildPageAtIndex:pageIndex
+														inPageRect:pageRect
+															  draw:NULL
+															 error:&error];
+	if (outError != NULL) *outError = error;
+	NSMutableArray<MADReportLineRepresentation *> *lines = [NSMutableArray array];
+	if (page == nil) return lines;
+	for (MADReportSectionRepresentation *section in [page allSections]) {
+		for (MADReportSectionRowsRepresentation *row in [section allRows]) {
+			for (MADReportLineRepresentation *line in [row allLines]) {
+				[lines addObject:line];
+			}
+		}
+	}
+	return lines;
+}
+
+static NSArray<MADReportLineRepresentation *> *MADPreparedTestLinesOfType(
+		NSArray<MADReportLineRepresentation *> *lines, MADPrintPageElementType type) {
+	NSMutableArray<MADReportLineRepresentation *> *matching = [NSMutableArray array];
+	for (MADReportLineRepresentation *line in lines) {
+		if (line.elementType == type) [matching addObject:line];
+	}
+	return matching;
+}
+
+static BOOL MADPreparedTestAllStylesEqual(NSArray<MADReportLineRepresentation *> *lines,
+										  MADReportLineStyle *style) {
+	if (lines.count == 0 || style == nil) return NO;
+	for (MADReportLineRepresentation *line in lines) {
+		if (line.style != style) return NO;
+	}
+	return YES;
+}
+
+static void MADPreparedTestRun(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"prepared.sqlite"]];
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:@"CREATE TABLE items (id INTEGER, name TEXT);"];
+	for (NSUInteger i = 1; i <= 120; i++) {
+		[statements addObject:[NSString stringWithFormat:@"INSERT INTO items VALUES (%lu, 'name%03lu');",
+														 (unsigned long)i, (unsigned long)i]];
+	}
+	MAD_PREP_CHECK(MADCompositionCreateSource(sourceURL, statements), "prepared source written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Prepared.mad", sourceURL, @"items",
+														   @[@"id", @"name"], &errorDescription);
+	MAD_PREP_CHECK(document != nil, "prepared document opened");
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *nameField = query ? MADRenderTestFieldNamed(query, @"name") : nil;
+	RptqDocumentSection *detail = model.hasDetailSection;
+	MAD_PREP_CHECK(nameField != nil && detail != nil, "prepared layout field and detail band exist");
+	if (nameField == nil || detail == nil) return;
+
+	RptqDocumentElementLabel *label =
+		(RptqDocumentElementLabel *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentElementLabel class]) identifier:0];
+	label.type = MADPrintPageElementTypeLabelStatic;
+	label.text = @"PREPARED";
+	label.fontname = @"Helvetica";
+	label.fontsize = 12.0;
+	MAD_PREP_CHECK(label.textStyle != nil && label.alignment != nil &&
+				   label.margin != nil && label.padding != nil && label.rect != nil,
+				   "prepared label satellites exist");
+	if (!(label.textStyle && label.alignment && label.margin && label.padding && label.rect)) return;
+	label.textStyle.bold = YES;
+	label.alignment.horizontal = (int16_t)MADHorizontalAlignmentCenter;
+	MADPreparedTestAddElement(context, detail, label, 10, 2, 90, 14);
+
+	RptqDocumentElementLabelDataField *field =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	field.type = MADPrintPageElementTypeLabelDynamic;
+	field.referencesQueryField = nameField;
+	field.fontname = @"Courier";
+	field.fontsize = 9.0;
+	MAD_PREP_CHECK(field.textStyle != nil && field.alignment != nil, "prepared field satellites exist");
+	if (!(field.textStyle && field.alignment)) return;
+	field.textStyle.italic = YES;
+	field.alignment.horizontal = (int16_t)MADHorizontalAlignmentRight;
+	MADPreparedTestAddElement(context, detail, field, 110, 2, 90, 14);
+
+	NSError *error = nil;
+	MAD_PREP_CHECK([context save:&error], "prepared document saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK(MAD_PREP_REFRESH(document, &error), "prepared document refreshed");
+	MADReportPageBuilder *builder = [[MADReportPageBuilder alloc] initWithDataSource:document];
+	NSError *prepareError = nil;
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&prepareError],
+				   "prepared document formatted");
+	CGRect trim = [MADReportPageBuilder pageTrimBoxForDocument:document];
+	NSUInteger pageCount = document.reportFormatter.numberOfPages;
+	MAD_PREP_CHECK(pageCount > 1, "prepared report spans pages");
+
+	NSError *pageError = nil;
+	NSArray<MADReportLineRepresentation *> *page0Lines = MADPreparedTestPageLines(builder, 0, trim, &pageError);
+	MAD_PREP_CHECK(pageError == nil && page0Lines.count > 0, "initial page 0 builds");
+	NSArray<MADReportLineRepresentation *> *staticLines =
+		MADPreparedTestLinesOfType(page0Lines, MADPrintPageElementTypeLabelStatic);
+	NSArray<MADReportLineRepresentation *> *dynamicLines =
+		MADPreparedTestLinesOfType(page0Lines, MADPrintPageElementTypeLabelDynamic);
+	MAD_PREP_CHECK(staticLines.count >= 2 && dynamicLines.count >= 2,
+				   "page 0 places each definition on multiple rows");
+	MADReportLineRepresentation *firstStatic = staticLines.firstObject;
+	MADReportLineStyle *staticStyle = firstStatic.style;
+	MADReportLineStyle *dynamicStyle = dynamicLines.firstObject.style;
+	MAD_PREP_CHECK(MADPreparedTestAllStylesEqual(staticLines, staticStyle),
+				   "one style object is shared by all static placements");
+	MAD_PREP_CHECK(MADPreparedTestAllStylesEqual(dynamicLines, dynamicStyle),
+				   "one style object is shared by all dynamic placements");
+	MAD_PREP_CHECK(staticStyle != nil && dynamicStyle != nil && staticStyle != dynamicStyle,
+				   "distinct definitions have distinct style objects");
+	MAD_PREP_CHECK(staticStyle.fontSize == 12.0 && staticStyle.bold && !staticStyle.italic &&
+				   staticStyle.horizontalAlignment == MADHorizontalAlignmentCenter &&
+				   [staticStyle.fontName isEqualToString:@"Helvetica"],
+				   "static style carries the definition's typography and alignment");
+	MAD_PREP_CHECK(dynamicStyle.fontSize == 9.0 && dynamicStyle.italic &&
+				   dynamicStyle.horizontalAlignment == MADHorizontalAlignmentRight &&
+				   [dynamicStyle.fontName isEqualToString:@"Courier"],
+				   "dynamic style carries the definition's typography and alignment");
+	CGRect originalFrame = firstStatic.frame;
+	MAD_PREP_CHECK(fabs(originalFrame.origin.x - (trim.origin.x + 10.0)) < 0.001 &&
+				   fabs(originalFrame.size.width - 90.0) < 0.001 &&
+				   fabs(originalFrame.size.height - 14.0) < 0.001,
+				   "first placement offsets the prepared local frame by the section origin");
+	MAD_PREP_CHECK(staticLines.count > 1 &&
+				   fabs(staticLines[1].frame.origin.y - originalFrame.origin.y) > 0.5,
+				   "each placement uses its own section origin with the same prepared style");
+	MAD_PREP_CHECK(MADPreparedTestAllStylesEqual(staticLines, staticStyle) &&
+				   [firstStatic text] != nil && [[firstStatic text] isEqualToString:@"PREPARED"],
+				   "initial static line text is resolved");
+
+	NSArray<MADReportLineRepresentation *> *page1Lines = MADPreparedTestPageLines(builder, 1, trim, &pageError);
+	MAD_PREP_CHECK(pageError == nil && page1Lines.count > 0, "second page builds with the same builder");
+	NSArray<MADReportLineRepresentation *> *page1Static =
+		MADPreparedTestLinesOfType(page1Lines, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(MADPreparedTestAllStylesEqual(page1Static, staticStyle),
+				   "the same definition reuses its style across pages");
+
+	// Reposition: the cached local frame and style must be invalidated by the revision.
+	[label setOriginPoint:CGPointMake(25, 7)];
+	pageError = nil;
+	NSArray<MADReportLineRepresentation *> *repositionLines = MADPreparedTestPageLines(builder, 0, trim, &pageError);
+	staticLines = MADPreparedTestLinesOfType(repositionLines, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(pageError == nil && staticLines.count > 0, "repositioned page builds");
+	MADReportLineRepresentation *repositioned = staticLines.firstObject;
+	MAD_PREP_CHECK(fabs(repositioned.frame.origin.x - (originalFrame.origin.x + 15.0)) < 0.001 &&
+				   fabs(repositioned.frame.origin.y - (originalFrame.origin.y + 5.0)) < 0.001,
+				   "reposition invalidates the prepared frame");
+	MAD_PREP_CHECK(repositioned.style != staticStyle &&
+				   MADPreparedTestAllStylesEqual(staticLines, repositioned.style),
+				   "reposition invalidates the prepared style");
+	MADReportLineStyle *previousStyle = repositioned.style;
+	CGRect repositionFrame = repositioned.frame;
+	MAD_PREP_CHECK(firstStatic.style == staticStyle &&
+				   fabs(firstStatic.frame.origin.x - originalFrame.origin.x) < 0.001 &&
+				   fabs(firstStatic.frame.origin.y - originalFrame.origin.y) < 0.001,
+				   "an earlier page snapshot keeps its frame and style after invalidation");
+
+	// Resize.
+	[label setSizeWidth:120 height:24];
+	pageError = nil;
+	NSArray<MADReportLineRepresentation *> *resizeLines = MADPreparedTestPageLines(builder, 0, trim, &pageError);
+	staticLines = MADPreparedTestLinesOfType(resizeLines, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(pageError == nil && staticLines.count > 0, "resized page builds");
+	MADReportLineRepresentation *resized = staticLines.firstObject;
+	MAD_PREP_CHECK(fabs(resized.frame.origin.x - repositionFrame.origin.x) < 0.001 &&
+				   fabs(resized.frame.origin.y - repositionFrame.origin.y) < 0.001 &&
+				   fabs(resized.frame.size.width - 120.0) < 0.001 &&
+				   fabs(resized.frame.size.height - 24.0) < 0.001,
+				   "resize updates the prepared local frame");
+	MAD_PREP_CHECK(resized.style != previousStyle, "resize invalidates the prepared style object");
+	previousStyle = resized.style;
+	CGRect resizedFrame = resized.frame;
+
+	// Spacing (margin and padding sides feed the derived frame).
+	label.margin.left = 3.0f;
+	label.margin.top = 4.0f;
+	label.padding.right = 2.0f;
+	pageError = nil;
+	NSArray<MADReportLineRepresentation *> *spacingLines = MADPreparedTestPageLines(builder, 0, trim, &pageError);
+	staticLines = MADPreparedTestLinesOfType(spacingLines, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(pageError == nil && staticLines.count > 0, "spaced page builds");
+	MADReportLineRepresentation *spaced = staticLines.firstObject;
+	MAD_PREP_CHECK(fabs(spaced.frame.origin.x - (resizedFrame.origin.x + 3.0)) < 0.001 &&
+				   fabs(spaced.frame.origin.y - (resizedFrame.origin.y + 4.0)) < 0.001 &&
+				   fabs(spaced.frame.size.width - (resizedFrame.size.width + 2.0)) < 0.001 &&
+				   fabs(spaced.frame.size.height - resizedFrame.size.height) < 0.001,
+				   "spacing changes invalidate the prepared frame");
+	MAD_PREP_CHECK(spaced.style != previousStyle, "spacing edits invalidate the prepared style object");
+	previousStyle = spaced.style;
+	CGRect spacedFrame = spaced.frame;
+
+	// Typography.
+	label.fontsize = 15.0;
+	label.fontname = @"Times New Roman";
+	label.textStyle.bold = NO;
+	label.textStyle.italic = YES;
+	label.textStyle.underline = YES;
+	label.textStyle.strikethrough = YES;
+	pageError = nil;
+	NSArray<MADReportLineRepresentation *> *typographyLines = MADPreparedTestPageLines(builder, 0, trim, &pageError);
+	staticLines = MADPreparedTestLinesOfType(typographyLines, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(pageError == nil && staticLines.count > 0, "typography page builds");
+	MADReportLineRepresentation *typography = staticLines.firstObject;
+	MAD_PREP_CHECK(typography.style != previousStyle &&
+				   MADPreparedTestAllStylesEqual(staticLines, typography.style),
+				   "typography edits replace the shared style object");
+	MAD_PREP_CHECK(typography.style.fontSize == 15.0 && !typography.style.bold &&
+				   typography.style.italic && typography.style.underline &&
+				   typography.style.strikethrough &&
+				   [typography.style.fontName isEqualToString:@"Times New Roman"],
+				   "typography edits take effect on the next placement");
+	MAD_PREP_CHECK(fabs(typography.frame.origin.x - spacedFrame.origin.x) < 0.001 &&
+				   fabs(typography.frame.origin.y - spacedFrame.origin.y) < 0.001 &&
+				   fabs(typography.frame.size.width - spacedFrame.size.width) < 0.001 &&
+				   fabs(typography.frame.size.height - spacedFrame.size.height) < 0.001,
+				   "typography does not change element geometry");
+	previousStyle = typography.style;
+
+	// Alignment.
+	label.alignment.horizontal = (int16_t)MADHorizontalAlignmentRight;
+	pageError = nil;
+	NSArray<MADReportLineRepresentation *> *alignmentLines = MADPreparedTestPageLines(builder, 0, trim, &pageError);
+	staticLines = MADPreparedTestLinesOfType(alignmentLines, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(pageError == nil && staticLines.count > 0 &&
+				   staticLines.firstObject.style != previousStyle &&
+				   staticLines.firstObject.style.horizontalAlignment == MADHorizontalAlignmentRight,
+				   "alignment edits take effect on the next placement");
+	previousStyle = staticLines.firstObject.style;
+	CGRect alignmentFrame = staticLines.firstObject.frame;
+
+	// Undo/redo revert: restoring the original definition through the setters.
+	[label setOriginPoint:CGPointMake(10, 2)];
+	[label setSizeWidth:90 height:14];
+	label.margin.left = 0.0f;
+	label.margin.top = 0.0f;
+	label.padding.right = 0.0f;
+	label.fontsize = 12.0;
+	label.fontname = @"Helvetica";
+	label.textStyle.bold = YES;
+	label.textStyle.italic = NO;
+	label.textStyle.underline = NO;
+	label.textStyle.strikethrough = NO;
+	label.alignment.horizontal = (int16_t)MADHorizontalAlignmentCenter;
+	pageError = nil;
+	NSArray<MADReportLineRepresentation *> *revertedLines = MADPreparedTestPageLines(builder, 0, trim, &pageError);
+	staticLines = MADPreparedTestLinesOfType(revertedLines, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(pageError == nil && staticLines.count > 0, "reverted page builds");
+	MADReportLineRepresentation *reverted = staticLines.firstObject;
+	MAD_PREP_CHECK(reverted.style != previousStyle &&
+				   MADPreparedTestAllStylesEqual(staticLines, reverted.style),
+				   "reverting the definition replaces the prepared style");
+	MAD_PREP_CHECK(fabs(reverted.frame.origin.x - originalFrame.origin.x) < 0.001 &&
+				   fabs(reverted.frame.origin.y - originalFrame.origin.y) < 0.001 &&
+				   fabs(reverted.frame.size.width - originalFrame.size.width) < 0.001 &&
+				   fabs(reverted.frame.size.height - originalFrame.size.height) < 0.001,
+				   "reverting restores the original prepared frame");
+	MAD_PREP_CHECK(reverted.style.fontSize == 12.0 && reverted.style.bold &&
+				   !reverted.style.italic && !reverted.style.underline &&
+				   !reverted.style.strikethrough &&
+				   reverted.style.horizontalAlignment == MADHorizontalAlignmentCenter &&
+				   [reverted.style.fontName isEqualToString:@"Helvetica"],
+				   "reverting restores the original style values");
+	MADReportLineStyle *revertedStyle = reverted.style;
+	CGRect revertedFrame = reverted.frame;
+	MAD_PREP_CHECK(fabs(alignmentFrame.origin.x - spacedFrame.origin.x) < 0.001,
+				   "alignment does not change the prepared frame");
+
+	// Zoom/viewport: a different page-rect origin offsets the placement without a
+	// new definition revision, so the prepared definition is reused.
+	CGRect shiftedTrim = CGRectOffset(trim, 12.0, 20.0);
+	pageError = nil;
+	NSArray<MADReportLineRepresentation *> *zoomedLines = MADPreparedTestPageLines(builder, 0, shiftedTrim, &pageError);
+	staticLines = MADPreparedTestLinesOfType(zoomedLines, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(pageError == nil && staticLines.count > 0 &&
+				   staticLines.firstObject.style == revertedStyle,
+				   "a viewport offset reuses the prepared definition");
+	MAD_PREP_CHECK(fabs(staticLines.firstObject.frame.origin.x - (revertedFrame.origin.x + 12.0)) < 0.001 &&
+				   fabs(staticLines.firstObject.frame.origin.y - (revertedFrame.origin.y + 20.0)) < 0.001 &&
+				   fabs(staticLines.firstObject.frame.size.width - revertedFrame.size.width) < 0.001,
+				   "a viewport offset keeps local geometry and adds the actual origin");
+
+	// Repagination: growing the element grows the derived section height and page count.
+	[label setOriginPoint:CGPointMake(10, 120)];
+	[label setSizeWidth:90 height:150];
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK(MAD_PREP_REFRESH(document, &error), "repagination change refreshes");
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "repagination change reformats");
+	NSUInteger repaginatedPages = document.reportFormatter.numberOfPages;
+	MAD_PREP_CHECK(repaginatedPages > pageCount, "element growth increases the page count");
+	pageError = nil;
+	NSArray<MADReportLineRepresentation *> *repaginatedLines = MADPreparedTestPageLines(builder, 0, trim, &pageError);
+	staticLines = MADPreparedTestLinesOfType(repaginatedLines, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(pageError == nil && staticLines.count > 0, "repaginated page builds with the reused builder");
+	MAD_PREP_CHECK(staticLines.firstObject.style != revertedStyle &&
+				   fabs(staticLines.firstObject.frame.origin.x - revertedFrame.origin.x) < 0.001 &&
+				   fabs(staticLines.firstObject.frame.size.width - 90.0) < 0.001 &&
+				   fabs(staticLines.firstObject.frame.size.height - 150.0) < 0.001,
+				   "repagination invalidates the prepared definition");
+	MADReportLineStyle *repaginatedStyle = staticLines.firstObject.style;
+
+	// Deletion: removing the definition from the section row drops its lines and
+	// restores the original page count (the dynamic field has the original height).
+	RptqDocumentSectionRows *row = detail.hasRows.firstObject;
+	MAD_PREP_CHECK(row != nil, "detail row exists");
+	if (row == nil) return;
+	NSMutableOrderedSet *objects = [row.hasObjects mutableCopy];
+	[objects removeObject:label];
+	row.hasObjects = objects;
+	label.inSectionRow = nil;
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK(MAD_PREP_REFRESH(document, &error), "deletion refreshes");
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "deletion reformats");
+	MAD_PREP_CHECK(document.reportFormatter.numberOfPages == pageCount,
+				   "deleting the tall label restores the original page count");
+	pageError = nil;
+	NSArray<MADReportLineRepresentation *> *deletedLines = MADPreparedTestPageLines(builder, 0, trim, &pageError);
+	MAD_PREP_CHECK(pageError == nil && deletedLines.count > 0, "deleted-definition page builds");
+	MAD_PREP_CHECK(MADPreparedTestLinesOfType(deletedLines, MADPrintPageElementTypeLabelStatic).count == 0 &&
+				   MADPreparedTestLinesOfType(deletedLines, MADPrintPageElementTypeLabelDynamic).count >= 2,
+				   "deleted definition disappears while other definitions remain");
+	MAD_PREP_CHECK([firstStatic text] != nil && [[firstStatic text] isEqualToString:@"PREPARED"] &&
+				   firstStatic.style == staticStyle,
+				   "the snapshot page built before deletion still holds its line");
+
+	// Replacement: a new definition object with new geometry and style is rendered
+	// by the same builder; the cached old definition is not reused.
+	RptqDocumentElementLabel *replacement =
+		(RptqDocumentElementLabel *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentElementLabel class]) identifier:0];
+	replacement.type = MADPrintPageElementTypeLabelStatic;
+	replacement.text = @"REPLACED";
+	replacement.fontname = @"Georgia";
+	replacement.fontsize = 10.0;
+	MAD_PREP_CHECK(replacement.textStyle != nil && replacement.alignment != nil &&
+				   replacement.rect != nil, "replacement satellites exist");
+	if (!(replacement.textStyle && replacement.alignment && replacement.rect)) return;
+	replacement.alignment.horizontal = (int16_t)MADHorizontalAlignmentLeft;
+	[replacement setSizeWidth:80 height:16];
+	[replacement setOriginPoint:CGPointMake(30, 5)];
+	objects = [row.hasObjects mutableCopy];
+	[objects addObject:replacement];
+	row.hasObjects = objects;
+	replacement.inSectionRow = row;
+	[document invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK(MAD_PREP_REFRESH(document, &error), "replacement refreshes");
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
+				   "replacement reformats");
+	pageError = nil;
+	NSArray<MADReportLineRepresentation *> *replacementLines = MADPreparedTestPageLines(builder, 0, trim, &pageError);
+	staticLines = MADPreparedTestLinesOfType(replacementLines, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(pageError == nil && staticLines.count >= 2, "replacement page builds");
+	MADReportLineRepresentation *replaced = staticLines.firstObject;
+	MAD_PREP_CHECK(replaced.style != repaginatedStyle && replaced.style != staticStyle &&
+				   MADPreparedTestAllStylesEqual(staticLines, replaced.style),
+				   "replacement gets its own prepared style");
+	MAD_PREP_CHECK([replaced text] != nil && [[replaced text] isEqualToString:@"REPLACED"] &&
+				   fabs(replaced.frame.origin.x - (trim.origin.x + 30.0)) < 0.001 &&
+				   fabs(replaced.frame.size.width - 80.0) < 0.001 &&
+				   fabs(replaced.frame.size.height - 16.0) < 0.001,
+				   "replacement text and geometry are rendered");
+	MAD_PREP_CHECK(replaced.style.fontSize == 10.0 && !replaced.style.bold &&
+				   replaced.style.horizontalAlignment == MADHorizontalAlignmentLeft &&
+				   [replaced.style.fontName isEqualToString:@"Georgia"],
+				   "replacement typography and alignment are rendered");
+	MAD_PREP_CHECK([firstStatic text] != nil && [[firstStatic text] isEqualToString:@"PREPARED"],
+				   "the earlier snapshot is still not aliased by the replacement");
+
+	// A second document has its own definitions and cache; alternating builders
+	// keeps each document's placement and style isolated (simultaneous exports use
+	// independent builders).
+	NSString *secondError = nil;
+	MADHeadlessDocument *secondDocument = MADCompositionDocument(@"Second.mad", sourceURL, @"items",
+																 @[@"id", @"name"], &secondError);
+	MAD_PREP_CHECK(secondDocument != nil, "second document opened");
+	if (secondDocument == nil) return;
+	RptqStoreContext *secondContext = secondDocument.storeContext;
+	RptqDocument *secondModel = [RptqDocument newDocumentReadFromManagedObjectContext:secondContext];
+	RptqQuery *secondQuery = secondModel.mainQuery;
+	RptqQueryField *secondNameField = secondQuery ? MADRenderTestFieldNamed(secondQuery, @"name") : nil;
+	RptqDocumentSection *secondDetail = secondModel.hasDetailSection;
+	MAD_PREP_CHECK(secondNameField != nil && secondDetail != nil, "second document layout exists");
+	if (secondNameField == nil || secondDetail == nil) return;
+	RptqDocumentElementLabel *secondLabel =
+		(RptqDocumentElementLabel *)[secondContext insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabel class]) identifier:0];
+	secondLabel.type = MADPrintPageElementTypeLabelStatic;
+	secondLabel.text = @"SECOND";
+	secondLabel.fontname = @"Menlo";
+	secondLabel.fontsize = 8.0;
+	MAD_PREP_CHECK(secondLabel.textStyle != nil && secondLabel.alignment != nil &&
+				   secondLabel.rect != nil, "second label satellites exist");
+	if (!(secondLabel.textStyle && secondLabel.alignment && secondLabel.rect)) return;
+	secondLabel.textStyle.underline = YES;
+	MADPreparedTestAddElement(secondContext, secondDetail, secondLabel, 40, 6, 70, 12);
+	RptqDocumentElementLabelDataField *secondField =
+		(RptqDocumentElementLabelDataField *)[secondContext insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	secondField.type = MADPrintPageElementTypeLabelDynamic;
+	secondField.referencesQueryField = secondNameField;
+	MAD_PREP_CHECK(secondField.textStyle != nil && secondField.alignment != nil &&
+				   secondField.rect != nil, "second field satellites exist");
+	if (!(secondField.textStyle && secondField.alignment && secondField.rect)) return;
+	MADPreparedTestAddElement(secondContext, secondDetail, secondField, 120, 6, 70, 12);
+	NSError *secondSaveError = nil;
+	MAD_PREP_CHECK([secondContext save:&secondSaveError], "second document saved");
+	[secondDocument invalidateQueryAndModelCaches];
+	MAD_PREP_CHECK(MAD_PREP_REFRESH(secondDocument, &secondSaveError), "second document refreshed");
+	MADReportPageBuilder *secondBuilder = [[MADReportPageBuilder alloc] initWithDataSource:secondDocument];
+	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:secondDocument error:&secondSaveError],
+				   "second document formatted");
+	CGRect secondTrim = [MADReportPageBuilder pageTrimBoxForDocument:secondDocument];
+	NSError *secondPageError = nil;
+	NSArray<MADReportLineRepresentation *> *secondLines = MADPreparedTestPageLines(secondBuilder, 0, secondTrim, &secondPageError);
+	NSArray<MADReportLineRepresentation *> *secondStatic =
+		MADPreparedTestLinesOfType(secondLines, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(secondPageError == nil && secondStatic.count > 0, "second document page builds");
+	MADReportLineRepresentation *secondLine = secondStatic.firstObject;
+	MAD_PREP_CHECK([secondLine text] != nil && [[secondLine text] isEqualToString:@"SECOND"] &&
+				   secondLine.style.underline && secondLine.style.fontSize == 8.0 &&
+				   [secondLine.style.fontName isEqualToString:@"Menlo"] &&
+				   fabs(secondLine.frame.origin.x - (secondTrim.origin.x + 40.0)) < 0.001 &&
+				   fabs(secondLine.frame.size.width - 70.0) < 0.001,
+				   "second document renders its own definition");
+	MAD_PREP_CHECK(secondLine.style != replaced.style, "separate documents use separate prepared styles");
+	pageError = nil;
+	NSArray<MADReportLineRepresentation *> *firstAgain = MADPreparedTestPageLines(builder, 0, trim, &pageError);
+	NSArray<MADReportLineRepresentation *> *firstAgainStatic =
+		MADPreparedTestLinesOfType(firstAgain, MADPrintPageElementTypeLabelStatic);
+	MAD_PREP_CHECK(pageError == nil && firstAgainStatic.count > 0 &&
+				   [firstAgainStatic.firstObject text] != nil &&
+				   [[firstAgainStatic.firstObject text] isEqualToString:@"REPLACED"] &&
+				   firstAgainStatic.firstObject.style == replaced.style,
+				   "the first builder still serves its own document after the second runs");
+}
+
+static void testPageBuilderPreparedDefinitionsTrackDefinitionChanges(void) {
+	MADPreparedTestRun();
+}
+#define MAD_ESC_CHECK(condition, message) MAD_PASS((condition), "%s", message)
+#define MAD_ESC_EQUAL(actual, expected, message) MAD_PASS_EQUAL((actual), (expected), "%s", message)
+#define MAD_ESC_REFRESH(document, error) MADExporterRefreshDocument((document), (error))
+
+@interface MADReportExporterHTML (MADPreparedEscapingReference)
++ (NSString *)escapedString:(NSString *)string;
+@end
+
+static NSString *MADPreparedReferenceQuoted(NSString *string) {
+	NSMutableString *quoted = [NSMutableString stringWithCapacity:string.length + 2];
+	[quoted appendString:@"\""];
+	NSUInteger index = 0;
+	while (index < string.length) {
+		unichar character = [string characterAtIndex:index];
+		switch (character) {
+			case '"':  [quoted appendString:@"\\\""]; break;
+			case '\\': [quoted appendString:@"\\\\"]; break;
+			case '\b': [quoted appendString:@"\\b"]; break;
+			case '\f': [quoted appendString:@"\\f"]; break;
+			case '\n': [quoted appendString:@"\\n"]; break;
+			case '\r': [quoted appendString:@"\\r"]; break;
+			case '\t': [quoted appendString:@"\\t"]; break;
+			default:
+				if (character < 0x20) [quoted appendFormat:@"\\u%04x", (unsigned int)character];
+				else [quoted appendFormat:@"%C", character];
+				break;
+		}
+		index++;
+	}
+	[quoted appendString:@"\""];
+	return quoted;
+}
+
+static NSString *MADPreparedReferenceHTML(NSString *string) {
+	NSMutableString *escaped = [NSMutableString stringWithCapacity:string.length];
+	NSUInteger index = 0;
+	while (index < string.length) {
+		unichar character = [string characterAtIndex:index];
+		switch (character) {
+			case '&': [escaped appendString:@"&amp;"]; break;
+			case '<': [escaped appendString:@"&lt;"]; break;
+			case '>': [escaped appendString:@"&gt;"]; break;
+			case '"': [escaped appendString:@"&quot;"]; break;
+			case '\'': [escaped appendString:@"&#39;"]; break;
+			default: [escaped appendFormat:@"%C", character]; break;
+		}
+		index++;
+	}
+	return escaped;
+}
+
+static NSString *MADPreparedEscapingUnits(const unichar *units, NSUInteger length) {
+	NSString *string = [NSString stringWithCharacters:units length:length];
+	if (string != nil) return string;
+	NSMutableString *fallback = [NSMutableString stringWithCapacity:length];
+	for (NSUInteger i = 0; i < length; i++) [fallback appendFormat:@"%C", units[i]];
+	return fallback;
+}
+
+static void MADPreparedEscapingTestRun(void) {
+	NSMutableArray<NSString *> *cases = [NSMutableArray array];
+	NSMutableArray<NSString *> *validUTF8 = [NSMutableArray array];
+	[cases addObject:@""]; [validUTF8 addObject:@""];
+	[cases addObject:@"plain ASCII 1234567890"]; [validUTF8 addObject:@"plain ASCII 1234567890"];
+	[cases addObject:@"a\"b\\c"]; [validUTF8 addObject:@"a\"b\\c"];
+	[cases addObject:@"\n\r\t\b\f"]; [validUTF8 addObject:@"\n\r\t\b\f"];
+	unichar controls[32];
+	for (unichar unit = 0; unit < 32; unit++) controls[unit] = unit;
+	[cases addObject:MADPreparedEscapingUnits(controls, 32)]; [validUTF8 addObject:MADPreparedEscapingUnits(controls, 32)];
+	unichar nulEmbedded[6] = {'a', 0, 'b', '"', 0, 'c'};
+	[cases addObject:MADPreparedEscapingUnits(nulEmbedded, 6)]; [validUTF8 addObject:MADPreparedEscapingUnits(nulEmbedded, 6)];
+	[cases addObject:@"Café — 日本語"]; [validUTF8 addObject:@"Café — 日本語"];
+	unichar emoji[7] = {'x', 0xD83D, 0xDE00, '&', '<', '>', 'y'};
+	[cases addObject:MADPreparedEscapingUnits(emoji, 7)]; [validUTF8 addObject:MADPreparedEscapingUnits(emoji, 7)];
+	unichar loneHigh[3] = {'a', 0xD800, 'b'};
+	[cases addObject:MADPreparedEscapingUnits(loneHigh, 3)];
+	unichar loneLow[3] = {'a', 0xDC00, 'b'};
+	[cases addObject:MADPreparedEscapingUnits(loneLow, 3)];
+	unichar reversed[2] = {0xDE00, 0xD83D};
+	[cases addObject:MADPreparedEscapingUnits(reversed, 2)];
+	unichar malformedMix[6] = {'"', 0xD800, '\\', 0xDC00, '\n', '&'};
+	[cases addObject:MADPreparedEscapingUnits(malformedMix, 6)];
+	NSMutableString *longRun = [NSMutableString string];
+	for (NSUInteger i = 0; i < 4096; i++) [longRun appendString:@"abcdefghij"];
+	[longRun appendString:@"\"&<>\\"];
+	for (NSUInteger i = 0; i < 2048; i++) [longRun appendString:@"é😀"];
+	[cases addObject:longRun]; [validUTF8 addObject:longRun];
+	for (NSUInteger run = 0; run < 16; run++) {
+		NSString *value = [NSString stringWithFormat:@"run %lu & <x> \"q\" 'a' \\\n tail %@",
+						   (unsigned long)run, run % 2 ? @"😀" : @"é"];
+		[cases addObject:value]; [validUTF8 addObject:value];
+	}
+
+	BOOL jsonStringsMatch = YES, htmlStringsMatch = YES, bytesMatch = YES;
+	for (NSString *value in cases) {
+		NSString *json = [MADReportExporterJSON quotedString:value];
+		NSString *jsonReference = MADPreparedReferenceQuoted(value);
+		if (json == nil || ![json isEqualToString:jsonReference]) jsonStringsMatch = NO;
+		NSString *html = [MADReportExporterHTML escapedString:value];
+		NSString *htmlReference = MADPreparedReferenceHTML(value);
+		if (html == nil || ![html isEqualToString:htmlReference]) htmlStringsMatch = NO;
+		NSData *jsonData = [json dataUsingEncoding:NSUTF8StringEncoding];
+		NSData *jsonReferenceData = [jsonReference dataUsingEncoding:NSUTF8StringEncoding];
+		if (!(jsonData == nil && jsonReferenceData == nil) && ![jsonData isEqualToData:jsonReferenceData]) bytesMatch = NO;
+		NSData *htmlData = [html dataUsingEncoding:NSUTF8StringEncoding];
+		NSData *htmlReferenceData = [htmlReference dataUsingEncoding:NSUTF8StringEncoding];
+		if (!(htmlData == nil && htmlReferenceData == nil) && ![htmlData isEqualToData:htmlReferenceData]) bytesMatch = NO;
+	}
+	MAD_ESC_CHECK(jsonStringsMatch, "JSON quoting matches the prior escaping for every run/control/surrogate case");
+	MAD_ESC_CHECK(htmlStringsMatch, "HTML escaping matches the prior escaping for every run/control/surrogate case");
+	MAD_ESC_CHECK(bytesMatch, "UTF-8 bytes of both escaping functions match the prior behavior");
+
+	BOOL parsedMatch = YES;
+	for (NSString *value in validUTF8) {
+		NSString *json = [MADReportExporterJSON quotedString:value];
+		NSString *wrapper = [NSString stringWithFormat:@"{\"v\":%@}", json];
+		NSData *data = [wrapper dataUsingEncoding:NSUTF8StringEncoding];
+		id object = data != nil ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+		id parsed = [object isKindOfClass:[NSDictionary class]] ? object[@"v"] : nil;
+		if (![parsed isKindOfClass:[NSString class]] || ![parsed isEqualToString:value]) parsedMatch = NO;
+	}
+	MAD_ESC_CHECK(parsedMatch, "JSON-parsed output round-trips every valid string exactly");
+	MAD_ESC_EQUAL([MADReportExporterJSON quotedString:@"A&B \"q\""], @"\"A&B \\\"q\\\"\"", "explicit JSON expectation");
+	MAD_ESC_EQUAL([MADReportExporterHTML escapedString:@"A&B \"q\" <x> 'a'"], @"A&amp;B &quot;q&quot; &lt;x&gt; &#39;a&#39;", "explicit HTML expectation");
+
+	// Flow and facsimile escaping through a real document export with markup,
+	// control, Unicode, a surrogate pair and a newline in one label.
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"escape.sqlite"]];
+	MAD_ESC_CHECK(MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT);",
+		@"INSERT INTO items VALUES (1, 'alpha');"]), "escaping source written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Escaping.mad", sourceURL, @"items", @[@"id", @"name"], &errorDescription);
+	MAD_ESC_CHECK(document != nil, "escaping document opened");
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqDocumentSection *detail = model.hasDetailSection;
+	MAD_ESC_CHECK(detail != nil, "escaping detail band exists");
+	if (detail == nil) return;
+	unichar sampleUnits[] = {'R','&','D',' ','<','x','>',' ','"','q','"',' ','\'','a','\'',' ',0x0001,' ',
+							 'C','a','f',0x00E9,' ',0xD83D,0xDE00,'\n','n','e','x','t'};
+	NSString *displayText = MADPreparedEscapingUnits(sampleUnits, sizeof(sampleUnits) / sizeof(sampleUnits[0]));
+	RptqDocumentElementLabel *label =
+		(RptqDocumentElementLabel *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentElementLabel class]) identifier:0];
+	label.type = MADPrintPageElementTypeLabelStatic;
+	label.text = displayText;
+	MADPreparedTestAddElement(context, detail, label, 8, 2, 260, 20);
+	NSError *error = nil;
+	MAD_ESC_CHECK([context save:&error], "escaping document saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_ESC_CHECK(MAD_ESC_REFRESH(document, &error), "escaping document refreshed");
+	NSString *expectedHTML = MADPreparedReferenceHTML(displayText);
+	NSArray *formats = @[@"json-report", @"html", @"html-flow"];
+	for (NSString *format in formats) {
+		NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:
+			[NSString stringWithFormat:@"out.%@", format]]];
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat:format];
+		MAD_ESC_CHECK(exporterClass != Nil, "escaping exporter registered");
+		if (exporterClass == Nil) continue;
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		NSError *exportError = nil;
+		MAD_ESC_CHECK([exporter exportDocument:document toURL:url options:MADReportExportOptionsDeterministic error:&exportError],
+					   "escaping export succeeds");
+		NSData *bytes = [NSData dataWithContentsOfURL:url];
+		MAD_ESC_CHECK(bytes != nil, "escaping export produced bytes");
+		if (bytes == nil) continue;
+		if ([format isEqualToString:@"html"] || [format isEqualToString:@"html-flow"]) {
+			NSString *text = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+			MAD_ESC_CHECK(text != nil && [text rangeOfString:expectedHTML].location != NSNotFound,
+						   "HTML family export carries the expected escaped label text");
+		} else {
+			NSString *raw = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+			NSString *quoted = [MADReportExporterJSON quotedString:displayText];
+			MAD_ESC_CHECK(raw != nil && [raw rangeOfString:quoted].location != NSNotFound,
+						   "json-report raw bytes carry the escaped string");
+			id parsed = [NSJSONSerialization JSONObjectWithData:bytes options:0 error:NULL];
+			BOOL found = NO;
+			if ([parsed isKindOfClass:[NSDictionary class]]) {
+				for (NSDictionary *page in parsed[@"report"][@"pages"]) {
+					for (NSDictionary *section in page[@"sections"]) {
+						for (NSDictionary *row in section[@"rows"]) {
+							for (NSDictionary *line in row[@"lines"]) {
+								if ([line[@"text"] isKindOfClass:[NSString class]] &&
+									[line[@"text"] isEqualToString:displayText]) found = YES;
+							}
+						}
+					}
+				}
+			}
+			MAD_ESC_CHECK(found, "json-report parsed value equals the original Unicode/control text");
+		}
+	}
+}
+
+static void testEscapingRunsMatchPriorBehaviorAcrossOutputs(void) {
+	MADPreparedEscapingTestRun();
+}
+#define MAD_IDX_CHECK(condition, message) MAD_PASS((condition), "%s", message)
+#define MAD_IDX_EQUAL(actual, expected, message) MAD_PASS_EQUAL((actual), (expected), "%s", message)
+#define MAD_IDX_REFRESH(document, error) MADExporterRefreshDocument((document), (error))
+
+static RptqQueryGroup *MADIndexTestAddGroup(RptqStoreContext *context, RptqQuery *query, RptqQueryField *field) {
+	RptqQueryGroup *group = [RptqQueryGroup newQueryGroupQueryWithSortOrder:MADSortOrderAccending
+													 andManagedObjectContext:context];
+	group.hasField = field;
+	group.inQuery = query;
+	[query addHasQueryGroupsObject:group];
+	return group;
+}
+
+static RptqDocumentSection *MADIndexTestAddBand(RptqStoreContext *context, RptqQueryGroup *group,
+												MADDocumentSectionType type) {
+	RptqDocumentSection *section = [RptqDocumentSection newDocumentSectionOfType:type
+													  forManagedObjectContext:context];
+	section.inGroup = group;
+	RptqDocumentSectionRows *row = [RptqDocumentSectionRows newDocumentSectionRowsForManagedObjectContext:context];
+	row.inSection = section;
+	[section addHasRowsFixed:row];
+	[group addHasSectionObject:section];
+	[section setInterfaceHeight:30.0];
+	return section;
+}
+
+static RptqDocumentElementAggregate *MADIndexTestAggregate(RptqStoreContext *context, RptqQueryField *field,
+														   MTAggregateFunctionType function,
+														   MTAggregateGroupByType groupType,
+														   int32_t groupNumber) {
+	RptqDocumentElementAggregate *aggregate =
+		(RptqDocumentElementAggregate *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementAggregate class]) identifier:0];
+	aggregate.type = MADPrintPageElementTypeAggregate;
+	aggregate.aggregateField = field;
+	aggregate.functionType = function;
+	aggregate.groupType = groupType;
+	aggregate.groupNumber = groupNumber;
+	return aggregate;
+}
+
+static void MADIndexTestRun(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"sales.sqlite"]];
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:
+		@"CREATE TABLE sales (id INTEGER, region TEXT, amount \"TEXT MAD_DECIMAL(38,2)\");"];
+	NSMutableDictionary<NSNumber *, NSString *> *amountByID = [NSMutableDictionary dictionary];
+	[statements addObject:@"INSERT INTO sales VALUES (1, 'A', '12.50');"];
+	amountByID[@1] = @"12.50";
+	for (int identifier = 2; identifier <= 39; identifier++) {
+		[statements addObject:[NSString stringWithFormat:@"INSERT INTO sales VALUES (%d, 'A', '0.01');", identifier]];
+		amountByID[@(identifier)] = @"0.01";
+	}
+	[statements addObject:@"INSERT INTO sales VALUES (40, 'A', '0.05');"];
+	amountByID[@40] = @"0.05";
+	NSArray<NSArray<NSString *> *> *bRows = @[
+		@[ @"41", @"1.00" ], @[ @"42", @"2.00" ], @[ @"43", @"0.00" ], @[ @"44", @"3.50" ], @[ @"45", @"4.50" ],
+	];
+	for (NSArray<NSString *> *row in bRows) {
+		[statements addObject:[NSString stringWithFormat:@"INSERT INTO sales VALUES (%@, 'B', '%@');", row[0], row[1]]];
+		amountByID[@(row[0].integerValue)] = row[1];
+	}
+	MAD_IDX_CHECK(MADCompositionCreateSource(sourceURL, statements), "page-index source written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Indexed.mad", sourceURL, @"sales",
+														   @[@"id", @"region", @"amount"], &errorDescription);
+	MAD_IDX_CHECK(document != nil, "page-index document opened");
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *regionField = query ? MADRenderTestFieldNamed(query, @"region") : nil;
+	RptqQueryField *idField = query ? MADRenderTestFieldNamed(query, @"id") : nil;
+	RptqQueryField *amountField = query ? MADRenderTestFieldNamed(query, @"amount") : nil;
+	MAD_IDX_CHECK(regionField && idField && amountField && model.hasDetailSection &&
+				  model.hasPageFooterSection && model.hasReportFooterSection,
+				  "page-index fields and bands exist");
+	if (!(regionField && idField && amountField && model.hasDetailSection &&
+		  model.hasPageFooterSection && model.hasReportFooterSection)) return;
+
+	RptqQueryGroup *group = MADIndexTestAddGroup(context, query, regionField);
+	RptqDocumentSection *groupHeader = MADIndexTestAddBand(context, group, MADDocumentSectionTypeGroupHeader);
+	RptqDocumentSection *groupFooter = MADIndexTestAddBand(context, group, MADDocumentSectionTypeGroupFooter);
+	[groupHeader setProducesFormFeed:YES];
+	RptqDocumentElementGroupKey *keyElement = (RptqDocumentElementGroupKey *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementGroupKey class]) identifier:0];
+	keyElement.type = MADPrintPageElementTypeGroupKey;
+	keyElement.groupNumber = 0;
+	MADPreparedTestAddElement(context, groupHeader, keyElement, 8, 2, 120, 18);
+	MADPreparedTestAddElement(context, groupFooter,
+		MADIndexTestAggregate(context, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0),
+		8, 2, 140, 18);
+	MADPreparedTestAddElement(context, model.hasPageFooterSection,
+		MADIndexTestAggregate(context, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypePage, 0),
+		8, 2, 140, 18);
+	MADPreparedTestAddElement(context, model.hasReportFooterSection,
+		MADIndexTestAggregate(context, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeReport, 0),
+		8, 2, 140, 18);
+	RptqDocumentElementLabel *detailLabel =
+		(RptqDocumentElementLabel *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentElementLabel class]) identifier:0];
+	detailLabel.type = MADPrintPageElementTypeLabelStatic;
+	detailLabel.text = @"D";
+	MADPreparedTestAddElement(context, model.hasDetailSection, detailLabel, 220, 2, 24, 40);
+	RptqDocumentElementLabelDataField *idElement =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	idElement.type = MADPrintPageElementTypeLabelDynamic;
+	idElement.referencesQueryField = idField;
+	MADPreparedTestAddElement(context, model.hasDetailSection, idElement, 8, 2, 40, 40);
+	RptqDocumentElementLabelDataField *amountElement =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	amountElement.type = MADPrintPageElementTypeLabelDynamic;
+	amountElement.referencesQueryField = amountField;
+	MADPreparedTestAddElement(context, model.hasDetailSection, amountElement, 80, 2, 110, 40);
+
+	NSError *error = nil;
+	MAD_IDX_CHECK([context save:&error], "page-index layout saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_IDX_CHECK(MAD_IDX_REFRESH(document, &error), "page-index document refreshed");
+	MAD_IDX_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error], "page-index document formatted");
+	MADReportFormatter *formatter = document.reportFormatter;
+	NSUInteger pageCount = formatter.numberOfPages;
+	MAD_IDX_CHECK(pageCount >= 3, "forced-break grouped report has several pages");
+
+	NSMutableArray<NSArray<NSNumber *> *> *snapshots = [NSMutableArray array];
+	NSMutableArray<NSArray<NSNumber *> *> *snapshotValues = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *flattened = [NSMutableArray array];
+	BOOL allImmutable = YES, allDistinct = YES, hasEmptyPage = NO;
+	for (NSUInteger page = 0; page < pageCount; page++) {
+		NSArray<NSNumber *> *ids = [formatter rowIDsForPage:page];
+		if (ids == nil) ids = @[];
+		if (![ids isKindOfClass:[NSArray class]]) allImmutable = NO;
+		for (NSArray<NSNumber *> *earlier in snapshots) {
+			if (earlier == ids) allDistinct = NO;
+		}
+		[snapshots addObject:ids];
+		[snapshotValues addObject:[ids copy]];
+		if (ids.count == 0) hasEmptyPage = YES;
+		[flattened addObjectsFromArray:ids];
+	}
+	NSMutableArray<NSNumber *> *expectedIDs = [NSMutableArray array];
+	for (NSUInteger identifier = 1; identifier <= 45; identifier++) {
+		[expectedIDs addObject:@(identifier)];
+	}
+	MAD_IDX_CHECK(allImmutable, "every committed page index is a retained NSArray snapshot");
+	MAD_IDX_CHECK(allDistinct, "adjacent and non-adjacent pages have distinct index objects");
+	MAD_IDX_CHECK(hasEmptyPage, "a forced page break creates an empty page index");
+	MAD_IDX_EQUAL(flattened, expectedIDs, "page indexes partition the exact ordered detail membership");
+
+	// Page-scoped totals: each page footer SUM equals the exact sum of that page's rows.
+	NSURL *reportURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"paged.json-report"]];
+	id <MADReportExporting> reportExporter = [[MADReportExporterJSONReport alloc] init];
+	NSError *exportError = nil;
+	MAD_IDX_CHECK([reportExporter exportDocument:document toURL:reportURL options:MADReportExportOptionsDeterministic error:&exportError],
+				  "page-index json-report export succeeds");
+	NSData *reportData = [NSData dataWithContentsOfURL:reportURL];
+	id reportRoot = reportData != nil ? [NSJSONSerialization JSONObjectWithData:reportData options:0 error:NULL] : nil;
+	NSArray *reportPages = [reportRoot isKindOfClass:[NSDictionary class]] ? reportRoot[@"report"][@"pages"] : nil;
+	MAD_IDX_CHECK([reportRoot isKindOfClass:[NSDictionary class]] && reportPages.count == pageCount,
+				  "json-report has one page per formatter page");
+	BOOL totalsMatch = YES;
+	if ([reportPages isKindOfClass:[NSArray class]] && reportPages.count == pageCount) {
+		for (NSUInteger page = 0; page < pageCount; page++) {
+			NSString *footerText = nil;
+			for (NSDictionary *section in reportPages[page][@"sections"]) {
+				if (![section[@"type"] isEqualToString:@"PageFooter"]) continue;
+				for (NSDictionary *row in section[@"rows"]) {
+					for (NSDictionary *line in row[@"lines"]) {
+						if ([line[@"kind"] isEqualToString:@"Aggregate"] &&
+							[line[@"text"] isKindOfClass:[NSString class]]) {
+							footerText = line[@"text"];
+						}
+					}
+				}
+			}
+			NSDecimalNumber *expected = [NSDecimalNumber zero];
+			for (NSNumber *identifier in snapshots[page]) {
+				NSString *amount = amountByID[identifier];
+				if (amount != nil) {
+					expected = [expected decimalNumberByAdding:[NSDecimalNumber decimalNumberWithString:amount]];
+				}
+			}
+			NSString *text = footerText ?: @"";
+			NSDecimalNumber *rendered = text.length > 0 ? [NSDecimalNumber decimalNumberWithString:text] : [NSDecimalNumber zero];
+			if (rendered == nil || [rendered compare:expected] != NSOrderedSame) totalsMatch = NO;
+		}
+	}
+	MAD_IDX_CHECK(totalsMatch, "each page footer total matches the exact sum of its page's membership");
+
+	// Reformat to dense pages: the same builder shrinks row height; membership stays exact
+	// and the previously committed page snapshots keep their old values.
+	[idElement setSizeWidth:40 height:4];
+	[amountElement setSizeWidth:110 height:4];
+	[detailLabel setSizeWidth:24 height:4];
+	[document invalidateQueryAndModelCaches];
+	MAD_IDX_CHECK(MAD_IDX_REFRESH(document, &error), "dense reformat refresh succeeds");
+	MAD_IDX_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error], "dense reformat succeeds");
+	NSUInteger densePageCount = formatter.numberOfPages;
+	MAD_IDX_CHECK(densePageCount > 0 && densePageCount < pageCount, "dense reformat reduces page count");
+	NSMutableArray<NSNumber *> *denseFlattened = [NSMutableArray array];
+	NSUInteger maxPageRows = 0;
+	for (NSUInteger page = 0; page < densePageCount; page++) {
+		NSArray<NSNumber *> *ids = [formatter rowIDsForPage:page] ?: @[];
+		[denseFlattened addObjectsFromArray:ids];
+		if (ids.count > maxPageRows) maxPageRows = ids.count;
+	}
+	MAD_IDX_EQUAL(denseFlattened, expectedIDs, "dense reformat keeps exact ordered page membership");
+	MAD_IDX_CHECK(maxPageRows >= 40, "a dense page packs many detail rows");
+	BOOL snapshotsUnchanged = YES;
+	for (NSUInteger page = 0; page < snapshots.count; page++) {
+		if (![snapshots[page] isEqualToArray:snapshotValues[page]]) snapshotsUnchanged = NO;
+	}
+	MAD_IDX_CHECK(snapshotsUnchanged, "prior page snapshots are not aliased or mutated by reformat");
+
+	// Cancellation: a cancelled export publishes nothing, preserves the destination,
+	// and leaves the formatter's committed page indexes coherent.
+	NSURL *cancelURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"cancelled.json-report"]];
+	NSData *sentinel = [@"prior destination" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_IDX_CHECK([sentinel writeToURL:cancelURL atomically:YES], "cancellation sentinel written");
+	MADReportExportCancellation *cancellation = [[MADReportExportCancellation alloc] init];
+	[cancellation cancel];
+	[MADReportExportCancellation pushCurrentCancellation:cancellation];
+	NSError *cancelError = nil;
+	BOOL cancelledExported = [reportExporter exportDocument:document toURL:cancelURL
+													options:MADReportExportOptionsDeterministic error:&cancelError];
+	[MADReportExportCancellation popCurrentCancellation];
+	MAD_IDX_CHECK(!cancelledExported && cancelError != nil &&
+				  cancelError.code == MADReportExportErrorCancelled,
+				  "cancelled export reports cancellation");
+	MAD_IDX_CHECK([[NSData dataWithContentsOfURL:cancelURL] isEqualToData:sentinel],
+				  "cancelled export preserves the destination");
+	NSMutableArray<NSNumber *> *afterCancelFlattened = [NSMutableArray array];
+	for (NSUInteger page = 0; page < formatter.numberOfPages; page++) {
+		[afterCancelFlattened addObjectsFromArray:[formatter rowIDsForPage:page] ?: @[]];
+	}
+	MAD_IDX_EQUAL(afterCancelFlattened, expectedIDs, "page indexes stay coherent after cancellation");
+
+	// Empty result: no detail rows means every page index is an immutable empty snapshot.
+	NSURL *emptySourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"empty.sqlite"]];
+	MAD_IDX_CHECK(MADCompositionCreateSource(emptySourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT);"]), "empty source written");
+	NSString *emptyError = nil;
+	MADHeadlessDocument *emptyDocument = MADCompositionDocument(@"Empty.mad", emptySourceURL, @"items",
+																@[@"id", @"name"], &emptyError);
+	MAD_IDX_CHECK(emptyDocument != nil, "empty document opened");
+	if (emptyDocument != nil) {
+		[emptyDocument invalidateQueryAndModelCaches];
+		NSError *emptyRefreshError = nil;
+		MAD_IDX_CHECK(MAD_IDX_REFRESH(emptyDocument, &emptyRefreshError), "empty document refreshed");
+		MAD_IDX_CHECK([MADReportPageBuilder prepareDocumentForRender:emptyDocument error:&emptyRefreshError],
+					  "empty document formatted");
+		MADReportFormatter *emptyFormatter = emptyDocument.reportFormatter;
+		BOOL emptyIndexes = YES;
+		for (NSUInteger page = 0; page < emptyFormatter.numberOfPages; page++) {
+			NSArray<NSNumber *> *ids = [emptyFormatter rowIDsForPage:page];
+			if (ids == nil || ![ids isKindOfClass:[NSArray class]] || ids.count != 0) emptyIndexes = NO;
+		}
+		MAD_IDX_CHECK(emptyIndexes, "empty result pages have empty row membership");
+	}
+}
+
+static void testFormatterPageIndexBuilderSnapshotsMembershipAndTotals(void) {
+	MADIndexTestRun();
+}
 
 MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testTheFormatsAreRegistered),
@@ -5608,4 +6539,7 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testElementBaselineComposedBarcodeUsesExplicitOutputKeys),
 	MAD_TEST(testElementDataSourceErrorAfterGoodRowsPreservesDestination),
 	MAD_TEST(testElementBarcodeDataSourceErrorPreservesDestination),
-	MAD_TEST(testElementMixedReportReadCountsWithPageBuilder));
+	MAD_TEST(testElementMixedReportReadCountsWithPageBuilder),
+	MAD_TEST(testPageBuilderPreparedDefinitionsTrackDefinitionChanges),
+	MAD_TEST(testEscapingRunsMatchPriorBehaviorAcrossOutputs),
+	MAD_TEST(testFormatterPageIndexBuilderSnapshotsMembershipAndTotals));

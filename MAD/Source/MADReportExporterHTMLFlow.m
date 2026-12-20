@@ -581,10 +581,24 @@ static NSString *MADReportExporterFlowCSSAlignment(MADHorizontalAlignment alignm
 }
 
 static NSString *MADReportExporterFlowEscaped(NSString *string) {
-	NSMutableString *escaped = [[NSMutableString alloc] initWithCapacity: string.length];
+	NSUInteger length = string.length;
+	NSMutableString *escaped = [[NSMutableString alloc] initWithCapacity: length];
 	NSUInteger index = 0;
-	while (index < string.length) {
-		unichar character = [string characterAtIndex: index];
+	while (index < length) {
+		// Append ordinary UTF-16 runs in one step; only the five markup
+		// characters need separate entity spellings.
+		NSUInteger runStart = index;
+		unichar character = 0;
+		while (index < length) {
+			character = [string characterAtIndex: index];
+			if (character == '&' || character == '<' || character == '>' ||
+				character == '"' || character == '\'') break;
+			index++;
+		}
+		if (index > runStart) {
+			[escaped appendString: [string substringWithRange: NSMakeRange(runStart, index - runStart)]];
+		}
+		if (index >= length) break;
 		switch (character) {
 			case '&':	[escaped appendString: @"&amp;"]; break;
 			case '<':	[escaped appendString: @"&lt;"]; break;

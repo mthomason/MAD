@@ -62,12 +62,17 @@
 #include <mach/mach.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
+#include <time.h>
+#import <malloc/malloc.h>
 #import <MADFoundation/MADOperationQueue.h>
 #import <MADFoundation/MADGroupOperation.h>
 #import <MAD/MADocument.h>
 #import <MAD/MADNotificationDidFormatPage.h>
 #import <MAD/MADOperationRefresh.h>
 #import <MAD/MADPrintPageRenderer.h>
+#import <MAD/MADImageThumbnail.h>
+#import <MAD/MADReportExporterJSONReport.h>
+#import <MAD/MADReportExporting.h>
 #import <MAD/MADPrintPageRendererDataSource.h>
 #import <MAD/RptqStoreContext.h>
 #import <MAD/RptqDocumentElementAggregate.h>
@@ -756,6 +761,23 @@ static NSMutableArray<NSNumber *> *gMADBenchDrawnViewAddresses;
 static NSMutableArray<NSNumber *> *gMADBenchDrawnWindowed;
 static NSMutableArray<NSNumber *> *gMADBenchDrawnRenderOK;
 static NSMutableArray<NSNumber *> *gMADBenchDrawnTimesMs;
+static NSMutableArray<NSNumber *> *gMADBenchDrawnDurationsMs;
+static NSUInteger gMADBenchLastRequestedIndex;
+static NSUInteger gMADBenchObsoleteDrawEvents;
+static double gMADBenchPeakFootprintMB;
+static BOOL gMAD3E3B2ThumbnailRecording;
+static NSUInteger gMAD3E3B2ThumbnailCalls;
+static NSUInteger gMAD3E3B2ThumbnailNonNilCalls;
+static double gMAD3E3B2ThumbnailDurationMs;
+
+static double MADLiveUptimeMs(void);
+static double MADLivePhysFootprintMB(void);
+
+static void MAD3E3B2ResetThumbnailRecorders(void) {
+	gMAD3E3B2ThumbnailCalls = 0;
+	gMAD3E3B2ThumbnailNonNilCalls = 0;
+	gMAD3E3B2ThumbnailDurationMs = 0.0;
+}
 
 static void MADBenchResetVisibilityRecorders(void) {
 	gMADBenchMoveTimesMs = [NSMutableArray array];
@@ -771,6 +793,11 @@ static void MADBenchResetVisibilityRecorders(void) {
 	gMADBenchDrawnWindowed = [NSMutableArray array];
 	gMADBenchDrawnRenderOK = [NSMutableArray array];
 	gMADBenchDrawnTimesMs = [NSMutableArray array];
+	gMADBenchDrawnDurationsMs = [NSMutableArray array];
+	gMADBenchLastRequestedIndex = NSNotFound;
+	gMADBenchObsoleteDrawEvents = 0;
+	gMADBenchPeakFootprintMB = MADLivePhysFootprintMB();
+	MAD3E3B2ResetThumbnailRecorders();
 }
 
 static void MADBenchClearVisibilityRecorders(void) {
@@ -787,6 +814,9 @@ static void MADBenchClearVisibilityRecorders(void) {
 	gMADBenchDrawnWindowed = nil;
 	gMADBenchDrawnRenderOK = nil;
 	gMADBenchDrawnTimesMs = nil;
+	gMADBenchDrawnDurationsMs = nil;
+	gMADBenchLastRequestedIndex = NSNotFound;
+	gMADBenchObsoleteDrawEvents = 0;
 }
 
 @interface MADViewerController (MADInteractiveBench)
@@ -800,6 +830,7 @@ static void MADBenchClearVisibilityRecorders(void) {
 	if (recording) {
 		[gMADBenchMoveTimesMs addObject:@([NSProcessInfo processInfo].systemUptime * 1000.0)];
 		[gMADBenchMovePages addObject:@(index)];
+		gMADBenchLastRequestedIndex = index;
 	}
 	BOOL moved = [self madbench_moveToPageAtIndex:index];
 	if (recording) {
@@ -825,8 +856,13 @@ static void MADBenchClearVisibilityRecorders(void) {
 @implementation MADReportPageView (MADVisibleBench)
 
 - (void)madbench_drawRect:(CGRect)rect {
+	if (gMADBenchDrawnPageNumbers == nil) {
+		[self madbench_drawRect:rect];
+		return;
+	}
+	double drawStartMs = MADLiveUptimeMs();
 	[self madbench_drawRect:rect];
-	if (gMADBenchDrawnPageNumbers == nil) return;
+	double drawDurationMs = MAX(0.0, MADLiveUptimeMs() - drawStartMs);
 	id delegate = self.delegatePage;
 	if (![delegate isKindOfClass:[MADDocumentPageController class]]) return;
 	NSUInteger pageNumber = [(MADDocumentPageController *)delegate pageNumber];
@@ -836,8 +872,30 @@ static void MADBenchClearVisibilityRecorders(void) {
 	[gMADBenchDrawnWindowed addObject:@(self.window != nil)];
 	[gMADBenchDrawnRenderOK addObject:@(self.renderError == nil)];
 	[gMADBenchDrawnTimesMs addObject:@([NSProcessInfo processInfo].systemUptime * 1000.0)];
+	[gMADBenchDrawnDurationsMs addObject:@(drawDurationMs)];
+	if (gMADBenchLastRequestedIndex != NSNotFound &&
+		(pageNumber == 0 || pageNumber - 1 != gMADBenchLastRequestedIndex || self.window == nil)) {
+		gMADBenchObsoleteDrawEvents++;
+	}
 }
 
+@end
+
+@interface MADImageThumbnail (MADStage3E3B2Bench)
++ (nullable instancetype)mad3e3b2_newImageThumbnailWithRenderer:(MADPrintPageRenderer *)renderer;
+@end
+
+@implementation MADImageThumbnail (MADStage3E3B2Bench)
++ (nullable instancetype)mad3e3b2_newImageThumbnailWithRenderer:(MADPrintPageRenderer *)renderer {
+	double startMs = MADLiveUptimeMs();
+	id result = [self mad3e3b2_newImageThumbnailWithRenderer:renderer];
+	if (gMAD3E3B2ThumbnailRecording) {
+		gMAD3E3B2ThumbnailCalls++;
+		if (result != nil) gMAD3E3B2ThumbnailNonNilCalls++;
+		gMAD3E3B2ThumbnailDurationMs += MAX(0.0, MADLiveUptimeMs() - startMs);
+	}
+	return result;
+}
 @end
 
 @interface MADDisplayLinkBlockTarget : NSObject
@@ -861,9 +919,13 @@ static NSDictionary *MADBenchLatencyStatsDetailed(NSArray<NSNumber *> *samplesMs
 	double worst = sorted.lastObject.doubleValue;
 	double sum = 0;
 	NSUInteger over33 = 0;
+	NSUInteger over50 = 0;
+	NSUInteger over100 = 0;
 	for (NSNumber *value in sorted) {
 		sum += value.doubleValue;
 		if (value.doubleValue > 33.0) over33++;
+		if (value.doubleValue > 50.0) over50++;
+		if (value.doubleValue > 100.0) over100++;
 	}
 	return @{
 		@"count": @(count),
@@ -873,6 +935,8 @@ static NSDictionary *MADBenchLatencyStatsDetailed(NSArray<NSNumber *> *samplesMs
 		@"worstMs": @(worst),
 		@"meanMs": @(sum / (double)count),
 		@"over33ms": @(over33),
+		@"over50ms": @(over50),
+		@"over100ms": @(over100),
 	};
 }
 
@@ -2610,6 +2674,57 @@ static double MADLivePhysFootprintMB(void) {
 	return (double)info.phys_footprint / (1024.0 * 1024.0);
 }
 
+static double MADLiveProcessCPUSeconds(void) {
+	struct timespec ts;
+	if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) return -1.0;
+	return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
+}
+
+static double MADLiveThreadCPUSeconds(void) {
+	struct timespec ts;
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return -1.0;
+	return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
+}
+
+static double MADLiveMegabytes(uint64_t bytes) {
+	return (double)bytes / (1024.0 * 1024.0);
+}
+
+static NSDictionary *MADLiveMemorySnapshot(void) {
+	struct task_vm_info info;
+	memset(&info, 0, sizeof(info));
+	mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+	kern_return_t kr = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
+	malloc_statistics_t mallocStats;
+	memset(&mallocStats, 0, sizeof(mallocStats));
+	malloc_zone_statistics(malloc_default_zone(), &mallocStats);
+	NSMutableDictionary *snapshot = [@{
+		@"vmInfoSuccess": @(kr == KERN_SUCCESS),
+		@"vmInfoCount": @(count),
+		@"residentMB": @(MADLiveMegabytes(info.resident_size)),
+		@"residentPeakMB": @(MADLiveMegabytes(info.resident_size_peak)),
+		@"dirtyInternalMB": @(MADLiveMegabytes(info.internal)),
+		@"dirtyInternalPeakMB": @(MADLiveMegabytes(info.internal_peak)),
+		@"externalMB": @(MADLiveMegabytes(info.external)),
+		@"externalPeakMB": @(MADLiveMegabytes(info.external_peak)),
+		@"reusableMB": @(MADLiveMegabytes(info.reusable)),
+		@"reusablePeakMB": @(MADLiveMegabytes(info.reusable_peak)),
+		@"compressedMB": @(MADLiveMegabytes(info.compressed)),
+		@"compressedPeakMB": @(MADLiveMegabytes(info.compressed_peak)),
+		@"compressedLifetimeMB": @(MADLiveMegabytes(info.compressed_lifetime)),
+		@"physFootprintMB": @(MADLiveMegabytes(info.phys_footprint)),
+		@"ledgerPhysFootprintPeakMB": @(MADLiveMegabytes((uint64_t)MAX(info.ledger_phys_footprint_peak, (int64_t)0))),
+		@"mallocLiveMB": @(MADLiveMegabytes(mallocStats.size_in_use)),
+		@"mallocAllocatedMB": @(MADLiveMegabytes(mallocStats.size_allocated)),
+		@"mallocMaxLiveMB": @(MADLiveMegabytes(mallocStats.max_size_in_use)),
+		@"mallocBlocksInUse": @(mallocStats.blocks_in_use),
+		@"processCPUSeconds": @(MADLiveProcessCPUSeconds()),
+		@"mainThreadCPUSeconds": @(MADLiveThreadCPUSeconds()),
+		@"processAgeMs": @(MADLiveProcessAgeMs()),
+	} mutableCopy];
+	return [snapshot copy];
+}
+
 static NSDictionary *MADLiveLatencyStats(NSArray<NSNumber *> *samplesMs) {
 	NSArray<NSNumber *> *sorted = [samplesMs sortedArrayUsingSelector:@selector(compare:)];
 	NSUInteger count = sorted.count;
@@ -2807,11 +2922,19 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	__block NSUInteger finalIndex = 0;
 	__block NSTimeInterval finalEventTimeMs = 0;
 	__block NSTimeInterval finalInputTimeMs = 0;
+	__block double releaseCPUSeconds = -1.0;
+	__block double releaseThreadCPUSeconds = -1.0;
+	__block double releaseWallMs = -1.0;
+	double cpuStartSeconds = MADLiveProcessCPUSeconds();
+	double threadCPUStartSeconds = MADLiveThreadCPUSeconds();
+	double wallStartMs = MADLiveUptimeMs();
 	double memoryBefore = MADLivePhysFootprintMB();
 	__weak NSMutableArray<NSNumber *> *weakFrameTimes = frameTimes;
 	MADDisplayLinkBlockTarget *target = [[MADDisplayLinkBlockTarget alloc] init];
 	target.block = ^(CADisplayLink *link) {
 		[weakFrameTimes addObject:@(CACurrentMediaTime())];
+		double footprintNow = MADLivePhysFootprintMB();
+		if (footprintNow > gMADBenchPeakFootprintMB) gMADBenchPeakFootprintMB = footprintNow;
 		NSUInteger requested = 0;
 		NSTimeInterval eventTime = 0;
 		for (NSUInteger eventOffset = 0; eventOffset < eventsPerFrame; eventOffset++) {
@@ -2831,6 +2954,9 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 			finalEventTimeMs = eventTime;
 			finalInputTimeMs = MADLiveUptimeMs();
 			[track sendActionsForControlEvents:UIControlEventTouchUpInside];
+			releaseCPUSeconds = MADLiveProcessCPUSeconds();
+			releaseThreadCPUSeconds = MADLiveThreadCPUSeconds();
+			releaseWallMs = MADLiveUptimeMs();
 			finished = YES;
 			[link invalidate];
 		}
@@ -2854,7 +2980,33 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 	for (NSUInteger i = 1; i < frameTimes.count; i++) {
 		[intervals addObject:@((frameTimes[i].doubleValue - frameTimes[i - 1].doubleValue) * 1000.0)];
 	}
+	double cpuAfterSettlementSeconds = MADLiveProcessCPUSeconds();
+	double threadCPUAfterSettlementSeconds = MADLiveThreadCPUSeconds();
+	// Include queued post-release work (thumbnail encoding, deferred draws, teardown)
+	// in the same sequence before ending the CPU window.
+	[self runMainLoopFor:0.5];
+	double cpuEndSeconds = MADLiveProcessCPUSeconds();
+	double threadCPUEndSeconds = MADLiveThreadCPUSeconds();
+	double wallEndMs = MADLiveUptimeMs();
 	double memoryAfter = MADLivePhysFootprintMB();
+	double idleStartCPUSeconds = cpuEndSeconds;
+	double idleStartThreadCPUSeconds = threadCPUEndSeconds;
+	double idleStartFootprintMB = memoryAfter;
+	double idleStartMs = MADLiveUptimeMs();
+	[self runMainLoopFor:1.0];
+	double idleEndCPUSeconds = MADLiveProcessCPUSeconds();
+	double idleEndThreadCPUSeconds = MADLiveThreadCPUSeconds();
+	double idleEndMs = MADLiveUptimeMs();
+	double idleFootprintEndMB = MADLivePhysFootprintMB();
+	NSSet<NSNumber *> *requestedPages = [NSSet setWithArray:gMADBenchMovePages];
+	NSSet<NSNumber *> *deliveredPages = [NSSet setWithArray:gMADBenchDeliveredNavigationPages];
+	NSSet<NSString *> *controllerIdentities = [NSSet setWithArray:gMADBenchVisibleControllerIdentities];
+	NSArray<NSNumber *> *navigationMoveTimes = [gMADBenchMoveTimesMs copy] ?: @[];
+	NSArray<NSNumber *> *navigationMoveIndexes = [gMADBenchMovePages copy] ?: @[];
+	NSArray<NSNumber *> *renderedPageNumbers = [gMADBenchDrawnPageNumbers copy] ?: @[];
+	NSArray<NSNumber *> *drawDurations = [gMADBenchDrawnDurationsMs copy] ?: @[];
+	double activeWallMs = wallEndMs - wallStartMs;
+	double idleWallMs = MAX(1.0, idleEndMs - idleStartMs);
 	[result addEntriesFromDictionary:@{
 		@"name": name,
 		@"pages": @(pages),
@@ -2863,14 +3015,41 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 		@"framesDelivered": @(frameTimes.count),
 		@"eventsIssued": @(gMADBenchEventTimesMs.count),
 		@"movePageCalls": @(gMADBenchMovePages.count),
+		@"navigationRequests": @(gMADBenchMovePages.count),
+		@"distinctRequestedPages": @(requestedPages.count),
+		@"distinctDeliveredPages": @(deliveredPages.count),
+		@"distinctInstalledPageControllers": @(controllerIdentities.count),
+		@"drawEvents": @(renderedPageNumbers.count),
+		@"obsoleteDrawEvents": @(gMADBenchObsoleteDrawEvents),
+		@"drawDurationMs": MADBenchLatencyStatsDetailed(drawDurations),
+		@"thumbnailCalls": @(gMAD3E3B2ThumbnailCalls),
+		@"thumbnailNonNilCalls": @(gMAD3E3B2ThumbnailNonNilCalls),
+		@"thumbnailMainThreadMs": @(gMAD3E3B2ThumbnailDurationMs),
 		@"finalDeliveryLatencyMs": @(MAX(0.0, lastMoveTime - finalEventTimeMs)),
 		@"finalInputToNavigationMs": @(MAX(0.0, lastMoveTime - finalInputTimeMs)),
 		@"frameInterval": MADBenchLatencyStatsDetailed(intervals),
 		@"frameIntervalsMs": intervals,
-		@"movePageTimestampsMs": [gMADBenchMoveTimesMs copy],
-		@"movePageIndexes": [gMADBenchMovePages copy],
+		@"movePageTimestampsMs": navigationMoveTimes,
+		@"movePageIndexes": navigationMoveIndexes,
+		@"renderedPageNumbers": renderedPageNumbers,
 		@"memoryBeforeMB": @(memoryBefore),
 		@"memoryAfterMB": @(memoryAfter),
+		@"memoryPeakDuringMB": @(gMADBenchPeakFootprintMB),
+		@"activeWallMs": @(activeWallMs),
+		@"processCPUSeconds": @(releaseCPUSeconds >= 0.0 && cpuEndSeconds >= 0.0 ? cpuEndSeconds - cpuStartSeconds : -1.0),
+		@"mainThreadCPUSeconds": @(threadCPUEndSeconds >= 0.0 && threadCPUStartSeconds >= 0.0 ? threadCPUEndSeconds - threadCPUStartSeconds : -1.0),
+		@"processCPUSecondsThroughSettlement": @(cpuAfterSettlementSeconds >= 0.0 && cpuStartSeconds >= 0.0 ? cpuAfterSettlementSeconds - cpuStartSeconds : -1.0),
+		@"processCPUSecondsAfterRelease": @(releaseCPUSeconds >= 0.0 && cpuEndSeconds >= 0.0 ? cpuEndSeconds - releaseCPUSeconds : -1.0),
+		@"processCPUSecondsPostSettlementDrain": @(cpuAfterSettlementSeconds >= 0.0 && cpuEndSeconds >= 0.0 ? cpuEndSeconds - cpuAfterSettlementSeconds : -1.0),
+		@"mainThreadCPUSecondsAfterRelease": @(releaseThreadCPUSeconds >= 0.0 && threadCPUEndSeconds >= 0.0 ? threadCPUEndSeconds - releaseThreadCPUSeconds : -1.0),
+		@"releaseWallMs": @(releaseWallMs),
+		@"idleWindowMs": @(idleWallMs),
+		@"idleProcessCPUSeconds": @(idleEndCPUSeconds >= 0.0 && idleStartCPUSeconds >= 0.0 ? idleEndCPUSeconds - idleStartCPUSeconds : -1.0),
+		@"idleMainThreadCPUSeconds": @(idleEndThreadCPUSeconds >= 0.0 && idleStartThreadCPUSeconds >= 0.0 ? idleEndThreadCPUSeconds - idleStartThreadCPUSeconds : -1.0),
+		@"idleProcessCPUPercent": @(idleEndCPUSeconds >= 0.0 && idleStartCPUSeconds >= 0.0 ? (idleEndCPUSeconds - idleStartCPUSeconds) / (idleWallMs / 1000.0) * 100.0 : -1.0),
+		@"idleFootprintBeforeMB": @(idleStartFootprintMB),
+		@"idleFootprintAfterMB": @(idleFootprintEndMB),
+		@"idleFootprintDeltaMB": @(idleFootprintEndMB - idleStartFootprintMB),
 	}];
 	MADBenchClearVisibilityRecorders();
 	return [result copy];
@@ -2882,6 +3061,9 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 											  expectedIndex:(NSUInteger)expectedIndex {
 	if (viewer == nil || pages == 0) return nil;
 	MADBenchResetVisibilityRecorders();
+	double cpuStart = MADLiveProcessCPUSeconds();
+	double threadStart = MADLiveThreadCPUSeconds();
+	double wallStart = MADLiveUptimeMs();
 	NSTimeInterval inputMs = MADLiveUptimeMs();
 	BOOL accepted = [viewer goToPageNumberText:text];
 	NSMutableDictionary *result = [NSMutableDictionary dictionary];
@@ -2889,6 +3071,9 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 																 finalIndex:expectedIndex
 																	  pages:pages
 															   finalInputMs:inputMs]];
+	double cpuEnd = MADLiveProcessCPUSeconds();
+	double threadEnd = MADLiveThreadCPUSeconds();
+	double wallEnd = MADLiveUptimeMs();
 	[result addEntriesFromDictionary:@{
 		@"name": @"directPageEntry",
 		@"pages": @(pages),
@@ -2898,6 +3083,12 @@ static unsigned long long MADLiveDirectoryBytes(NSURL *directory) {
 		@"finalDeliveryLatencyMs": @(gMADBenchMoveTimesMs.count > 0 ? MAX(0.0, gMADBenchMoveTimesMs.lastObject.doubleValue - inputMs) : -1.0),
 		@"movePageTimestampsMs": [gMADBenchMoveTimesMs copy],
 		@"movePageIndexes": [gMADBenchMovePages copy],
+		@"obsoleteDrawEvents": @(gMADBenchObsoleteDrawEvents),
+		@"thumbnailCalls": @(gMAD3E3B2ThumbnailCalls),
+		@"thumbnailMainThreadMs": @(gMAD3E3B2ThumbnailDurationMs),
+		@"activeWallMs": @(wallEnd - wallStart),
+		@"processCPUSeconds": @(cpuEnd >= 0.0 && cpuStart >= 0.0 ? cpuEnd - cpuStart : -1.0),
+		@"mainThreadCPUSeconds": @(threadEnd >= 0.0 && threadStart >= 0.0 ? threadEnd - threadStart : -1.0),
 	}];
 	MADBenchClearVisibilityRecorders();
 	return [result copy];
@@ -4954,6 +5145,536 @@ static BOOL MADUxB1TextsContain(NSArray<NSString *> *texts, NSArray<NSString *> 
 		[NSString stringWithFormat:@"ux3b1-cold-%@.plist", tag]];
 	XCTAssertTrue([results writeToURL:outputURL atomically:YES]);
 	NSLog(@"UX3B1 COLD %@ output=%@", tag, outputURL.path);
+}
+
+#pragma mark - Stage 3E.3B.2 navigation cost and lifecycle memory
+
+- (nullable NSDictionary *)liveRunFirstPageThumbnailScenarioForViewer:(MADViewerController *)viewer
+																 pages:(NSUInteger)pages {
+	if (viewer == nil || pages == 0) return nil;
+	id track = [viewer.pageSlider valueForKey:@"slider"];
+	if (track == nil) return nil;
+	// Start away from page one so the measured slider event installs a new page-one
+	// controller and draws it (the thumbnail is scheduled from that draw).
+	NSUInteger destination = pages > 1 ? 1 : 0;
+	if (destination != 0) {
+		[viewer moveToPageAtIndex:destination];
+		[self runMainLoopFor:0.25];
+	}
+	MADBenchResetVisibilityRecorders();
+	MAD3E3B2ResetThumbnailRecorders();
+	gMAD3E3B2ThumbnailRecording = YES;
+	double cpuStart = MADLiveProcessCPUSeconds();
+	double threadStart = MADLiveThreadCPUSeconds();
+	double memoryBefore = MADLivePhysFootprintMB();
+	double wallStart = MADLiveUptimeMs();
+	double inputMs = MADLiveUptimeMs();
+	float pageZeroSliderValue = [MADPageSlider sliderValueForPageIndex:0 numberOfPages:pages];
+	[track setValue:@(pageZeroSliderValue) forKey:@"value"];
+	[track sendActionsForControlEvents:UIControlEventValueChanged];
+	double finalInputMs = MADLiveUptimeMs();
+	[track sendActionsForControlEvents:UIControlEventTouchUpInside];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+	while (deadline.timeIntervalSinceNow > 0 &&
+		   (gMADBenchDrawnPageNumbers.count == 0 || gMAD3E3B2ThumbnailCalls == 0)) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+	}
+	NSMutableDictionary *result = [NSMutableDictionary dictionary];
+	[result addEntriesFromDictionary:[self liveFinalStateDictionaryForViewer:viewer
+																 finalIndex:0
+																	  pages:pages
+															   finalInputMs:finalInputMs]];
+	// Let the queued square render, PNG encode and main-queue completion drain.
+	[self runMainLoopFor:0.5];
+	double cpuEnd = MADLiveProcessCPUSeconds();
+	double threadEnd = MADLiveThreadCPUSeconds();
+	double wallEnd = MADLiveUptimeMs();
+	double memoryAfter = MADLivePhysFootprintMB();
+	double firstDrawTime = gMADBenchDrawnTimesMs.firstObject ? gMADBenchDrawnTimesMs.firstObject.doubleValue : finalInputMs;
+	gMAD3E3B2ThumbnailRecording = NO;
+	NSSet<NSNumber *> *deliveredPages = [NSSet setWithArray:gMADBenchDeliveredNavigationPages];
+	NSSet<NSString *> *controllerIdentities = [NSSet setWithArray:gMADBenchVisibleControllerIdentities];
+	[result addEntriesFromDictionary:@{
+		@"name": @"firstPageThumbnail",
+		@"pages": @(pages),
+		@"inputToDeliveryMs": @(MAX(0.0, (gMADBenchMoveTimesMs.lastObject ?: @0).doubleValue - inputMs)),
+		@"inputToFirstDrawMs": @(MAX(0.0, firstDrawTime - inputMs)),
+		@"navigationRequests": @(gMADBenchMovePages.count),
+		@"distinctDeliveredPages": @(deliveredPages.count),
+		@"distinctInstalledPageControllers": @(controllerIdentities.count),
+		@"drawEvents": @(gMADBenchDrawnPageNumbers.count),
+		@"renderedPageNumbers": [gMADBenchDrawnPageNumbers copy] ?: @[],
+		@"obsoleteDrawEvents": @(gMADBenchObsoleteDrawEvents),
+		@"thumbnailCalls": @(gMAD3E3B2ThumbnailCalls),
+		@"thumbnailNonNilCalls": @(gMAD3E3B2ThumbnailNonNilCalls),
+		@"thumbnailMainThreadMs": @(gMAD3E3B2ThumbnailDurationMs),
+		@"memoryBeforeMB": @(memoryBefore),
+		@"memoryAfterMB": @(memoryAfter),
+		@"activeWallMs": @(wallEnd - wallStart),
+		@"processCPUSeconds": @(cpuEnd >= 0.0 && cpuStart >= 0.0 ? cpuEnd - cpuStart : -1.0),
+		@"mainThreadCPUSeconds": @(threadEnd >= 0.0 && threadStart >= 0.0 ? threadEnd - threadStart : -1.0),
+	}];
+	MADBenchClearVisibilityRecorders();
+	return [result copy];
+}
+
+- (void)testStage3E3B2ViewerNavigationCostAndThumbnail {
+	NSString *sample = NSProcessInfo.processInfo.environment[@"MAD_3E3B2_NAV_SAMPLE"];
+	if (sample.length == 0) {
+		XCTSkip(@"Set MAD_3E3B2_NAV_SAMPLE to a staged synthetic sample name.");
+	}
+	NSString *tag = NSProcessInfo.processInfo.environment[@"MAD_3E3B2_NAV_TAG"] ?: @"run";
+	NSURL *group = [[NSFileManager defaultManager]
+		containerURLForSecurityApplicationGroupIdentifier:@"group.everydayapps.mad.local"];
+	NSURL *directory = [[group URLByAppendingPathComponent:@"Documents" isDirectory:YES]
+		URLByAppendingPathComponent:@"MADUX3LiveEmployees" isDirectory:YES];
+	NSURL *madURL = [directory URLByAppendingPathComponent:[sample stringByAppendingFormat:@".mad"]];
+	NSString *navigationPath = madURL.path ?: @"";
+	if (navigationPath.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:navigationPath]) {
+		XCTSkip(@"Stage the synthetic navigation sample in the app-group Documents/MADUX3LiveEmployees directory.");
+	}
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	XCTAssertTrue([self liveOpenDocument:document], @"open %@ failed", sample);
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+	UIWindow *window = scene != nil ? [[UIWindow alloc] initWithWindowScene:scene]
+									: [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+	window.frame = CGRectMake(0, 0, 402, 874);
+	window.rootViewController = viewer;
+	[viewer loadViewIfNeeded];
+	[window makeKeyAndVisible];
+	[self runMainLoopFor:0.25];
+	if ([[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue] == 0) {
+		[viewer viewDidAppear:NO];
+	}
+	NSArray<NSError *> *errors = nil;
+	double refreshStart = MADLiveUptimeMs();
+	MADOperationRefreshReload *refresh = [self liveRefreshDocument:document viewer:viewer
+															timeout:240.0 errorsOut:&errors];
+	double refreshMs = MADLiveUptimeMs() - refreshStart;
+	XCTAssertTrue(refresh.isFinished && refresh.completedSuccessfully, @"%@ refresh failed: %@", sample, errors);
+	XCTAssertEqual(errors.count, (NSUInteger)0);
+	XCTAssertTrue(document.resultVerified, @"%@ result not verified", sample);
+	[self liveWaitForPages:viewer timeout:180.0];
+	NSUInteger rows = document.currentResult.numberOfRows;
+	NSUInteger pages = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+	XCTAssertGreaterThan(pages, (NSUInteger)100, @"%@ pages", sample);
+	MADLabelStatus *navigationStatus = viewer.labelStatus;
+	XCTAssertFalse(navigationStatus.isDisplayingErrorStatus, @"%@ viewer error: %@", sample,
+				   navigationStatus.attributedText.string);
+	NSDictionary *afterRefreshSnapshot = MADLiveMemorySnapshot();
+
+	Method originalMove = class_getInstanceMethod([MADViewerController class], @selector(moveToPageAtIndex:));
+	Method replacementMove = class_getInstanceMethod([MADViewerController class], @selector(madbench_moveToPageAtIndex:));
+	Method originalDraw = class_getInstanceMethod([MADReportPageView class], @selector(drawRect:));
+	Method replacementDraw = class_getInstanceMethod([MADReportPageView class], @selector(madbench_drawRect:));
+	Method originalThumb = class_getClassMethod([MADImageThumbnail class], @selector(newImageThumbnailWithRenderer:));
+	Method replacementThumb = class_getClassMethod([MADImageThumbnail class], @selector(mad3e3b2_newImageThumbnailWithRenderer:));
+	BOOL moveSwizzled = NO, drawSwizzled = NO, thumbSwizzled = NO;
+	if (originalMove != NULL && replacementMove != NULL) {
+		method_exchangeImplementations(originalMove, replacementMove);
+		moveSwizzled = YES;
+	}
+	if (originalDraw != NULL && replacementDraw != NULL) {
+		method_exchangeImplementations(originalDraw, replacementDraw);
+		drawSwizzled = YES;
+	}
+	if (originalThumb != NULL && replacementThumb != NULL) {
+		method_exchangeImplementations(originalThumb, replacementThumb);
+		thumbSwizzled = YES;
+	}
+	NSMutableDictionary<NSString *, id> *scenarios = [NSMutableDictionary dictionary];
+	@try {
+		__block uint64_t randomState = 0x12345ULL;
+		NSUInteger (^randomIndex)(NSUInteger, NSUInteger) = ^NSUInteger(NSUInteger lower, NSUInteger span) {
+			randomState = randomState * 6364136223846793005ULL + 1442695040888963407ULL;
+			uint64_t r = randomState >> 33;
+			return span > 0 ? lower + (NSUInteger)(r % (uint64_t)span) : lower;
+		};
+		scenarios[@"rapidScrub"] = [self liveRunInteractiveScenarioNamed:@"rapidScrub"
+			viewer:viewer pages:pages frameCount:180 eventsPerFrame:1
+			indexProvider:^NSUInteger(NSUInteger __unused frameIndex) {
+				return randomIndex(0, pages);
+			}] ?: @{};
+		randomState = 0xABCDEFULL;
+		scenarios[@"nearEndScrub"] = [self liveRunInteractiveScenarioNamed:@"nearEndScrub"
+			viewer:viewer pages:pages frameCount:120 eventsPerFrame:1
+			indexProvider:^NSUInteger(NSUInteger frameIndex) {
+				NSUInteger lower = pages > 500 ? pages - 500 : 0;
+				if (frameIndex + 1 == 120) return pages - 1;
+				return randomIndex(lower, pages - lower);
+			}] ?: @{};
+		randomState = 0xABCDEFULL;
+		scenarios[@"nearEndScrubRepeat"] = [self liveRunInteractiveScenarioNamed:@"nearEndScrubRepeat"
+			viewer:viewer pages:pages frameCount:120 eventsPerFrame:1
+			indexProvider:^NSUInteger(NSUInteger frameIndex) {
+				NSUInteger lower = pages > 500 ? pages - 500 : 0;
+				if (frameIndex + 1 == 120) return pages - 1;
+				return randomIndex(lower, pages - lower);
+			}] ?: @{};
+		randomState = 0;
+		scenarios[@"reverseScrub"] = [self liveRunInteractiveScenarioNamed:@"reverseScrub"
+			viewer:viewer pages:pages frameCount:120 eventsPerFrame:1
+			indexProvider:^NSUInteger(NSUInteger frameIndex) {
+				NSUInteger start = MIN((NSUInteger)5000, pages - 1);
+				NSUInteger step = MIN((NSUInteger)20, start);
+				NSUInteger offset = frameIndex * step;
+				return offset >= start ? 0 : start - offset;
+			}] ?: @{};
+		id preZoomVisible = [viewer visiblePageViewController];
+		UIScrollView *preZoomScroller = [preZoomVisible isKindOfClass:[MADDocumentPageController class]]
+			? [(MADDocumentPageController *)preZoomVisible documentScroller] : nil;
+		[self runMainLoopFor:0.1];
+		if (preZoomScroller == nil && [preZoomVisible isKindOfClass:[MADDocumentPageController class]]) {
+			preZoomScroller = [(MADDocumentPageController *)preZoomVisible documentScroller];
+		}
+		[preZoomScroller setZoomScale:2.0 animated:NO];
+		[self runMainLoopFor:0.1];
+		double initialZoomScale = preZoomScroller.zoomScale;
+		NSMutableDictionary *zoomScenario = [[self liveRunInteractiveScenarioNamed:@"scrubAfterZoom"
+			viewer:viewer pages:pages frameCount:60 eventsPerFrame:1
+			indexProvider:^NSUInteger(NSUInteger frameIndex) {
+				NSUInteger start = MIN((NSUInteger)3000, pages - 1);
+				return MIN(start + frameIndex * 50, pages - 1);
+			}] mutableCopy] ?: [NSMutableDictionary dictionary];
+		id postZoomVisible = [viewer visiblePageViewController];
+		UIScrollView *postZoomScroller = [postZoomVisible isKindOfClass:[MADDocumentPageController class]]
+			? [(MADDocumentPageController *)postZoomVisible documentScroller] : nil;
+		double finalZoomScale = postZoomScroller.zoomScale;
+		zoomScenario[@"initialZoomScale"] = @(initialZoomScale);
+		zoomScenario[@"finalZoomScale"] = @(finalZoomScale);
+		zoomScenario[@"zoomPreserved"] = @(initialZoomScale >= 1.99 && fabs(finalZoomScale - 2.0) < 0.05);
+		scenarios[@"scrubAfterZoom"] = zoomScenario;
+		NSUInteger directIndex = pages > 1234 ? 1233 : 0;
+		NSString *directText = pages > 1234 ? @"1,234" : @"1";
+		NSMutableDictionary *direct = [[self liveRunDirectPageEntryForViewer:viewer pages:pages
+			text:directText expectedIndex:directIndex] mutableCopy] ?: [NSMutableDictionary dictionary];
+		scenarios[@"directPageEntry"] = [direct copy];
+		scenarios[@"firstPageThumbnail"] = [self liveRunFirstPageThumbnailScenarioForViewer:viewer pages:pages] ?: @{};
+		[self runMainLoopFor:0.2];
+		for (NSString *name in @[@"rapidScrub", @"nearEndScrub", @"nearEndScrubRepeat",
+								 @"reverseScrub", @"scrubAfterZoom", @"directPageEntry", @"firstPageThumbnail"]) {
+			NSDictionary *scenario = scenarios[name];
+			XCTAssertGreaterThan(scenario.count, 0u, @"%@ %@ missing scenario", sample, name);
+			XCTAssertEqualObjects(scenario[@"finalPageCorrect"], @YES,
+								  @"%@ %@ final visible page: %@", sample, name, scenario);
+			XCTAssertEqualObjects(scenario[@"finalStatusSliderAgree"], @YES, @"%@ %@ status/slider disagree", sample, name);
+			XCTAssertEqualObjects(scenario[@"finalRenderedPageMatchesVisible"], @YES, @"%@ %@ final render mismatch", sample, name);
+			XCTAssertEqualObjects(scenario[@"finalStableAfterDrain"], @YES, @"%@ %@ not stable after drain", sample, name);
+			XCTAssertGreaterThanOrEqual([scenario[@"settlementLatencyMs"] doubleValue], 0.0,
+										@"%@ %@ missing settlement", sample, name);
+		}
+		XCTAssertEqualObjects(scenarios[@"scrubAfterZoom"][@"zoomPreserved"], @YES,
+							  @"%@ zoom not preserved: %@", sample, scenarios[@"scrubAfterZoom"]);
+		XCTAssertGreaterThan([scenarios[@"rapidScrub"][@"processCPUSeconds"] doubleValue], 0.0,
+							 @"%@ rapid scrub CPU missing", sample);
+		XCTAssertGreaterThan([scenarios[@"rapidScrub"][@"frameInterval"][@"count"] unsignedIntegerValue], 0u,
+							 @"%@ rapid scrub cadence missing", sample);
+		if (thumbSwizzled) {
+			XCTAssertGreaterThan([scenarios[@"firstPageThumbnail"][@"thumbnailCalls"] unsignedIntegerValue], 0u,
+								 @"%@ first-page draw did not request thumbnail work", sample);
+			XCTAssertGreaterThan([scenarios[@"firstPageThumbnail"][@"thumbnailNonNilCalls"] unsignedIntegerValue], 0u,
+								 @"%@ first-page thumbnail was nil", sample);
+		}
+	} @finally {
+		gMAD3E3B2ThumbnailRecording = NO;
+		if (thumbSwizzled) method_exchangeImplementations(replacementThumb, originalThumb);
+		if (drawSwizzled) method_exchangeImplementations(replacementDraw, originalDraw);
+		if (moveSwizzled) method_exchangeImplementations(replacementMove, originalMove);
+		MADBenchClearVisibilityRecorders();
+	}
+	NSDictionary *results = @{
+		@"platform": @"iOS Simulator (not physical device)",
+		@"simulatorDevice": NSProcessInfo.processInfo.environment[@"SIMULATOR_MODEL_IDENTIFIER"] ?: @"unknown",
+		@"tag": tag,
+		@"sample": sample,
+		@"rows": @(rows),
+		@"pages": @(pages),
+		@"refreshMs": @(refreshMs),
+		@"memoryAfterRefresh": afterRefreshSnapshot,
+		@"swizzles": @{ @"move": @(moveSwizzled), @"draw": @(drawSwizzled), @"thumbnail": @(thumbSwizzled) },
+		@"scenarios": scenarios,
+		@"memoryMB": @(MADLivePhysFootprintMB()),
+		@"sourceActivity": @"synthetic refresh published verified cache; navigation and thumbnail measure cache-backed rendering",
+	};
+	NSURL *outputURL = [directory URLByAppendingPathComponent:
+		[NSString stringWithFormat:@"ux3b2-nav-%@.plist", tag]];
+	XCTAssertTrue([results writeToURL:outputURL atomically:YES]);
+	NSLog(@"UX3B2 NAV %@ sample=%@ pages=%lu output=%@", tag, sample, (unsigned long)pages, outputURL.path);
+	window.hidden = YES;
+	[self liveCloseDocument:document];
+}
+
+- (void)liveWriteHandshakeAtDirectory:(NSString *)handshakeDirectory
+								  cycle:(NSString *)cycleLabel
+								  phase:(NSString *)phase {
+	if (handshakeDirectory.length == 0) return;
+	static NSUInteger sequence = 0;
+	sequence++;
+	NSString *token = [NSString stringWithFormat:@"%@-%lu-%d", cycleLabel, (unsigned long)sequence, getpid()];
+	NSDictionary *request = @{
+		@"token": token,
+		@"cycle": cycleLabel,
+		@"phase": phase,
+		@"pid": @(getpid()),
+		@"sequence": @(sequence),
+	};
+	NSData *json = [NSJSONSerialization dataWithJSONObject:request options:0 error:NULL];
+	NSString *requestPath = [handshakeDirectory stringByAppendingPathComponent:@"request.json"];
+	[json writeToFile:requestPath atomically:YES];
+	NSString *ackPath = [handshakeDirectory stringByAppendingPathComponent:@"ack.txt"];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:90.0];
+	while (deadline.timeIntervalSinceNow > 0) {
+		NSString *ack = [NSString stringWithContentsOfFile:ackPath encoding:NSUTF8StringEncoding error:NULL];
+		if ([ack isEqualToString:token]) break;
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+	}
+}
+
+- (NSDictionary *)livePerformMemoryCycleForDocumentURL:(NSURL *)madURL
+																		 exportURL:(NSURL *)exportURL
+																			 label:(NSString *)cycleLabel {
+	NSMutableDictionary *cycle = [NSMutableDictionary dictionary];
+	__weak MADocument *weakDocument = nil;
+	__weak MADViewerController *weakViewer = nil;
+	__weak UIWindow *weakWindow = nil;
+	__weak id weakPageController = nil;
+	__weak MADOperationRefreshReload *weakRefresh = nil;
+	double closeStart = 0.0;
+	@autoreleasepool {
+		[self runMainLoopFor:0.3];
+		cycle[@"idleBeforeOpen"] = MADLiveMemorySnapshot();
+		double openStart = MADLiveUptimeMs();
+		MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+		weakDocument = document;
+		BOOL opened = [self liveOpenDocument:document];
+		XCTAssertTrue(opened, @"cycle %@ open failed", cycleLabel);
+		cycle[@"openMs"] = @(MADLiveUptimeMs() - openStart);
+		cycle[@"afterOpen"] = MADLiveMemorySnapshot();
+
+		MADViewerController *viewer = [MADViewerController newViewerController:document];
+		weakViewer = viewer;
+		UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+		UIWindow *window = scene != nil ? [[UIWindow alloc] initWithWindowScene:scene]
+										: [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+		window.frame = CGRectMake(0, 0, 402, 874);
+		window.rootViewController = viewer;
+		weakWindow = window;
+		[viewer loadViewIfNeeded];
+		[window makeKeyAndVisible];
+		[self runMainLoopFor:0.25];
+		if ([[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue] == 0) {
+			[viewer viewDidAppear:NO];
+		}
+		double refreshStart = MADLiveUptimeMs();
+		NSArray<NSError *> *errors = nil;
+		MADOperationRefreshReload *refresh = [self liveRefreshDocument:document viewer:viewer
+																						timeout:120.0 errorsOut:&errors];
+		weakRefresh = refresh;
+		XCTAssertTrue(refresh.isFinished && refresh.completedSuccessfully, @"cycle %@ refresh failed: %@", cycleLabel, errors);
+		XCTAssertEqual(errors.count, (NSUInteger)0, @"cycle %@ refresh errors", cycleLabel);
+		XCTAssertTrue(document.resultVerified, @"cycle %@ result not verified", cycleLabel);
+		[self liveWaitForPages:viewer timeout:60.0];
+		NSUInteger rows = document.currentResult.numberOfRows;
+		NSUInteger pages = [[viewer.pageSlider valueForKey:@"numberOfPages"] unsignedIntegerValue];
+		XCTAssertGreaterThan(rows, (NSUInteger)0, @"cycle %@ rows", cycleLabel);
+		XCTAssertGreaterThan(pages, (NSUInteger)0, @"cycle %@ pages", cycleLabel);
+		cycle[@"rows"] = @(rows);
+		cycle[@"pages"] = @(pages);
+		cycle[@"refreshMs"] = @(MADLiveUptimeMs() - refreshStart);
+		cycle[@"afterRefresh"] = MADLiveMemorySnapshot();
+
+		id pageController = [viewer visiblePageViewController];
+		weakPageController = pageController;
+		NSUInteger scrubTarget = pages > 2 ? pages / 2 : pages - 1;
+		NSDictionary *scrub = [self liveRunInteractiveScenarioNamed:@"cycleScrub"
+			viewer:viewer pages:pages frameCount:30 eventsPerFrame:1
+			indexProvider:^NSUInteger(NSUInteger event) {
+				if (event == 0) return pages > 1 ? 1 : 0;
+				if (event == 1) return 0;
+				if (event + 1 == 30) return scrubTarget;
+				NSUInteger next = ((event * 17 + 3) % pages + pages) % pages;
+				if (next == scrubTarget) next = (next + 1) % pages;
+				return next;
+			}];
+		XCTAssertNotNil(scrub, @"cycle %@ scrub missing", cycleLabel);
+		XCTAssertEqualObjects(scrub[@"finalPageCorrect"], @YES, @"cycle %@ scrub final page", cycleLabel);
+		cycle[@"afterScrub"] = MADLiveMemorySnapshot();
+		cycle[@"scrub"] = @{
+			@"activeWallMs": scrub[@"activeWallMs"] ?: @0,
+			@"processCPUSeconds": scrub[@"processCPUSeconds"] ?: @0,
+			@"idleProcessCPUSeconds": scrub[@"idleProcessCPUSeconds"] ?: @0,
+			@"framesDelivered": scrub[@"framesDelivered"] ?: @0,
+			@"drawEvents": scrub[@"drawEvents"] ?: @0,
+			@"obsoleteDrawEvents": scrub[@"obsoleteDrawEvents"] ?: @0,
+			@"thumbnailCalls": scrub[@"thumbnailCalls"] ?: @0,
+			@"thumbnailMainThreadMs": scrub[@"thumbnailMainThreadMs"] ?: @0,
+			@"settlementLatencyMs": scrub[@"settlementLatencyMs"] ?: @0,
+			@"memoryPeakDuringMB": scrub[@"memoryPeakDuringMB"] ?: @0,
+			@"idleFootprintDeltaMB": scrub[@"idleFootprintDeltaMB"] ?: @0,
+			@"frameInterval": scrub[@"frameInterval"] ?: @{},
+		};
+
+		MADReportExporterJSONReport *exporter = [[MADReportExporterJSONReport alloc] init];
+		NSError *exportError = nil;
+		double exportStart = MADLiveUptimeMs();
+		BOOL exported = [exporter exportDocument:document toURL:exportURL
+														options:MADReportExportOptionsDeterministic error:&exportError];
+		XCTAssertTrue(exported, @"cycle %@ export failed: %@", cycleLabel, exportError);
+		NSNumber *exportSize = nil;
+		[exportURL getResourceValue:&exportSize forKey:NSURLFileSizeKey error:NULL];
+		cycle[@"exportMs"] = @(MADLiveUptimeMs() - exportStart);
+		cycle[@"exportBytes"] = exportSize ?: @0;
+		cycle[@"afterExport"] = MADLiveMemorySnapshot();
+
+		window.hidden = YES;
+		closeStart = MADLiveUptimeMs();
+		[self liveCloseDocument:document];
+		refresh = nil;
+		exporter = nil;
+		pageController = nil;
+		[window resignKeyWindow];
+		window.rootViewController = nil;
+		[viewer willMoveToParentViewController:nil];
+		[viewer viewDidDisappear:NO];
+		[viewer removeFromParentViewController];
+		viewer = nil;
+		window = nil;
+		document = nil;
+	}
+	// The autorelease pool holds factory-returned UIKit objects; drain it and
+	// any queued run-loop work before judging ownership or taking settled idle.
+	NSDate *releaseDeadline = [NSDate dateWithTimeIntervalSinceNow:3.0];
+	BOOL anyAlive = YES;
+	while (releaseDeadline.timeIntervalSinceNow > 0 && anyAlive) {
+		MADocument *strongDocument = weakDocument;
+		MADViewerController *strongViewer = weakViewer;
+		UIWindow *strongWindow = weakWindow;
+		id strongPageController = weakPageController;
+		MADOperationRefreshReload *strongRefresh = weakRefresh;
+		anyAlive = (strongDocument != nil || strongViewer != nil || strongWindow != nil ||
+					strongPageController != nil || strongRefresh != nil);
+		if (!anyAlive) break;
+		@autoreleasepool {
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+									 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+		}
+	}
+	cycle[@"releaseMs"] = @(MADLiveUptimeMs() - closeStart);
+	{
+		MADocument *remainingDocument = weakDocument;
+		MADViewerController *remainingViewer = weakViewer;
+		UIWindow *remainingWindow = weakWindow;
+		id remainingPageController = weakPageController;
+		MADOperationRefreshReload *remainingRefresh = weakRefresh;
+		cycle[@"documentReleased"] = @(remainingDocument == nil);
+		cycle[@"viewerReleased"] = @(remainingViewer == nil);
+		cycle[@"windowReleased"] = @(remainingWindow == nil);
+		cycle[@"pageControllerReleased"] = @(remainingPageController == nil);
+		cycle[@"refreshOperationReleased"] = @(remainingRefresh == nil);
+	}
+	[self runMainLoopFor:0.5];
+	cycle[@"settledIdle"] = MADLiveMemorySnapshot();
+	return [cycle copy];
+}
+
+- (void)testStage3E3B2LongLivedMemoryCycles {
+	NSString *sample = NSProcessInfo.processInfo.environment[@"MAD_3E3B2_CYCLE_SAMPLE"];
+	if (sample.length == 0) {
+		XCTSkip(@"Set MAD_3E3B2_CYCLE_SAMPLE to a staged synthetic sample name.");
+	}
+	NSString *tag = NSProcessInfo.processInfo.environment[@"MAD_3E3B2_CYCLE_TAG"] ?: @"run";
+	NSUInteger measuredCycles = (NSUInteger)MAX((NSInteger)1, [NSProcessInfo.processInfo.environment[@"MAD_3E3B2_CYCLE_COUNT"] integerValue] ?: 10);
+	NSUInteger warmupCycles = (NSUInteger)MAX((NSInteger)0, [NSProcessInfo.processInfo.environment[@"MAD_3E3B2_CYCLE_WARMUPS"] integerValue] ?: 1);
+	NSString *handshakeDirectory = NSProcessInfo.processInfo.environment[@"MAD_3E3B2_CYCLE_HANDSHAKE_DIR"] ?: @"";
+	NSString *graphCyclesParam = NSProcessInfo.processInfo.environment[@"MAD_3E3B2_CYCLE_GRAPH_CYCLES"] ?: @"";
+	NSSet<NSString *> *graphCycles = [NSSet setWithArray:
+		[graphCyclesParam componentsSeparatedByString:@","]];
+	NSURL *group = [[NSFileManager defaultManager]
+		containerURLForSecurityApplicationGroupIdentifier:@"group.everydayapps.mad.local"];
+	NSURL *directory = [[group URLByAppendingPathComponent:@"Documents" isDirectory:YES]
+		URLByAppendingPathComponent:@"MADUX3LiveEmployees" isDirectory:YES];
+	NSURL *madURL = [directory URLByAppendingPathComponent:[sample stringByAppendingFormat:@".mad"]];
+	NSString *madPath = madURL.path ?: @"";
+	if (madPath.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:madPath]) {
+		XCTSkip(@"Stage the synthetic lifecycle sample in the app-group Documents/MADUX3LiveEmployees directory.");
+	}
+	Method originalMove = class_getInstanceMethod([MADViewerController class], @selector(moveToPageAtIndex:));
+	Method replacementMove = class_getInstanceMethod([MADViewerController class], @selector(madbench_moveToPageAtIndex:));
+	Method originalDraw = class_getInstanceMethod([MADReportPageView class], @selector(drawRect:));
+	Method replacementDraw = class_getInstanceMethod([MADReportPageView class], @selector(madbench_drawRect:));
+	Method originalThumb = class_getClassMethod([MADImageThumbnail class], @selector(newImageThumbnailWithRenderer:));
+	Method replacementThumb = class_getClassMethod([MADImageThumbnail class], @selector(mad3e3b2_newImageThumbnailWithRenderer:));
+	BOOL moveSwizzled = NO, drawSwizzled = NO, thumbSwizzled = NO;
+	if (originalMove != NULL && replacementMove != NULL) {
+		method_exchangeImplementations(originalMove, replacementMove);
+		moveSwizzled = YES;
+	}
+	if (originalDraw != NULL && replacementDraw != NULL) {
+		method_exchangeImplementations(originalDraw, replacementDraw);
+		drawSwizzled = YES;
+	}
+	if (originalThumb != NULL && replacementThumb != NULL) {
+		method_exchangeImplementations(originalThumb, replacementThumb);
+		thumbSwizzled = YES;
+	}
+	NSMutableArray<NSDictionary *> *cycles = [NSMutableArray array];
+	@try {
+		gMAD3E3B2ThumbnailRecording = YES;
+		NSUInteger totalCycles = warmupCycles + measuredCycles;
+		for (NSUInteger cycleIndex = 0; cycleIndex < totalCycles; cycleIndex++) {
+			@autoreleasepool {
+				BOOL warmup = cycleIndex < warmupCycles;
+				NSInteger measuredIndex = warmup ? 0 : (NSInteger)(cycleIndex - warmupCycles + 1);
+				NSString *cycleLabel = warmup ? @"0-warmup" : [NSString stringWithFormat:@"%ld", (long)measuredIndex];
+				NSURL *exportURL = [[NSURL fileURLWithPath:NSTemporaryDirectory()]
+					URLByAppendingPathComponent:[NSString stringWithFormat:@"ux3b2-cycle-%@-%@.json", tag, cycleLabel]];
+				NSMutableDictionary *cycle = [[self livePerformMemoryCycleForDocumentURL:madURL
+																					 exportURL:exportURL
+																						label:cycleLabel] mutableCopy];
+				cycle[@"cycle"] = @(measuredIndex);
+				cycle[@"warmup"] = @(warmup);
+				[cycles addObject:[cycle copy]];
+				NSLog(@"UX3B2 CYCLE %@ warmup=%d rows=%lu pages=%lu open=%.1fms refresh=%.1fms export=%.1fms release=%.1fms docReleased=%d viewerReleased=%d windowReleased=%d pageReleased=%d refreshOpReleased=%d footprint=%.2fMB",
+					  cycleLabel, warmup ? 1 : 0,
+					  [cycle[@"rows"] unsignedIntegerValue], [cycle[@"pages"] unsignedIntegerValue],
+					  [cycle[@"openMs"] doubleValue], [cycle[@"refreshMs"] doubleValue],
+					  [cycle[@"exportMs"] doubleValue], [cycle[@"releaseMs"] doubleValue],
+					  [cycle[@"documentReleased"] boolValue], [cycle[@"viewerReleased"] boolValue],
+					  [cycle[@"windowReleased"] boolValue], [cycle[@"pageControllerReleased"] boolValue],
+					  [cycle[@"refreshOperationReleased"] boolValue],
+					  [cycle[@"settledIdle"][@"physFootprintMB"] doubleValue]);
+				if (handshakeDirectory.length > 0 && [graphCycles containsObject:(warmup ? @"0" : cycleLabel)]) {
+					[self liveWriteHandshakeAtDirectory:handshakeDirectory cycle:cycleLabel phase:@"settledIdle"];
+				}
+			}
+		}
+	} @finally {
+		gMAD3E3B2ThumbnailRecording = NO;
+		if (thumbSwizzled) method_exchangeImplementations(replacementThumb, originalThumb);
+		if (drawSwizzled) method_exchangeImplementations(replacementDraw, originalDraw);
+		if (moveSwizzled) method_exchangeImplementations(replacementMove, originalMove);
+		MADBenchClearVisibilityRecorders();
+	}
+	NSDictionary *results = @{
+		@"platform": @"iOS Simulator (not physical device)",
+		@"simulatorDevice": NSProcessInfo.processInfo.environment[@"SIMULATOR_MODEL_IDENTIFIER"] ?: @"unknown",
+		@"tag": tag,
+		@"sample": sample,
+		@"warmupCycles": @(warmupCycles),
+		@"measuredCycles": @(measuredCycles),
+		@"cycles": cycles,
+		@"memoryMB": @(MADLivePhysFootprintMB()),
+		@"swizzles": @{ @"move": @(moveSwizzled), @"draw": @(drawSwizzled), @"thumbnail": @(thumbSwizzled) },
+		@"sourceActivity": @"same long-lived simulator process; each cycle opens, refreshes, scrubs, exports, closes and settles idle",
+	};
+	NSURL *outputURL = [directory URLByAppendingPathComponent:
+		[NSString stringWithFormat:@"ux3b2-cycles-%@.plist", tag]];
+	XCTAssertTrue([results writeToURL:outputURL atomically:YES]);
+	NSLog(@"UX3B2 CYCLES %@ warmup=%lu measured=%lu output=%@", tag,
+		  (unsigned long)warmupCycles, (unsigned long)measuredCycles, outputURL.path);
 }
 
 @end
