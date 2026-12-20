@@ -1,0 +1,97 @@
+# STATUS.md
+
+A short, dated snapshot of where MAD stands. It records merged facts separately from
+candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is the
+approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
+`ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
+
+**Snapshot date:** 2026-12-20. **Integrated master at this date:** `b6f5afdb9`
+(Stage 3E.3B.1 exact aggregate corrections merged). Later stages remain unmerged until
+their pull requests are reviewed and merged.
+
+## Merged facts
+
+- **Portable document and engine.** `.mad` is a bzip2 tar container whose
+  `StoreContent/store.sqlite` holds the portable definition store; materialized results
+  and receipts live in separate cache publications. The Objective-C/C engine,
+  drivers (SQLite, MySQL, SQL Server, PostgreSQL), exporters and the shared `mad` CLI
+  build on macOS, Linux and Windows. Public stable release remains 0.8.0 (composition
+  reports, engine 9.1, container 1.0, store revision 2); `Versions.yml` is authoritative.
+- **Aggregate correctness.** Exact decimal SUM/AVG checks and scale-six rounding have
+  merged coverage on Apple and GNUstep (BUG-061/062/063 fixes). Live-provider suites
+  still skip when no server is available; those skips are not integration proof.
+- **Platforms.** UIKit Designer/Viewer, AppKit Designer/Viewer, WPF Designer/Viewer
+  through the shared engine and `serve`, and the Linux/Windows headless engine and CLI
+  share the engine contracts. Platform-specific UI remains in each app target.
+- **Layout cache.** Published rows and receipts are authoritative. Layout pages
+  (`reportIndexes` membership and `reportLayout` placements) are derived caches in
+  `.madac` stores keyed by layout identity, size and publication generation; scratch
+  overrides keep preview and export pagination isolated. The on-disk layout encoding is
+  still NSKeyedArchiver. Experimental compact encodings are not merged.
+- **Contracts in force.** Publication pinning, offline reads, private operation scratch,
+  credential separation, exact numeric/NULL/date semantics and the shared engine
+  boundaries in `AGENTS.md` apply to all interfaces.
+
+## Candidates for upcoming work
+
+These are evidenced candidates, not authorization to start them:
+
+- **SQLite ownership (3E.3C.1).** Resolve which SQLite library services each target
+  (Apple SDK versus bundled XCFramework), its compile flags, features and handle
+  ownership before proposing linkage or flag changes.
+- **Field types and storage (3E.3C.2).** Agree acquired values, explicit
+  interpretation, typed comparison, cache encoding, receipt versioning and canonical
+  export; preserve precision, original offsets where applicable and existing offline
+  results.
+- **Local organization and independent invalidation (3E.3D.1).** Separate acquisition,
+  report organization, pagination and appearance dependencies so regrouping and
+  display changes can reuse verified materialized fields offline when safe.
+- **Sampled preview (3E.3D.2).** Offer eligible fields under explicit row/byte budgets,
+  separate sample storage from verified results, and label sample counts and totals.
+- **Persistent preview (3E.3D.3).** AppKit and WPF docked/separate preview without
+  weakening UIKit navigation, zoom and fast mode switching; only the latest preview
+  may update the screen and its data source must be labelled.
+- **Expressions, layout and grid.** Typed formulas/conditional formatting (3E.3E),
+  generated layouts and printable bounds (3E.4), and a bounded data grid over a
+  reviewed result (3F). User-controlled MADQL exchange (3G) remains the end-to-end
+  acceptance direction.
+- **Cache encoding decision.** Disposable 3E.3B.3 experiments compare archive, compact
+  per-page SQLite records and an indexed-file alternative with bounded decoded-page
+  caching. No production format change is authorized pending owner review.
+
+## Owner decisions needed
+
+- SQLite linkage and build-flag changes, if ownership evidence supports them.
+- Whether to adopt a new derived-layout encoding and its compatibility/rollback policy.
+- Field interpretation and temporal representation (DESIGN-008), group hierarchy and
+  detail ordering (DESIGN-011), formula evaluation (DESIGN-004, DESIGN-007), generated
+  layout overflow (DESIGN-005), selected-result grid (DESIGN-006), arrangement
+  persistence (DESIGN-009), UIKit result trust (DESIGN-010), aggregate authoring
+  surface (DESIGN-012) and financial decimal mappings (DESIGN-003).
+- Scheduling changes for heavy first-page aggregates; any proposal must stay bounded,
+  cancellable and isolated from shared renderer state.
+
+## Proposals
+
+- Measure and review before changing storage or scheduling. Any approved change needs
+  a compatibility path for existing documents/caches and a rollback that preserves the
+  prior valid publication and offline results.
+- Keep one canonical shared-engine implementation per operation and keep platform
+  adapters limited to genuine platform needs.
+
+## Platform view
+
+| Platform | Surface | Current status |
+|---|---|---|
+| iOS/iPadOS | UIKit Designer and Viewer, shared engine | Ordinary reporting and Viewer navigation have regressions pinned by simulator suites; native interaction evidence is still required for UI changes. |
+| macOS | AppKit Designer/Viewer, native CLI, shared engine | Builds and tests with the Xcode workspace; AppKit print/export and Viewer paths share engine publication rules. |
+| Windows | WPF Designer/Viewer, `.NET` client, headless engine/CLI | Engine source builds with GNUstep/Clang in isolated checkouts; live Windows UI/provider checks depend on the Windows workstation. |
+| Linux | Headless engine/CLI, Docker toolchain | Source build and tests run in the pinned container; Linux suites govern headless behavior. |
+
+## Update contract
+
+Substantial PRs update this file and `ROADMAP.md` when they change merged facts,
+candidates, owner decisions or proposals. Follow `.claude/skills/mad-continuity/SKILL.md`.
+Keep this file short: detailed evidence belongs in the registers, design documents or
+private review evidence, never in private paths or raw logs here. Never move approved
+queue items into this file by copy; link `TASKS.md` instead. Never edit `TODO.md`.

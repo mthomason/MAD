@@ -18,6 +18,7 @@ Use the relevant skills before starting the work they govern. Prefer native invo
 - `.claude/skills/mad-pr-workflow/SKILL.md`: before any commit, push, PR, review or merge; use alongside the official `gh-pr-artifact` skill.
 - `.claude/skills/mad-docs/SKILL.md`: documentation, localization, site changes and register maintenance. Its `references/project-map.md` provides the original framework inventory, platform entry points, report workflow and design-document map.
 - `.claude/skills/mad-engineering-review/SKILL.md`: recording material findings while already investigating assigned work, triaging `BUGS.md`, `TECHNICAL_DEBT.md` and `DESIGN_ISSUES.md`, and reporting register changes in handoffs.
+- `.claude/skills/mad-continuity/SKILL.md`: `mad-continuity` — substantive PRs update the authoritative `STATUS.md`, `ROADMAP.md` and orientation docs when facts, priorities or decisions change.
 
 Prefer one lead for routine discovery and integration. When delegation is authorized, give specialists distinct questions or file ownership. Require a concrete reason before recursive delegation. Preserve independent review and all applicable checks.
 

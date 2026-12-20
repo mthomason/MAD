@@ -9,6 +9,18 @@ otherwise.
 `BUGS_FIXED.md` are never translated. The legacy `docs/zh/project/` tree is a
 frozen snapshot and is not maintained against these files.
 
+## Start here
+
+* [STATUS.md](STATUS.md) — dated snapshot separating merged facts, candidates, owner decisions and proposals.
+* [ARCHITECTURE.md](ARCHITECTURE.md) — short map of the document, result publication, derived layout cache, platforms, extension boundaries and capability routes.
+* [ENGINEERING_PRINCIPLES.md](ENGINEERING_PRINCIPLES.md) — the durable reasoning behind correctness, publication, performance, lifecycle, security and verification rules.
+* [registers/ROADMAP.md](registers/ROADMAP.md) — current roadmap snapshot and preserved historical plan.
+* [registers/TASKS.md](registers/TASKS.md) — the approved engineering queue.
+* Root [AGENTS.md](../../AGENTS.md) — authoritative repository policy and skill routing.
+
+Substantial PRs update `STATUS.md` and `ROADMAP.md` when facts, priorities or decisions
+change; follow `.claude/skills/mad-continuity/SKILL.md`.
+
 ## Registers
 
 * [BUGS.md](registers/BUGS.md) — the open defect, suspicious-behavior and quirk register.
