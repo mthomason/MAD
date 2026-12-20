@@ -90,16 +90,23 @@ proposal without changing headless, CLI, WPF/serve, print or export semantics.
 ## Evidence and limits
 
 Deterministic barrier/race coverage is in
-`MADVisiblePageAggregateSchedulerTests` (Apple and portable engine build):
+`MADVisiblePageAggregateSchedulerTests` (8 tests, 0 failures on Apple Debug):
 single active slot and global cross-session bound, coalescing, multiple values
 completing in order, navigation away dropping old pending work and rejecting
 stale delivery, context/generation change rejecting stale values and clearing
 cached data, deferral/visibility gating and invalidation, cached failure without
-re-evaluation, and the 64-entry exact-value cache bound. The iOS MAD Viewer
-scheme builds with the UIKit integration. Stage 3E.3B.4 live simulator timing
-and screenshots are retained in the private evidence package; simulator
-measurements are not physical-device battery or performance claims. The prior
-C3 prototype measured a ~456 ms background aggregate scan on the 331,603-row
-ledger fixture with a maximum main-thread heartbeat gap of ~11 ms and navigation
-away returning in ~1 ms; the production scheduler retains the bounded ownership
-and main-thread delivery safeguards described above.
+re-evaluation, and the 64-entry exact-value cache bound. The same test suite
+measures a 400 ms worker compute against a 10 ms main-run-loop heartbeat:
+first pending feedback was observed in 0.010 ms, the accepted value delivered at
+400.045 ms, heartbeat count 39 with a 12.161 ms maximum gap, one evaluation for
+duplicate requests, and 1.560 ms main-thread CPU; navigating away while pending
+returned in 0.001 ms, the stale completion was observed and rejected at 0.023 ms
+(`staleAccepted=0`), and the newer page request was accepted. The iOS MAD Viewer
+scheme builds with the UIKit integration (`BUILD SUCCEEDED`) and the Linux
+full source build/tests passed (135 tests, 0 failures, 9 expected `NEED`). No
+live production UIKit simulator timing, screenshots or physical-device battery
+claim is made for this candidate; the prior C3 prototype measured a ~456 ms
+background real-SQLite aggregate scan on the 331,603-row ledger fixture with a
+maximum main-thread heartbeat gap of ~11 ms and navigation away returning in
+~1 ms, and the production scheduler retains the bounded ownership and main-thread
+delivery safeguards described above.
