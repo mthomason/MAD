@@ -1613,16 +1613,16 @@ static void testLayoutDecodedCacheBudgetZeroOversizeEvictionAndConcurrency(void)
 
 	NSUInteger twoCost = [MADArrayCaching estimatedDecodedCostForKind:MADLayoutRecordKindRowIDs elementCount:2];
 	MADArrayCachingDirectoryDouble *delegate3 = [[MADArrayCachingDirectoryDouble alloc] init];
-	MADArrayCaching *small = MADLayoutPortCache(tempDirectory, delegate3, MADLayoutRecordKindRowIDs, MADLayoutPortDigestB(), twoCost, @"oversizeih{612, 792}_gen");
-	[small beginBulkInserts];
-	[small addObject:@[ @1, @2 ]];
-	[small addObject:@[ @1, @2, @3, @4, @5, @6, @7, @8 ]];
-	[small endBulkInserts];
-	id kept = [small objectAtIndex:0];
-	MAD_PASS(small.decodedByteUsage == twoCost, "small page admitted");
-	MAD_PASS([small objectAtIndex:1] != [small objectAtIndex:1], "oversized page skipped admission");
-	MAD_PASS(small.decodedByteUsage == twoCost && [small objectAtIndex:0] == kept, "oversized page does not evict retained page");
-	[small finalizeDatabase];
+	MADArrayCaching *tinyCache = MADLayoutPortCache(tempDirectory, delegate3, MADLayoutRecordKindRowIDs, MADLayoutPortDigestB(), twoCost, @"oversizeih{612, 792}_gen");
+	[tinyCache beginBulkInserts];
+	[tinyCache addObject:@[ @1, @2 ]];
+	[tinyCache addObject:@[ @1, @2, @3, @4, @5, @6, @7, @8 ]];
+	[tinyCache endBulkInserts];
+	id kept = [tinyCache objectAtIndex:0];
+	MAD_PASS(tinyCache.decodedByteUsage == twoCost, "tinyCache page admitted");
+	MAD_PASS([tinyCache objectAtIndex:1] != [tinyCache objectAtIndex:1], "oversized page skipped admission");
+	MAD_PASS(tinyCache.decodedByteUsage == twoCost && [tinyCache objectAtIndex:0] == kept, "oversized page does not evict retained page");
+	[tinyCache finalizeDatabase];
 
 	NSUInteger sharedCost = [MADArrayCaching estimatedDecodedCostForKind:MADLayoutRecordKindRowIDs elementCount:3];
 	MADArrayCachingDirectoryDouble *delegate4 = [[MADArrayCachingDirectoryDouble alloc] init];

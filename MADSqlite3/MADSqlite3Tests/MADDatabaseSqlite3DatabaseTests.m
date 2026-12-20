@@ -723,20 +723,20 @@ static NSString *MADLayoutTestDigestB(void) {
 
 	// Oversized admission is skipped without evicting an existing page.
 	NSUInteger twoEntryCost = [MADArrayCaching estimatedDecodedCostForKind:MADLayoutRecordKindRowIDs elementCount:2];
-	MADArrayCaching *small = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestB()
+	MADArrayCaching *tinyCache = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestB()
 												budget:twoEntryCost identifier:@"oversizeih{612, 792}_gen"];
-	[small beginBulkInserts];
-	[small addObject:@[ @1, @2 ]];
-	[small addObject:@[ @1, @2, @3, @4, @5, @6, @7, @8 ]];
-	[small endBulkInserts];
-	id kept = [small objectAtIndex:0];
-	XCTAssertEqual(small.decodedByteUsage, twoEntryCost);
-	id oversizedFirst = [small objectAtIndex:1];
-	id oversizedSecond = [small objectAtIndex:1];
+	[tinyCache beginBulkInserts];
+	[tinyCache addObject:@[ @1, @2 ]];
+	[tinyCache addObject:@[ @1, @2, @3, @4, @5, @6, @7, @8 ]];
+	[tinyCache endBulkInserts];
+	id kept = [tinyCache objectAtIndex:0];
+	XCTAssertEqual(tinyCache.decodedByteUsage, twoEntryCost);
+	id oversizedFirst = [tinyCache objectAtIndex:1];
+	id oversizedSecond = [tinyCache objectAtIndex:1];
 	XCTAssertNotEqual(oversizedFirst, oversizedSecond, @"an oversized page is never admitted");
-	XCTAssertEqual(small.decodedByteUsage, twoEntryCost, @"an oversized page does not disturb retained pages");
-	XCTAssertEqual([small objectAtIndex:0], kept);
-	[small finalizeDatabase];
+	XCTAssertEqual(tinyCache.decodedByteUsage, twoEntryCost, @"an oversized page does not disturb retained pages");
+	XCTAssertEqual([tinyCache objectAtIndex:0], kept);
+	[tinyCache finalizeDatabase];
 
 	// Concurrent fills on independent pages return complete decoded values and stay bounded.
 	NSUInteger sharedCost = [MADArrayCaching estimatedDecodedCostForKind:MADLayoutRecordKindRowIDs elementCount:3];
