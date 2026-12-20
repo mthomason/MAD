@@ -121,6 +121,18 @@
 	XCTAssertEqualObjects(MADDecimalStringAtScale(@"0.05e2", 2), @"5.00");
 	XCTAssertEqualObjects(MADDecimalStringAtScale(@"-0.05e2", 0), @"-5");
 	XCTAssertEqualObjects(MADDecimalStringAtScale(@"0.0049e3", 2), @"4.90");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"0", 4), @"0.0000");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"0", 0), @"0");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"1234", 0), @"1234");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"-1234", 0), @"-1234");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"9.999", 2), @"10.00");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"99999999999999999999.99995", 4), @"100000000000000000000.0000");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"-99999999999999999999.99995", 4), @"-100000000000000000000.0000");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"0.00009", 4), @"0.0001");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"0.00004", 4), @"0.0000");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"1", 38), @"1.00000000000000000000000000000000000000");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"1.5e-40", 38), @"0.00000000000000000000000000000000000000");
+	XCTAssertEqualObjects(MADDecimalStringAtScale(@"1.5e40", 4), @"15000000000000000000000000000000000000000.0000");
 	unichar nul = 0;
 	NSString *embeddedNUL = [[@"1" stringByAppendingString: [NSString stringWithCharacters: &nul length: 1]] stringByAppendingString: @"tail"];
 	XCTAssertEqualObjects(MADDecimalStringAtScale(embeddedNUL, 2), embeddedNUL, @"embedded NUL is not a decimal");

@@ -515,23 +515,56 @@ NSString *MADDecimalStringAtScale(NSString *text, NSInteger scale) {
 	for (size_t j = 0; j < rawLength; j++) {
 		if (rawBytes[j] != '0') { nonzero = YES; break; }
 	}
-	NSMutableString *result = [NSMutableString string];
-	if (negative && nonzero) [result appendString: @"-"];
-	if (scale == 0) {
-		[result appendFormat: @"%.*s", (int)rawLength, rawBytes];
-	} else if (rawLength <= (size_t)scale) {
-		[result appendString: @"0."];
-		for (size_t j = rawLength; j < (size_t)scale; j++) [result appendString: @"0"];
-		[result appendFormat: @"%.*s", (int)rawLength, rawBytes];
+	// Build the final digits in one buffer instead of appending through an
+	// NSMutableString; the output is a plain decimal with scale fractional digits.
+	size_t integerLength = 0;
+	size_t leadingZeroes = 0;
+	if (scale > 0 && rawLength <= (size_t)scale) {
+		integerLength = 1;
+		leadingZeroes = (size_t)scale - rawLength;
+	} else if (scale > 0) {
+		integerLength = rawLength - (size_t)scale;
 	} else {
-		size_t integerLength = rawLength - (size_t)scale;
-		[result appendFormat: @"%.*s.%.*s",
-			(int)integerLength, rawBytes,
-			(int)scale, rawBytes + integerLength];
+		integerLength = rawLength;
 	}
+	size_t outLength = (negative && nonzero ? 1 : 0) + integerLength +
+		(scale > 0 ? (size_t)scale + 1 : 0) + 1;
+	char outStack[128];
+	BOOL outHeap = outLength > sizeof(outStack);
+	char *out = outHeap ? (char *)malloc(outLength) : outStack;
+	if (out == NULL) {
+		free(raw);
+		free(digits);
+		return text;
+	}
+	size_t position = 0;
+	if (negative && nonzero) out[position++] = '-';
+	if (scale > 0 && rawLength <= (size_t)scale) {
+		out[position++] = '0';
+		out[position++] = '.';
+		if (leadingZeroes > 0) {
+			memset(out + position, '0', leadingZeroes);
+			position += leadingZeroes;
+		}
+		memcpy(out + position, rawBytes, rawLength);
+		position += rawLength;
+	} else if (scale > 0) {
+		memcpy(out + position, rawBytes, integerLength);
+		position += integerLength;
+		out[position++] = '.';
+		memcpy(out + position, rawBytes + integerLength, (size_t)scale);
+		position += (size_t)scale;
+	} else {
+		memcpy(out + position, rawBytes, rawLength);
+		position += rawLength;
+	}
+	NSString *result = [[NSString alloc] initWithBytes: out
+												length: position
+											  encoding: NSUTF8StringEncoding];
+	if (outHeap) free(out);
 	free(raw);
 	free(digits);
-	return result;
+	return result ?: text;
 }
 
 SEL MADDataTypeSelectorForSorting(MADDataType dataType) {

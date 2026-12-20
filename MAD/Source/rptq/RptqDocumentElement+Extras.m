@@ -1111,22 +1111,26 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 		case MADDataTypeNumber:
 		{
 			if ([value isKindOfClass:[NSNumber class]]) {
-				
-				if (((MADCurrencyFormatter *)self.numericFormat).enabled) {
-					MADCurrencyFormatter *numericFormat = (MADCurrencyFormatter *)self.numericFormat;
-					NSLocale *numericLocale = MADNumericFormatLocale(self.numericFormat);
+				// Read the model's formatting object once per value: the stored
+				// properties resolve through the portable store and repeated
+				// `self.numericFormat` lookups dominated decimal presentation.
+				RptqNumericFormat *numericFormat = self.numericFormat;
+				BOOL currencyEnabled = ((MADCurrencyFormatter *)numericFormat).enabled;
+				NSInteger configuredDigits = numericFormat.decimalCount;
+				if (currencyEnabled) {
+					NSLocale *numericLocale = MADNumericFormatLocale(numericFormat);
 					if ([value isKindOfClass:[NSDecimalNumber class]]) {
-						result = MADCurrencyExactDecimalString((NSDecimalNumber *)value, numericLocale, numericFormat.decimalCount);
+						result = MADCurrencyExactDecimalString((NSDecimalNumber *)value, numericLocale, configuredDigits);
 					}
 					if (result == nil) {
-						NSNumberFormatter *formatter = MADCurrencyNumberFormatter(numericLocale, numericFormat.decimalCount);
+						NSNumberFormatter *formatter = MADCurrencyNumberFormatter(numericLocale, configuredDigits);
 						result = [formatter stringFromNumber:value];
 					}
 				} else {
 					// The numeric format's count is the author's choice; zero is the
 					// unconfigured default, so a decimal value keeps its source field's
 					// scale instead of being rounded to an integer.
-					NSInteger digits = self.numericFormat.decimalCount;
+					NSInteger digits = configuredDigits;
 					if (digits <= 0 && decimals > 0) digits = decimals;
 					if (digits < 0) digits = 0;
 					if (digits > 38) digits = 38;
@@ -1172,19 +1176,21 @@ static inline CGRect MADDocObjFrameCalculated(CGFloat x, CGFloat sx, CGFloat y, 
 			} else if ([value isKindOfClass:[NSString class]] &&
 					   dataType == MADDataTypeDecimal) {
 				NSString *text = (NSString *)value;
-				if (((MADCurrencyFormatter *)self.numericFormat).enabled) {
+				RptqNumericFormat *numericFormat = self.numericFormat;
+				BOOL currencyEnabled = ((MADCurrencyFormatter *)numericFormat).enabled;
+				NSInteger configuredDigits = numericFormat.decimalCount;
+				if (currencyEnabled) {
 					NSString *canonical = MADDecimalStringIsNonFinite(text) ? nil : MADDecimalCanonicalString(text);
+					NSLocale *numericLocale = MADNumericFormatLocale(numericFormat);
 					if (canonical != nil) {
-						result = MADCurrencyExactFormatCanonical(canonical, MADNumericFormatLocale(self.numericFormat),
-																 self.numericFormat.decimalCount);
+						result = MADCurrencyExactFormatCanonical(canonical, numericLocale, configuredDigits);
 					}
 					if (result == nil) {
-						NSNumberFormatter *formatter = MADCurrencyNumberFormatter(MADNumericFormatLocale(self.numericFormat),
-																				  self.numericFormat.decimalCount);
+						NSNumberFormatter *formatter = MADCurrencyNumberFormatter(numericLocale, configuredDigits);
 						result = [formatter stringFromNumber:value];
 					}
 				} else {
-					NSInteger digits = self.numericFormat.decimalCount;
+					NSInteger digits = configuredDigits;
 					if (digits <= 0 && decimals > 0) digits = decimals;
 					if (digits < 0) digits = 0;
 					if (digits > 38) digits = 38;
