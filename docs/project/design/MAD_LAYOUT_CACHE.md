@@ -159,6 +159,17 @@ rendering, and the failure test verifies a sentinel destination is unchanged).
 PageBuilder returns the validated layout/error; all page views/export formats
 see the same failure path.
 
+Stream destinations follow the shared `MADReportExportWriter` contract: a file
+URL is staged beside the destination and atomically replaces it only after the
+whole export (including rendering) succeeds, while a nil URL (standard output)
+spools to a private temporary file and copies only after successful finish, so
+a renderer or data failure emits no bytes. Once the final copy to a
+non-seekable consumer has begun, bytes already accepted by that consumer cannot
+be retracted; a write failure (for example EPIPE after the consumer closes)
+makes the export return NO with an observable error, and callers that need
+all-or-nothing delivery must use a file URL. See
+`testFailedStdoutExportEmitsNothingAndBrokenConsumerReportsFailure`.
+
 ## Decoded-page LRU
 
 Only v2 stores use the decoded-page cache; legacy mode keeps its historical
@@ -222,3 +233,24 @@ manifest/coverage damage, budget zero/oversize/eviction/purge/concurrency,
 dependency identity invalidation/reuse, offline corruption recovery matching a
 clean rebuild, and unrecoverable failure preserving the destination; Linux and
 Windows ports and the Stage 3E.3B.4 evidence record platform results.
+
+Correction verification (Stage 3E.3B.4 corrective pass) adds: the checked-in
+independent correctness oracle `MAD/MADTests/MADCorrectnessOracleTests.m` with
+compact fixtures (`MAD/MADTests/CorrectnessOracle/`), exact scaled-decimal
+expectations and negative controls covering twins, tiny decimals, page/report/
+group scopes, NULL/empty/zero, folded and nested groups, headers/footers,
+repeated details, currency/locale, signed 64-bit and 2^53+1 IDs, duplicates,
+descending membership, definition/result swaps, unsaved edits/undo/redo, saved
+replacement, offline reopen, failed refresh and retry, pinned old generation
+while newer publishes, cancellation and revision-5 MADQL parameter binding; store
+stress tests for missing/truncated/duplicated/reordered/swapped/foreign page
+records, mismatched index/layout pairs, corrupt late pages, missing schema/file,
+legacy isolation and modern isolation; receipt/generation/result preservation with
+a single offline recovery attempt; concurrent offline exports/page reads and
+HTML-flow destination preservation; and the stdout non-seekable failure contract.
+ASan+UBSan runs of the layout store/codec tests and in-process MAD corruption,
+concurrency, recovery and stdout tests passed with no sanitizer report (the
+fresh-process xctest child is incompatible with ASan interceptor startup and is
+recorded as a harness limitation). TSan runs of the layout codec concurrency
+test (after making the test's worker context block-free) and the concurrent
+offline exports/page reads test passed with no race report.

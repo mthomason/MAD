@@ -99,6 +99,7 @@
 #import <MAD/MADocumentSectionType.h>
 #import <MAD/MADSortOrder.h>
 #import <MAD/MADSectionRepresentation.h>
+#import <MAD/MADPublicationReceipt.h>
 #import <MAD/MADSectionsLayout.h>
 #import <MAD/MADSectionLayout.h>
 
@@ -118,6 +119,7 @@
 #else
 #include <unistd.h>
 #include <sys/stat.h>
+#include <signal.h>
 #endif
 
 #import <MADFoundation/MADApplication.h>
@@ -1905,6 +1907,7 @@ static NSURL *MADReportExporterOutputURL(NSString *name);
 
 @interface MADReportFormatter (MADLayoutCacheTestAccess)
 - (NSString *)layoutDependencyDigest;
+@property (readonly) BOOL derivedLayoutRecoveryAttempted;
 @end
 
 typedef NS_ENUM(NSInteger, MADLayoutCorruptionMode) {
@@ -1914,10 +1917,12 @@ typedef NS_ENUM(NSInteger, MADLayoutCorruptionMode) {
 	MADLayoutCorruptionManifestIncomplete = 3,
 	MADLayoutCorruptionSwapFirstTwoLayoutPages = 4,
 	MADLayoutCorruptionFlipLastThenLockDirectory = 5,
+	MADLayoutCorruptionMismatchedIndexRows = 6,
 };
 
 static BOOL MADLayoutCorruptPagePayload(sqlite3 *handle, NSUInteger page);
 static BOOL MADLayoutSwapPageRecords(sqlite3 *handle, NSUInteger first, NSUInteger second);
+static BOOL MADLayoutReplacePageRecord(sqlite3 *handle, NSUInteger page, NSData *record);
 
 @interface MADLayoutCorruptingDocument : MADHeadlessDocument
 @property (nonatomic, assign) MADLayoutCorruptionMode corruptionMode;
@@ -1953,6 +1958,13 @@ static BOOL MADLayoutSwapPageRecords(sqlite3 *handle, NSUInteger first, NSUInteg
 		sqlite3_exec(handle, "UPDATE layout_manifest_v1 SET completed = 0;", NULL, NULL, NULL);
 	} else if (self.corruptionMode == MADLayoutCorruptionSwapFirstTwoLayoutPages) {
 		MADLayoutSwapPageRecords(handle, 0, 1);
+	} else if (self.corruptionMode == MADLayoutCorruptionMismatchedIndexRows) {
+		if (indexURL != nil) {
+			NSString *digest = [formatter layoutDependencyDigest];
+			uint64_t identityHash = MADLayoutRecordHashIdentityString(digest ?: @"");
+			NSData *mismatched = MADLayoutRecordEncodeRowIDs(@[ @999999 ], 0, identityHash, NULL);
+			if (mismatched != nil) MADLayoutReplacePageRecord(handle, 0, mismatched);
+		}
 	}
 	sqlite3_close(handle);
 	if (self.corruptionMode == MADLayoutCorruptionFlipLastThenLockDirectory) {
@@ -1993,6 +2005,20 @@ static BOOL MADLayoutCorruptPagePayload(sqlite3 *handle, NSUInteger page) {
 		return NO;
 	}
 	sqlite3_bind_blob(update, 1, broken.bytes, (int)broken.length, SQLITE_TRANSIENT);
+	sqlite3_bind_int64(update, 2, (sqlite3_int64)page);
+	BOOL ok = sqlite3_step(update) == SQLITE_DONE;
+	sqlite3_finalize(update);
+	return ok;
+}
+
+static BOOL MADLayoutReplacePageRecord(sqlite3 *handle, NSUInteger page, NSData *record) {
+	if (handle == NULL || record == nil) return NO;
+	sqlite3_stmt *update = NULL;
+	if (sqlite3_prepare_v2(handle, "UPDATE layout_pages_v1 SET record = ?1 WHERE page_index = ?2;", -1, &update, NULL) != SQLITE_OK) {
+		if (update != NULL) sqlite3_finalize(update);
+		return NO;
+	}
+	sqlite3_bind_blob(update, 1, record.bytes, (int)record.length, SQLITE_TRANSIENT);
 	sqlite3_bind_int64(update, 2, (sqlite3_int64)page);
 	BOOL ok = sqlite3_step(update) == SQLITE_DONE;
 	sqlite3_finalize(update);
@@ -2342,6 +2368,15 @@ static void MADLayoutCacheCorruptionRecoveryTestRun(void) {
 	if (document == nil) return;
 	[document format];
 	LC_NIL(document.reportFormatter.renderError, "baseline format succeeds");
+	NSDictionary *receiptManifest = nil;
+	NSError *receiptError = nil;
+	LC_EQUAL(@(MADPublicationReadReceipt(document, &receiptManifest, &receiptError)),
+			 @(MADPublicationReceiptStateValid), "the baseline publication has a valid receipt");
+	NSString *receiptPath = [document.cachedFilesDirectory.path stringByAppendingPathComponent:@"generation.json"];
+	NSData *receiptBytes = [NSData dataWithContentsOfFile:receiptPath];
+	LC_NOT_NIL(receiptBytes, "baseline generation receipt bytes exist");
+	NSString *resultIdentifier = document.currentResult.identifier;
+	LC_NOT_NIL(resultIdentifier, "baseline result identifier exists");
 	NSError *snapshotError = nil;
 	NSArray<NSString *> *cleanSnapshot = MADLayoutCachePageSnapshot(document, &snapshotError);
 	LC_NOT_NIL(cleanSnapshot, snapshotError ? snapshotError.description : @"clean page snapshot built");
@@ -2350,6 +2385,31 @@ static void MADLayoutCacheCorruptionRecoveryTestRun(void) {
 	LC_CHECK(![[NSFileManager defaultManager] fileExistsAtPath:sourceURL.path] ||
 			 [[NSFileManager defaultManager] removeItemAtURL:sourceURL error:NULL],
 			 "source database removed to prove offline recovery");
+
+	// A legacy-namespace file beside the versioned namespace must never be
+	// removed or rewritten by derived-layout recovery.
+	NSMutableArray<NSString *> *legacySentinelPaths = [NSMutableArray array];
+	for (NSString *name in MADLayoutVersionedFiles(document)) {
+		NSRange marker = [name rangeOfString:@"_v2_"];
+		if (marker.location == NSNotFound) continue;
+		NSString *legacyName = [[name substringToIndex:marker.location] stringByAppendingPathExtension:@"madac"];
+		NSString *legacyPath = [document.cachedFilesDirectory.path stringByAppendingPathComponent:legacyName];
+		if ([[NSFileManager defaultManager] fileExistsAtPath:legacyPath]) continue;
+		NSData *sentinel = [[NSString stringWithFormat:@"legacy sentinel %@", legacyName] dataUsingEncoding:NSUTF8StringEncoding];
+		LC_CHECK([sentinel writeToFile:legacyPath options:NSDataWritingAtomic error:NULL],
+				 "legacy sentinel file written");
+		[legacySentinelPaths addObject:legacyPath];
+	}
+	LC_CHECK(legacySentinelPaths.count >= 2, "both legacy base-namespace sentinel files exist");
+
+	// Valid records from the two stores that disagree on page 0 membership must
+	// be rejected as a pair and rebuilt, never mixed into output.
+	document.corruptionMode = MADLayoutCorruptionMismatchedIndexRows;
+	NSError *pairExportError = nil;
+	NSData *pairExport = MADLayoutCacheExportJSON(document, @"layout-mismatched-pair.report.json", &pairExportError);
+	LC_NOT_NIL(pairExport, pairExportError ? pairExportError.description : @"mismatched valid index/layout pair recovers");
+	LC_EQUAL(pairExport, cleanExport, "mismatched valid index/layout pair never mixes into output");
+	document.corruptionMode = MADLayoutCorruptionNone;
 
 	// Late-page corruption: the final layout page record is damaged before export.
 	document.corruptionMode = MADLayoutCorruptionFlipLastLayoutPage;
@@ -2410,6 +2470,25 @@ static void MADLayoutCacheCorruptionRecoveryTestRun(void) {
 	NSData *manifestExport = MADLayoutCacheExportJSON(document, @"layout-manifest-corrupt.report.json", &manifestError);
 	LC_NOT_NIL(manifestExport, manifestError ? manifestError.description : @"incomplete manifest rebuilds");
 	LC_EQUAL(manifestExport, cleanExport, "rebuild after an incomplete manifest matches the clean export");
+	// No derived-layout recovery path promoted or rewrote the publication receipt,
+	// and the published result generation stayed the same throughout.
+	LC_EQUAL([NSData dataWithContentsOfFile:receiptPath], receiptBytes,
+			 "layout recovery leaves the publication receipt byte-for-byte unchanged");
+	receiptError = nil;
+	receiptManifest = nil;
+	LC_EQUAL(@(MADPublicationReadReceipt(document, &receiptManifest, &receiptError)),
+			 @(MADPublicationReceiptStateValid), "the publication receipt remains valid after layout recovery");
+	LC_EQUAL(document.currentResult.identifier, resultIdentifier,
+			 "layout recovery does not publish a new result generation");
+	LC_EQUAL(@(document.reportFormatter.derivedLayoutRecoveryAttempted), @NO,
+			 "at most one recovery attempt is left active after successful rebuild");
+	for (NSString *legacyPath in legacySentinelPaths) {
+		NSData *sentinel = [NSData dataWithContentsOfFile:legacyPath];
+		LC_NOT_NIL(sentinel, "legacy base-namespace file survives layout recovery");
+		LC_CHECK([sentinel rangeOfData:[@"legacy sentinel " dataUsingEncoding:NSUTF8StringEncoding]
+							   options:0 range:NSMakeRange(0, sentinel.length)].location != NSNotFound,
+				 "legacy base-namespace file content is unchanged");
+	}
 }
 
 static void MADLayoutCacheUnrecoverableTestRun(void) {
@@ -2443,6 +2522,19 @@ static void MADLayoutCacheUnrecoverableTestRun(void) {
 	LC_EQUAL(exportError.domain, MADReportRenderErrorDomain, "the failure keeps the render error domain");
 	LC_EQUAL(@(exportError.code), @(MADReportRenderErrorDerivedLayoutCorrupt), "the failure identifies derived layout corruption");
 	LC_EQUAL([NSData dataWithContentsOfURL:destination], sentinel, "the existing destination is preserved on failure");
+	// A streaming render-side exporter stages a file destination atomically too:
+	// a failed layout walk reports NO and leaves the prior destination intact.
+	NSURL *flowDestination = MADReportExporterOutputURL(@"layout-unrecoverable.flow.html");
+	[sentinel writeToURL:flowDestination options:NSDataWritingAtomic error:NULL];
+	NSError *flowError = nil;
+	BOOL flowOK = [[[MADReportExporterHTMLFlow alloc] init] exportDocument:document
+																	toURL:flowDestination
+																  options:MADReportExportOptionsDeterministic
+																	error:&flowError];
+	LC_CHECK(!flowOK, "the streaming HTML export fails on an unrecoverable damaged layout");
+	LC_NOT_NIL(flowError, "the streaming HTML failure is reported");
+	LC_EQUAL([NSData dataWithContentsOfURL:flowDestination], sentinel,
+			 "the streaming HTML export preserves its existing destination on failure");
 #endif
 }
 
@@ -6710,6 +6802,75 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
 }
 
+- (void)testFailedStdoutExportEmitsNothingAndBrokenConsumerReportsFailure {
+	// A failure during rendering/streaming before the stdout copy emits nothing:
+	// the writer spools to a private file and only copies after successful finish.
+	NSString *directory = MADTestTextTemporaryDirectory();
+	MADTestExportDocument *failing = MADTestTextExportDocument(directory, @[@"id"], @[
+		@{ @"id": @1 }, @{ @"id": @2 }, @{ @"id": @3 },
+	], 3, nil);
+	MADTestCountingTable *failingTable = (MADTestCountingTable *)failing.dataTable;
+	failingTable.failAfterRow = 1;
+	failingTable.readError = [NSError errorWithDomain:@"MADTest" code:11
+											  userInfo:@{ NSLocalizedDescriptionKey: @"forced stdout pre-copy failure" }];
+	NSString *capturePath = [directory stringByAppendingPathComponent:@"failed-stdout.bin"];
+	fflush(stdout);
+	int stdoutDescriptor = MADTestFileDescriptor(stdout);
+	int savedDescriptor = MADTestDuplicateDescriptor(stdoutDescriptor);
+	FILE *capture = fopen(capturePath.fileSystemRepresentation, "wb");
+	XCTAssertTrue(capture != NULL && savedDescriptor >= 0, @"stdout capture could be set up");
+	if (capture != NULL && savedDescriptor >= 0) {
+		MADTestReplaceDescriptor(MADTestFileDescriptor(capture), stdoutDescriptor);
+		NSError *error = nil;
+		BOOL exported = [[[MADReportExporterText alloc] init] exportDocument:failing
+																	  toURL:nil
+																	options:MADReportExportOptionsNone
+																	  error:&error];
+		fflush(stdout);
+		MADTestReplaceDescriptor(savedDescriptor, stdoutDescriptor);
+		MADTestCloseDescriptor(savedDescriptor);
+		fclose(capture);
+		XCTAssertFalse(exported, @"the failing stdout export reports failure");
+		XCTAssertEqual(error.code, (NSInteger)11);
+	}
+	XCTAssertEqualObjects([NSData dataWithContentsOfFile:capturePath], [NSData data],
+						  @"a failure before commit emits no bytes to the stream");
+	XCTAssertTrue(MADTestTextNoStagingFiles(directory), @"the failed stdout spool is removed");
+	[failingTable closeConnections];
+
+#if !defined(_WIN32)
+	// A non-seekable consumer that has already gone away cannot receive retracted
+	// bytes: the final copy fails with EPIPE, and the exporter reports that failure.
+	MADTestExportDocument *success = MADTestTextExportDocument(directory, @[@"id"], @[
+		@{ @"id": @1 }, @{ @"id": @2 },
+	], 2, nil);
+	MADTestCountingTable *successTable = (MADTestCountingTable *)success.dataTable;
+	int pipeDescriptors[2] = { -1, -1 };
+	if (pipe(pipeDescriptors) == 0) {
+		close(pipeDescriptors[0]); // no reader: writes fail with EPIPE
+		void (*previousHandler)(int) = signal(SIGPIPE, SIG_IGN);
+		fflush(stdout);
+		int stdoutDescriptor2 = MADTestFileDescriptor(stdout);
+		int savedDescriptor2 = MADTestDuplicateDescriptor(stdoutDescriptor2);
+		MADTestReplaceDescriptor(pipeDescriptors[1], stdoutDescriptor2);
+		close(pipeDescriptors[1]);
+		NSError *error = nil;
+		BOOL exported = [[[MADReportExporterText alloc] init] exportDocument:success
+																	  toURL:nil
+																	options:MADReportExportOptionsNone
+																	  error:&error];
+		MADTestReplaceDescriptor(savedDescriptor2, stdoutDescriptor2);
+		MADTestCloseDescriptor(savedDescriptor2);
+		signal(SIGPIPE, previousHandler);
+		XCTAssertFalse(exported, @"a closed non-seekable consumer makes the export fail");
+		XCTAssertNotNil(error, @"the broken-pipe write failure is reported");
+		XCTAssertTrue(MADTestTextNoStagingFiles(directory), @"the broken-pipe spool is removed");
+	}
+	[successTable closeConnections];
+#endif
+	[[NSFileManager defaultManager] removeItemAtPath:directory error:NULL];
+}
+
 - (void)testTextExportStreamsAcrossChunkBoundaries {
 	NSString *directory = MADTestTextTemporaryDirectory();
 	NSString *tail = [@"x" stringByPaddingToLength: 396 withString: @"x" startingAtIndex: 0];
@@ -8286,6 +8447,85 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 
 - (void)testLayoutCacheUnrecoverableFailurePreservesDestination {
 	MADLayoutCacheUnrecoverableTestRun();
+}
+
+#pragma mark - Simultaneous viewers and exports
+
+- (void)testConcurrentOfflineExportsAndPageReadsShareOneCoherentPublication {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = nil;
+	NSURL *documentURL = nil;
+	NSError *error = nil;
+	NSData *baseline = nil;
+	@autoreleasepool {
+		MADHeadlessDocument *document = MADLayoutCacheConfiguredDocument([MADHeadlessDocument class], @"ConcurrentView.mad", directory,
+																		&sourceURL, NULL, NULL, NULL);
+		LC_NOT_NIL(document, @"concurrent-view fixture opened");
+		if (document == nil) return;
+		documentURL = document.fileURL;
+		[document format];
+		LC_NIL(document.reportFormatter.renderError, "baseline export layout formats");
+		baseline = MADLayoutCacheExportJSON(document, @"concurrent-baseline.report.json", &error);
+		LC_NOT_NIL(baseline, error ? error.description : @"baseline export produced");
+		LC_CHECK([document writeToURL:documentURL reproducible:NO error:&error],
+				 error ? error.description.UTF8String : "saved for concurrent offline viewers");
+	}
+	LC_CHECK([[NSFileManager defaultManager] removeItemAtURL:sourceURL error:NULL],
+			 "source removed before concurrent offline readers open");
+	LC_CHECK(baseline.length > 0, "baseline export bytes exist");
+
+	NSMutableArray<MADHeadlessDocument *> *documents = [NSMutableArray array];
+	for (NSUInteger i = 0; i < 4; i++) {
+		NSError *openError = nil;
+		MADHeadlessDocument *reader = [MADHeadlessDocument documentWithContentsOfURL:documentURL error:&openError];
+		LC_NOT_NIL(reader, openError ? openError.description : @"concurrent reader opened");
+		if (reader == nil) return;
+		[reader resetCache];
+		[reader prepareForQuery];
+		[reader format];
+		LC_NIL(reader.reportFormatter.renderError, "concurrent reader layout formats cleanly");
+		[documents addObject:reader];
+	}
+
+	dispatch_group_t group = dispatch_group_create();
+	dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+	NSMutableArray<NSData *> *outputs = [NSMutableArray arrayWithCapacity:documents.count];
+	NSMutableArray<NSError *> *errors = [NSMutableArray array];
+	NSLock *resultLock = [[NSLock alloc] init];
+	__block NSUInteger completed = 0;
+	__block NSUInteger pageReadFailures = 0;
+	for (NSUInteger i = 0; i < documents.count; i++) {
+		MADHeadlessDocument *reader = documents[i];
+		NSString *name = [NSString stringWithFormat:@"concurrent-%lu.report.json", (unsigned long)i];
+		dispatch_group_async(group, queue, ^{
+			@autoreleasepool {
+				NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:name]];
+				NSError *exportError = nil;
+				BOOL ok = [[[MADReportExporterJSONReport alloc] init] exportDocument:reader
+																			 toURL:url
+																		   options:MADReportExportOptionsDeterministic
+																			 error:&exportError];
+				NSData *data = ok ? [NSData dataWithContentsOfURL:url] : nil;
+				NSArray<NSString *> *snapshot = MADLayoutCachePageSnapshot(reader, &exportError);
+				BOOL pageOK = snapshot != nil && snapshot.count == reader.reportFormatter.numberOfPages;
+				[resultLock lock];
+				completed += 1;
+				if (!ok || data == nil) [errors addObject:exportError ?: [NSError errorWithDomain:@"ConcurrentExport" code:1 userInfo:nil]];
+				else [outputs addObject:data];
+				if (!pageOK) pageReadFailures += 1;
+				[resultLock unlock];
+			}
+		});
+	}
+	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+	LC_EQUAL(@(completed), @(documents.count), "every concurrent export completed");
+	LC_EQUAL(@(errors.count), @0, errors.firstObject ? errors.firstObject.description.UTF8String : "no concurrent export errors");
+	LC_EQUAL(@(pageReadFailures), @0, "every concurrent reader validated all page records");
+	LC_EQUAL(@(outputs.count), @(documents.count), "every concurrent export produced output");
+	for (NSData *data in outputs) {
+		LC_EQUAL(data, baseline, "each concurrent export equals the single-writer baseline byte for byte");
+	}
 }
 
 #pragma mark - Corrective pass: real formatter and disk-backed page aggregates

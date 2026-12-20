@@ -1,0 +1,76 @@
+{
+  "seed": 20261220,
+  "twins": {
+    "schema": "CREATE TABLE sales (id INTEGER, grp TEXT, seq INTEGER, amount \"TEXT MAD_DECIMAL(38,2)\", note TEXT);",
+    "A": [
+      "INSERT INTO sales VALUES (1, 'A', 10, '10.25', NULL);",
+      "INSERT INTO sales VALUES (2, 'A', 20, '20.25', '');",
+      "INSERT INTO sales VALUES (3, 'B', 30, '30.25', '0');",
+      "INSERT INTO sales VALUES (4, 'B', 40, '39.25', 'x');"
+    ],
+    "B": [
+      "INSERT INTO sales VALUES (1, 'A', 30, '15.25', NULL);",
+      "INSERT INTO sales VALUES (2, 'A', 10, '20.25', '0');",
+      "INSERT INTO sales VALUES (3, 'B', 40, '24.25', '');",
+      "INSERT INTO sales VALUES (4, 'B', 20, '40.25', 'x');"
+    ]
+  },
+  "tiny_decimal_pair": {
+    "schema": "CREATE TABLE amounts (id INTEGER, amount \"TEXT MAD_DECIMAL(38,35)\");",
+    "C": [
+      "INSERT INTO amounts VALUES (1, '100.00000000000000000000000000000000001');",
+      "INSERT INTO amounts VALUES (2, '1.50000000000000000000000000000000000');"
+    ],
+    "D": [
+      "INSERT INTO amounts VALUES (1, '100.00000000000000000000000000000000002');",
+      "INSERT INTO amounts VALUES (2, '1.50000000000000000000000000000000000');"
+    ]
+  },
+  "page_aggregates": {
+    "schema": "CREATE TABLE paged (id INTEGER, seq INTEGER, units INTEGER, amount \"TEXT MAD_DECIMAL(38,4)\", note TEXT);",
+    "rows": [
+      "INSERT INTO paged VALUES (101, 10, 10, '10.5000', NULL);",
+      "INSERT INTO paged VALUES (102, 20, 0, '0.0000', '');",
+      "INSERT INTO paged VALUES (103, 30, NULL, NULL, '0');",
+      "INSERT INTO paged VALUES (104, 40, -2, '-2.2500', 'z');",
+      "INSERT INTO paged VALUES (105, 50, 1, '1.2500', 'y');",
+      "INSERT INTO paged VALUES (106, 60, 2, '2.0000', NULL);"
+    ]
+  },
+  "identity_order": {
+    "schema": "CREATE TABLE ids (id INTEGER, sortkey INTEGER, label TEXT, amount \"TEXT MAD_DECIMAL(38,4)\");",
+    "rows": [
+      "INSERT INTO ids VALUES (-9223372036854775808, 30, 'min', '1.0000');",
+      "INSERT INTO ids VALUES (-9007199254740993, 10, 'below53', '2.0000');",
+      "INSERT INTO ids VALUES (-1, 20, 'neg1', '3.0000');",
+      "INSERT INTO ids VALUES (0, 20, 'zero', '4.0000');",
+      "INSERT INTO ids VALUES (9007199254740993, 40, 'above53', '5.0000');",
+      "INSERT INTO ids VALUES (9223372036854775807, 50, 'max', '6.0000');",
+      "INSERT INTO ids VALUES (9007199254740993, 60, 'above53dup', '7.0000');",
+      "INSERT INTO ids VALUES (0, 70, 'zero2', '8.0000');"
+    ]
+  },
+  "grouped": {
+    "schema": "CREATE TABLE facts (id INTEGER, grp TEXT, sub TEXT, seq INTEGER, units INTEGER, amount \"TEXT MAD_DECIMAL(38,4)\", note TEXT);",
+    "rows": [
+      "INSERT INTO facts VALUES (1, 'A', 'x', 10, 10, '10.5000', NULL);",
+      "INSERT INTO facts VALUES (2, 'A', 'x', 20, 0, '0.0000', '');",
+      "INSERT INTO facts VALUES (3, 'A', 'y', 30, NULL, NULL, '0');",
+      "INSERT INTO facts VALUES (4, 'A', 'y', 40, -2, '-2.2500', 'z');",
+      "INSERT INTO facts VALUES (5, 'B', 'x', 50, 1, '1.2500', 'x');",
+      "INSERT INTO facts VALUES (6, 'B', 'x', 60, 2, '2.0000', NULL);",
+      "INSERT INTO facts VALUES (7, 'a', 'x', 70, 3, '3.0000', '');",
+      "INSERT INTO facts VALUES (8, '', 'x', 80, 0, '0.0000', 'empty');",
+      "INSERT INTO facts VALUES (9, NULL, 'x', 90, NULL, NULL, 'null');"
+    ]
+  },
+  "currency": {
+    "schema": "CREATE TABLE money (id INTEGER, amount \"TEXT MAD_DECIMAL(38,2)\");",
+    "rows": [
+      "INSERT INTO money VALUES (1, '1234.50');"
+    ]
+  },
+  "madql": {
+    "program": "PARAMETER minId INTEGER;\nSELECT p.id AS id, p.amount AS amount, p.note AS note\nFROM alpha.paged AS p\nWHERE p.id >= :minId\nORDER BY p.id ASC;"
+  }
+}

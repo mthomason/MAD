@@ -54,7 +54,9 @@ and `TODO.md` is never edited by agents.
   candidate (`fix/3e3b4-layout-cache`, code commit `4ae98a70e`) implements DESIGN-013:
   canonical dependency identity, compact `MADPG001` records in a versioned namespace,
   open/access validation, one offline rebuild or explicit failure, and a 64 KiB
-  decoded-page LRU (BUG-065/066 fixed on the candidate, pending PR review/merge).
+  decoded-page LRU (BUG-065/066 fixed on the candidate, pending PR review/merge);
+  the corrective pass adds the independent oracle, corruption/receipt/stream stress
+  coverage, ASan+UBSan/TSan checks and a corrected-head performance recheck.
 
 ### Candidates
 

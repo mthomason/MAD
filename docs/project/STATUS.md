@@ -43,7 +43,11 @@ remain unmerged until their pull requests are reviewed and merged.
   `MADPG001` records in a versioned namespace, canonical dependency identity,
   open-vs-access validation, one offline rebuild from pinned rows or explicit failure,
   and a 64 KiB decoded-page LRU; see `docs/project/design/MAD_LAYOUT_CACHE.md`. BUG-065,
-  BUG-066 and DESIGN-013 record the candidate resolution pending PR review/merge.
+  BUG-066 and DESIGN-013 record the candidate resolution pending PR review/merge. The
+  corrective pass adds a checked-in independent correctness oracle, record/store
+  corruption and receipt-preservation stress tests, concurrent export/stream contract
+  coverage, ASan+UBSan and TSan checks, and a corrected-head cold/warm/budget performance
+  recheck matching prior candidate measurements.
 - **Contracts in force.** Publication pinning, offline reads, private operation scratch,
   credential separation, exact numeric/NULL/date semantics and the shared engine
   boundaries in `AGENTS.md` apply to all interfaces.

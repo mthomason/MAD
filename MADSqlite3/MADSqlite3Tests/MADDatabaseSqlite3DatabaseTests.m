@@ -35,6 +35,24 @@
 
 // Minimal MADCacheProtocol implementation that points MADArrayCaching at a
 // caller-supplied directory.
+typedef struct {
+	__unsafe_unretained MADArrayCaching *cache;
+	int32_t *mismatches;
+} MADLayoutConcurrentContext;
+
+static void MADLayoutConcurrentReader(void *rawContext, size_t worker) {
+	MADLayoutConcurrentContext *context = (MADLayoutConcurrentContext *)rawContext;
+	MADArrayCaching *shared = context->cache;
+	for (NSUInteger iteration = 0; iteration < 20; iteration++) {
+		NSUInteger index = (worker * 3 + iteration) % 12;
+		@autoreleasepool {
+			NSArray<NSNumber *> *values = [shared objectAtIndex:index];
+			NSArray<NSNumber *> *expected = @[ @(index * 100 + 1), @(index * 100 + 2), @(index * 100 + 3) ];
+			if (![values isEqualToArray:expected]) __sync_fetch_and_add(context->mismatches, 1);
+		}
+	}
+}
+
 @interface MADArrayCachingDirectoryDouble : NSObject <MADCacheProtocol>
 @property (nonatomic, strong) NSURL *directory;
 @end
@@ -370,6 +388,39 @@ static NSString *MADLayoutTestDigestB(void) {
 	return @"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 }
 
+static NSData *MADLayoutTestReadRecord(NSURL *url, NSUInteger page) {
+	sqlite3 *handle = NULL;
+	if (sqlite3_open(url.path.UTF8String, &handle) != SQLITE_OK) { sqlite3_close(handle); return nil; }
+	sqlite3_stmt *select = NULL;
+	NSData *result = nil;
+	if (sqlite3_prepare_v2(handle, "SELECT record FROM layout_pages_v1 WHERE page_index = ?1;", -1, &select, NULL) == SQLITE_OK) {
+		sqlite3_bind_int64(select, 1, (sqlite3_int64)page);
+		if (sqlite3_step(select) == SQLITE_ROW) {
+			const void *blob = sqlite3_column_blob(select, 0);
+			int length = sqlite3_column_bytes(select, 0);
+			if (blob != NULL && length > 0) result = [NSData dataWithBytes:blob length:(NSUInteger)length];
+		}
+	}
+	if (select != NULL) sqlite3_finalize(select);
+	sqlite3_close(handle);
+	return result;
+}
+
+static BOOL MADLayoutTestWriteRecord(NSURL *url, NSUInteger page, NSData *record) {
+	sqlite3 *handle = NULL;
+	if (sqlite3_open(url.path.UTF8String, &handle) != SQLITE_OK) { sqlite3_close(handle); return NO; }
+	sqlite3_stmt *update = NULL;
+	BOOL ok = NO;
+	if (sqlite3_prepare_v2(handle, "UPDATE layout_pages_v1 SET record = ?1 WHERE page_index = ?2;", -1, &update, NULL) == SQLITE_OK) {
+		sqlite3_bind_blob(update, 1, record.bytes, (int)record.length, SQLITE_TRANSIENT);
+		sqlite3_bind_int64(update, 2, (sqlite3_int64)page);
+		ok = sqlite3_step(update) == SQLITE_DONE;
+	}
+	if (update != NULL) sqlite3_finalize(update);
+	sqlite3_close(handle);
+	return ok;
+}
+
 - (MADArrayCaching *)makeLayoutCacheKind:(MADLayoutRecordKind)kind
 								  digest:(NSString *)digest
 								  budget:(NSUInteger)budget
@@ -649,6 +700,197 @@ static NSString *MADLayoutTestDigestB(void) {
 	}
 }
 
+// Stress beyond payload flips: missing, truncated, duplicated, reordered and
+// foreign records (same page index, wrong digest; wrong page index, valid
+// checksum) and a missing store file must never yield partial or mixed pages.
+- (void)testLayoutStoreRejectsMissingTruncatedDuplicatedReorderedAndForeignPageRecords {
+	NSString *identifier = @"stressih{612, 792}_gen";
+	MADArrayCaching *cache = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestA()
+												 budget:1048576 identifier:identifier];
+	NSArray<NSArray<NSNumber *> *> *pages = @[ [self layoutValuesForPage:0], [self layoutValuesForPage:1], [self layoutValuesForPage:2] ];
+	[cache beginBulkInserts];
+	for (NSArray<NSNumber *> *page in pages) [cache addObject:page];
+	[cache endBulkInserts];
+	XCTAssertNil(cache.bulkInsertError);
+	NSURL *storeURL = cache.storeURL;
+	[cache finalizeDatabase];
+	NSData *original = [NSData dataWithContentsOfURL:storeURL];
+	XCTAssertNotNil(original);
+
+	// A second report identity publishes structurally valid records with its own
+	// content identity hash.
+	NSString *otherIdentifier = @"stress-otherih{612, 792}_gen";
+	MADArrayCaching *other = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestB()
+												 budget:1048576 identifier:otherIdentifier];
+	XCTAssertNotEqualObjects(other.storeURL.path, storeURL.path);
+	[other beginBulkInserts];
+	[other addObject:@[ @701, @702 ]];
+	[other addObject:@[ @801, @802 ]];
+	[other addObject:@[ @901, @902 ]];
+	[other endBulkInserts];
+	XCTAssertNil(other.bulkInsertError);
+	NSURL *otherURL = other.storeURL;
+	[other finalizeDatabase];
+	NSData *foreignPageOne = MADLayoutTestReadRecord(otherURL, 1);
+	NSData *foreignPageZero = MADLayoutTestReadRecord(otherURL, 0);
+	XCTAssertNotNil(foreignPageOne);
+	XCTAssertNotNil(foreignPageZero);
+
+	void (^restore)(void) = ^{
+		XCTAssertTrue([original writeToURL:storeURL options:NSDataWritingAtomic error:NULL]);
+	};
+	MADArrayCaching *(^probe)(void) = ^MADArrayCaching *{
+		return [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestA()
+								  budget:1048576 identifier:identifier];
+	};
+
+	// Missing page record: rejected at open as incomplete coverage.
+	restore();
+	MADLayoutTestExecSQL(storeURL, @"DELETE FROM layout_pages_v1 WHERE page_index = 2;");
+	NSError *error = nil;
+	MADArrayCachingDirectoryDouble *negativeDelegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	negativeDelegate.directory = self.tempDirectory;
+	self.retainedLayoutDelegate = negativeDelegate;
+	MADArrayCaching *negative = [[MADArrayCaching alloc] initWithIdentifier:identifier
+															cachedDelegate:negativeDelegate
+																	types:[NSSet setWithObjects:[NSArray class], [NSNumber class], nil]
+															   recordKind:MADLayoutRecordKindRowIDs
+														   identityDigest:MADLayoutTestDigestA()
+														decodedByteBudget:1048576];
+	XCTAssertFalse([negative initializeDatabaseWithError:&error]);
+	XCTAssertEqualObjects(error.domain, MADLayoutRecordErrorDomain);
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorStoreCoverage);
+
+	// Truncated record: open checks only metadata; the damaged page fails at access.
+	restore();
+	MADLayoutTestExecSQL(storeURL, @"UPDATE layout_pages_v1 SET record = substr(record, 1, length(record) - 1) WHERE page_index = 1;");
+	MADArrayCaching *truncated = probe();
+	id value = nil;
+	error = nil;
+	XCTAssertFalse([truncated objectAtIndex:1 object:&value error:&error]);
+	XCTAssertNil(value);
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorInvalidLength);
+	XCTAssertEqualObjects([truncated objectAtIndex:0], pages[0]);
+	[truncated finalizeDatabase];
+
+	// Duplicated record: valid record for page 0 placed at page 1 is rejected by page identity.
+	restore();
+	XCTAssertTrue(MADLayoutTestWriteRecord(storeURL, 1, MADLayoutTestReadRecord(storeURL, 0)));
+	MADArrayCaching *duplicated = probe();
+	error = nil;
+	XCTAssertFalse([duplicated objectAtIndex:1 object:&value error:&error]);
+	XCTAssertNil(value);
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorPageIdentityMismatch);
+	XCTAssertEqualObjects([duplicated objectAtIndex:0], pages[0]);
+	XCTAssertEqualObjects([duplicated objectAtIndex:2], pages[2]);
+	[duplicated finalizeDatabase];
+
+	// Reordered records: swapping pages 0 and 1 fails page identity, not silently swaps output.
+	restore();
+	NSData *recordZero = MADLayoutTestReadRecord(storeURL, 0);
+	NSData *recordOne = MADLayoutTestReadRecord(storeURL, 1);
+	XCTAssertTrue(MADLayoutTestWriteRecord(storeURL, 0, recordOne));
+	XCTAssertTrue(MADLayoutTestWriteRecord(storeURL, 1, recordZero));
+	MADArrayCaching *reordered = probe();
+	error = nil;
+	XCTAssertFalse([reordered objectAtIndex:0 object:&value error:&error]);
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorPageIdentityMismatch);
+	XCTAssertEqualObjects([reordered objectAtIndex:2], pages[2]);
+	[reordered finalizeDatabase];
+
+	// Structurally valid page from another report/generation: same page index, wrong content identity.
+	restore();
+	XCTAssertTrue(MADLayoutTestWriteRecord(storeURL, 1, foreignPageOne));
+	MADArrayCaching *foreign = probe();
+	error = nil;
+	XCTAssertFalse([foreign objectAtIndex:1 object:&value error:&error]);
+	XCTAssertNil(value);
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorContentIdentityMismatch);
+	XCTAssertEqualObjects([foreign objectAtIndex:0], pages[0]);
+	[foreign finalizeDatabase];
+
+	// Structurally valid page from another page number: wrong page identity.
+	restore();
+	XCTAssertTrue(MADLayoutTestWriteRecord(storeURL, 1, foreignPageZero));
+	MADArrayCaching *foreignPage = probe();
+	error = nil;
+	XCTAssertFalse([foreignPage objectAtIndex:1 object:&value error:&error]);
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorPageIdentityMismatch);
+	[foreignPage finalizeDatabase];
+
+	// Corrupt late page: earlier pages stay exact, only the damaged page fails.
+	restore();
+	NSMutableData *late = [MADLayoutTestReadRecord(storeURL, 2) mutableCopy];
+	XCTAssertNotNil(late);
+	((uint8_t *)late.mutableBytes)[late.length - 1] ^= 0x5a;
+	XCTAssertTrue(MADLayoutTestWriteRecord(storeURL, 2, late));
+	MADArrayCaching *lateProbe = probe();
+	error = nil;
+	XCTAssertFalse([lateProbe objectAtIndex:2 object:&value error:&error]);
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorChecksumMismatch);
+	XCTAssertEqualObjects([lateProbe objectAtIndex:0], pages[0]);
+	XCTAssertEqualObjects([lateProbe objectAtIndex:1], pages[1]);
+	[lateProbe finalizeDatabase];
+
+	// Missing store file: a fresh owner creates an empty store that can be rebuilt from rows.
+	restore();
+	XCTAssertTrue([[NSFileManager defaultManager] removeItemAtURL:storeURL error:NULL]);
+	MADArrayCaching *missingFile = probe();
+	XCTAssertEqual(missingFile.count, (NSUInteger)0);
+	XCTAssertEqual(missingFile.state, MADArrayCachingStateEmpty);
+	[missingFile beginBulkInserts];
+	for (NSArray<NSNumber *> *page in pages) [missingFile addObject:page];
+	[missingFile endBulkInserts];
+	XCTAssertNil(missingFile.bulkInsertError);
+	XCTAssertEqualObjects([missingFile objectAtIndex:1], pages[1]);
+	[missingFile finalizeDatabase];
+
+	// Missing schema table in an existing file is a schema failure, not an empty hit.
+	restore();
+	MADLayoutTestExecSQL(storeURL, @"DROP TABLE layout_manifest_v1;");
+	self.retainedLayoutDelegate = negativeDelegate;
+	MADArrayCaching *schema = [[MADArrayCaching alloc] initWithIdentifier:identifier
+															cachedDelegate:negativeDelegate
+																	types:[NSSet setWithObjects:[NSArray class], [NSNumber class], nil]
+															   recordKind:MADLayoutRecordKindRowIDs
+														   identityDigest:MADLayoutTestDigestA()
+														decodedByteBudget:1048576];
+	error = nil;
+	XCTAssertFalse([schema initializeDatabaseWithError:&error]);
+	XCTAssertEqual(error.code, (NSInteger)MADLayoutRecordErrorStoreSchema);
+
+	// Legacy isolation: an older reader refuses a modern record in its legacy table
+	// and never opens the versioned namespace file.
+	restore();
+	NSString *legacyDirPath = [self.tempDirectory.path stringByAppendingPathComponent:@"legacy-isolation"];
+	XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtPath:legacyDirPath withIntermediateDirectories:YES attributes:NULL error:NULL]);
+	MADArrayCachingDirectoryDouble *legacyDelegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	legacyDelegate.directory = [NSURL fileURLWithPath:legacyDirPath isDirectory:YES];
+	NSURL *legacyURL = [[legacyDelegate cachedFilesDirectory] URLByAppendingPathComponent:@"legacy.madac"];
+	sqlite3 *legacyHandle = NULL;
+	if (sqlite3_open(legacyURL.path.UTF8String, &legacyHandle) == SQLITE_OK) {
+		sqlite3_exec(legacyHandle, "CREATE TABLE ac (ci INTEGER PRIMARY KEY, ck BLOB NOT NULL);", NULL, NULL, NULL);
+		sqlite3_stmt *insert = NULL;
+		if (sqlite3_prepare_v2(legacyHandle, "INSERT INTO ac (ci, ck) VALUES (0, ?1);", -1, &insert, NULL) == SQLITE_OK) {
+			NSData *modern = [MADLayoutRecordEncodeRowIDs(@[ @1, @2 ], 0, 7, NULL) copy];
+			sqlite3_bind_blob(insert, 1, modern.bytes, (int)modern.length, SQLITE_TRANSIENT);
+			XCTAssertEqual(sqlite3_step(insert), SQLITE_DONE);
+		}
+		if (insert != NULL) sqlite3_finalize(insert);
+		sqlite3_close(legacyHandle);
+	}
+	self.retainedLayoutDelegate = legacyDelegate;
+	MADArrayCaching *legacy = [[MADArrayCaching alloc] initWithIdentifier:@"legacy"
+														   cachedDelegate:legacyDelegate
+																	types:[NSSet setWithObjects:[NSArray class], [NSNumber class], nil]];
+	XCTAssertTrue([legacy initializeDatabaseWithError:NULL]);
+	XCTAssertEqual(legacy.count, (NSUInteger)1);
+	id legacyValue = [NSNull null];
+	XCTAssertTrue([legacy objectAtIndex:0 object:&legacyValue error:NULL]);
+	XCTAssertNil(legacyValue, @"the legacy reader never interprets a modern record");
+	[legacy finalizeDatabase];
+}
+
 - (void)testLayoutStoreFailedReplacementAndCloseRollBackAtomically {
 	MADArrayCaching *cache = [self makeLayoutCacheKind:MADLayoutRecordKindRowIDs digest:MADLayoutTestDigestA()
 												 budget:1048576 identifier:@"atomicih{612, 792}_gen"];
@@ -746,18 +988,14 @@ static NSString *MADLayoutTestDigestB(void) {
 	for (NSUInteger i = 0; i < 12; i++) [shared addObject:[self layoutValuesForPage:i]];
 	[shared endBulkInserts];
 	XCTAssertNil(shared.bulkInsertError);
-	__block volatile int32_t mismatches = 0;
-	dispatch_apply(8, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(size_t worker) {
-		for (NSUInteger iteration = 0; iteration < 20; iteration++) {
-			NSUInteger index = (worker * 3 + iteration) % 12;
-			@autoreleasepool {
-				NSArray<NSNumber *> *values = [shared objectAtIndex:index];
-				NSArray<NSNumber *> *expected = @[ @(index * 100 + 1), @(index * 100 + 2), @(index * 100 + 3) ];
-				if (![values isEqualToArray:expected]) __sync_fetch_and_add(&mismatches, 1);
-			}
-		}
-	});
-	XCTAssertEqual(mismatches, 0);
+	int32_t *mismatches = (int32_t *)calloc(1, sizeof(int32_t));
+	if (mismatches == NULL) return;
+	MADLayoutConcurrentContext context;
+	context.cache = shared;
+	context.mismatches = mismatches;
+	dispatch_apply_f(8, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), &context, MADLayoutConcurrentReader);
+	XCTAssertEqual(*mismatches, 0);
+	free(mismatches);
 	XCTAssertLessThanOrEqual(shared.decodedByteUsage, sharedCost * 4);
 	[shared finalizeDatabase];
 	XCTAssertEqual(shared.decodedByteUsage, (NSUInteger)0);
