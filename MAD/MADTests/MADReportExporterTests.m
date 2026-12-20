@@ -1098,6 +1098,203 @@ static void MADPreparedTestRun(void) {
 				   "the first builder still serves its own document after the second runs");
 }
 
+#define MAD_ESC_CHECK(condition, message) XCTAssertTrue((condition), @"%s", message)
+#define MAD_ESC_EQUAL(actual, expected, message) XCTAssertEqualObjects((actual), (expected), @"%s", message)
+#define MAD_ESC_REFRESH(document, error) MADReportExporterRefreshDocument((document), (error))
+
+@interface MADReportExporterHTML (MADPreparedEscapingReference)
++ (NSString *)escapedString:(NSString *)string;
+@end
+
+static NSString *MADPreparedReferenceQuoted(NSString *string) {
+	NSMutableString *quoted = [NSMutableString stringWithCapacity:string.length + 2];
+	[quoted appendString:@"\""];
+	NSUInteger index = 0;
+	while (index < string.length) {
+		unichar character = [string characterAtIndex:index];
+		switch (character) {
+			case '"':  [quoted appendString:@"\\\""]; break;
+			case '\\': [quoted appendString:@"\\\\"]; break;
+			case '\b': [quoted appendString:@"\\b"]; break;
+			case '\f': [quoted appendString:@"\\f"]; break;
+			case '\n': [quoted appendString:@"\\n"]; break;
+			case '\r': [quoted appendString:@"\\r"]; break;
+			case '\t': [quoted appendString:@"\\t"]; break;
+			default:
+				if (character < 0x20) [quoted appendFormat:@"\\u%04x", (unsigned int)character];
+				else [quoted appendFormat:@"%C", character];
+				break;
+		}
+		index++;
+	}
+	[quoted appendString:@"\""];
+	return quoted;
+}
+
+static NSString *MADPreparedReferenceHTML(NSString *string) {
+	NSMutableString *escaped = [NSMutableString stringWithCapacity:string.length];
+	NSUInteger index = 0;
+	while (index < string.length) {
+		unichar character = [string characterAtIndex:index];
+		switch (character) {
+			case '&': [escaped appendString:@"&amp;"]; break;
+			case '<': [escaped appendString:@"&lt;"]; break;
+			case '>': [escaped appendString:@"&gt;"]; break;
+			case '"': [escaped appendString:@"&quot;"]; break;
+			case '\'': [escaped appendString:@"&#39;"]; break;
+			default: [escaped appendFormat:@"%C", character]; break;
+		}
+		index++;
+	}
+	return escaped;
+}
+
+static NSString *MADPreparedEscapingUnits(const unichar *units, NSUInteger length) {
+	NSString *string = [NSString stringWithCharacters:units length:length];
+	if (string != nil) return string;
+	NSMutableString *fallback = [NSMutableString stringWithCapacity:length];
+	for (NSUInteger i = 0; i < length; i++) [fallback appendFormat:@"%C", units[i]];
+	return fallback;
+}
+
+static void MADPreparedEscapingTestRun(void) {
+	NSMutableArray<NSString *> *cases = [NSMutableArray array];
+	NSMutableArray<NSString *> *validUTF8 = [NSMutableArray array];
+	[cases addObject:@""]; [validUTF8 addObject:@""];
+	[cases addObject:@"plain ASCII 1234567890"]; [validUTF8 addObject:@"plain ASCII 1234567890"];
+	[cases addObject:@"a\"b\\c"]; [validUTF8 addObject:@"a\"b\\c"];
+	[cases addObject:@"\n\r\t\b\f"]; [validUTF8 addObject:@"\n\r\t\b\f"];
+	unichar controls[32];
+	for (unichar unit = 0; unit < 32; unit++) controls[unit] = unit;
+	[cases addObject:MADPreparedEscapingUnits(controls, 32)]; [validUTF8 addObject:MADPreparedEscapingUnits(controls, 32)];
+	unichar nulEmbedded[6] = {'a', 0, 'b', '"', 0, 'c'};
+	[cases addObject:MADPreparedEscapingUnits(nulEmbedded, 6)]; [validUTF8 addObject:MADPreparedEscapingUnits(nulEmbedded, 6)];
+	[cases addObject:@"Café — 日本語"]; [validUTF8 addObject:@"Café — 日本語"];
+	unichar emoji[7] = {'x', 0xD83D, 0xDE00, '&', '<', '>', 'y'};
+	[cases addObject:MADPreparedEscapingUnits(emoji, 7)]; [validUTF8 addObject:MADPreparedEscapingUnits(emoji, 7)];
+	unichar loneHigh[3] = {'a', 0xD800, 'b'};
+	[cases addObject:MADPreparedEscapingUnits(loneHigh, 3)];
+	unichar loneLow[3] = {'a', 0xDC00, 'b'};
+	[cases addObject:MADPreparedEscapingUnits(loneLow, 3)];
+	unichar reversed[2] = {0xDE00, 0xD83D};
+	[cases addObject:MADPreparedEscapingUnits(reversed, 2)];
+	unichar malformedMix[6] = {'"', 0xD800, '\\', 0xDC00, '\n', '&'};
+	[cases addObject:MADPreparedEscapingUnits(malformedMix, 6)];
+	NSMutableString *longRun = [NSMutableString string];
+	for (NSUInteger i = 0; i < 4096; i++) [longRun appendString:@"abcdefghij"];
+	[longRun appendString:@"\"&<>\\"];
+	for (NSUInteger i = 0; i < 2048; i++) [longRun appendString:@"é😀"];
+	[cases addObject:longRun]; [validUTF8 addObject:longRun];
+	for (NSUInteger run = 0; run < 16; run++) {
+		NSString *value = [NSString stringWithFormat:@"run %lu & <x> \"q\" 'a' \\\n tail %@",
+						   (unsigned long)run, run % 2 ? @"😀" : @"é"];
+		[cases addObject:value]; [validUTF8 addObject:value];
+	}
+
+	BOOL jsonStringsMatch = YES, htmlStringsMatch = YES, bytesMatch = YES;
+	for (NSString *value in cases) {
+		NSString *json = [MADReportExporterJSON quotedString:value];
+		NSString *jsonReference = MADPreparedReferenceQuoted(value);
+		if (json == nil || ![json isEqualToString:jsonReference]) jsonStringsMatch = NO;
+		NSString *html = [MADReportExporterHTML escapedString:value];
+		NSString *htmlReference = MADPreparedReferenceHTML(value);
+		if (html == nil || ![html isEqualToString:htmlReference]) htmlStringsMatch = NO;
+		NSData *jsonData = [json dataUsingEncoding:NSUTF8StringEncoding];
+		NSData *jsonReferenceData = [jsonReference dataUsingEncoding:NSUTF8StringEncoding];
+		if (!(jsonData == nil && jsonReferenceData == nil) && ![jsonData isEqualToData:jsonReferenceData]) bytesMatch = NO;
+		NSData *htmlData = [html dataUsingEncoding:NSUTF8StringEncoding];
+		NSData *htmlReferenceData = [htmlReference dataUsingEncoding:NSUTF8StringEncoding];
+		if (!(htmlData == nil && htmlReferenceData == nil) && ![htmlData isEqualToData:htmlReferenceData]) bytesMatch = NO;
+	}
+	MAD_ESC_CHECK(jsonStringsMatch, "JSON quoting matches the prior escaping for every run/control/surrogate case");
+	MAD_ESC_CHECK(htmlStringsMatch, "HTML escaping matches the prior escaping for every run/control/surrogate case");
+	MAD_ESC_CHECK(bytesMatch, "UTF-8 bytes of both escaping functions match the prior behavior");
+
+	BOOL parsedMatch = YES;
+	for (NSString *value in validUTF8) {
+		NSString *json = [MADReportExporterJSON quotedString:value];
+		NSString *wrapper = [NSString stringWithFormat:@"{\"v\":%@}", json];
+		NSData *data = [wrapper dataUsingEncoding:NSUTF8StringEncoding];
+		id object = data != nil ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+		id parsed = [object isKindOfClass:[NSDictionary class]] ? object[@"v"] : nil;
+		if (![parsed isKindOfClass:[NSString class]] || ![parsed isEqualToString:value]) parsedMatch = NO;
+	}
+	MAD_ESC_CHECK(parsedMatch, "JSON-parsed output round-trips every valid string exactly");
+	MAD_ESC_EQUAL([MADReportExporterJSON quotedString:@"A&B \"q\""], @"\"A&B \\\"q\\\"\"", "explicit JSON expectation");
+	MAD_ESC_EQUAL([MADReportExporterHTML escapedString:@"A&B \"q\" <x> 'a'"], @"A&amp;B &quot;q&quot; &lt;x&gt; &#39;a&#39;", "explicit HTML expectation");
+
+	// Flow and facsimile escaping through a real document export with markup,
+	// control, Unicode, a surrogate pair and a newline in one label.
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"escape.sqlite"]];
+	MAD_ESC_CHECK(MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT);",
+		@"INSERT INTO items VALUES (1, 'alpha');"]), "escaping source written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Escaping.mad", sourceURL, @"items", @[@"id", @"name"], &errorDescription);
+	MAD_ESC_CHECK(document != nil, "escaping document opened");
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqDocumentSection *detail = model.hasDetailSection;
+	MAD_ESC_CHECK(detail != nil, "escaping detail band exists");
+	if (detail == nil) return;
+	unichar sampleUnits[] = {'R','&','D',' ','<','x','>',' ','"','q','"',' ','\'','a','\'',' ',0x0001,' ',
+							 'C','a','f',0x00E9,' ',0xD83D,0xDE00,'\n','n','e','x','t'};
+	NSString *displayText = MADPreparedEscapingUnits(sampleUnits, sizeof(sampleUnits) / sizeof(sampleUnits[0]));
+	RptqDocumentElementLabel *label =
+		(RptqDocumentElementLabel *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentElementLabel class]) identifier:0];
+	label.type = MADPrintPageElementTypeLabelStatic;
+	label.text = displayText;
+	MADPreparedTestAddElement(context, detail, label, 8, 2, 260, 20);
+	NSError *error = nil;
+	MAD_ESC_CHECK([context save:&error], "escaping document saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_ESC_CHECK(MAD_ESC_REFRESH(document, &error), "escaping document refreshed");
+	NSString *expectedHTML = MADPreparedReferenceHTML(displayText);
+	NSArray *formats = @[@"json-report", @"html", @"html-flow"];
+	for (NSString *format in formats) {
+		NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:
+			[NSString stringWithFormat:@"out.%@", format]]];
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat:format];
+		MAD_ESC_CHECK(exporterClass != Nil, "escaping exporter registered");
+		if (exporterClass == Nil) continue;
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		NSError *exportError = nil;
+		MAD_ESC_CHECK([exporter exportDocument:document toURL:url options:MADReportExportOptionsDeterministic error:&exportError],
+					   "escaping export succeeds");
+		NSData *bytes = [NSData dataWithContentsOfURL:url];
+		MAD_ESC_CHECK(bytes != nil, "escaping export produced bytes");
+		if (bytes == nil) continue;
+		if ([format isEqualToString:@"html"] || [format isEqualToString:@"html-flow"]) {
+			NSString *text = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+			MAD_ESC_CHECK(text != nil && [text rangeOfString:expectedHTML].location != NSNotFound,
+						   "HTML family export carries the expected escaped label text");
+		} else {
+			NSString *raw = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+			NSString *quoted = [MADReportExporterJSON quotedString:displayText];
+			MAD_ESC_CHECK(raw != nil && [raw rangeOfString:quoted].location != NSNotFound,
+						   "json-report raw bytes carry the escaped string");
+			id parsed = [NSJSONSerialization JSONObjectWithData:bytes options:0 error:NULL];
+			BOOL found = NO;
+			if ([parsed isKindOfClass:[NSDictionary class]]) {
+				for (NSDictionary *page in parsed[@"report"][@"pages"]) {
+					for (NSDictionary *section in page[@"sections"]) {
+						for (NSDictionary *row in section[@"rows"]) {
+							for (NSDictionary *line in row[@"lines"]) {
+								if ([line[@"text"] isKindOfClass:[NSString class]] &&
+									[line[@"text"] isEqualToString:displayText]) found = YES;
+							}
+						}
+					}
+				}
+			}
+			MAD_ESC_CHECK(found, "json-report parsed value equals the original Unicode/control text");
+		}
+	}
+}
+
 @implementation MADReportExporterTests
 
 #pragma mark - The registry
@@ -6570,6 +6767,10 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 
 - (void)testPageBuilderPreparedDefinitionsTrackDefinitionChanges {
 	MADPreparedTestRun();
+}
+
+- (void)testEscapingRunsMatchPriorBehaviorAcrossOutputs {
+	MADPreparedEscapingTestRun();
 }
 
 @end

@@ -327,11 +327,24 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 #pragma mark - JSON spelling
 
 + (NSString *)quotedString:(NSString *)string {
-	NSMutableString *quoted = [NSMutableString stringWithCapacity: string.length + 2];
+	NSUInteger length = string.length;
+	NSMutableString *quoted = [NSMutableString stringWithCapacity: length + 2];
 	[quoted appendString: @"\""];
 	NSUInteger index = 0;
-	while (index < string.length) {
-		unichar character = [string characterAtIndex: index];
+	while (index < length) {
+		// Append the longest ordinary UTF-16 run at once; the escaping switch
+		// below runs only for characters that change the JSON spelling.
+		NSUInteger runStart = index;
+		unichar character = 0;
+		while (index < length) {
+			character = [string characterAtIndex: index];
+			if (character == '"' || character == '\\' || character < 0x20) break;
+			index++;
+		}
+		if (index > runStart) {
+			[quoted appendString: [string substringWithRange: NSMakeRange(runStart, index - runStart)]];
+		}
+		if (index >= length) break;
 		switch (character) {
 			case '"':  [quoted appendString: @"\\\""]; break;
 			case '\\': [quoted appendString: @"\\\\"]; break;
