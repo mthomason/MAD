@@ -39,6 +39,7 @@ extern NSString * const MADDocumentInfoKeyThumbnail;
 - (void)setStatusText:(NSString *)statusText;
 @end
 
+@class MADVisiblePageAggregateScheduler;
 @interface MADocument : UIDocument <UIPrintInteractionControllerDelegate, MADDataProtocol, MADCacheProtocol, MADReportFormatterDataSource, MADPrintPageRendererDataSourceProtocol, MADDocumentDataProtocol, MADDocumentRenderProtocol, MADSQLQueryDocument, MADDocumentPublicationParameterConfiguration>
 
 @property (nonatomic, readonly, strong) MADDesignerQuery *designerQuery;
@@ -56,6 +57,7 @@ extern NSString * const MADDocumentInfoKeyThumbnail;
 @property (readonly, nonatomic)             NSUInteger numberOfPages;
 @property (readonly, nonatomic)             NSUInteger numberOfResults;
 @property (readonly, nonatomic)             CGSize paperSize;
+@property (readwrite, nonatomic, strong, nullable) MADVisiblePageAggregateScheduler *visiblePageAggregateScheduler;
 
 - (void)setPaperType:(MTPaperType)paperType;
 

@@ -46,6 +46,7 @@ typedef BOOL (^MADHeadlessPublicationCommitValidator)(NSURL *cacheDirectory,
 													  NSError * _Nullable * _Nullable error);
 typedef void (^MADHeadlessPublicationCommitObserver)(NSURL *cacheDirectory, NSString *rootGeneration);
 
+@class MADVisiblePageAggregateScheduler;
 @interface MADHeadlessDocument : NSObject <MADDocumentDataProtocol, MADDocumentRenderProtocol, MADDataProtocol, MADCacheProtocol, MADDatabaseResultsProtocol, MADSQLQueryDocument, MADDocumentTransportConfiguration, MADDocumentSessionConnectionConfiguration, MADDocumentSessionCacheConfiguration, MADDocumentPublicationParameterConfiguration>
 
 /// Opens `url`: unarchives the container, opens the portable store inside it
@@ -92,6 +93,7 @@ typedef void (^MADHeadlessPublicationCommitObserver)(NSURL *cacheDirectory, NSSt
 @property (readonly, nonatomic, strong) MADDocumentStore *documentStore;
 @property (readonly, nonatomic, strong) MTPaper *paper;
 @property (readonly, nonatomic) CGSize paperSize;
+@property (readwrite, nonatomic, strong, nullable) MADVisiblePageAggregateScheduler *visiblePageAggregateScheduler;
 
 - (void)setPaperType:(MTPaperType)paperType;
 

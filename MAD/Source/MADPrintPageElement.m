@@ -6,6 +6,7 @@
 //  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 //
 
+#import "MADVisiblePageAggregateScheduler.h"
 #import "MADPrintPageElement.h"
 #import "MADDocumentObjectDataReference.h"
 #import "MADImageResource.h"
@@ -696,6 +697,11 @@ static NSError *MADAggregateElementEnrichedError(NSError *source,
 			if (!usedUnifiedFirstLast) aggregateResult = dataOfInterest[fieldKey];
 		}
 		
+		if ([aggregateResult isKindOfClass:[MADVisiblePageAggregatePending class]]) {
+			self.text = NSLocalizedString(@"Calculating…", @"Pending state shown in place of an aggregate value while the visible page computes it in the background.");
+			self.renderError = nil;
+			return self;
+		}
 		NSError *formatError = nil;
 		NSString *formattedString = nil;
 		if ([definition respondsToSelector: @selector(formattedStringForValue:error:)]) {

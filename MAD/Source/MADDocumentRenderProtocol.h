@@ -32,7 +32,7 @@
 #import <MAD/MADPrintPageRendererDataSource.h>
 #import <MAD/MADReportFormatterDataSourceProtocol.h>
 
-@class MADReportFormatter, MTPaper;
+@class MADReportFormatter, MTPaper, MADVisiblePageAggregateScheduler;
 
 @protocol MADDocumentRenderProtocol <MADDocumentDataProtocol, MADDataProtocol, MADCacheProtocol,
 									  MADPrintPageRendererDataSourceProtocol, MADReportFormatterDataSource>
@@ -99,6 +99,11 @@
 /// Whether the current pin was set explicitly (an export), and so must survive a
 /// following format rather than being re-pinned to the live current result.
 - (BOOL)isRenderResultExplicitlyPinned;
+
+/// Optional visible-page aggregate scheduler attached by a Viewer render
+/// session to the render data source.  Headless/CLI/print/export paths leave it
+/// nil and stay synchronous.
+@property (nonatomic, strong, nullable) MADVisiblePageAggregateScheduler *visiblePageAggregateScheduler;
 
 @end
 

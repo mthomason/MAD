@@ -147,6 +147,7 @@ set(MAD_SOURCES
 	"${SOURCE_DIR}/MADReportExportSource.m"
 	"${SOURCE_DIR}/MADReportExportWriter.m"
 	"${SOURCE_DIR}/MADReportFormatter.m"
+	"${SOURCE_DIR}/MADVisiblePageAggregateScheduler.m"
 	"${SOURCE_DIR}/MADReportFormatterCache.m"
 	"${SOURCE_DIR}/MADReportFormatterState.m"
 	"${SOURCE_DIR}/MADReportLineRepresentation.m"

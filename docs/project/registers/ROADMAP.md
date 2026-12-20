@@ -59,6 +59,11 @@ and `TODO.md` is never edited by agents.
 
 ### Candidates
 
+- **Stage 3E.3B.4 visible-page scheduler candidate (`perf/3e3b4-visible-page-scheduler`).**
+  Bounded UIKit Viewer visible-page aggregate scheduling with shared-engine ownership,
+  pending accessibility, stale delivery rejection and synchronous headless/print/export
+  fallback (`docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`), pending review/merge.
+
 Candidates are evidenced directions awaiting scope approval, not self-starting tasks:
 
 1. **3E.3C.1 SQLite ownership — all targets.** Ownership evidence now identifies

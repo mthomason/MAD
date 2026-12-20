@@ -24,6 +24,7 @@
 
 #import <MAD/MTPaper.h>
 #import <MAD/MADocument.h>
+#import <MAD/MADVisiblePageAggregateScheduler.h>
 
 #import <UIKit/UIAccessibility.h>
 #import <UIKit/UINavigationController.h>
@@ -310,6 +311,9 @@ static inline UIEdgeInsets boundsInsets(CGFloat topLayoutGuide, CGFloat bottomLa
 		}
 		return message;
 	}
+	if (pageView.hasPendingAggregate) {
+		return NSLocalizedString(@"Calculating…", @"Accessible pending value while a visible report page computes an aggregate in the background.");
+	}
 	return NSLocalizedString(@"Content for line number", @"VoiceOver page content for the rendered report page.");
 }
 
@@ -352,6 +356,10 @@ static inline UIEdgeInsets boundsInsets(CGFloat topLayoutGuide, CGFloat bottomLa
 
 - (MADPrintPageRenderer *)printPageRenderer {
 	return [self.delegate printPageRenderer];
+}
+
+- (nullable MADVisiblePageAggregateScheduler *)visiblePageAggregateScheduler {
+	return self.document.visiblePageAggregateScheduler;
 }
 
 @end

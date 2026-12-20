@@ -47,6 +47,14 @@ stages remain unmerged until their pull requests are reviewed and merged.
 
 ## Candidates for upcoming work
 
+- **Visible-page aggregate scheduler (Stage 3E.3B.4 candidate).**
+  `perf/3e3b4-visible-page-scheduler` adds a bounded visible-page scheduler for the
+  UIKit Viewer over shared engine seams: one active operation per session (one global
+  serial worker), coalesced exact keys, latest visible page queued values, localized
+  accessible pending state, stale-delivery rejection on navigation/refresh/edit/
+  replacement/dismissal, and synchronous unchanged headless/print/export paths; see
+  `docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`. Not yet merged.
+
 These are evidenced candidates, not authorization to start them:
 
 - **SQLite ownership (3E.3C.1).** Evidence resolves bundled SQLite 3.53.3 across

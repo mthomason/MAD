@@ -15,6 +15,7 @@
 #import "MADTabBarController.h"
 #import "MADActivityReportPrintPreview.h"
 #import "MADDocumentPageController.h"
+#import "MADReportPageView.h"
 #import "MADPageSlider.h"
 #import "MADSliderPageVertical.h"
 #import "MADLabelStatus.h"
@@ -45,6 +46,7 @@
 #import <MAD/MADReportFormatter.h>
 #import <MAD/MADocument.h>
 #import <MAD/MADocumentResult.h>
+#import <MAD/MADVisiblePageAggregateScheduler.h>
 #import <MAD/MTPaper.h>
 #import <MAD/MADActivityItemProviderPdf.h>
 #import <MAD/MADNotificationDidFormatPage.h>
@@ -117,6 +119,10 @@
 @property (nonatomic, weak, nullable) MADOperationRefreshReload *lastFinishedRefreshOperation;
 @property (nonatomic, weak, nullable) MADRefreshOperationReload *lastFinishedReloadOperation;
 @property (nonatomic, strong, nullable) UITapGestureRecognizer *pageEntryTapRecognizer;
+/// Visible-page aggregate scheduler for the current document/render session.
+/// Created and owned on the main thread; invalidated on refresh, replacement
+/// and dismissal.
+@property (nonatomic, strong, nullable) MADVisiblePageAggregateScheduler *visiblePageAggregateScheduler;
 
 + (void)setNavigationBarAppearanceTinted;
 + (void)setNavigationBarAppearanceHighlighted;

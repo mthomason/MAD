@@ -20,6 +20,7 @@
 #import <MAD/MADImageThumbnail.h>
 #import <MAD/MADPrintPageRenderer.h>
 #import <MAD/MADPrintPageRendererDataSource.h>
+#import <MAD/MADVisiblePageAggregateScheduler.h>
 
 #import <UIKit/UIGraphics.h>
 #import <UIKit/UILabel.h>
@@ -48,6 +49,7 @@ static NSString *MADRenderErrorDetail(NSError * _Nullable error, NSString *fallb
 @property (nonatomic, strong, readwrite, nullable) NSError *renderError;
 @property (nonatomic, strong, nullable) NSError *lastReportedRenderError;
 @property (nonatomic, assign) NSUInteger lastReportedRenderPage;
+@property (nonatomic, assign, readwrite) BOOL hasPendingAggregate;
 + (NSError *)fallbackRenderError;
 - (void)displayRenderFailure:(NSError *)error;
 - (void)notifyRenderFailure:(NSError *)error pageNumber:(NSUInteger)pageNumber;
@@ -104,10 +106,23 @@ static NSString *MADRenderErrorDetail(NSError * _Nullable error, NSString *fallb
 		MADPrintPageRenderer * _Nullable printPageRenderer = [delegatePage printPageRenderer];
 		if (printPageRenderer == nil) return;
 		NSUInteger pageNumber = [delegatePage pageNumber];
+		MADVisiblePageAggregateScheduler *scheduler = nil;
+		if ([delegatePage respondsToSelector:@selector(visiblePageAggregateScheduler)]) {
+			scheduler = [delegatePage visiblePageAggregateScheduler];
+		}
+		if (scheduler != nil) {
+			[scheduler setVisiblePageIndex:(pageNumber > 0 ? pageNumber - 1 : 0)];
+			[scheduler beginDeferral];
+		}
 		NSError *renderError = nil;
-		if (![printPageRenderer drawPageAtIndex:((NSInteger)pageNumber) - 1
-										 inRect:self.bounds
-										  error:&renderError]) {
+		BOOL drew = [printPageRenderer drawPageAtIndex:((NSInteger)pageNumber) - 1
+												inRect:self.bounds
+												 error:&renderError];
+		if (scheduler != nil) {
+			[scheduler endDeferral];
+		}
+		if (!drew) {
+			self.hasPendingAggregate = NO;
 			NSError *failure = renderError ?: [self.class fallbackRenderError];
 			os_log_error(GetDesignerLog(), "Could not render report page %lu: %@", (unsigned long)pageNumber, failure);
 			[self displayRenderFailure:failure];
@@ -120,8 +135,12 @@ static NSString *MADRenderErrorDetail(NSError * _Nullable error, NSString *fallb
 			self.lastReportedRenderError = nil;
 			self.lastReportedRenderPage = 0;
 		}
+		self.hasPendingAggregate = scheduler != nil && [scheduler hasPendingWorkForVisiblePage];
 
 		if (pageNumber != 1) return;
+		// Do not capture a pending page in the cached thumbnail; a later completed
+		// draw regenerates it from final values.
+		if (self.hasPendingAggregate) return;
 		
 		os_log_debug(GetDesignerLog(), "%s: Drawing thumbnail", __PRETTY_FUNCTION__);
 		MADPrintPageRenderer *renderer = printPageRenderer;
@@ -457,6 +476,9 @@ static NSString *MADRenderErrorDetail(NSError * _Nullable error, NSString *fallb
 
 - (nullable NSString *)accessibilityValue {
 	if (self.renderError == nil) {
+		if (self.hasPendingAggregate) {
+			return NSLocalizedString(@"Calculating…", @"Accessible pending value while a visible report page computes an aggregate in the background.");
+		}
 		return [super accessibilityValue];
 	}
 	return MADRenderErrorDetail(self.renderError,
