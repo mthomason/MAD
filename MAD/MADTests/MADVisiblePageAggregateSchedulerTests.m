@@ -351,16 +351,100 @@
 	}
 	[self waitForExpectations:@[all] timeout:10.0];
 	XCTAssertEqual(seen.count, 65u);
-	XCTAssertEqual(scheduler.cachedValueCount, 64u, @"LRU cache is bounded to 64 exact values");
-	XCTAssertEqual([scheduler lookupValueForKey:@"key-0" outValue:&value outError:&error], MADVisiblePageAggregateStatusNotScheduled);
+	// Every key requested by the visible page is retained while that page stays
+	// visible, even beyond the general 64-entry bound, so a redraw cannot thrash.
+	XCTAssertEqual(scheduler.cachedValueCount, 65u, @"the visible page retains all 65 required keys");
+	XCTAssertEqual([scheduler lookupValueForKey:@"key-0" outValue:&value outError:&error], MADVisiblePageAggregateStatusReady);
 	XCTAssertEqual([scheduler lookupValueForKey:@"key-64" outValue:&value outError:&error], MADVisiblePageAggregateStatusReady);
 	XCTAssertEqualObjects(value, @"key-64");
 	XCTAssertTrue(scheduler.idle);
+	// Leaving the page removes its protection and trims the general LRU to 64.
+	// The two lookups above promoted key-0 and key-64, so key-1 is now oldest.
+	[scheduler setVisiblePageIndex:1];
+	XCTAssertEqual(scheduler.cachedValueCount, 64u, @"the general LRU cache is bounded to 64 exact values");
+	XCTAssertEqual([scheduler lookupValueForKey:@"key-1" outValue:&value outError:&error], MADVisiblePageAggregateStatusNotScheduled);
+	XCTAssertEqual([scheduler lookupValueForKey:@"key-64" outValue:&value outError:&error], MADVisiblePageAggregateStatusReady);
+	XCTAssertEqualObjects(value, @"key-64");
 	// Invalidate clears the cache and drops a pending queue.
 	[scheduler invalidate];
 	XCTAssertEqual(scheduler.cachedValueCount, 0u);
 	XCTAssertEqual([scheduler lookupValueForKey:@"key-64" outValue:&value outError:&error], MADVisiblePageAggregateStatusNotScheduled);
 	[scheduler endDeferral];
+}
+
+- (void)testVisiblePageBeyondCacheLimitSettlesWithoutReevaluationLoop {
+	// A page with 65 and then 200 distinct keys redraws after each delivery, as
+	// the Viewer does.  Every key must settle exactly once without eviction /
+	// recomputation loops or starvation; leaving the page trims to the 64 bound.
+	for (NSNumber *keyCountNumber in @[ @65, @200 ]) {
+		NSUInteger keyCount = keyCountNumber.unsignedIntegerValue;
+		MADVisiblePageAggregateScheduler *scheduler = [[MADVisiblePageAggregateScheduler alloc] init];
+		scheduler.contextProvider = ^NSString * { return @"gen-one-page"; };
+		[scheduler setVisiblePageIndex:0];
+		[scheduler beginDeferral];
+		NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:keyCount];
+		for (NSUInteger i = 0; i < keyCount; i++) [keys addObject:[NSString stringWithFormat:@"k-%lu", (unsigned long)i]];
+		__block NSMutableDictionary<NSString *, NSNumber *> *evaluations = [NSMutableDictionary dictionary];
+		__block NSUInteger redrawPasses = 0;
+		__block BOOL settling = YES;
+		__block NSUInteger pendingDeliveries = 0;
+		XCTestExpectation *done = [self expectationWithDescription:@"all visible-page keys settle"];
+		__block void (^redraw)(void) = nil;
+		redraw = ^{
+			if (!settling) return;
+			redrawPasses++;
+			BOOL anyPending = NO;
+			id value = nil; NSError *error = nil;
+			for (NSString *key in keys) {
+				MADVisiblePageAggregateStatus status = [scheduler requestValueForKey:key
+					pageIndex:0 computeBlock:^id(NSError * __autoreleasing *e) {
+						(void)e;
+						evaluations[key] = @(evaluations[key].unsignedIntegerValue + 1);
+						return key;
+					} outValue:&value outError:&error];
+				if (status == MADVisiblePageAggregateStatusPending) anyPending = YES;
+			}
+			if (!anyPending && pendingDeliveries == 0) {
+				settling = NO;
+				[done fulfill];
+			}
+		};
+		scheduler.deliveryHandler = ^(NSUInteger pageIndex, id<NSCopying> key, id value, NSError *error, BOOL accepted) {
+			(void)pageIndex; (void)key; (void)value; (void)error;
+			XCTAssertTrue(accepted);
+			if (pendingDeliveries > 0) pendingDeliveries--;
+			redraw();
+		};
+		pendingDeliveries = keyCount;
+		redraw();
+		XCTAssertTrue(pendingDeliveries > 0 || ![scheduler idle] || evaluations.count > 0);
+		[self waitForExpectations:@[done] timeout:20.0];
+		BOOL allOnce = evaluations.count == keyCount;
+		for (NSString *key in keys) {
+			if (evaluations[key].unsignedIntegerValue != 1) allOnce = NO;
+		}
+		XCTAssertTrue(allOnce, @"%lu keys: each key evaluated exactly once (%@)", (unsigned long)keyCount, evaluations);
+		XCTAssertTrue(scheduler.idle);
+		XCTAssertEqual(scheduler.totalEvaluationCount, keyCount);
+		XCTAssertEqual(scheduler.completedEvaluationCount, keyCount);
+		XCTAssertEqual(scheduler.acceptedDeliveryCount, keyCount);
+		XCTAssertEqual(scheduler.discardedDeliveryCount, 0u);
+		XCTAssertFalse(scheduler.lastEvaluationRanOnMainThread, @"workers run off the main thread");
+		XCTAssertTrue([scheduler.lastWorkerQueueLabel containsString:@"visible-page-aggregate"],
+					  @"queue label: %@", scheduler.lastWorkerQueueLabel);
+		XCTAssertEqual(scheduler.cachedValueCount, keyCount);
+		XCTAssertGreaterThan(scheduler.peakPendingKeyCount, (NSUInteger)0);
+		id value = nil; NSError *error = nil;
+		for (NSString *key in keys) {
+			XCTAssertEqual([scheduler lookupValueForKey:key outValue:&value outError:&error], MADVisiblePageAggregateStatusReady);
+			XCTAssertEqualObjects(value, key);
+		}
+		// The redraw pass that first requested all keys plus at least one delivery-triggered redraw.
+		XCTAssertGreaterThanOrEqual(redrawPasses, (NSUInteger)2);
+		[scheduler setVisiblePageIndex:1];
+		[scheduler endDeferral];
+		XCTAssertEqual(scheduler.cachedValueCount, 64u, @"leaving the page trims to the general bound");
+	}
 }
 
 

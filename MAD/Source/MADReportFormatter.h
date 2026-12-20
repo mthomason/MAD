@@ -93,6 +93,18 @@ typedef NS_OPTIONS(NSUInteger, MADReportFormatterOptions) {
 - (void)setLayoutSize:(CGSize)layoutSize;
 - (void)setMarginUsingPrintableRect:(CGRect)printableRect;
 
+/// Captures the live formatted layout state (page options, namespace, render
+/// error and result document) so a shared exporter that reformats this
+/// formatter with preview margins can return it to the document's Viewer
+/// layout afterwards.  Answers nil when the formatter has no page layout yet.
+- (nullable id)captureLiveRenderState;
+
+/// Restores a state returned by -captureLiveRenderState.  The previous layout is
+/// reloaded from the document's shared layout cache (or rebuilt when the cache
+/// no longer holds that generation), with the format options, margins and
+/// override namespace the live formatter had before the export.
+- (void)restoreLiveRenderState:(nullable id)state;
+
 - (NSArray *)newObjectArrayKeyValuesForResultRow:(id)resultRow;
 - (void)layoutAddGroupFooterAtLevel:(NSUInteger)groupLevel withRowId:(NSUInteger)rowId;
 

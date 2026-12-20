@@ -52,8 +52,12 @@ stages remain unmerged until their pull requests are reviewed and merged.
   UIKit Viewer over shared engine seams: one active operation per session (one global
   serial worker), coalesced exact keys, latest visible page queued values, localized
   accessible pending state, stale-delivery rejection on navigation/refresh/edit/
-  replacement/dismissal, and synchronous unchanged headless/print/export paths; see
-  `docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`. Not yet merged.
+  replacement/dismissal, visible-page key protection beyond the 64-entry cache bound,
+  window-gated page-view participation, shared exporter live-layout preservation
+  (`BUG-068`), and synchronous unchanged headless/print/export paths; see
+  `docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`. Live Release simulator
+  acceptance on the 331,603-row ledger and full Apple MAD tests passed on the
+  corrected branch; not yet merged.
 - **Cleanup reliability (Stage 3E.3B.4 candidate).** `fix/3e3b4-cleanup-reliability`
   aligns the CLI's `<sqlite3.h>` resolution with the bundled 3.53.3 header, removes
   stale `usr/lib/libsqlite3.tbd` references, makes the MADQL local-timeout interrupt

@@ -61,8 +61,11 @@ and `TODO.md` is never edited by agents.
 
 - **Stage 3E.3B.4 visible-page scheduler candidate (`perf/3e3b4-visible-page-scheduler`).**
   Bounded UIKit Viewer visible-page aggregate scheduling with shared-engine ownership,
-  pending accessibility, stale delivery rejection and synchronous headless/print/export
-  fallback (`docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`), pending review/merge.
+  pending accessibility, stale delivery rejection, visible-page key protection,
+  shared-exporter live-layout preservation (`BUG-068`) and synchronous
+  headless/print/export fallback (`docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`),
+  verified by live Release simulator ledger acceptance and full Apple MAD tests;
+  pending review/merge.
 - **Stage 3E.3B.4 cleanup candidate (`fix/3e3b4-cleanup-reliability`).** CLI SQLite
   header alignment with bundled 3.53.3, removal of stale `libsqlite3.tbd` references,
   deterministic MADQL timeout-test readiness plus independent preparation-deadline

@@ -106,8 +106,13 @@ static NSString *MADRenderErrorDetail(NSError * _Nullable error, NSString *fallb
 		MADPrintPageRenderer * _Nullable printPageRenderer = [delegatePage printPageRenderer];
 		if (printPageRenderer == nil) return;
 		NSUInteger pageNumber = [delegatePage pageNumber];
+		// Only a page view attached to a window is a visible draw.  An offscreen,
+		// detached or stale page view (for example one retained across navigation
+		// and redrawn by UIKit) must not steal visible-page ownership or enter the
+		// visible-page scheduler's deferral bracket.
+		BOOL visibleWindow = (self.window != nil);
 		MADVisiblePageAggregateScheduler *scheduler = nil;
-		if ([delegatePage respondsToSelector:@selector(visiblePageAggregateScheduler)]) {
+		if (visibleWindow && [delegatePage respondsToSelector:@selector(visiblePageAggregateScheduler)]) {
 			scheduler = [delegatePage visiblePageAggregateScheduler];
 		}
 		if (scheduler != nil) {

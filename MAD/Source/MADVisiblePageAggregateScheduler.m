@@ -64,6 +64,14 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 	NSMutableDictionary<id<NSCopying>, MADVisiblePageAggregateComputeBlock> *_pendingComputes;
 	NSMutableArray<id<NSCopying>> *_cacheOrder;
 	NSMutableDictionary<id<NSCopying>, MADVisiblePageAggregateCacheEntry *> *_cacheEntries;
+	NSMutableSet<id<NSCopying>> *_visiblePageKeys;
+	NSUInteger _peakPendingKeyCount;
+	NSUInteger _totalEvaluationCount;
+	NSUInteger _completedEvaluationCount;
+	NSUInteger _acceptedDeliveryCount;
+	NSUInteger _discardedDeliveryCount;
+	BOOL _lastEvaluationRanOnMainThread;
+	NSString *_lastWorkerQueueLabel;
 
 	BOOL _hasActive;
 	id<NSCopying> _activeKey;
@@ -79,7 +87,9 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 		_pendingComputes = [[NSMutableDictionary alloc] init];
 		_cacheOrder = [[NSMutableArray alloc] init];
 		_cacheEntries = [[NSMutableDictionary alloc] init];
+		_visiblePageKeys = [[NSMutableSet alloc] init];
 		_currentContext = @"";
+		_lastWorkerQueueLabel = @"none";
 	}
 	return self;
 }
@@ -88,6 +98,7 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 	// The worker holds only a weak scheduler; an in-flight completion is ignored.
 	[_pendingKeys removeAllObjects];
 	[_pendingComputes removeAllObjects];
+	[_visiblePageKeys removeAllObjects];
 }
 
 #pragma mark - Main-thread state helpers
@@ -108,6 +119,31 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 - (void)clearCachedValues {
 	[_cacheEntries removeAllObjects];
 	[_cacheOrder removeAllObjects];
+	[_visiblePageKeys removeAllObjects];
+}
+
+/// Visible-page redraws may request more distinct keys than the general LRU
+/// bound (for example a page with many aggregate placements).  Keys requested
+/// by the current visible page are protected until the visible page, context or
+/// session changes; otherwise an evicted key would be recomputed on the next
+/// redraw while its replacement evicts another required key, creating an
+/// unbounded evaluation loop.  Protection is bounded by the distinct keys the
+/// page requests and is cleared on page/context change; the general cache is
+/// trimmed back to the 64-entry bound when the page changes.
+- (void)trimCacheToLimit {
+	while (_cacheOrder.count > MADVisiblePageAggregateCacheLimit) {
+		NSUInteger victimIndex = NSNotFound;
+		for (NSUInteger index = 0; index < _cacheOrder.count; index++) {
+			if (![_visiblePageKeys containsObject:_cacheOrder[index]]) {
+				victimIndex = index;
+				break;
+			}
+		}
+		if (victimIndex == NSNotFound) break;
+		id victim = _cacheOrder[victimIndex];
+		[_cacheOrder removeObjectAtIndex:victimIndex];
+		[_cacheEntries removeObjectForKey:victim];
+	}
 }
 
 - (void)syncContextIfNeeded {
@@ -126,6 +162,8 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 	if (_visiblePageIndex != pageIndex) {
 		_visiblePageIndex = pageIndex;
 		[self clearPendingRequests];
+		[_visiblePageKeys removeAllObjects];
+		[self trimCacheToLimit];
 		_epoch += 1;
 	}
 }
@@ -161,11 +199,7 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 	entry.error = error;
 	_cacheEntries[copiedKey] = entry;
 	[_cacheOrder addObject:copiedKey];
-	while (_cacheOrder.count > MADVisiblePageAggregateCacheLimit) {
-		id<NSCopying> victim = _cacheOrder.firstObject;
-		[_cacheOrder removeObjectAtIndex:0];
-		[_cacheEntries removeObjectForKey:victim];
-	}
+	[self trimCacheToLimit];
 }
 
 - (nullable MADVisiblePageAggregateCacheEntry *)cachedEntryForKey:(id<NSCopying>)key {
@@ -199,9 +233,13 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 	_activeEpoch = _epoch;
 	_activeContext = [context copy];
 	uint64_t sequence = ++_activeSequence;
+	_totalEvaluationCount += 1;
 	__weak MADVisiblePageAggregateScheduler *weakSelf = self;
 	dispatch_async(MADVisiblePageAggregateWorkerQueue(), ^{
 		@autoreleasepool {
+			BOOL workerOnMainThread = [NSThread isMainThread];
+			const char *queueLabel = dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
+			NSString *workerQueueLabel = queueLabel != NULL ? [NSString stringWithUTF8String:queueLabel] : @"";
 			NSError *error = nil;
 			id value = nil;
 			@try {
@@ -221,7 +259,8 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 			}
 			NSError *copiedError = [error copy];
 			dispatch_async(dispatch_get_main_queue(), ^{
-				[weakSelf completeSequence:sequence key:key value:copiedValue error:copiedError];
+				[weakSelf completeSequence:sequence key:key value:copiedValue error:copiedError
+						 workerOnMainThread:workerOnMainThread queueLabel:workerQueueLabel ?: @""];
 			});
 		}
 	});
@@ -230,9 +269,15 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 - (void)completeSequence:(uint64_t)sequence
 					 key:(id<NSCopying>)key
 				   value:(nullable id)value
-				   error:(nullable NSError *)error {
+				   error:(nullable NSError *)error
+	   workerOnMainThread:(BOOL)workerOnMainThread
+			  queueLabel:(NSString *)queueLabel {
 	if (![NSThread isMainThread]) return;
 	if (!_hasActive || sequence != _activeSequence || ![(id)_activeKey isEqual:(id)key]) return;
+	_completedEvaluationCount += 1;
+	_lastEvaluationRanOnMainThread = workerOnMainThread;
+	_lastWorkerQueueLabel = [queueLabel copy] ?: @"";
+
 	NSUInteger page = _activePageIndex;
 	uint64_t capturedEpoch = _activeEpoch;
 	NSString *capturedContext = _activeContext;
@@ -247,10 +292,13 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 		[_currentContext isEqualToString:currentContext];
 	BOOL accepted = contextMatches && capturedEpoch == _epoch && page == _visiblePageIndex;
 	if (accepted) {
+		_acceptedDeliveryCount += 1;
 		// Only a completion still owned by the current visible page/context may
 		// publish into the exact-value cache; navigation, refresh, invalidation
 		// and dismissal discard the stale result completely.
 		[self storeCachedValue:value error:error forKey:key];
+	} else {
+		_discardedDeliveryCount += 1;
 	}
 	MADVisiblePageAggregateDeliveryBlock handler = self.deliveryHandler;
 	if (handler != nil) {
@@ -288,7 +336,11 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 	if (pageIndex != _visiblePageIndex) {
 		return MADVisiblePageAggregateStatusNotScheduled;
 	}
-	id<NSCopying> lookupKey = key;
+	id<NSCopying> copiedKey = [(id)key copy];
+	if ([_visiblePageKeys containsObject:copiedKey] == NO) {
+		[_visiblePageKeys addObject:copiedKey];
+	}
+	id<NSCopying> lookupKey = copiedKey;
 	MADVisiblePageAggregateCacheEntry *entry = [self cachedEntryForKey:lookupKey];
 	if (entry != nil) {
 		if (entry.error != nil) {
@@ -305,12 +357,12 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 		[(id)_activeKey isEqual:(id)key]) {
 		return MADVisiblePageAggregateStatusPending;
 	}
-	if ([_pendingKeys containsObject:key]) {
+	if ([_pendingKeys containsObject:copiedKey]) {
 		return MADVisiblePageAggregateStatusPending;
 	}
-	id<NSCopying> copiedKey = [(id)key copy];
 	[_pendingKeys addObject:copiedKey];
 	_pendingComputes[copiedKey] = [computeBlock copy];
+	if (_pendingKeys.count > _peakPendingKeyCount) _peakPendingKeyCount = _pendingKeys.count;
 	[self startNextRequestIfIdle];
 	return MADVisiblePageAggregateStatusPending;
 }
@@ -354,5 +406,13 @@ static dispatch_queue_t MADVisiblePageAggregateWorkerQueue(void) {
 - (NSUInteger)cachedValueCount {
 	return _cacheEntries.count;
 }
+
+- (NSUInteger)peakPendingKeyCount { return _peakPendingKeyCount; }
+- (NSUInteger)totalEvaluationCount { return _totalEvaluationCount; }
+- (NSUInteger)completedEvaluationCount { return _completedEvaluationCount; }
+- (NSUInteger)acceptedDeliveryCount { return _acceptedDeliveryCount; }
+- (NSUInteger)discardedDeliveryCount { return _discardedDeliveryCount; }
+- (BOOL)lastEvaluationRanOnMainThread { return _lastEvaluationRanOnMainThread; }
+- (NSString *)lastWorkerQueueLabel { return _lastWorkerQueueLabel; }
 
 @end

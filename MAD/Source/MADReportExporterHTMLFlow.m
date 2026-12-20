@@ -299,6 +299,7 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 		: nil;
 	FILE *spoolFile = spoolPath.length > 0 ? MADReportExporterHTMLFlowOpenSpool(spoolPath) : NULL;
 	if (spoolFile == NULL) {
+		[builder restoreDocumentRenderState];
 		if (error) {
 			*error = [NSError errorWithDomain: @"MADReportExport" code: 5
 									   userInfo: @{ NSLocalizedDescriptionKey:
@@ -414,6 +415,8 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 			if (spoolPath.length > 0) [[NSFileManager defaultManager] removeItemAtPath: spoolPath error: NULL];
 		}
 		@throw;
+	} @finally {
+		[builder restoreDocumentRenderState];
 	}
 }
 

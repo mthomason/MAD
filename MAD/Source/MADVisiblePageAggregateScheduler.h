@@ -138,6 +138,13 @@ typedef void (^MADVisiblePageAggregateDeliveryBlock)(NSUInteger pageIndex,
 @property (readonly, nonatomic) NSUInteger activeRequestCount;
 @property (readonly, nonatomic) NSUInteger pendingKeyCount;
 @property (readonly, nonatomic) NSUInteger cachedValueCount;
+@property (readonly, nonatomic) NSUInteger peakPendingKeyCount;
+@property (readonly, nonatomic) NSUInteger totalEvaluationCount;
+@property (readonly, nonatomic) NSUInteger completedEvaluationCount;
+@property (readonly, nonatomic) NSUInteger acceptedDeliveryCount;
+@property (readonly, nonatomic) NSUInteger discardedDeliveryCount;
+@property (readonly, nonatomic) BOOL lastEvaluationRanOnMainThread;
+@property (readonly, nonatomic, copy) NSString *lastWorkerQueueLabel;
 
 @end
 

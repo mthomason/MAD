@@ -430,6 +430,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 @property (nonatomic, assign) NSUInteger knownColumnCount;
 @property (nonatomic, copy, nullable) NSSet<NSString *> *knownColumnIdentifiers;
 @property (nonatomic, strong) MADRenderAggregateResultCache *aggregateResultCache;
+@property (nonatomic, strong, nullable) id offlineWorkerSession;
 @end
 
 @protocol MADVisiblePageAggregateEligibility <NSObject>
@@ -441,19 +442,41 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 
 /// Private offline worker: opens a separate read-only document for the same
 /// saved generation, verifies the pinned generation identifier and evaluates
-/// the aggregate on its own table.  Never refreshes, acquires credentials or
-/// touches the Viewer's renderer/UI.  Returns a copyable typed value or fills
-/// the aggregate error.
-static MADResult * _Nullable MADEvaluateAggregateOnOfflineDocument(NSURL * _Nullable fileURL,
-																  NSString * _Nullable expectedGeneration,
-																  NSString *columnKey,
-																  MTAggregateFunctionType function,
-																  MTAggregateGroupByType groupBy,
-																  NSArray * _Nullable groupKeys,
-																  NSArray * _Nullable rowIDs,
-																  NSError * _Nullable __autoreleasing *error) {
+/// aggregates on its own table.  Never refreshes, acquires credentials or
+/// touches the Viewer's renderer/UI.  One session is shared by the compute
+/// blocks of one render data source and generation so a visible page with
+/// several aggregates opens and prepares its private document once instead of
+/// once per placement; the scheduler's single serial worker invokes the session
+/// serially.  Returns copyable typed values or fills the aggregate error.
+@interface MADOfflineAggregateWorkerSession : NSObject
+@property (nonatomic, strong) NSURL *fileURL;
+@property (nonatomic, copy) NSString *expectedGeneration;
+@property (nonatomic, strong, nullable) MADHeadlessDocument *worker;
+@property (nonatomic, strong, nullable) MADDataResult *workerResult;
+- (instancetype)initWithFileURL:(NSURL *)fileURL expectedGeneration:(NSString *)expectedGeneration;
+- (nullable MADResult *)evaluateColumnKey:(NSString *)columnKey
+								 function:(MTAggregateFunctionType)function
+								  groupBy:(MTAggregateGroupByType)groupBy
+								groupKeys:(nullable NSArray *)groupKeys
+								   rowIDs:(nullable NSArray *)rowIDs
+									error:(NSError * _Nullable __autoreleasing *)error;
+@end
+@implementation MADOfflineAggregateWorkerSession
+- (instancetype)initWithFileURL:(NSURL *)fileURL expectedGeneration:(NSString *)expectedGeneration {
+	if (self = [super init]) {
+		_fileURL = fileURL;
+		_expectedGeneration = [expectedGeneration copy];
+	}
+	return self;
+}
+- (nullable MADResult *)evaluateColumnKey:(NSString *)columnKey
+								 function:(MTAggregateFunctionType)function
+								  groupBy:(MTAggregateGroupByType)groupBy
+								groupKeys:(nullable NSArray *)groupKeys
+								   rowIDs:(nullable NSArray *)rowIDs
+									error:(NSError * _Nullable __autoreleasing *)error {
 	NSString *functionName = MADRenderAggregateFunctionName(function);
-	if (fileURL == nil || expectedGeneration.length == 0) {
+	if (self.fileURL == nil || self.expectedGeneration.length == 0) {
 		if (error != NULL) {
 			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
 				NSLocalizedString(@"The aggregate could not be calculated.", @"Error when a report aggregate could not be calculated."),
@@ -462,23 +485,41 @@ static MADResult * _Nullable MADEvaluateAggregateOnOfflineDocument(NSURL * _Null
 		}
 		return nil;
 	}
-	NSError *openError = nil;
-	MADHeadlessDocument *worker = [MADHeadlessDocument documentWithContentsOfURL:fileURL error:&openError];
-	if (worker == nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The aggregate could not be calculated.", @"Error when a report aggregate could not be calculated."),
-				NSLocalizedString(@"The pinned report generation is no longer available.", @"Failure reason when the background aggregate worker cannot open the pinned result."),
-				columnKey, function, openError, 0);
+	if (self.worker == nil) {
+		NSError *openError = nil;
+		MADHeadlessDocument *worker = [MADHeadlessDocument documentWithContentsOfURL:self.fileURL error:&openError];
+		if (worker == nil) {
+			if (error != NULL) {
+				*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+					NSLocalizedString(@"The aggregate could not be calculated.", @"Error when a report aggregate could not be calculated."),
+					NSLocalizedString(@"The pinned report generation is no longer available.", @"Failure reason when the background aggregate worker cannot open the pinned result."),
+					columnKey, function, openError, 0);
+			}
+			return nil;
 		}
-		return nil;
+		id<MADDocumentRenderProtocol> renderWorker = (id<MADDocumentRenderProtocol>)worker;
+		[renderWorker resetCache];
+		[renderWorker prepareForQuery];
+		MADDataResult *workerResult = renderWorker.currentResult;
+		if (workerResult == nil || workerResult.identifier.length == 0 ||
+			![workerResult.identifier isEqualToString:self.expectedGeneration]) {
+			if (error != NULL) {
+				*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+					NSLocalizedString(@"The aggregate could not be calculated.", @"Error when a report aggregate could not be calculated."),
+					NSLocalizedString(@"The report generation could not be pinned for reading.", @"Failure reason when background aggregate generation identity differs."),
+					columnKey, function, nil, 0);
+			}
+			return nil;
+		}
+		self.worker = worker;
+		self.workerResult = workerResult;
 	}
-	id<MADDocumentRenderProtocol> renderWorker = (id<MADDocumentRenderProtocol>)worker;
-	[renderWorker resetCache];
-	[renderWorker prepareForQuery];
-	MADDataResult *workerResult = renderWorker.currentResult;
-	if (workerResult == nil || workerResult.identifier.length == 0 ||
-		![workerResult.identifier isEqualToString:expectedGeneration]) {
+	id<MADDocumentRenderProtocol> renderWorker = (id<MADDocumentRenderProtocol>)self.worker;
+	MADDataResult *workerResult = self.workerResult;
+	if (renderWorker == nil || workerResult == nil ||
+		![workerResult.identifier isEqualToString:self.expectedGeneration]) {
+		self.worker = nil;
+		self.workerResult = nil;
 		if (error != NULL) {
 			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
 				NSLocalizedString(@"The aggregate could not be calculated.", @"Error when a report aggregate could not be calculated."),
@@ -517,6 +558,7 @@ static MADResult * _Nullable MADEvaluateAggregateOnOfflineDocument(NSURL * _Null
 	}
 	return value;
 }
+@end
 
 @implementation MADDocumentRenderDataSource
 
@@ -979,10 +1021,21 @@ static MADResult * _Nullable MADEvaluateAggregateOnOfflineDocument(NSURL * _Null
 			NSArray *immutableGroupKeys = groupKeys != nil ? [groupKeys copy] : nil;
 			NSArray *immutableRowIDs = rowIDs != nil ? [rowIDs copy] : nil;
 			NSURL *immutableURL = [documentURL copy];
+			MADOfflineAggregateWorkerSession *session = nil;
+			@synchronized (self) {
+				MADOfflineAggregateWorkerSession *existing = (MADOfflineAggregateWorkerSession *)self.offlineWorkerSession;
+				if (existing == nil ||
+					![[existing fileURL] isEqual:immutableURL] ||
+					![[existing expectedGeneration] isEqualToString:expectedGeneration]) {
+					existing = [[MADOfflineAggregateWorkerSession alloc] initWithFileURL:immutableURL
+																		expectedGeneration:expectedGeneration];
+					self.offlineWorkerSession = existing;
+				}
+				session = existing;
+			}
 			MADVisiblePageAggregateComputeBlock compute = ^id(NSError * _Nullable __autoreleasing *computeError) {
-				return MADEvaluateAggregateOnOfflineDocument(immutableURL, expectedGeneration,
-															 immutableColumnKey, function, groupBy,
-															 immutableGroupKeys, immutableRowIDs, computeError);
+				return [session evaluateColumnKey:immutableColumnKey function:function groupBy:groupBy
+									   groupKeys:immutableGroupKeys rowIDs:immutableRowIDs error:computeError];
 			};
 			id scheduledValue = nil;
 			NSError *scheduledError = nil;

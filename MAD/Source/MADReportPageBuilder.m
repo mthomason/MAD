@@ -93,6 +93,26 @@ static inline CGRect SectionBounds(CGRect pageRect, CGFloat sectionHeight,
 // attributes, and it answers with the styler's or with none.  Adopted here rather than
 // in the header, which is public and MADDocumentObjectDataReference.h is not.
 @interface MADReportPageBuilder () <MADDocumentObjectDataReferenceProtocol>
+@property (nonatomic, strong, nullable) MADReportRenderGuard *renderRestoreGuard;
+@end
+
+@interface MADReportRenderGuard ()
+@property (nonatomic, strong, nullable) MADReportFormatter *formatter;
+@property (nonatomic, strong, nullable) id state;
+@end
+@implementation MADReportRenderGuard
+- (void)restore {
+	MADReportFormatter *formatter = _formatter;
+	id state = _state;
+	_formatter = nil;
+	_state = nil;
+	if (formatter != nil && state != nil) {
+		[formatter restoreLiveRenderState:state];
+	}
+}
+- (void)dealloc {
+	[self restore];
+}
 @end
 
 // Prepared placement inputs for one stable element definition: the element's own
@@ -406,10 +426,33 @@ static uint64_t MADPreparedTableSchemaFingerprint(MADDataTableFast *table) {
 	return builder;
 }
 
++ (nullable MADReportRenderGuard *)newRenderGuardAfterPreparingDocument:(id <MADDocumentRenderProtocol>)document
+																   error:(NSError * _Nullable __autoreleasing *)error {
+	MADReportFormatter *formatter = document.reportFormatter;
+	id state = [formatter captureLiveRenderState];
+	if (![self prepareDocumentForRender: document error: error]) {
+		if (state != nil) [formatter restoreLiveRenderState: state];
+		return nil;
+	}
+	MADReportRenderGuard *guard = [[MADReportRenderGuard alloc] init];
+	guard.formatter = state != nil ? formatter : nil;
+	guard.state = state;
+	return guard;
+}
+
 + (nullable instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document
 									  error:(NSError * _Nullable __autoreleasing *)error {
-	if (![self prepareDocumentForRender: document error: error]) return nil;
-	return [[self alloc] initWithDataSource: document];
+	MADReportRenderGuard *restoreGuard = [self newRenderGuardAfterPreparingDocument: document error: error];
+	if (restoreGuard == nil) return nil;
+	MADReportPageBuilder *builder = [[self alloc] initWithDataSource: document];
+	builder.renderRestoreGuard = restoreGuard;
+	return builder;
+}
+
+- (void)restoreDocumentRenderState {
+	MADReportRenderGuard *guard = self.renderRestoreGuard;
+	self.renderRestoreGuard = nil;
+	[guard restore];
 }
 
 - (instancetype)initWithDataSource:(NSObject <MADPrintPageRendererDataSourceProtocol> *)dataSource {
