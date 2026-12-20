@@ -76,8 +76,8 @@ gitignored local-only scratch; they are not in version control.
   report element and extension boundary map, verified element behavior and
   open findings.
 * [MAD_CLEANUP_RELIABILITY.md](design/MAD_CLEANUP_RELIABILITY.md) — SQLite
-  header alignment for the CLI, MADQL timeout test readiness and malformed
-  binding fail-closed proposal.
+  header alignment for the CLI, MADQL timeout test readiness and implemented
+  fail-closed canonical binding contract (BUG-067).
 
 ## Build
 

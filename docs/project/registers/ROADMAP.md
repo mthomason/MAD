@@ -59,11 +59,13 @@ and `TODO.md` is never edited by agents.
 
 ### Candidates
 
-- **Stage 3E.3B.4 cleanup candidate (`fix/3e3b4-cleanup-reliability`).** CLI SQLite
-  header alignment with bundled 3.53.3, removal of stale `libsqlite3.tbd` references,
-  deterministic MADQL timeout-test readiness plus independent preparation-deadline
-  coverage, and malformed binding fail-closed characterization (`BUG-067`,
-  `docs/project/design/MAD_CLEANUP_RELIABILITY.md`), pending review/merge.
+- **Stage 3E.3B.4 binding candidate (`fix/3e3b4-bug067`).** Implements the
+  fail-closed canonical binding contract (`BUG-067`, `docs/project/design/MAD_CLEANUP_RELIABILITY.md`):
+  malformed datatype/value pairs refuse before binding in Debug and Release with a
+  payload-free error, decoded archives revalidate, placeholder counts are checked and
+  reused failed bulk statements clear bindings; valid values and genuine SQL NULL are
+  preserved. CLI SQLite header alignment and timeout-test readiness are merged via
+  PR #134; this candidate is pending review/merge.
 
 Candidates are evidenced directions awaiting scope approval, not self-starting tasks:
 

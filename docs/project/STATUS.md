@@ -47,12 +47,15 @@ stages remain unmerged until their pull requests are reviewed and merged.
 
 ## Candidates for upcoming work
 
-- **Cleanup reliability (Stage 3E.3B.4 candidate).** `fix/3e3b4-cleanup-reliability`
-  aligns the CLI's `<sqlite3.h>` resolution with the bundled 3.53.3 header, removes
-  stale `usr/lib/libsqlite3.tbd` references, makes the MADQL local-timeout interrupt
-  test readiness deterministic with an independent preparation-deadline and positive
-  control, and characterizes Release malformed-binding NULL substitution for owner
-  review (`BUG-067`, `docs/project/design/MAD_CLEANUP_RELIABILITY.md`); not yet merged.
+- **Fail-closed canonical binding contract (Stage 3E.3B.4 correction candidate).**
+  `fix/3e3b4-bug067` implements BUG-067: malformed datatype/value pairings are
+  refused in Debug and Release with a payload-free `MADDatabaseDataBindingErrorMalformedValuePairing`
+  (code 9) before any SQLite bind call, decoded binding archives are revalidated,
+  binary placeholder counts are checked and failed bulk statements clear bindings;
+  legitimate values and genuine SQL NULL remain unchanged. Merged cleanup #134
+  supplied the CLI SQLite header alignment, timeout-test readiness and binding
+  characterization (`docs/project/design/MAD_CLEANUP_RELIABILITY.md`); this
+  candidate is pending review/merge.
 
 These are evidenced candidates, not authorization to start them:
 
