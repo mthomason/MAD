@@ -56,6 +56,7 @@
 #import <Foundation/NSDecimal.h>
 #import <Foundation/NSDecimalNumber.h>
 #include <math.h>
+#include <stdint.h>
 
 #import <string.h>
 #import <stdlib.h>
@@ -457,6 +458,225 @@ static void MADSQLiteDecimalSumFinal(sqlite3_context *context) {
 	sqlite3_result_text(context, text.UTF8String, -1, SQLITE_TRANSIENT);
 }
 
+// Exact AVG division (BUG-062).  NSDecimalNumber division truncates the
+// quotient to 38 significant digits before the final representability check,
+// so a near-limit average could be accepted as a silently truncated value.
+// The accumulator's sum is already an exact canonical decimal and the count is
+// exact, so compute the scale-six half-away-from-zero quotient with fixed
+// unsigned decimal limbs and let MADDecimalCanonicalString decide whether the
+// rounded result is representable under the existing contract.
+#define MADSQLiteDecimalBigLimbs 12
+
+typedef struct {
+	uint32_t limbs[MADSQLiteDecimalBigLimbs];
+	int count;
+} MADSQLiteDecimalBigNumber;
+
+static BOOL MADSQLiteDecimalBigMultiplyAdd(MADSQLiteDecimalBigNumber *value, uint32_t multiplier, uint32_t addend) {
+	uint64_t carry = addend;
+	for (int index = 0; index < value->count; index++) {
+		uint64_t part = (uint64_t)value->limbs[index] * multiplier + carry;
+		value->limbs[index] = (uint32_t)(part % 1000000000ULL);
+		carry = part / 1000000000ULL;
+	}
+	while (carry > 0) {
+		if (value->count >= MADSQLiteDecimalBigLimbs) return NO;
+		value->limbs[value->count++] = (uint32_t)(carry % 1000000000ULL);
+		carry /= 1000000000ULL;
+	}
+	return YES;
+}
+
+static BOOL MADSQLiteDecimalBigFromDigits(const char *digits, size_t length, MADSQLiteDecimalBigNumber *value) {
+	value->count = 0;
+	for (size_t index = 0; index < length; index++) {
+		if (digits[index] < '0' || digits[index] > '9') return NO;
+		if (!MADSQLiteDecimalBigMultiplyAdd(value, 10, (uint32_t)(digits[index] - '0'))) return NO;
+	}
+	return YES;
+}
+
+static BOOL MADSQLiteDecimalBigMultiplyPowerOfTen(MADSQLiteDecimalBigNumber *value, NSInteger exponent) {
+	if (exponent < 0 || exponent > 38) return NO;
+	for (NSInteger index = 0; index < exponent; index++) {
+		if (!MADSQLiteDecimalBigMultiplyAdd(value, 10, 0)) return NO;
+	}
+	return YES;
+}
+
+static int MADSQLiteDecimalBigCompare(const MADSQLiteDecimalBigNumber *left, const MADSQLiteDecimalBigNumber *right) {
+	if (left->count != right->count) return left->count < right->count ? -1 : 1;
+	for (int index = left->count - 1; index >= 0; index--) {
+		if (left->limbs[index] != right->limbs[index]) {
+			return left->limbs[index] < right->limbs[index] ? -1 : 1;
+		}
+	}
+	return 0;
+}
+
+// left >= right is required.
+static void MADSQLiteDecimalBigSubtract(MADSQLiteDecimalBigNumber *left, const MADSQLiteDecimalBigNumber *right) {
+	int64_t borrow = 0;
+	for (int index = 0; index < left->count; index++) {
+		int64_t part = (int64_t)left->limbs[index] - (index < right->count ? (int64_t)right->limbs[index] : 0) - borrow;
+		if (part < 0) {
+			part += 1000000000LL;
+			borrow = 1;
+		} else {
+			borrow = 0;
+		}
+		left->limbs[index] = (uint32_t)part;
+	}
+	while (left->count > 0 && left->limbs[left->count - 1] == 0) left->count--;
+}
+
+static BOOL MADSQLiteDecimalBigMultiplySmall(const MADSQLiteDecimalBigNumber *source, uint32_t factor, MADSQLiteDecimalBigNumber *result) {
+	*result = *source;
+	if (result->count == 0 || factor == 0) {
+		result->count = 0;
+		return YES;
+	}
+	return MADSQLiteDecimalBigMultiplyAdd(result, factor, 0);
+}
+
+static void MADSQLiteDecimalBigToString(const MADSQLiteDecimalBigNumber *value, char *buffer, size_t size) {
+	if (size == 0) return;
+	if (value->count == 0) {
+		buffer[0] = '0';
+		if (size > 1) buffer[1] = '\0';
+		return;
+	}
+	int written = snprintf(buffer, size, "%u", value->limbs[value->count - 1]);
+	if (written < 0 || (size_t)written >= size) return;
+	for (int index = value->count - 2; index >= 0; index--) {
+		int added = snprintf(buffer + written, size - (size_t)written, "%09u", value->limbs[index]);
+		if (added < 0 || (size_t)added >= size - (size_t)written) return;
+		written += added;
+	}
+}
+
+static BOOL MADSQLiteDecimalParseCanonicalDigits(NSString *canonical, BOOL *negative, MADSQLiteDecimalBigNumber *significand, NSInteger *fractionDigits) {
+	const char *raw = canonical.UTF8String;
+	if (raw == NULL) return NO;
+	size_t length = strlen(raw);
+	if (length == 0) return NO;
+	size_t index = 0;
+	BOOL isNegative = NO;
+	if (raw[index] == '-') {
+		isNegative = YES;
+		index++;
+	}
+	significand->count = 0;
+	BOOL seenDigit = NO;
+	BOOL seenDot = NO;
+	NSInteger scale = 0;
+	for (; index < length; index++) {
+		char character = raw[index];
+		if (character >= '0' && character <= '9') {
+			seenDigit = YES;
+			if (!MADSQLiteDecimalBigMultiplyAdd(significand, 10, (uint32_t)(character - '0'))) return NO;
+			if (seenDot) scale++;
+		} else if (character == '.' && !seenDot) {
+			seenDot = YES;
+		} else {
+			return NO;
+		}
+	}
+	if (!seenDigit) return NO;
+	if (negative != NULL) *negative = isNegative;
+	if (fractionDigits != NULL) *fractionDigits = scale;
+	return YES;
+}
+
+// Exact sum / count rounded half away from zero at scale six, canonicalized
+// through the existing representability contract; nil means refuse.
+static NSString *MADSQLiteDecimalRoundedAverage(NSDecimalNumber *sum, unsigned long long count) {
+	if (sum == nil || count == 0) return nil;
+	NSString *canonicalSum = MADDecimalCanonicalString(sum.stringValue);
+	if (canonicalSum == nil) return nil;
+	BOOL negative = NO;
+	MADSQLiteDecimalBigNumber numerator = {0};
+	NSInteger fractionDigits = 0;
+	if (!MADSQLiteDecimalParseCanonicalDigits(canonicalSum, &negative, &numerator, &fractionDigits)) return nil;
+	if (numerator.count == 0) return @"0";
+
+	char countText[32];
+	int countLength = snprintf(countText, sizeof(countText), "%llu", count);
+	if (countLength <= 0 || (size_t)countLength >= sizeof(countText)) return nil;
+	MADSQLiteDecimalBigNumber denominator = {0};
+	if (!MADSQLiteDecimalBigFromDigits(countText, (size_t)countLength, &denominator) || denominator.count == 0) return nil;
+
+	const NSInteger resultScale = 6;
+	if (fractionDigits <= resultScale) {
+		if (!MADSQLiteDecimalBigMultiplyPowerOfTen(&numerator, resultScale - fractionDigits)) return nil;
+	} else {
+		if (!MADSQLiteDecimalBigMultiplyPowerOfTen(&denominator, fractionDigits - resultScale)) return nil;
+	}
+
+	char numeratorDigits[160];
+	MADSQLiteDecimalBigToString(&numerator, numeratorDigits, sizeof(numeratorDigits));
+	size_t numeratorLength = strlen(numeratorDigits);
+
+	MADSQLiteDecimalBigNumber quotient = {0};
+	MADSQLiteDecimalBigNumber remainder = {0};
+	for (size_t index = 0; index < numeratorLength; index++) {
+		if (!MADSQLiteDecimalBigMultiplyAdd(&remainder, 10, (uint32_t)(numeratorDigits[index] - '0'))) return nil;
+		uint32_t low = 0, high = 9;
+		while (low < high) {
+			uint32_t middle = (low + high + 1) / 2;
+			MADSQLiteDecimalBigNumber product = {0};
+			if (!MADSQLiteDecimalBigMultiplySmall(&denominator, middle, &product)) return nil;
+			if (MADSQLiteDecimalBigCompare(&product, &remainder) <= 0) low = middle;
+			else high = middle - 1;
+		}
+		MADSQLiteDecimalBigNumber product = {0};
+		if (!MADSQLiteDecimalBigMultiplySmall(&denominator, low, &product)) return nil;
+		MADSQLiteDecimalBigSubtract(&remainder, &product);
+		if (!MADSQLiteDecimalBigMultiplyAdd(&quotient, 10, low)) return nil;
+	}
+	MADSQLiteDecimalBigNumber twiceRemainder = {0};
+	if (!MADSQLiteDecimalBigMultiplySmall(&remainder, 2, &twiceRemainder)) return nil;
+	if (MADSQLiteDecimalBigCompare(&twiceRemainder, &denominator) >= 0) {
+		if (!MADSQLiteDecimalBigMultiplyAdd(&quotient, 1, 1)) return nil;
+	}
+	if (quotient.count == 0) return @"0";
+
+	char quotientDigits[160];
+	MADSQLiteDecimalBigToString(&quotient, quotientDigits, sizeof(quotientDigits));
+	size_t quotientLength = strlen(quotientDigits);
+	char integerPart[160];
+	char fractionPart[16];
+	size_t integerLength = 0;
+	size_t fractionLength = 0;
+	if (quotientLength <= (size_t)resultScale) {
+		integerPart[integerLength++] = '0';
+		size_t zeros = (size_t)resultScale - quotientLength;
+		for (size_t index = 0; index < zeros; index++) fractionPart[fractionLength++] = '0';
+		for (size_t index = 0; index < quotientLength; index++) fractionPart[fractionLength++] = quotientDigits[index];
+	} else {
+		size_t split = quotientLength - (size_t)resultScale;
+		memcpy(integerPart, quotientDigits, split);
+		integerLength = split;
+		memcpy(fractionPart, quotientDigits + split, (size_t)resultScale);
+		fractionLength = (size_t)resultScale;
+	}
+	while (fractionLength > 0 && fractionPart[fractionLength - 1] == '0') fractionLength--;
+	char output[256];
+	size_t outputLength = 0;
+	if (negative) output[outputLength++] = '-';
+	memcpy(output + outputLength, integerPart, integerLength);
+	outputLength += integerLength;
+	if (fractionLength > 0) {
+		output[outputLength++] = '.';
+		memcpy(output + outputLength, fractionPart, fractionLength);
+		outputLength += fractionLength;
+	}
+	output[outputLength] = '\0';
+	NSString *candidate = [NSString stringWithUTF8String:output];
+	if (candidate == nil) return nil;
+	return MADDecimalCanonicalString(candidate);
+}
+
 static void MADSQLiteDecimalAvgFinal(sqlite3_context *context) {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_decimal_avg_final_calls);
 	void **slot = sqlite3_aggregate_context(context, 0);
@@ -477,43 +697,7 @@ static void MADSQLiteDecimalAvgFinal(sqlite3_context *context) {
 		sqlite3_result_null(context);
 		return;
 	}
-	NSInteger resultScale = 6;
-	if (resultScale > 38) {
-		sqlite3_result_error(context, "The exact decimal AVG result is not representable.", -1);
-		return;
-	}
-	NSString *divisorText = [NSString stringWithFormat:@"%llu", count];
-	NSDecimalNumber *divisor = MADDecimalNumberFromString(divisorText);
-	if (divisor == nil) {
-		sqlite3_result_error(context, "The exact decimal AVG result is not representable.", -1);
-		return;
-	}
-	NSDecimalNumberHandler *handler = [NSDecimalNumberHandler decimalNumberHandlerWithRoundingMode: NSRoundPlain
-																   scale: (short)resultScale
-														raiseOnExactness: NO
-														 raiseOnOverflow: YES
-														raiseOnUnderflow: YES
-														raiseOnDivideByZero: YES];
-	NSDecimalNumber *average = nil;
-	@try {
-		average = [sum decimalNumberByDividingBy: divisor withBehavior: handler];
-	} @catch (NSException *exception) {
-		sqlite3_result_error(context, "The exact decimal AVG result is not representable.", -1);
-		return;
-	}
-	if (average != nil) {
-		// GNUstep's decimalNumberByDividingBy:withBehavior: returns the raw
-		// repeating quotient instead of the handler's rounded result.  Apply the
-		// same declared NSRoundPlain scale-six policy explicitly on every
-		// platform; Apple's handler result is already rounded to this scale.
-		NSDecimal raw = average.decimalValue;
-		if (!NSDecimalIsNotANumber(&raw)) {
-			NSDecimal rounded;
-			NSDecimalRound(&rounded, &raw, (short)resultScale, NSRoundPlain);
-			average = [NSDecimalNumber decimalNumberWithDecimal:rounded];
-		}
-	}
-	NSString *text = average != nil ? MADDecimalCanonicalString(average.stringValue) : nil;
+	NSString *text = MADSQLiteDecimalRoundedAverage(sum, count);
 	if (text == nil) {
 		sqlite3_result_error(context, "The exact decimal AVG result is not representable.", -1);
 		return;

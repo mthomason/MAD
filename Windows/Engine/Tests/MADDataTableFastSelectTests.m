@@ -1203,6 +1203,67 @@ static void testDecimalAggregateContractBoundaries(void) {
 				   [NSDecimalNumber decimalNumberWithString:@"-15.25"], "decimal MIN exact");
 	MAD_PASS_EQUAL(MADSelectDecimalAggregate(minmax, @"mad_decimal_max", nil),
 				   [NSDecimalNumber decimalNumberWithString:@"10"], "decimal MAX exact");
+
+	// BUG-062: the exact half of ...9999.9999 and 0.0000 is ...9999.99995
+	// (39 significant digits at scale six); AVG must refuse instead of returning
+	// the truncated 38-digit quotient, while SUM keeps its exact result.
+	MADDataTableFast *avgLimit = MADSelectDecimalContractTable(directory, tag++,
+		@[@"9999999999999999999999999999999999.9999", @"0.0000"]);
+	error = nil;
+	id avgLimitSum = MADSelectDecimalAggregate(avgLimit, @"mad_decimal_sum", &error);
+	MAD_PASS(error == nil, "BUG-062 reproducer SUM still succeeds");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)avgLimitSum stringValue]),
+				   @"9999999999999999999999999999999999.9999", "BUG-062 reproducer SUM remains exact");
+	error = nil;
+	id avgLimitValue = MADSelectDecimalAggregate(avgLimit, @"mad_decimal_avg", &error);
+	MAD_PASS(avgLimitValue == nil && error != nil, "BUG-062 reproducer AVG is refused");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "BUG-062 refusal error domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorExecuteFailed, "BUG-062 refusal error code");
+
+	MADDataTableFast *negativeAvgLimit = MADSelectDecimalContractTable(directory, tag++,
+		@[@"-9999999999999999999999999999999999.9999", @"-0.0000"]);
+	error = nil;
+	avgLimitValue = MADSelectDecimalAggregate(negativeAvgLimit, @"mad_decimal_avg", &error);
+	MAD_PASS(avgLimitValue == nil && error != nil, "BUG-062 negative reproducer AVG is refused");
+
+	MADDataTableFast *avgIntermediate = MADSelectDecimalContractTable(directory, tag++,
+		@[max38, @"1", [NSString stringWithFormat:@"-%@", max38]]);
+	error = nil;
+	MAD_PASS(MADSelectDecimalAggregate(avgIntermediate, @"mad_decimal_avg", &error) == nil && error != nil,
+			 "intermediate overflow refuses AVG as well as SUM");
+
+	NSArray *avgLimitCases = @[
+		@[@[@"9999999999999999999999999999999999.9998", @"0.0000"], @"4999999999999999999999999999999999.9999", @"representable near-limit neighbor"],
+		@[@[@"-9999999999999999999999999999999999.9998", @"-0.0000"], @"-4999999999999999999999999999999999.9999", @"negative representable neighbor"],
+		@[@[@"99999999999999999999999999999998.246912", @"0.000000"], @"49999999999999999999999999999999.123456", @"exact 38-digit fraction"],
+		@[@[@"-99999999999999999999999999999998.246912", @"0.000000"], @"-49999999999999999999999999999999.123456", @"negative exact fraction"],
+		@[@[@"1.9999995"], @"2", @"positive carry"],
+		@[@[@"-1.9999995"], @"-2", @"negative carry"],
+		@[@[@"99999999999999999999999999999999.999999", @"0"], @"50000000000000000000000000000000", @"large carry"],
+		@[@[@"-99999999999999999999999999999999.999999", @"0"], @"-50000000000000000000000000000000", @"large negative carry"],
+		@[@[@"2.000001", @"0"], @"1.000001", @"positive tie rounds away"],
+		@[@[@"-2.000001", @"0"], @"-1.000001", @"negative tie rounds away"],
+		@[@[@"2.0000008", @"0"], @"1", @"below tie rounds down"],
+		@[@[@"2.0000012", @"0"], @"1.000001", @"above tie rounds up"],
+		@[@[@"-2.0000008", @"0"], @"-1", @"negative below tie"],
+		@[@[@"-2.0000012", @"0"], @"-1.000001", @"negative above tie"],
+		@[@[@"1.123456789"], @"1.123457", @"input scale above six rounds once"],
+		@[@[@"1"], @"1", @"zero-scale input"],
+		@[@[@"-0.0000009", @"0.000000"], @"0", @"tiny negative rounds to canonical zero"],
+		@[@[@"0", @"-0.000000"], @"0", @"signed zeros cancel"],
+		@[@[[NSNull null], @"0"], @"0", @"NULL rows are skipped"],
+	];
+	for (NSArray *pair in avgLimitCases) {
+		MADDataTableFast *table = MADSelectDecimalContractTable(directory, tag++, pair[0]);
+		error = nil;
+		id value = MADSelectDecimalAggregate(table, @"mad_decimal_avg", &error);
+		MAD_PASS(error == nil, "AVG %s succeeds", [pair[2] UTF8String]);
+		MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), pair[1],
+					   "AVG %s matches exact scale-six oracle", [pair[2] UTF8String]);
+	}
+	MADDataTableFast *emptyAvg = MADSelectDecimalContractTable(directory, tag++, @[]);
+	MAD_PASS_EQUAL(MADSelectDecimalAggregate(emptyAvg, @"mad_decimal_avg", nil), [NSNull null],
+				   "empty set AVG is NULL");
 	MADSelectRemoveTempDirectory(directory);
 }
 

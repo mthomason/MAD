@@ -847,6 +847,72 @@ static BOOL MADSelectRawSetTextValue(MADDataTableFast *table, const char *bytes,
 	id maxValue = aggregate(minmax, @"mad_decimal_max", &error);
 	XCTAssertNil(error);
 	XCTAssertEqualObjects(maxValue, [NSDecimalNumber decimalNumberWithString:@"10"]);
+
+	// BUG-062: the exact half of ...9999.9999 and 0.0000 is ...9999.99995
+	// (39 significant digits at scale six); AVG must refuse instead of returning
+	// the truncated 38-digit quotient, while SUM keeps its exact result.
+	MADDataTableFast *avgLimit = tableWithRows(@[@"9999999999999999999999999999999999.9999", @"0.0000"]);
+	error = nil;
+	id avgLimitSum = aggregate(avgLimit, @"mad_decimal_sum", &error);
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)avgLimitSum stringValue]),
+						  @"9999999999999999999999999999999999.9999");
+	error = nil;
+	id avgLimitValue = aggregate(avgLimit, @"mad_decimal_avg", &error);
+	XCTAssertNil(avgLimitValue);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorExecuteFailed);
+	XCTAssertGreaterThan(error.localizedFailureReason.length, 0u);
+
+	MADDataTableFast *negativeAvgLimit = tableWithRows(@[@"-9999999999999999999999999999999999.9999", @"-0.0000"]);
+	error = nil;
+	avgLimitValue = aggregate(negativeAvgLimit, @"mad_decimal_avg", &error);
+	XCTAssertNil(avgLimitValue);
+	XCTAssertNotNil(error);
+
+	// Intermediate SUM overflow still refuses AVG as well as SUM.
+	MADDataTableFast *avgIntermediate = tableWithRows(@[max38, @"1", [NSString stringWithFormat:@"-%@", max38]]);
+	error = nil;
+	XCTAssertNil(aggregate(avgIntermediate, @"mad_decimal_avg", &error));
+	XCTAssertNotNil(error);
+
+	// Representable near-limit neighbors, exact large fractions, carries, ties,
+	// either side of a tie, repeating values, zeros, NULL and empty sets.
+	NSArray<NSArray *> *avgCases = @[
+		@[@"9999999999999999999999999999999999.9998", @"0.0000", @"4999999999999999999999999999999999.9999"],
+		@[@"-9999999999999999999999999999999999.9998", @"-0.0000", @"-4999999999999999999999999999999999.9999"],
+		@[@"99999999999999999999999999999998.246912", @"0.000000", @"49999999999999999999999999999999.123456"],
+		@[@"-99999999999999999999999999999998.246912", @"0.000000", @"-49999999999999999999999999999999.123456"],
+		@[@"1.9999995", @"2"],
+		@[@"-1.9999995", @"-2"],
+		@[@"99999999999999999999999999999999.999999", @"0", @"50000000000000000000000000000000"],
+		@[@"-99999999999999999999999999999999.999999", @"0", @"-50000000000000000000000000000000"],
+		@[@"2.000001", @"0", @"1.000001"],
+		@[@"-2.000001", @"0", @"-1.000001"],
+		@[@"2.0000008", @"0", @"1"],
+		@[@"2.0000012", @"0", @"1.000001"],
+		@[@"-2.0000008", @"0", @"-1"],
+		@[@"-2.0000012", @"0", @"-1.000001"],
+		@[@"1.123456789", @"1.123457"],
+		@[@"1", @"1"],
+		@[@"-0.0000009", @"0.000000", @"0"],
+		@[@"0", @"-0.000000", @"0"],
+		@[[NSNull null], @"0", @"0"],
+	];
+	for (NSArray *pair in avgCases) {
+		NSArray *rows = [pair subarrayWithRange:NSMakeRange(0, pair.count - 1)];
+		NSString *expected = pair.lastObject;
+		MADDataTableFast *table = tableWithRows(rows);
+		error = nil;
+		id value = aggregate(table, @"mad_decimal_avg", &error);
+		XCTAssertNil(error);
+		XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)value stringValue]), expected,
+							  @"AVG oracle for %@", rows);
+	}
+	MADDataTableFast *emptyAvg = tableWithRows(@[]);
+	error = nil;
+	XCTAssertEqualObjects(aggregate(emptyAvg, @"mad_decimal_avg", &error), [NSNull null]);
+	XCTAssertNil(error);
 }
 
 - (void)testRunSelectQueryErrorReportsNonFiniteFloatingAggregateAndUnrepresentableRow {

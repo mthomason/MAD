@@ -346,6 +346,12 @@ def make_fixture(db: Path) -> list[dict]:
     CREATE TABLE decimal_overflow_fraction (
         id INTEGER PRIMARY KEY, amount TEXT MAD_DECIMAL(38,38)
     );
+    CREATE TABLE decimal_avg_limit (
+        id INTEGER PRIMARY KEY, amount TEXT MAD_DECIMAL(38,4)
+    );
+    CREATE TABLE decimal_avg_neighbor (
+        id INTEGER PRIMARY KEY, amount TEXT MAD_DECIMAL(38,4)
+    );
     """)
     staff = []
     idx = 0
@@ -372,6 +378,10 @@ def make_fixture(db: Path) -> list[dict]:
                      [(1, max38), (2, "1"), (3, "-" + max38)])
     conn.executemany("INSERT INTO decimal_overflow_fraction VALUES (?,?)",
                      [(1, "12345678901234567890123456789012345678"), (2, "0.1")])
+    conn.executemany("INSERT INTO decimal_avg_limit VALUES (?,?)",
+                     [(1, "9999999999999999999999999999999999.9999"), (2, "0.0000")])
+    conn.executemany("INSERT INTO decimal_avg_neighbor VALUES (?,?)",
+                     [(1, "9999999999999999999999999999999999.9998"), (2, "0.0000")])
     conn.commit()
     conn.close()
     return staff
@@ -1199,6 +1209,61 @@ def build_decimal_contract(mad: Path, work: Path, env: dict) -> None:
               rc != 0 and not (work / out_name).exists(), (rc, failed))
 
 
+def build_decimal_average_limit(mad: Path, work: Path, env: dict) -> None:
+    """BUG-062: provider-free report rendering and refusal at the 38-digit AVG limit."""
+    names = {}
+    for table, name in (("decimal_avg_limit", "decimal_avg_limit"),
+                        ("decimal_avg_neighbor", "decimal_avg_neighbor")):
+        sql = f"SELECT d.id AS id, d.amount AS amount\nFROM {table} AS d\nORDER BY d.id ASC;\n"
+        base = save_doc(mad, work, env, name + "_base", sql)
+        init = init_layout(mad, work, env, base)
+        keys = {field: field_key(init, field) for field in ("id", "amount")}
+        b = Layout(init)
+        for sec in b.layout["sections"]:
+            if sec["type"] == "report-header":
+                sec["height"] = 30
+        rh = b.sections["report-header"]["id"]
+        b.add("static-label", rh, 6, 2, 50, 16, text="MEAN")
+        b.agg(rh, 58, 2, 240, 16, "mean", keys["amount"], "report")
+        doc = b.apply(mad, work, env, base, name)
+        proc, payload = run_json(mad, ["refresh", doc.name, "--json"], work, env)
+        check(f"{name} refresh succeeds with individually representable rows",
+              proc.returncode == 0 and payload.get("ok") is True, proc.stdout + proc.stderr)
+        names[name] = doc.name
+
+    # The representable near-limit neighbor renders the exact rounded average
+    # from the local cache (no provider access).
+    rc, failed = export(mad, work, env, names["decimal_avg_neighbor"], "json-report",
+                        "decimal_avg_neighbor.json-report.json", expect=None)
+    neighbor_report = work / "decimal_avg_neighbor.json-report.json"
+    records = report_records(json.loads(neighbor_report.read_text(encoding="utf-8"))) \
+        if rc == 0 and neighbor_report.exists() else []
+    values = [dec("9999999999999999999999999999999999.9998"), dec("0.0000")]
+    with decimal.localcontext() as context:
+        context.prec = 100
+        exact_average = (sum(values, decimal.Decimal(0)) / decimal.Decimal(len(values))).quantize(
+            decimal.Decimal("0.000001"), rounding=decimal.ROUND_HALF_UP)
+        expected = format(exact_average.quantize(decimal.Decimal("0.0001"),
+                                                 rounding=decimal.ROUND_HALF_UP), "f")
+    rendered = [section_pairs(rec).get("MEAN") for rec in records if rec["type"] == "ReportHeader"]
+    check("representable near-limit AVG renders the exact oracle value from cache",
+          rc == 0 and bool(rendered) and all(value == expected for value in rendered),
+          (rc, failed, rendered, expected))
+
+    # The unrepresentable exact half must refuse through the renderer and leave
+    # a pre-existing export destination untouched.
+    sentinel = work / "decimal_avg_limit.json-report.json"
+    sentinel_bytes = b"sentinel-export-destination\n"
+    sentinel.write_bytes(sentinel_bytes)
+    rc, failed = export(mad, work, env, names["decimal_avg_limit"], "json-report",
+                        sentinel.name, expect=None)
+    check("unrepresentable near-limit AVG rendered export refuses",
+          rc != 0, (rc, failed))
+    check("failed near-limit AVG export preserves the prior destination",
+          sentinel.exists() and sentinel.read_bytes() == sentinel_bytes,
+          sentinel.read_bytes()[:120] if sentinel.exists() else "missing")
+
+
 def verify_classic(mad: Path, work: Path, env: dict) -> None:
     source = REPO_ROOT / "Samples" / "Reports" / "Chinook-Grouped.mad"
     db_source = REPO_ROOT / "Samples" / "Reports" / "chinook.sqlite3"
@@ -1438,6 +1503,7 @@ def main() -> int:
     text_doc = build_text_probe(mad, work, env)
     verify_refusals(mad, work, env, text_doc)
     build_decimal_contract(mad, work, env)
+    build_decimal_average_limit(mad, work, env)
     verify_classic(mad, work, env)
     if args.diag_mad:
         verify_diag_counts(Path(args.diag_mad).resolve(), work, env, staff_doc.name)
