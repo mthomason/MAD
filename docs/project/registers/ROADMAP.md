@@ -11,7 +11,7 @@ plan for the portable store, which is its own track (§4.2 / `TASKS.md` §9). Wo
 Written 2026-10-01 against `master` at `073bb2e24`; reordered the same day against `master` at
 `c6e5cab0f`, once the user settled what the core task is.
 
-> **Status note (2026-12-14):** This is a historical plan; it is kept for context
+> **Status note (2026-12-14; refreshed 2026-12-20):** The sections below are a historical plan; they are kept for context
 > and is not current status or a task queue. Statements below that the `mad` CLI
 > does not ship, that plaintext `--credentials user:pass` may be accepted, or that
 > the unimplemented CLI surface is two verbs are superseded: the CLI is part of
@@ -25,6 +25,112 @@ Written 2026-10-01 against `master` at `073bb2e24`; reordered the same day again
 > [MAD_CLI_STAGE1_2.md](../design/MAD_CLI_STAGE1_2.md), and
 > [CLI_STAGE2_ACCEPTANCE.md](CLI_STAGE2_ACCEPTANCE.md). The engineering queue is
 > `TASKS.md` and the defect register is `BUGS.md`.
+
+## Current roadmap (2026-12-20)
+
+This is the current planning snapshot. The 2026-10-01 plan below is kept as historical
+context and its anchors remain valid; where it conflicts with this section or
+[STATUS.md](../STATUS.md), the current snapshot and the registers govern. Planning order
+is not authorization to start work; `TASKS.md` remains the approved engineering queue,
+and `TODO.md` is never edited by agents.
+
+### Merged facts
+
+- The portable `.mad` container/store, shared Objective-C/C engine, drivers, exporters,
+  `mad` CLI and all four platform surfaces exist; 0.8.0 shipped composition reports and
+  the version manifest governs intended releases.
+- Integrated master at this date includes the Stage 3E.3B.1 exact aggregate corrections
+  (exact decimal AVG/SUM and scale-six rounding across Apple and GNUstep). Live-provider
+  suites remain conditional on available test servers.
+- Verified result publication, pinned/offline reads, private operation scratch and
+  shared-engine contracts are in force across UIKit, AppKit, WPF/serve and the headless
+  Linux/Windows builds.
+- Layout index/placement caches are derived, disposable and keyed to publication and
+  layout identity; the on-disk layout encoding remains NSKeyedArchiver. No production
+  layout encoding or scheduling change has been adopted.
+
+### Candidates
+
+Candidates are evidenced directions awaiting scope approval, not self-starting tasks:
+
+1. **3E.3C.1 SQLite ownership — all targets.** Resolve compiler/link flags, headers,
+   linked images, runtime source IDs, compile options and handle ownership for Apple
+   device/simulator/AppKit/CLI and Linux/Windows before proposing any vendor, flag or
+   linkage change.
+2. **3E.3C.2 Field types and storage.** Acquired values, explicit interpretation,
+   typed comparison, cache encoding, receipt versioning and canonical export; preserve
+   precision, temporal semantics, offsets where applicable and offline results.
+3. **3E.3D.1 Local organization and independent invalidation.** Separate acquisition,
+   report organization, pagination and appearance dependencies; regroup materialized
+   fields offline when safe and explain when new acquisition is required.
+4. **3E.3D.2 Sampled preview.** Eligible fields under explicit row/byte budgets, sample
+   storage separate from verified results, clear labels for sample counts/totals and
+   opt-in large binary values.
+5. **3E.3D.3 Persistent preview.** AppKit and WPF docked/separate preview preserving UIKit
+   navigation, zoom and fast mode switching; only the latest preview may update the
+   screen and its source must show verified/sample/placeholder state.
+6. **3E.3E Expressions.** Typed formulas and conditional formatting with defined row,
+   group, page and report evaluation contexts (DESIGN-004, DESIGN-007).
+7. **3E.4 Generated layouts.** Printable bounds, wrapping and pagination without losing
+   manual placement or the 11-column overflow case (DESIGN-005).
+8. **3F Data grid.** Bounded grid over a reviewed result, comparing alternate sorting
+   before adding indexes (DESIGN-006).
+9. **3G MADQL exchange.** User-controlled MADQL round trips and the two-database
+   acceptance demonstration.
+10. **Cache and scheduling review.** Disposable 3E.3B.3 layout-storage, decoded-cache and
+    aggregate-scheduling experiments inform an owner decision; do not ship a format or
+    scheduling change before review.
+
+### Owner decisions
+
+Michael retains architecture and merge authority. Decisions that block or reshape the
+candidates:
+
+- SQLite vendor/linkage/flag changes, if the ownership evidence justifies them.
+- Whether to adopt a new derived-layout encoding, with its compatibility, migration and
+  rollback policy; experimental results are input only.
+- DESIGN-008 temporal/type fidelity contract; DESIGN-003 financial decimal mappings;
+  DESIGN-011 group hierarchy/detail ordering; DESIGN-010 UIKit result trust boundary;
+  DESIGN-012 aggregate authoring surface.
+- DESIGN-004/007 formula representation and conditional appearance; DESIGN-005 generated
+  overflow policy; DESIGN-006 bounded grid contract; DESIGN-009 arrangement persistence.
+- Any bounded scheduling strategy for expensive first-page aggregates (no shared mutable
+  renderer state across queues, no added stall on every open).
+
+### Proposals
+
+- Prefer one canonical shared-engine implementation; add platform adapters only for
+  genuine platform needs.
+- For any storage or scheduling proposal, measure against an unchanged baseline on
+  realistic large fixtures, preserve offline results and the previous valid publication,
+  and provide a compatibility and rollback path.
+- Keep PR evidence private and sanitized, bound to the tested head, with one CI snapshot;
+  report failures, skips and platform limitations honestly.
+
+### Platform coverage
+
+| Platform | Surfaces and verification | Current focus |
+|---|---|---|
+| iOS/iPadOS | UIKit Designer/Viewer; simulator suites and native interaction evidence | Preserve ordinary reporting, nested scrolling, zoom, gestures and bounded memory. |
+| macOS | AppKit Designer/Viewer, native CLI; Xcode workspace suites | Print/export, Viewer navigation and layout-dependent rendering share engine contracts. |
+| Windows | WPF Designer/Viewer, `.NET` client, headless engine/CLI; isolated GNUstep/Clang source build and Windows workstation UI checks | Keep provider/transport, serve and WPF preview behavior aligned with the shared engine. |
+| Linux | Headless engine/tests/CLI in the pinned Docker toolchain | Linux suites are the arbiter of headless behavior; full source build is the PR-time gate. |
+
+### Route to retained work
+
+| Retained concern | Read first | Track |
+|---|---|---|
+| Field types and exact values | [ARCHITECTURE.md](../ARCHITECTURE.md), `mad-types`, DESIGN-008 | 3E.3C.2 |
+| Driver fixes | `mad-driver`, `mad-test-lab`, framework suites | 3E.3B follow-ups, 3E.3C.2 |
+| Independent invalidation | `mad-reporting`, `mad-cache`, ARCHITECTURE | 3E.3D.1 |
+| Local grouping | DESIGN-011, `mad-madql`, `mad-reporting` | 3E.3D.1 |
+| Sampled preview | [STATUS.md](../STATUS.md), `mad-performance` | 3E.3D.2 |
+| MADQL | `mad-madql`, public MADQL spec, DESIGN-011 | 3E.3D.1, 3E.3E, 3G |
+| Expressions | DESIGN-004/007, `mad-report-element` | 3E.3E |
+| Data grid | DESIGN-006, `mad-performance` | 3F |
+
+Update this snapshot through `.claude/skills/mad-continuity/SKILL.md` as substantial PRs
+land; keep detailed evidence in the registers or private review material, not here.
 
 ---
 
@@ -237,7 +343,7 @@ the project files are all `CODE_SIGN_IDENTITY`, `PROVISIONING_PROFILE_SPECIFIER`
 missing setting: the file references themselves are not SDK-conditional, so adding the
 `[sdk=macosx*]` arms would not have been enough to link them. See §2.1.
 
-**There is a second `Compressor` on the desktop.** `/Users/michael/Desktop/Compressor` is a
+**There is a second `Compressor` checkout on the desktop.** A separate checkout outside this repository is a
 standalone git repository last touched June 2025; the tree in this workspace is the newer of
 the two (it carries `gettext`, `libffi` and `sqlite3` build outputs the desktop copy lacks, and
 `build_sqlite3.sh` as of 2026-10-01). Which archive actually went into the last shipped build
@@ -668,7 +774,7 @@ tool, for now.
 ## Standing constraints
 
 - Nothing in `Compressor/library` is deleted until the replacement builds every combination.
-- The second `Compressor` at `/Users/michael/Desktop/Compressor` is a separate repository; do not
+- A second `Compressor` checkout on the developer desktop is a separate repository; do not
   delete or reconcile it without asking.
 - `TEST-DB-INFO.md` and `MADDesigner/run.log` stay untracked.
 - `+[NSString stringWithFormat:]` is avoided in this codebase, deliberately — tight loops on a
