@@ -5302,6 +5302,14 @@ static void MADLayoutCacheCorruptionRecoveryTestRun(void) {
 	LC_NOT_NIL(cleanSnapshot, snapshotError ? snapshotError.description : @"clean page snapshot built");
 	NSData *cleanExport = MADLayoutCacheExportJSON(document, @"layout-clean.report.json", NULL);
 	LC_NOT_NIL(cleanExport, "clean export produced");
+#if defined(_WIN32)
+	// Windows refuses to unlink an open SQLite source file; the provider handle
+	// is not needed for derived layout/export after the refresh, so close it
+	// before proving offline recovery from the materialized publication.
+	if ([document.database isKindOfClass:[MADDatabaseSqlite3 class]]) {
+		[(MADDatabaseSqlite3 *)document.database closeDatabaseConnectionIfOpen];
+	}
+#endif
 	LC_CHECK(![[NSFileManager defaultManager] fileExistsAtPath:sourceURL.path] ||
 			 [[NSFileManager defaultManager] removeItemAtURL:sourceURL error:NULL],
 			 "source database removed to prove offline recovery");
