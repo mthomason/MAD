@@ -126,8 +126,8 @@ fixtures exercised the production UIKit Viewer and SQLite aggregate path:
 
 - `sched_stress` (6,659 pages; nested groups, duplicate placements, page/group/
   report aggregates): page-one report-header aggregate showed accessible
-  `Calculating…` feedback after 1.5 ms loop time and completed to exact
-  `83728901.1800`; final page showed pending feedback, rendered 13 aggregate
+  `Calculating…` feedback after 2.95 ms loop time and completed to exact
+  `83728901.1800`; final page showed pending feedback at 7.97 ms loop time, rendered 13 aggregate
   placements matching the independent oracle multiset
   (`262217.2500, 456.0300, 1307605.3600, 5181, 20314.8000 x2, 83728901.1800 x2,
   252.4974, 1.0000, 899.9100, 331603.0000, 1658015`), worker ran off the main
@@ -142,7 +142,7 @@ fixtures exercised the production UIKit Viewer and SQLite aggregate path:
   gap 14.6 ms, main-thread CPU 0.031 s, process CPU 0.53 s; offscreen detached
   draw, zoom 2.0/offset `{37,118}`, and rotation left the visible page settled
   with 0 discarded deliveries.
-- `agg_both` lifecycle: navigating away at 1.0 ms discarded the in-flight value
+- `agg_both` lifecycle: navigating away at 2.2 ms discarded the in-flight value
   and re-evaluating on return settled with exact values; reverse/near-end slider
   scrubs settled on the final page; production refresh during pending published a
   new generation, discarded the stale value and settled the refreshed page;
