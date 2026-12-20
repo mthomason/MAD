@@ -320,6 +320,7 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 			if (body.error != nil) break;
 			if ([MADReportExportCancellation isCurrentCancelled]) {
 				[body closeSpool];
+				[builder restoreDocumentRenderState];
 				if (error) *error = [MADReportExportCancellation currentCancellationError];
 				return NO;
 			}
@@ -330,6 +331,7 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 			}
 			if (page == nil) {
 				[body closeSpool];
+				[builder restoreDocumentRenderState];
 				if (error) {
 					*error = pageError ?: [NSError errorWithDomain: @"MADReportExport"
 															  code: 5
@@ -345,6 +347,7 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 		if (![body finishWriting]) {
 			NSError *bodyError = body.error;
 			[body closeSpool];
+			[builder restoreDocumentRenderState];
 			if (error) *error = bodyError;
 			return NO;
 		}
@@ -365,6 +368,7 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 		writer = [MADReportExportWriter streamingWriterToURL: url error: error];
 		if (writer == nil) {
 			[body closeSpool];
+			[builder restoreDocumentRenderState];
 			return NO;
 		}
 		NSError *writeError = nil;
@@ -402,11 +406,16 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 		[body closeSpool];
 		if (!ok) {
 			[writer cancel];
+			[builder restoreDocumentRenderState];
 			if (error) *error = writeError;
 			return NO;
 		}
-		return [writer finishWithError: error];
+		BOOL finished = [writer finishWithError: error];
+		[builder restoreDocumentRenderState];
+		return finished;
 	} @catch (NSException *exception) {
+		// Avoid @finally: Windows Clang 20.1.8 + GNUstep-2.2 + ARC crashes or
+		// skips @finally cleanup; restore explicitly on normal and exception paths.
 		if (writer != nil) [writer cancel];
 		if (body != nil) {
 			[body closeSpool];
@@ -414,9 +423,8 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 			fclose(spoolFile);
 			if (spoolPath.length > 0) [[NSFileManager defaultManager] removeItemAtPath: spoolPath error: NULL];
 		}
-		@throw;
-	} @finally {
 		[builder restoreDocumentRenderState];
+		@throw;
 	}
 }
 

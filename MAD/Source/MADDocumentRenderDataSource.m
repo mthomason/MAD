@@ -540,9 +540,13 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 																			function:function
 																			 groupBy:groupBy
 																			   error:&evaluationError];
-	} @finally {
+	} @catch (NSException *exception) {
+		// Avoid @finally: Windows Clang 20.1.8 + GNUstep-2.2 + ARC crashes or
+		// skips @finally cleanup.  Unpin in @catch and again after the block.
 		[renderWorker unpinRenderResult];
+		@throw;
 	}
+	[renderWorker unpinRenderResult];
 	if (evaluationError != nil) {
 		if (error != NULL) *error = evaluationError;
 		return nil;
