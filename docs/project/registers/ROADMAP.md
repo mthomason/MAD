@@ -39,23 +39,24 @@ and `TODO.md` is never edited by agents.
 - The portable `.mad` container/store, shared Objective-C/C engine, drivers, exporters,
   `mad` CLI and all four platform surfaces exist; 0.8.0 shipped composition reports and
   the version manifest governs intended releases.
-- Integrated master at this date (`68530a4e6`) includes the Stage 3E.3B.1 exact
+- Integrated master at this date (`66e75c637`) includes the Stage 3E.3B.1 exact
   aggregate corrections (exact decimal AVG/SUM and scale-six rounding across Apple and
   GNUstep), the Stage 3E.3B.2 measured rendering improvements (prepared element
   definitions scoped by revision, page-index builder snapshots, UTF-16 export run
-  appending and Viewer navigation/lifecycle tests) and the continuity package merged by
-  PR #131. Live-provider suites remain conditional on available test servers.
+  appending and Viewer navigation/lifecycle tests), the continuity package merged by
+  PR #131 and PR #132 exact signed row-id corrections. Live-provider suites remain
+  conditional on available test servers.
 - Verified result publication, pinned/offline reads, private operation scratch and
   shared-engine contracts are in force across UIKit, AppKit, WPF/serve and the headless
   Linux/Windows builds.
 - Layout index/placement caches are derived, disposable and keyed to publication and
-  layout identity; the on-disk layout encoding remains NSKeyedArchiver. Stage 3E.3B.3
-  experiments confirmed BUG-065 (missing layout/definition dependency identity) and
-  BUG-066 (damaged page yields partial output), recorded under DESIGN-013; no production
-  layout encoding or scheduling change has been adopted.
-- The Stage 3E.3B.3 production candidate (exact signed 64-bit row ids for BUG-064,
-  render-scoped prepared field metadata, decimal-presentation reductions and register
-  entries) is under review, not yet merged.
+  layout identity; merged master still uses NSKeyedArchiver. The Stage 3E.3B.4 layout
+  candidate (`fix/3e3b4-layout-cache`, code commit `4ae98a70e`) implements DESIGN-013:
+  canonical dependency identity, compact `MADPG001` records in a versioned namespace,
+  open/access validation, one offline rebuild or explicit failure, and a 64 KiB
+  decoded-page LRU (BUG-065/066 fixed on the candidate, pending PR review/merge);
+  the corrective pass adds the independent oracle, corruption/receipt/stream stress
+  coverage, ASan+UBSan/TSan checks and a corrected-head performance recheck.
 
 ### Candidates
 
@@ -98,11 +99,10 @@ Candidates are evidenced directions awaiting scope approval, not self-starting t
    before adding indexes (DESIGN-006).
 9. **3G MADQL exchange.** User-controlled MADQL round trips and the two-database
    acceptance demonstration.
-10. **Cache and scheduling review.** Disposable 3E.3B.3 layout-storage, decoded-cache and
-    aggregate-scheduling experiments inform an owner decision; BUG-065/066 and
-    DESIGN-013 record the confirmed gaps and open choices, and corrected access-pattern
-    experiments belong to the next assignment. Do not ship a format or scheduling change
-    before review.
+10. **Layout-cache and scheduling review.** Review the Stage 3E.3B.4 layout candidate
+    (`docs/project/design/MAD_LAYOUT_CACHE.md`; DESIGN-013 resolved on the candidate,
+    BUG-065/066 pending merge); aggregate visible-page scheduling remains a separate
+    review change. Do not ship a format or scheduling change before review.
 
 ### Owner decisions
 
@@ -110,8 +110,9 @@ Michael retains architecture and merge authority. Decisions that block or reshap
 candidates:
 
 - SQLite vendor/linkage/flag changes, if the ownership evidence justifies them.
-- Whether to adopt a new derived-layout encoding, with its compatibility, migration and
-  rollback policy; experimental results are input only.
+- Review and merge the Stage 3E.3B.4 derived-layout candidate (DESIGN-013, BUG-065/066);
+  compatibility, rollback and the 64 KiB per-cache default are in
+  `docs/project/design/MAD_LAYOUT_CACHE.md`.
 - DESIGN-008 temporal/type fidelity contract; DESIGN-003 financial decimal mappings;
   DESIGN-011 group hierarchy/detail ordering; DESIGN-010 UIKit result trust boundary;
   DESIGN-012 aggregate authoring surface.

@@ -1,6 +1,6 @@
 # Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 
-# The MADSqlite3 subset the Linux build compiles (docs/developers/build/linux.md §9): the 26
+# The MADSqlite3 subset the Linux build compiles (docs/developers/build/linux.md §9): the 27
 # implementation files of the Xcode target's Sources phase -- the framework
 # the CLI's .maddb row cache and .madac render cache are built on.
 #
@@ -18,6 +18,7 @@
 
 set(MADSQLITE3_SOURCES
 	"${SOURCE_DIR}/MADArrayCaching.m"
+	"${SOURCE_DIR}/MADLayoutRecord.m"
 	"${SOURCE_DIR}/MADDataTableFast.m"
 	"${SOURCE_DIR}/MADDataTableObjectEnumerator.m"
 	"${SOURCE_DIR}/MADDataTableSingleColumnEnumerator.m"

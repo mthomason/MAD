@@ -30,10 +30,13 @@
 #import <Foundation/NSNull.h>
 #import <Foundation/NSValue.h>
 #import <Foundation/NSError.h>
+#import <Foundation/NSOrderedSet.h>
 #import <dispatch/dispatch.h>
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADAggregateDiagnostics.h>
 
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 
 static os_log_t caching_log;
@@ -41,6 +44,22 @@ NSString * const MTArrayCachedTableName = @"ac";
 NSString * const MTArrayCachedColumnKey = @"ci";
 NSString * const MTArrayCachedColumnValue = @"ck";
 NSString * const MTArrayCachedExtension = @"madac";
+
+// Selected from corrected Stage 3E.3B.4 measurements (see the layout-cache
+// design record and evidence): smallest budget that keeps page revisits warm.
+// Stage 3E.3B.4 corrected access-pattern experiments selected the smallest
+// budget that retained every measured working set: 64 KiB per cache.  Larger
+// budgets produced no additional hits on the corrected sequences, while 8 MiB
+// raised peak footprint by up to ~9.6 MiB and lengthened eviction spikes.
+const NSUInteger MADArrayCachingDefaultDecodedByteBudget = (NSUInteger)65536;
+const NSUInteger MADArrayCachingMetadataBytesPerEntry = (NSUInteger)128;
+
+// Versioned derived layout store namespace.  The v2 table names and the
+// `_v2_<digest>` file suffix keep older readers from opening these records as
+// legacy NSKeyedArchiver archives in table `ac`.
+static NSString * const MADLayoutPagesTableName = @"layout_pages_v1";
+static NSString * const MADLayoutManifestTableName = @"layout_manifest_v1";
+static const uint32_t MADLayoutManifestFormatVersion = 1;
 
 typedef NS_ENUM(short, MADObjectInitalized) {
 	MADObjectInitalizedYes = 2,
@@ -84,6 +103,23 @@ void sqliteCallbackFunc(void *foo, const char* statement) {
 			unique:(BOOL)unique
 			 error:(NSError * _Nullable __autoreleasing *)error;
 
+// Versioned derived layout store helpers.
+- (BOOL)initializeLayoutDatabaseWithError:(NSError * _Nullable __autoreleasing *)error;
+- (BOOL)layoutOpenDatabaseWithError:(NSError * _Nullable __autoreleasing *)error;
+- (BOOL)layoutCreateSchemaWithError:(NSError * _Nullable __autoreleasing *)error;
+- (BOOL)layoutValidateExistingStoreWithError:(NSError * _Nullable __autoreleasing *)error;
+- (BOOL)layoutPrepareStatementsWithError:(NSError * _Nullable __autoreleasing *)error;
+- (void)layoutFinalizeStatements;
+- (void)layoutCloseDatabase;
+- (void)layoutClearDecodedCache;
+- (void)layoutStoreDecodedObject:(id)object forKey:(NSNumber *)key;
+- (id _Nullable)layoutDecodedObjectForKey:(NSNumber *)key;
+- (id _Nullable)layoutReadObjectAtIndex:(NSUInteger)index error:(NSError * _Nullable __autoreleasing *)error;
+- (BOOL)layoutExecSQL:(const char *)sql error:(NSError * _Nullable __autoreleasing *)error;
+- (uint64_t)layoutManifestChecksumForIdentityDigest:(NSString *)digest pageCount:(uint64_t)pageCount;
+- (void)layoutSetBulkError:(NSError *)error;
+- (NSError *)layoutErrorWithCode:(MADLayoutRecordErrorCode)code reason:(nullable NSString *)reason;
+
 @end
 
 @implementation MADArrayCaching {
@@ -96,6 +132,24 @@ void sqliteCallbackFunc(void *foo, const char* statement) {
 	// Elements unarchived on first read, keyed by index, so a repeated read does not
 	// pay the SQLite round-trip and the unarchive again.  NSNull marks "read, but nil".
 	NSMutableDictionary <NSNumber *, id> *_cachedElements;
+
+	// Versioned derived layout store state.
+	BOOL _usesLayoutRecords;
+	MADLayoutRecordKind _layoutRecordKind;
+	NSString *_layoutIdentityDigest;
+	uint64_t _layoutIdentityHash;
+	NSUInteger _layoutDecodedBudget;
+	NSMutableDictionary <NSNumber *, id> *_layoutDecodedElements;
+	NSMutableOrderedSet <NSNumber *> *_layoutLRUOrder;
+	NSMutableDictionary <NSNumber *, NSNumber *> *_layoutElementCosts;
+	NSUInteger _layoutDecodedBytes;
+	BOOL _layoutBulkOpen;
+	BOOL _layoutBuildFailed;
+	NSUInteger _layoutBulkCount;
+	NSError *_bulkInsertError;
+	sqlite3_stmt *_layoutSelectPage;
+	sqlite3_stmt *_layoutInsertPage;
+	sqlite3_stmt *_layoutInsertManifest;
 }
 
 @dynamic url;
@@ -109,6 +163,15 @@ void sqliteCallbackFunc(void *foo, const char* statement) {
 
 - (void)dealloc {
 	_lastObjectSelected = nil;
+	if (_usesLayoutRecords) {
+		[self layoutFinalizeStatements];
+		_layoutDecodedElements = nil;
+		_layoutLRUOrder = nil;
+		_layoutElementCosts = nil;
+		_layoutIdentityDigest = nil;
+		_bulkInsertError = nil;
+		return;
+	}
 	if (_statementInsert != NULL) {
 		sqlite3_finalize(_statementInsert);
 		sqlite3_finalize(_statementSelect);
@@ -121,6 +184,18 @@ void sqliteCallbackFunc(void *foo, const char* statement) {
 }
 
 - (void)finalizeDatabase {
+	if (_usesLayoutRecords) {
+		[self layoutFinalizeStatements];
+		[self layoutClearDecodedCache];
+		_layoutBulkOpen = NO;
+		_layoutBuildFailed = NO;
+		_layoutBulkCount = 0;
+		_bulkInsertError = nil;
+		// Close the handle so a caller discarding scratch can remove its files
+		// (Windows refuses to delete a file with an open handle).
+		[self layoutCloseDatabase];
+		return;
+	}
 	sqlite3_finalize(_statementInsert);
 	sqlite3_finalize(_statementSelect);
 	sqlite3_finalize(_statementCount);
@@ -160,6 +235,55 @@ void sqliteCallbackFunc(void *foo, const char* statement) {
 		_identifier = [identifier copy];
 		_cachedDelegate = cachedDelegate;
 		_cachedElements = [NSMutableDictionary dictionary];
+	}
+	return self;
+}
+
+- (instancetype)initWithIdentifier:(nonnull NSString *)identifier
+					cachedDelegate:(nonnull id <MADCacheProtocol>)cachedDelegate
+							 types:(nonnull NSSet<Class> *)classes
+						recordKind:(MADLayoutRecordKind)recordKind
+					identityDigest:(nonnull NSString *)identityDigest
+				 decodedByteBudget:(NSUInteger)decodedByteBudget {
+	NSParameterAssert(identifier.length > 0);
+	NSParameterAssert(identityDigest.length == 64);
+	for (NSUInteger i = 0; i < identityDigest.length; i++) {
+		unichar c = [identityDigest characterAtIndex:i];
+		BOOL hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+		NSParameterAssert(hex);
+		(void)hex;
+	}
+	NSParameterAssert(recordKind == MADLayoutRecordKindRowIDs || recordKind == MADLayoutRecordKindSections);
+	if (self = [super init]) {
+		_types = [[NSSet alloc] initWithSet:classes];
+		_state = MADArrayCachingStateInital;
+		_hasNumberOfRows = MADObjectInitalizedNotSets;
+		_numberOfRows = 0;
+		NSAssert(cachedDelegate != nil, @"We need delegate to get cache location.");
+		_archivingQueue = dispatch_queue_create("MADArrayCachingQueue", DISPATCH_QUEUE_SERIAL);
+		_unarchiveQueue = dispatch_queue_create("MADArrayCachingQueueReader", DISPATCH_QUEUE_SERIAL);
+		_statementCount = NULL;
+		_statementInsert = NULL;
+		_statementSelect = NULL;
+		_identifier = [identifier copy];
+		_cachedDelegate = cachedDelegate;
+		_cachedElements = [NSMutableDictionary dictionary];
+		_usesLayoutRecords = YES;
+		_layoutRecordKind = recordKind;
+		_layoutIdentityDigest = [identityDigest copy];
+		_layoutIdentityHash = MADLayoutRecordHashIdentityString(identityDigest);
+		_layoutDecodedBudget = decodedByteBudget;
+		_layoutDecodedElements = [NSMutableDictionary dictionary];
+		_layoutLRUOrder = [NSMutableOrderedSet orderedSet];
+		_layoutElementCosts = [NSMutableDictionary dictionary];
+		_layoutDecodedBytes = 0;
+		_layoutBulkOpen = NO;
+		_layoutBuildFailed = NO;
+		_layoutBulkCount = 0;
+		_bulkInsertError = nil;
+		_layoutSelectPage = NULL;
+		_layoutInsertPage = NULL;
+		_layoutInsertManifest = NULL;
 	}
 	return self;
 }
@@ -217,6 +341,9 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		return NO;
 	}
 #endif
+	if (_usesLayoutRecords) {
+		return [self initializeLayoutDatabaseWithError:error];
+	}
 	NSURL *url = [self url];
 	if (url == nil) {
 		self.state = MADArrayCachingStateUnknown;
@@ -290,10 +417,80 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 }
 
 - (void)beginBulkInserts {
+	if (_usesLayoutRecords) {
+		_layoutBulkOpen = NO;
+		_layoutBuildFailed = NO;
+		_layoutBulkCount = 0;
+		_bulkInsertError = nil;
+		[self layoutClearDecodedCache];
+		NSError *error = nil;
+		if (![self layoutExecSQL:"BEGIN IMMEDIATE;" error:&error]) {
+			_layoutBuildFailed = YES;
+			[self layoutSetBulkError:error];
+			return;
+		}
+		_layoutBulkOpen = YES;
+		return;
+	}
 	[self.database beginBulkInsert];
 }
 
 - (void)endBulkInserts {
+	if (_usesLayoutRecords) {
+		if (!_layoutBulkOpen) {
+			if (_layoutBuildFailed && _bulkInsertError == nil) {
+				[self layoutSetBulkError:[self layoutErrorWithCode:MADLayoutRecordErrorStoreWrite reason:nil]];
+			}
+			return;
+		}
+		BOOL ok = !_layoutBuildFailed;
+		NSError *error = nil;
+		if (ok) {
+			uint64_t checksum = [self layoutManifestChecksumForIdentityDigest:_layoutIdentityDigest pageCount:(uint64_t)_layoutBulkCount];
+			if (_layoutInsertManifest == NULL) {
+				error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema reason:nil];
+				ok = NO;
+			} else {
+				sqlite3_reset(_layoutInsertManifest);
+				sqlite3_clear_bindings(_layoutInsertManifest);
+				int bindResult = sqlite3_bind_int(_layoutInsertManifest, 1, (int)MADLayoutManifestFormatVersion);
+				if (bindResult == SQLITE_OK) bindResult = sqlite3_bind_int(_layoutInsertManifest, 2, (int)_layoutRecordKind);
+				if (bindResult == SQLITE_OK) bindResult = sqlite3_bind_text(_layoutInsertManifest, 3, _layoutIdentityDigest.UTF8String ?: "", -1, SQLITE_TRANSIENT);
+				if (bindResult == SQLITE_OK) bindResult = sqlite3_bind_int64(_layoutInsertManifest, 4, (sqlite3_int64)_layoutBulkCount);
+				if (bindResult == SQLITE_OK) bindResult = sqlite3_bind_int(_layoutInsertManifest, 5, 1);
+				if (bindResult == SQLITE_OK) bindResult = sqlite3_bind_int64(_layoutInsertManifest, 6, (sqlite3_int64)checksum);
+				int stepResult = bindResult == SQLITE_OK ? sqlite3_step(_layoutInsertManifest) : bindResult;
+				sqlite3_reset(_layoutInsertManifest);
+				sqlite3_clear_bindings(_layoutInsertManifest);
+				if (stepResult != SQLITE_DONE) {
+					error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreWrite reason:nil];
+					ok = NO;
+				}
+			}
+		}
+		if (ok) {
+			if (![self layoutExecSQL:"COMMIT;" error:&error]) {
+				[self layoutExecSQL:"ROLLBACK;" error:NULL];
+				ok = NO;
+			}
+		} else {
+			[self layoutExecSQL:"ROLLBACK;" error:NULL];
+		}
+		if (ok) {
+			_numberOfRows = (long long)_layoutBulkCount;
+			_hasNumberOfRows = MADObjectInitalizedYes;
+			self.state = _layoutBulkCount > 0 ? MADArrayCachingStateLoaded : MADArrayCachingStateEmpty;
+			[self layoutClearDecodedCache];
+		} else if (error != nil && _bulkInsertError == nil) {
+			_bulkInsertError = error;
+		} else if (_bulkInsertError == nil) {
+			[self layoutSetBulkError:[self layoutErrorWithCode:MADLayoutRecordErrorStoreWrite reason:nil]];
+		}
+		_layoutBulkOpen = NO;
+		_layoutBuildFailed = NO;
+		_layoutBulkCount = 0;
+		return;
+	}
 	[self.database endBulkInsert];
 	NSURL *url = [self url];
 	[self reopenDatabaseAtUrl: url error: NULL];
@@ -393,7 +590,13 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 
 - (NSURL *)url {
 	NSURL *cachedArrayDirectories = [self.cachedDelegate cachedFilesDirectory];
-	NSString *fileName = [self.identifier stringByAppendingPathExtension:@"madac"];
+	NSString *baseName = self.identifier;
+	if (_usesLayoutRecords) {
+		// Isolated versioned namespace: older readers construct `<identifier>.madac`
+		// and can never open or interpret these records as legacy archives.
+		baseName = [[NSString alloc] initWithFormat:@"%@_v2_%@", self.identifier, _layoutIdentityDigest];
+	}
+	NSString *fileName = [baseName stringByAppendingPathExtension:@"madac"];
 	if (fileName == nil) return nil;
 	_url = [cachedArrayDirectories URLByAppendingPathComponent:fileName isDirectory:NO];
 	return _url;
@@ -427,6 +630,68 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 - (void)addObject:(id _Nonnull)object {
 	_lastObjectSelected = nil;
 	NSAssert(object != nil, @"Need an object.");
+	if (_usesLayoutRecords) {
+		if (!_layoutBulkOpen) {
+			_layoutBuildFailed = YES;
+			if (_bulkInsertError == nil) {
+				[self layoutSetBulkError:[self layoutErrorWithCode:MADLayoutRecordErrorNotInTransaction reason:nil]];
+			}
+			return;
+		}
+		if (_layoutBuildFailed) return;
+		if (_layoutBulkCount > (NSUInteger)INT64_MAX) {
+			_layoutBuildFailed = YES;
+			[self layoutSetBulkError:[self layoutErrorWithCode:MADLayoutRecordErrorCountOverflow reason:nil]];
+			return;
+		}
+		uint64_t pageIndex = (uint64_t)_layoutBulkCount;
+		MADArrayCaching *cache = self;
+		dispatch_sync(self.archivingQueue, ^{
+			@autoreleasepool {
+				NSError *encodeError = nil;
+				NSData *record = nil;
+				if (cache->_layoutRecordKind == MADLayoutRecordKindRowIDs) {
+					record = MADLayoutRecordEncodeRowIDs(object, pageIndex, cache->_layoutIdentityHash, &encodeError);
+				} else {
+					record = MADLayoutRecordEncodeSections(object, pageIndex, cache->_layoutIdentityHash, &encodeError);
+				}
+				if (record == nil) {
+					cache->_layoutBuildFailed = YES;
+					if (encodeError != nil) [cache layoutSetBulkError:encodeError];
+					return;
+				}
+				MAD_AGGREGATE_DIAG_INC(MADDiag_layout_record_encodes);
+				if (cache->_layoutInsertPage == NULL) {
+					cache->_layoutBuildFailed = YES;
+					[cache layoutSetBulkError:[cache layoutErrorWithCode:MADLayoutRecordErrorStoreSchema reason:nil]];
+					return;
+				}
+				sqlite3_stmt *statement = cache->_layoutInsertPage;
+				sqlite3_reset(statement);
+				sqlite3_clear_bindings(statement);
+				if (record.length > (NSUInteger)INT_MAX) {
+					cache->_layoutBuildFailed = YES;
+					[cache layoutSetBulkError:[cache layoutErrorWithCode:MADLayoutRecordErrorCountOverflow reason:nil]];
+					return;
+				}
+				int bindResult = sqlite3_bind_int64(statement, 1, (sqlite3_int64)pageIndex);
+				if (bindResult == SQLITE_OK) bindResult = sqlite3_bind_int(statement, 2, (int)cache->_layoutRecordKind);
+				if (bindResult == SQLITE_OK) bindResult = sqlite3_bind_blob(statement, 3, record.bytes, (int)record.length, SQLITE_TRANSIENT);
+				int stepResult = bindResult == SQLITE_OK ? sqlite3_step(statement) : bindResult;
+				sqlite3_reset(statement);
+				sqlite3_clear_bindings(statement);
+				if (stepResult != SQLITE_DONE) {
+					cache->_layoutBuildFailed = YES;
+					[cache layoutSetBulkError:[cache layoutErrorWithCode:MADLayoutRecordErrorStoreWrite reason:nil]];
+					return;
+				}
+			}
+		});
+		if (!_layoutBuildFailed) {
+			_layoutBulkCount++;
+		}
+		return;
+	}
 	long long numberOfRows = _numberOfRows;
 	sqlite3_stmt *statementInsert = _statementInsert;
 	id objectToAdd = object;
@@ -463,14 +728,51 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 - (id)objectAtIndexedSubscript:(NSUInteger)index { return [self objectAtIndex: index]; }
 
 - (id)objectAtIndex:(NSUInteger)index {
+	id result = nil;
+	[self objectAtIndex:index object:&result error:NULL];
+	return result;
+}
 
-	// The render cache is read many times a second during layout, and the disk read
-	// plus the unarchive dominate each access.  Serve every element from memory after
-	// its first read; NSNull marks an element that was read and came back nil.
+- (BOOL)objectAtIndex:(NSUInteger)index
+				 object:(id _Nullable __autoreleasing * _Nullable)outObject
+				  error:(NSError * _Nullable __autoreleasing *)error {
+	if (outObject != NULL) *outObject = nil;
+	if (error != NULL) *error = nil;
+	if (_usesLayoutRecords) {
+		if (index >= self.count) return YES;
+		NSNumber *key = @(index);
+		id cached = [self layoutDecodedObjectForKey:key];
+		if (cached != nil) {
+			MADIndex *idx = [[MADIndex alloc] initWithIndex:index andObject:cached];
+			self.lastObjectSelected = idx;
+			if (outObject != NULL) *outObject = cached;
+			return YES;
+		}
+		NSError *readError = nil;
+		id result = [self layoutReadObjectAtIndex:index error:&readError];
+		if (result == nil) {
+			if (readError == nil) readError = [self layoutErrorWithCode:MADLayoutRecordErrorStoreRead reason:nil];
+			MAD_AGGREGATE_DIAG_INC(MADDiag_layout_record_validation_failures);
+			if (error != NULL) *error = readError;
+			return NO;
+		}
+		[self layoutStoreDecodedObject:result forKey:key];
+		MADIndex *idx = [[MADIndex alloc] initWithIndex:index andObject:result];
+		self.lastObjectSelected = idx;
+		if (outObject != NULL) *outObject = result;
+		return YES;
+	}
+
+	// Legacy NSKeyedArchiver cache path: the render cache is read many times a
+	// second during layout, and the disk read plus the unarchive dominate each
+	// access.  Serve every element from memory after its first read; NSNull
+	// marks an element that was read and came back nil.
 	NSNumber *key = @(index);
 	id cached = _cachedElements[key];
 	if (cached != nil) {
-		return cached == (id)[NSNull null] ? nil : cached;
+		id result = cached == (id)[NSNull null] ? nil : cached;
+		if (outObject != NULL) *outObject = result;
+		return YES;
 	}
 
 	__block id result = nil;
@@ -481,12 +783,22 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		if (sqlite3_step(statementSelect) == SQLITE_ROW) {
 			const void *blob = sqlite3_column_blob(statementSelect, 0);
 			int bytes = sqlite3_column_bytes(statementSelect, 0);
-			NSData *queryResult = [[NSData alloc] initWithBytes: blob
-														 length: (NSUInteger)bytes];
-			NSError *error = nil;
-			result = [NSKeyedUnarchiver unarchivedObjectOfClasses:self.types fromData:queryResult error:&error];
-			if (error != nil) {
-				os_log_error(caching_log, "NSKeyedArchiver Error: %@", error.localizedDescription);
+			if (blob != NULL && bytes > 0) {
+				NSData *queryResult = [[NSData alloc] initWithBytes: blob
+															 length: (NSUInteger)bytes];
+				if (MADLayoutRecordIsModernRecord(queryResult)) {
+					// A modern record is never interpreted as a legacy archive.
+					MAD_AGGREGATE_DIAG_INC(MADDiag_layout_record_validation_failures);
+					os_log_error(caching_log, "Refusing a modern layout record in the legacy namespace.");
+					result = nil;
+				} else {
+					MAD_AGGREGATE_DIAG_INC(MADDiag_layout_record_legacy_decodes);
+					NSError *unarchiveError = nil;
+					result = [NSKeyedUnarchiver unarchivedObjectOfClasses:self.types fromData:queryResult error:&unarchiveError];
+					if (unarchiveError != nil) {
+						os_log_error(caching_log, "NSKeyedArchiver Error: %@", unarchiveError.localizedDescription);
+					}
+				}
 			}
 		}
 		sqlite3_clear_bindings(statementSelect);
@@ -497,8 +809,8 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 
 	MADIndex *idx = [[MADIndex alloc] initWithIndex:index andObject:result];
 	self.lastObjectSelected = idx;
-
-	return result;
+	if (outObject != NULL) *outObject = result;
+	return YES;
 }
 
 - (id)nextObject {
@@ -508,6 +820,36 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 
 - (BOOL)removeAllObjects {
 	_lastObjectSelected = nil;
+	if (_usesLayoutRecords) {
+		[self layoutClearDecodedCache];
+		BOOL ownTransaction = !_layoutBulkOpen;
+		NSError *error = nil;
+		if (ownTransaction && ![self layoutExecSQL:"BEGIN IMMEDIATE;" error:&error]) {
+			if (_bulkInsertError == nil) _bulkInsertError = error;
+			return NO;
+		}
+		BOOL ok = [self layoutExecSQL:"DELETE FROM layout_pages_v1;" error:&error]
+			&& [self layoutExecSQL:"DELETE FROM layout_manifest_v1;" error:&error];
+		if (ownTransaction) {
+			if (ok && ![self layoutExecSQL:"COMMIT;" error:&error]) ok = NO;
+			if (!ok) {
+				[self layoutExecSQL:"ROLLBACK;" error:NULL];
+				if (_bulkInsertError == nil) _bulkInsertError = error ?: [self layoutErrorWithCode:MADLayoutRecordErrorStoreWrite reason:nil];
+			} else {
+				_numberOfRows = 0;
+				_hasNumberOfRows = MADObjectInitalizedYes;
+				self.state = MADArrayCachingStateEmpty;
+			}
+		} else {
+			if (ok) {
+				_layoutBulkCount = 0;
+			} else {
+				_layoutBuildFailed = YES;
+				if (_bulkInsertError == nil) [self layoutSetBulkError:error ?: [self layoutErrorWithCode:MADLayoutRecordErrorStoreWrite reason:nil]];
+			}
+		}
+		return ok;
+	}
 	_numberOfRows = 0;
 	_hasNumberOfRows = MADObjectInitalizedNotSets;
 	[_cachedElements removeAllObjects];
@@ -521,6 +863,9 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 }
 
 - (NSUInteger)count {
+	if (_usesLayoutRecords) {
+		return (NSUInteger)_numberOfRows;
+	}
 	if (_hasNumberOfRows != MADObjectInitalizedYes) {
 		sqlite_int64 count = 0;
 		sqlite3_stmt *stmt_count = _statementCount;
@@ -541,5 +886,466 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 }
 
 - (BOOL)isEmpty { return _numberOfRows == 0; }
+
+#pragma mark - Versioned derived layout store
+
+- (BOOL)usesLayoutRecords { return _usesLayoutRecords; }
+- (NSURL *)storeURL { return [self url]; }
+- (MADLayoutRecordKind)layoutRecordKind { return _layoutRecordKind; }
+- (NSString *)layoutIdentityDigest { return _layoutIdentityDigest; }
+- (NSUInteger)decodedByteBudget {
+	@synchronized(self) {
+		return _layoutDecodedBudget;
+	}
+}
+
+- (void)setDecodedByteBudget:(NSUInteger)decodedByteBudget {
+	@synchronized(self) {
+		if (_layoutDecodedBudget == decodedByteBudget) return;
+		_layoutDecodedBudget = decodedByteBudget;
+		if (decodedByteBudget == 0) {
+			[self layoutClearDecodedCache];
+			return;
+		}
+		while (_layoutDecodedBytes > decodedByteBudget && _layoutLRUOrder.count > 0) {
+			NSNumber *victimKey = _layoutLRUOrder.firstObject;
+			NSUInteger victimCost = [_layoutElementCosts[victimKey] unsignedIntegerValue];
+			_layoutDecodedBytes = _layoutDecodedBytes >= victimCost ? _layoutDecodedBytes - victimCost : 0;
+			[_layoutDecodedElements removeObjectForKey:victimKey];
+			[_layoutElementCosts removeObjectForKey:victimKey];
+			[_layoutLRUOrder removeObject:victimKey];
+			MAD_AGGREGATE_DIAG_INC(MADDiag_layout_decoded_cache_evictions);
+		}
+	}
+}
+
+- (NSUInteger)decodedByteUsage {
+	@synchronized(self) {
+		return _layoutDecodedBytes;
+	}
+}
+
+- (NSError *)bulkInsertError {
+	@synchronized(self) {
+		return [_bulkInsertError copy];
+	}
+}
+
++ (NSUInteger)estimatedDecodedCostForKind:(MADLayoutRecordKind)kind elementCount:(NSUInteger)elementCount {
+	NSUInteger perItem = kind == MADLayoutRecordKindSections ? 48 : 40;
+	NSUInteger container = 64;
+	NSUInteger base = container + MADArrayCachingMetadataBytesPerEntry;
+	if (elementCount > (NSUIntegerMax - base) / perItem) return NSUIntegerMax;
+	return base + elementCount * perItem;
+}
+
+- (NSError *)layoutErrorWithCode:(MADLayoutRecordErrorCode)code reason:(nullable NSString *)reason {
+	NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+	userInfo[NSLocalizedDescriptionKey] = NSLocalizedString(@"The report could not be rendered.", @"Error when the derived layout store fails.");
+	if (reason.length > 0) userInfo[NSLocalizedFailureReasonErrorKey] = reason;
+	return [NSError errorWithDomain:MADLayoutRecordErrorDomain code:code userInfo:userInfo];
+}
+
+- (void)layoutSetBulkError:(NSError *)error {
+	if (error == nil) return;
+	@synchronized(self) {
+		if (_bulkInsertError == nil) _bulkInsertError = [error copy];
+	}
+}
+
+- (BOOL)layoutExecSQL:(const char *)sql error:(NSError * _Nullable __autoreleasing *)error {
+	sqlite3 *handle = self.database != nil ? (sqlite3 *)self.database->_database : NULL;
+	if (handle == NULL) {
+		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreRead reason:nil];
+		return NO;
+	}
+	char *message = NULL;
+	int result = sqlite3_exec(handle, sql, NULL, NULL, &message);
+	if (result != SQLITE_OK) {
+		if (message != NULL) sqlite3_free(message);
+		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreWrite reason:nil];
+		return NO;
+	}
+	if (message != NULL) sqlite3_free(message);
+	return YES;
+}
+
+- (BOOL)layoutOpenDatabaseWithError:(NSError * _Nullable __autoreleasing *)error {
+	NSURL *url = [self url];
+	if (url == nil) {
+		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema reason:nil];
+		return NO;
+	}
+	MADDatabaseConnection *databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:url];
+	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
+	[database setDatabaseConnection:databaseConnection];
+	BOOL opened = [database openDatabaseWithFlags:(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX)
+											error:error];
+	if (!opened) {
+		[database closeDatabaseConnectionIfOpen];
+		return NO;
+	}
+	sqlite3_busy_timeout((sqlite3 *)database->_database, 5000);
+	self.database = database;
+	return YES;
+}
+
+- (void)layoutCloseDatabase {
+	[self.database closeDatabaseConnectionIfOpen];
+	self.database = nil;
+}
+
+- (void)layoutFinalizeStatements {
+	if (_layoutSelectPage != NULL) { sqlite3_finalize(_layoutSelectPage); _layoutSelectPage = NULL; }
+	if (_layoutInsertPage != NULL) { sqlite3_finalize(_layoutInsertPage); _layoutInsertPage = NULL; }
+	if (_layoutInsertManifest != NULL) { sqlite3_finalize(_layoutInsertManifest); _layoutInsertManifest = NULL; }
+}
+
+- (BOOL)layoutCreateSchemaWithError:(NSError * _Nullable __autoreleasing *)error {
+	static const char *schema =
+		"BEGIN IMMEDIATE;"
+		"CREATE TABLE IF NOT EXISTS layout_pages_v1 ("
+		"page_index INTEGER PRIMARY KEY NOT NULL,"
+		"kind INTEGER NOT NULL,"
+		"record BLOB NOT NULL);"
+		"CREATE TABLE IF NOT EXISTS layout_manifest_v1 ("
+		"id INTEGER PRIMARY KEY CHECK (id = 1),"
+		"format_version INTEGER NOT NULL,"
+		"kind INTEGER NOT NULL,"
+		"identity_digest TEXT NOT NULL,"
+		"page_count INTEGER NOT NULL,"
+		"completed INTEGER NOT NULL,"
+		"manifest_checksum INTEGER NOT NULL);"
+		"COMMIT;";
+	if (![self layoutExecSQL:schema error:error]) {
+		[self layoutExecSQL:"ROLLBACK;" error:NULL];
+		return NO;
+	}
+	return YES;
+}
+
+- (BOOL)layoutPrepareStatementsWithError:(NSError * _Nullable __autoreleasing *)error {
+	sqlite3 *handle = self.database != nil ? (sqlite3 *)self.database->_database : NULL;
+	if (handle == NULL) {
+		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreRead reason:nil];
+		return NO;
+	}
+	static const char *selectPage = "SELECT record FROM layout_pages_v1 WHERE page_index = ?1 AND kind = ?2 LIMIT 1;";
+	static const char *insertPage = "INSERT INTO layout_pages_v1 (page_index, kind, record) VALUES (?1, ?2, ?3);";
+	static const char *insertManifest =
+		"INSERT OR REPLACE INTO layout_manifest_v1 "
+		"(id, format_version, kind, identity_digest, page_count, completed, manifest_checksum) "
+		"VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6);";
+	if (sqlite3_prepare_v2(handle, selectPage, -1, &_layoutSelectPage, NULL) != SQLITE_OK ||
+		sqlite3_prepare_v2(handle, insertPage, -1, &_layoutInsertPage, NULL) != SQLITE_OK ||
+		sqlite3_prepare_v2(handle, insertManifest, -1, &_layoutInsertManifest, NULL) != SQLITE_OK) {
+		[self layoutFinalizeStatements];
+		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema reason:nil];
+		return NO;
+	}
+	return YES;
+}
+
+- (uint64_t)layoutManifestChecksumForIdentityDigest:(NSString *)digest pageCount:(uint64_t)pageCount {
+	static const char prefix[] = "MAD-LAYOUT-MANIFEST-V1";
+	uint64_t hash = MADLayoutRecordHashBytes(prefix, strlen(prefix), MADLayoutRecordChecksumSeed);
+	uint8_t fixed[13];
+	uint32_t version = MADLayoutManifestFormatVersion;
+	fixed[0] = (uint8_t)(version & 0xffu);
+	fixed[1] = (uint8_t)((version >> 8) & 0xffu);
+	fixed[2] = (uint8_t)((version >> 16) & 0xffu);
+	fixed[3] = (uint8_t)((version >> 24) & 0xffu);
+	fixed[4] = (uint8_t)_layoutRecordKind;
+	for (unsigned i = 0; i < 8; i++) fixed[5 + i] = (uint8_t)((pageCount >> (8u * i)) & 0xffu);
+	hash = MADLayoutRecordHashBytes(fixed, sizeof(fixed), hash);
+	NSData *digestData = [digest dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+	if (digestData.length > 0) hash = MADLayoutRecordHashBytes(digestData.bytes, digestData.length, hash);
+	return hash;
+}
+
+- (BOOL)layoutValidateExistingStoreWithError:(NSError * _Nullable __autoreleasing *)error {
+	sqlite3 *handle = (sqlite3 *)self.database->_database;
+	if (handle == NULL) {
+		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema reason:nil];
+		return NO;
+	}
+	BOOL tablesOK = NO;
+	{
+		sqlite3_stmt *statement = NULL;
+		static const char *sql = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('layout_pages_v1','layout_manifest_v1');";
+		if (sqlite3_prepare_v2(handle, sql, -1, &statement, NULL) == SQLITE_OK) {
+			if (sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int(statement, 0) == 2) tablesOK = YES;
+		}
+		if (statement != NULL) sqlite3_finalize(statement);
+	}
+	if (!tablesOK) {
+		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema reason:nil];
+		return NO;
+	}
+
+	uint64_t pageCount = 0;
+	BOOL manifestOK = NO;
+	{
+		sqlite3_stmt *statement = NULL;
+		static const char *sql = "SELECT format_version, kind, identity_digest, page_count, completed, manifest_checksum FROM layout_manifest_v1 WHERE id = 1;";
+		if (sqlite3_prepare_v2(handle, sql, -1, &statement, NULL) == SQLITE_OK) {
+			if (sqlite3_step(statement) == SQLITE_ROW &&
+				sqlite3_column_type(statement, 0) == SQLITE_INTEGER &&
+				sqlite3_column_type(statement, 1) == SQLITE_INTEGER &&
+				sqlite3_column_type(statement, 2) == SQLITE_TEXT &&
+				sqlite3_column_type(statement, 3) == SQLITE_INTEGER &&
+				sqlite3_column_type(statement, 4) == SQLITE_INTEGER &&
+				sqlite3_column_type(statement, 5) == SQLITE_INTEGER) {
+				sqlite3_int64 version = sqlite3_column_int64(statement, 0);
+				sqlite3_int64 kind = sqlite3_column_int64(statement, 1);
+				const unsigned char *digestText = sqlite3_column_text(statement, 2);
+				sqlite3_int64 count = sqlite3_column_int64(statement, 3);
+				sqlite3_int64 completed = sqlite3_column_int64(statement, 4);
+				sqlite3_int64 storedChecksum = sqlite3_column_int64(statement, 5);
+				const char *expectedDigest = _layoutIdentityDigest.UTF8String;
+				if (version == (sqlite3_int64)MADLayoutManifestFormatVersion &&
+					kind == (sqlite3_int64)_layoutRecordKind &&
+					digestText != NULL && expectedDigest != NULL &&
+					strcmp((const char *)digestText, expectedDigest) == 0 &&
+					completed == 1 &&
+					count >= 0 && (uint64_t)count <= (uint64_t)UINT32_MAX &&
+					(uint64_t)storedChecksum == [self layoutManifestChecksumForIdentityDigest:_layoutIdentityDigest pageCount:(uint64_t)count]) {
+					pageCount = (uint64_t)count;
+					manifestOK = YES;
+				}
+			}
+		}
+		if (statement != NULL) sqlite3_finalize(statement);
+	}
+	if (!manifestOK) {
+		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreManifest reason:nil];
+		return NO;
+	}
+
+	BOOL coverageOK = NO;
+	{
+		sqlite3_stmt *statement = NULL;
+		static const char *sql =
+			"SELECT COUNT(*), COALESCE(MIN(page_index), -1), COALESCE(MAX(page_index), -1),"
+			" COALESCE(SUM(CASE WHEN typeof(page_index) != 'integer' THEN 1 ELSE 0 END), 0),"
+			" COALESCE(SUM(CASE WHEN kind != ?1 THEN 1 ELSE 0 END), 0),"
+			" COALESCE(SUM(CASE WHEN typeof(record) != 'blob' OR length(record) < 40 OR length(record) > ?2 THEN 1 ELSE 0 END), 0)"
+			" FROM layout_pages_v1;";
+		if (sqlite3_prepare_v2(handle, sql, -1, &statement, NULL) == SQLITE_OK) {
+			sqlite3_bind_int(statement, 1, (int)_layoutRecordKind);
+			sqlite3_bind_int64(statement, 2, (sqlite3_int64)MADLayoutRecordMaximumBytes);
+			if (sqlite3_step(statement) == SQLITE_ROW) {
+				sqlite3_int64 count = sqlite3_column_int64(statement, 0);
+				sqlite3_int64 minimum = sqlite3_column_int64(statement, 1);
+				sqlite3_int64 maximum = sqlite3_column_int64(statement, 2);
+				sqlite3_int64 badIndexTypes = sqlite3_column_int64(statement, 3);
+				sqlite3_int64 badKinds = sqlite3_column_int64(statement, 4);
+				sqlite3_int64 badRecords = sqlite3_column_int64(statement, 5);
+				BOOL contiguous = pageCount == 0 ? (count == 0 && minimum == -1 && maximum == -1)
+					: (count == (sqlite3_int64)pageCount && minimum == 0 && maximum == (sqlite3_int64)pageCount - 1);
+				if (contiguous && badIndexTypes == 0 && badKinds == 0 && badRecords == 0) coverageOK = YES;
+			}
+		}
+		if (statement != NULL) sqlite3_finalize(statement);
+	}
+	if (!coverageOK) {
+		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreCoverage reason:nil];
+		return NO;
+	}
+	_numberOfRows = (long long)pageCount;
+	_hasNumberOfRows = MADObjectInitalizedYes;
+	self.state = pageCount > 0 ? MADArrayCachingStateLoaded : MADArrayCachingStateEmpty;
+	return YES;
+}
+
+- (BOOL)initializeLayoutDatabaseWithError:(NSError * _Nullable __autoreleasing *)error {
+	self.state = MADArrayCachingStateLoading;
+	NSURL *url = [self url];
+	if (url == nil) {
+		self.state = MADArrayCachingStateUnknown;
+		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema reason:nil];
+		return NO;
+	}
+	NSString *urlPath = url.path;
+	BOOL existed = urlPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:urlPath];
+	if (![self layoutOpenDatabaseWithError:error]) {
+		self.state = MADArrayCachingStateUnknown;
+		return NO;
+	}
+	BOOL ok = NO;
+	if (!existed) {
+		if ([self layoutCreateSchemaWithError:error]) {
+			_numberOfRows = 0;
+			_hasNumberOfRows = MADObjectInitalizedYes;
+			self.state = MADArrayCachingStateEmpty;
+			ok = [self layoutPrepareStatementsWithError:error];
+		}
+	} else {
+		if ([self layoutValidateExistingStoreWithError:error]) {
+			ok = [self layoutPrepareStatementsWithError:error];
+		}
+	}
+	if (!ok) {
+		[self layoutFinalizeStatements];
+		[self layoutCloseDatabase];
+		self.state = MADArrayCachingStateUnknown;
+		return NO;
+	}
+	_bulkInsertError = nil;
+	_layoutBulkOpen = NO;
+	_layoutBuildFailed = NO;
+	_layoutBulkCount = 0;
+	return YES;
+}
+
+- (void)layoutClearDecodedCache {
+	@synchronized(self) {
+		if (_layoutDecodedElements.count > 0) MAD_AGGREGATE_DIAG_INC(MADDiag_layout_decoded_cache_clears);
+		[_layoutDecodedElements removeAllObjects];
+		[_layoutLRUOrder removeAllObjects];
+		[_layoutElementCosts removeAllObjects];
+		_layoutDecodedBytes = 0;
+	}
+}
+
+- (void)purgeDecodedCache {
+	[self layoutClearDecodedCache];
+}
+
+- (id _Nullable)layoutDecodedObjectForKey:(NSNumber *)key {
+	@synchronized(self) {
+		id cached = _layoutDecodedElements[key];
+		if (cached == nil) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_layout_decoded_cache_misses);
+			return nil;
+		}
+		MAD_AGGREGATE_DIAG_INC(MADDiag_layout_decoded_cache_hits);
+		[_layoutLRUOrder removeObject:key];
+		[_layoutLRUOrder addObject:key];
+		return cached;
+	}
+}
+
+- (void)layoutStoreDecodedObject:(id)object forKey:(NSNumber *)key {
+	NSUInteger count = [object isKindOfClass:[NSArray class]] ? [(NSArray *)object count] : 0;
+	NSUInteger cost = [MADArrayCaching estimatedDecodedCostForKind:_layoutRecordKind elementCount:count];
+	@synchronized(self) {
+		if (_layoutDecodedBudget == 0 || cost == NSUIntegerMax || cost > _layoutDecodedBudget) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_layout_decoded_cache_oversized);
+			return;
+		}
+		NSNumber *existingCost = _layoutElementCosts[key];
+		if (existingCost != nil) {
+			NSUInteger old = existingCost.unsignedIntegerValue;
+			_layoutDecodedBytes = _layoutDecodedBytes >= old ? _layoutDecodedBytes - old : 0;
+			[_layoutDecodedElements removeObjectForKey:key];
+			[_layoutLRUOrder removeObject:key];
+			[_layoutElementCosts removeObjectForKey:key];
+		}
+		while (_layoutDecodedBytes > _layoutDecodedBudget - cost && _layoutLRUOrder.count > 0) {
+			NSNumber *victimKey = _layoutLRUOrder.firstObject;
+			NSUInteger victimCost = [_layoutElementCosts[victimKey] unsignedIntegerValue];
+			_layoutDecodedBytes = _layoutDecodedBytes >= victimCost ? _layoutDecodedBytes - victimCost : 0;
+			[_layoutDecodedElements removeObjectForKey:victimKey];
+			[_layoutElementCosts removeObjectForKey:victimKey];
+			[_layoutLRUOrder removeObject:victimKey];
+			MAD_AGGREGATE_DIAG_INC(MADDiag_layout_decoded_cache_evictions);
+		}
+		if (_layoutDecodedBytes > _layoutDecodedBudget - cost) return;
+		_layoutDecodedElements[key] = object;
+		_layoutElementCosts[key] = @(cost);
+		[_layoutLRUOrder addObject:key];
+		_layoutDecodedBytes += cost;
+		MAD_AGGREGATE_DIAG_MAX(MADDiag_layout_decoded_cache_peak_bytes, _layoutDecodedBytes);
+	}
+}
+
+- (id _Nullable)layoutReadObjectAtIndex:(NSUInteger)index error:(NSError * _Nullable __autoreleasing *)error {
+	__block id result = nil;
+	__block NSError *readError = nil;
+	MADArrayCaching *cache = self;
+	__block MADLayoutRecordKind kind = _layoutRecordKind;
+	__block uint64_t identityHash = _layoutIdentityHash;
+	dispatch_sync(self.unarchiveQueue, ^{
+		@autoreleasepool {
+			sqlite3_stmt *statement = cache->_layoutSelectPage;
+			if (statement == NULL) {
+				readError = [cache layoutErrorWithCode:MADLayoutRecordErrorStoreRead reason:nil];
+				return;
+			}
+			sqlite3_reset(statement);
+			sqlite3_clear_bindings(statement);
+			int bindResult = sqlite3_bind_int64(statement, 1, (sqlite3_int64)index);
+			if (bindResult == SQLITE_OK) bindResult = sqlite3_bind_int(statement, 2, (int)kind);
+			int stepResult = bindResult == SQLITE_OK ? sqlite3_step(statement) : bindResult;
+			if (stepResult == SQLITE_ROW) {
+				const void *blob = sqlite3_column_blob(statement, 0);
+				int bytes = sqlite3_column_bytes(statement, 0);
+				if (blob == NULL || bytes < (int)MADLayoutRecordHeaderSize ||
+					(uint64_t)bytes > (uint64_t)MADLayoutRecordMaximumBytes) {
+					MAD_AGGREGATE_DIAG_INC(MADDiag_layout_record_validation_failures);
+					readError = [cache layoutErrorWithCode:MADLayoutRecordErrorInvalidLength reason:nil];
+				} else {
+					NSData *data = [NSData dataWithBytes:blob length:(NSUInteger)bytes];
+					if (kind == MADLayoutRecordKindRowIDs) {
+						NSArray<NSNumber *> *rows = MADLayoutRecordDecodeRowIDs(data, (uint64_t)index, identityHash, &readError);
+						if (rows != nil) {
+							MAD_AGGREGATE_DIAG_INC(MADDiag_layout_record_decodes);
+							result = rows;
+						} else {
+							MAD_AGGREGATE_DIAG_INC(MADDiag_layout_record_validation_failures);
+						}
+					} else {
+						uint32_t count = 0;
+						const uint8_t *payload = NULL;
+						if (!MADLayoutRecordValidate(data, kind, (uint64_t)index, identityHash, &count, &payload, &readError)) {
+							MAD_AGGREGATE_DIAG_INC(MADDiag_layout_record_validation_failures);
+						} else {
+							Class sectionClass = NSClassFromString(@"MADSectionRepresentation");
+							SEL factorySelector = NSSelectorFromString(@"newSectionRepresentation:groupLevel:row:");
+							IMP factoryIMP = (sectionClass != Nil && [sectionClass respondsToSelector:factorySelector])
+								? [sectionClass methodForSelector:factorySelector] : NULL;
+							if (factoryIMP == NULL) {
+								readError = [cache layoutErrorWithCode:MADLayoutRecordErrorUnsupportedSectionClass reason:nil];
+							} else {
+								typedef void *(*MADLayoutSectionFactory)(Class, SEL, int16_t, NSUInteger, NSUInteger);
+								MADLayoutSectionFactory factory = (MADLayoutSectionFactory)factoryIMP;
+								NSMutableArray *sections = [NSMutableArray arrayWithCapacity:count];
+								BOOL createdAll = YES;
+								for (uint32_t i = 0; i < count; i++) {
+									MADLayoutRecordSection fields;
+									MADLayoutRecordReadSectionAt(payload, i, &fields);
+									void *pointer = factory(sectionClass, factorySelector, fields.sectionType,
+															(NSUInteger)fields.groupLevel, (NSUInteger)fields.rowID);
+									id section = pointer != NULL ? (__bridge_transfer id)pointer : nil;
+									if (section == nil) {
+										createdAll = NO;
+										readError = [cache layoutErrorWithCode:MADLayoutRecordErrorAllocationFailed reason:nil];
+										break;
+									}
+									[sections addObject:section];
+								}
+								if (createdAll) {
+									MAD_AGGREGATE_DIAG_INC(MADDiag_layout_record_decodes);
+									result = [sections copy];
+								}
+							}
+						}
+					}
+				}
+			} else if (stepResult == SQLITE_DONE) {
+				MAD_AGGREGATE_DIAG_INC(MADDiag_layout_record_validation_failures);
+				readError = [cache layoutErrorWithCode:MADLayoutRecordErrorStoreCoverage reason:nil];
+			} else {
+				readError = [cache layoutErrorWithCode:MADLayoutRecordErrorStoreRead reason:nil];
+			}
+			sqlite3_reset(statement);
+			sqlite3_clear_bindings(statement);
+		}
+	});
+	if (readError != nil && error != NULL) *error = readError;
+	return result;
+}
+
 
 @end

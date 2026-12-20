@@ -55,6 +55,7 @@
 		4CDA7A1100000000000000A1 /* MADNotificationAndOperationTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A1100000000000000B1 /* MADNotificationAndOperationTests.m */; };
 		4CDA7A1200000000000000A1 /* MADQuerySelectExpressionTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A1200000000000000B1 /* MADQuerySelectExpressionTests.m */; };
 		4C0DB0A1000000000000F201 /* MADReportExporterTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F202 /* MADReportExporterTests.m */; };
+		4C0DB0A100000000000000F302 /* MADCorrectnessOracleTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A100000000000000F301 /* MADCorrectnessOracleTests.m */; };
 		4CDA7A1300000000000000A1 /* MADQueryFullTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A1300000000000000B1 /* MADQueryFullTests.m */; };
 		4CDA7A1500000000000000A1 /* MADQueryTestTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A1500000000000000B1 /* MADQueryTestTests.m */; };
 		4CDA7A1600000000000000A1 /* MADQuerySampleDataTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A1600000000000000B1 /* MADQuerySampleDataTests.m */; };
@@ -709,6 +710,7 @@
 		4CDA7A1200000000000000B1 /* MADQuerySelectExpressionTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQuerySelectExpressionTests.m; sourceTree = "<group>"; };
 		4C0DB0A1000000000000F202 /* MADReportExporterTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADReportExporterTests.m; sourceTree = "<group>"; };
 		4C3E3B4A00000000000000B2 /* MADVisiblePageAggregateSchedulerTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADVisiblePageAggregateSchedulerTests.m; sourceTree = "<group>"; };
+		4C0DB0A100000000000000F301 /* MADCorrectnessOracleTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADCorrectnessOracleTests.m; sourceTree = "<group>"; };
 		4CDA7A1300000000000000B1 /* MADQueryFullTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQueryFullTests.m; sourceTree = "<group>"; };
 		4CDA7A1500000000000000B1 /* MADQueryTestTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQueryTestTests.m; sourceTree = "<group>"; };
 		4CDA7A1600000000000000B1 /* MADQuerySampleDataTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQuerySampleDataTests.m; sourceTree = "<group>"; };
@@ -2013,6 +2015,7 @@
 				4CDA7A1200000000000000B1 /* MADQuerySelectExpressionTests.m */,
 				4C0DB0A1000000000000F202 /* MADReportExporterTests.m */,
 				4C3E3B4A00000000000000B2 /* MADVisiblePageAggregateSchedulerTests.m */,
+				4C0DB0A100000000000000F301 /* MADCorrectnessOracleTests.m */,
 				4C4D52110000000000000001 /* MADPublicationIntegrityTests.m */,
 				4CDA7A1300000000000000B1 /* MADQueryFullTests.m */,
 				4CDA7A1500000000000000B1 /* MADQueryTestTests.m */,
@@ -2810,6 +2813,7 @@
 				4CDA7A1200000000000000A1 /* MADQuerySelectExpressionTests.m in Sources */,
 				4C0DB0A1000000000000F201 /* MADReportExporterTests.m in Sources */,
 				4C3E3B4A00000000000000B1 /* MADVisiblePageAggregateSchedulerTests.m in Sources */,
+				4C0DB0A100000000000000F302 /* MADCorrectnessOracleTests.m in Sources */,
 				4C4D52110000000000000002 /* MADPublicationIntegrityTests.m in Sources */,
 				4CDA7A1300000000000000A1 /* MADQueryFullTests.m in Sources */,
 				4CDA7A1500000000000000A1 /* MADQueryTestTests.m in Sources */,

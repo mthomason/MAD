@@ -76,6 +76,30 @@ typedef NS_OPTIONS(NSUInteger, MADReportFormatterOptions) {
 /// rebuilds the pages.  Published result caches are untouched.
 - (void)discardScratchCaches;
 
+/// Releases every decoded page held by the layout/index caches without
+/// touching disk (for memory pressure and teardown).
+- (void)purgeDecodedLayoutCaches;
+
+/// Decoded-page LRU byte budget applied to the layout/index caches.  Defaults
+/// to `MADArrayCachingDefaultDecodedByteBudget`; setting 0 disables retention
+/// of decoded pages.  Changing it evicts excess decoded pages immediately and
+/// applies to caches created by later formats and rebuilds.
+@property (nonatomic) NSUInteger decodedLayoutByteBudget;
+
+/// Reads and validates one page's section placements and its row-ID index,
+/// including page-to-record correspondence.  A damaged derived record is
+/// discarded and the layout is rebuilt once from the pinned verified rows when
+/// allowed; nil with @c error set reports a failure and never partial content.
+- (nullable NSArray <MADSectionRepresentation *> *)validatedLayoutForPage:(NSUInteger)pageIndex
+																	error:(NSError * _Nullable __autoreleasing *)error;
+
+/// The validated row-ID membership for a page.
+- (nullable NSArray <NSNumber *> *)validatedRowIDsForPage:(NSUInteger)pageIndex
+													error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Increments whenever the formatter replaces its derived page layout.
+@property (readonly, nonatomic) NSUInteger derivedLayoutRevision;
+
 /// The structured failure from the most recent layout/index cache load, or nil
 /// after a successful load.  When an override namespace is set (madpreview /
 /// madpreview-qN / madprinter) and its private scratch cannot be created, or

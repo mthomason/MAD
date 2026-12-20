@@ -50,6 +50,7 @@ Verify deployment targets and current platform support against source/build guid
 - `docs/project/build/DEVELOPER.md`: build matrix and test database configuration. `MADMySQLLiveTests.m`, `MADTdsClientLiveTests.m`, `MADPostgresLiveTests.m` can skip if servers are unreachable; use isolated synthetic credentials through the `MAD_MYSQL_TEST_*`, `MAD_TDS_TEST_*`, `MAD_PG_TEST_*` environment variables as applicable. Do not publish credentials or mistake skips for integration verification.
 - `docs/developers/index.md`: developer hub; `docs/developers/data-object.md`: report definition/schema/results and composition contract.
 - `docs/project/MAD_FORMAT.md`, `docs/project/design/MAD_STORE_MIGRATION.md`, `docs/README.md` and numbered format chapters: format and migration contracts.
+- `docs/project/design/MAD_LAYOUT_CACHE.md`: derived layout dependency identity, `MADPG001` record format, versioned `.madac` namespace, validation/recovery and decoded-page LRU (DESIGN-013, BUG-065, BUG-066).
 - `docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`: visible-page aggregate scheduling ownership, pending presentation, cancellation and platform coverage.
 - `docs/project/design/MAD_CLEANUP_RELIABILITY.md`: CLI SQLite header alignment, MADQL timeout test readiness and malformed hand-built binding fail-closed proposal (BUG-067).
 - `docs/project/design/MAD_ERROR_AND_NULLABILITY.md`: full error and nullability policy, adoption order and known violations.

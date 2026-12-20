@@ -60,6 +60,11 @@
 
 @optional
 
+/// The document file URL when the render document has one (a saved document or a
+/// headless document opened from a file).  The layout dependency identity includes
+/// the canonical path so distinct documents can never share a derived layout.
+@property (readonly, nonatomic, copy) NSURL *fileURL;
+
 /// The query whose layout and result the renderer draws (0 = the document's default
 /// node).  An export of a specific node sets this before it formats, so the formatter
 /// reads that node's sections and result; 0 restores the root.
