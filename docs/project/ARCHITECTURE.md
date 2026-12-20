@@ -42,7 +42,9 @@ static dependencies.
   generation (`MADReportFormatter` cache keys and `needsFormat`). `MADArrayCaching`
   stores per-page objects in SQLite. Layout is disposable: losing it forces local
   re-pagination from verified rows, not a provider refresh. The current on-disk layout
-  encoding is NSKeyedArchiver; alternative encodings remain an evaluated candidate.
+  encoding is NSKeyedArchiver; BUG-065/BUG-066 record dependency-identity and damaged
+  page-read gaps, and DESIGN-013 holds the open encoding/validation/decoded-cache
+  decision. Alternative encodings remain evaluated candidates, not shipped behavior.
 - **Scratch isolation and lifetime:** preview, export and print paths use operation-
   private scratch overrides rather than mutating shared cached layout. Temporary
   directories have an owner and cleanup path. Closing the document releases in-memory
