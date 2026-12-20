@@ -119,7 +119,7 @@ completing in order, navigation away dropping old pending work and rejecting
 stale delivery, context/generation change rejecting stale values and clearing
 cached data, deferral/visibility gating and invalidation, cached failure without
 re-evaluation, the 64-entry cache bound, visible-page key protection beyond 64
-keys without an eviction/re-evaluation loop (65 and 200 keys), heartbeat and
+keys without an eviction/re-evaluation loop (63, 64, 65 and 200 keys), heartbeat and
 cost measurements. Live Release simulator acceptance on iPhone 17 Pro simulator
 UDID `94952340-7629-4EBB-BBD3-6FEE068793B8` against the real 331,603-row ledger
 fixtures exercised the production UIKit Viewer and SQLite aggregate path:

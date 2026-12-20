@@ -373,10 +373,10 @@
 }
 
 - (void)testVisiblePageBeyondCacheLimitSettlesWithoutReevaluationLoop {
-	// A page with 65 and then 200 distinct keys redraws after each delivery, as
-	// the Viewer does.  Every key must settle exactly once without eviction /
+	// A page with 63, 64, 65 and 200 distinct keys redraws after each delivery,
+	// as the Viewer does.  Every key must settle exactly once without eviction /
 	// recomputation loops or starvation; leaving the page trims to the 64 bound.
-	for (NSNumber *keyCountNumber in @[ @65, @200 ]) {
+	for (NSNumber *keyCountNumber in @[ @63, @64, @65, @200 ]) {
 		NSUInteger keyCount = keyCountNumber.unsignedIntegerValue;
 		MADVisiblePageAggregateScheduler *scheduler = [[MADVisiblePageAggregateScheduler alloc] init];
 		scheduler.contextProvider = ^NSString * { return @"gen-one-page"; };
@@ -443,7 +443,7 @@
 		XCTAssertGreaterThanOrEqual(redrawPasses, (NSUInteger)2);
 		[scheduler setVisiblePageIndex:1];
 		[scheduler endDeferral];
-		XCTAssertEqual(scheduler.cachedValueCount, 64u, @"leaving the page trims to the general bound");
+		XCTAssertEqual(scheduler.cachedValueCount, MIN(keyCount, (NSUInteger)64), @"leaving the page trims to the general bound");
 	}
 }
 
