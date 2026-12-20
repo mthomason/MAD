@@ -12,6 +12,7 @@
 //
 
 #import <XCTest/XCTest.h>
+#import <TargetConditionals.h>
 #import <dispatch/dispatch.h>
 #import <objc/runtime.h>
 #import <string.h>
@@ -3504,6 +3505,7 @@ static NSDictionary<NSString *, NSData *> *MADLayoutAggregateVersionedFilesInDir
 	return result;
 }
 
+#if TARGET_OS_OSX
 static NSString *MADLayoutAggregateXCTestPath(NSString **outError) {
 	NSFileManager *manager = [NSFileManager defaultManager];
 	NSMutableArray<NSString *> *candidates = [NSMutableArray array];
@@ -3608,6 +3610,7 @@ static BOOL MADLayoutAggregateRunFreshProcess(NSURL *documentURL,
 	}
 	return YES;
 }
+#endif
 
 static BOOL MADRenderTestAddAggregateForField(MADHeadlessDocument *document,
 											  RptqQueryField *field,
@@ -8539,7 +8542,9 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 	NSDictionary *expectedReversed = MADLayoutAggregateExpected(@[@[@20, @10]], @[@[@200, @100]]);
 	NSDictionary *expectedFinal = MADLayoutAggregateExpected(@[@[@30, @25], @[@10]], @[@[@200, @300], @[@100]]);
 	NSString *cacheDirectory = nil;
+#if TARGET_OS_OSX
 	NSDictionary<NSString *, NSData *> *filesBeforeChildren = nil;
+#endif
 	@autoreleasepool {
 		MADHeadlessDocument *document = MADLayoutAggregateFixtureCreate(directory, &sourceURL, &documentURL, &errorDescription);
 		XCTAssertNotNil(document, @"%@", errorDescription ?: @"layout aggregate document");
@@ -8599,6 +8604,7 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 										@"recreated renderer uses disk-backed layout files");
 		}
 	}
+#if TARGET_OS_OSX
 	filesBeforeChildren = MADLayoutAggregateVersionedFilesInDirectory(cacheDirectory);
 	XCTAssertGreaterThanOrEqual(filesBeforeChildren.count, (NSUInteger)2,
 								@"versioned files captured before fresh-process checks");
@@ -8623,6 +8629,7 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 				  errorDescription ?: @"cold offline fresh-process reopen");
 	XCTAssertGreaterThanOrEqual(MADLayoutAggregateVersionedFilesInDirectory(cacheDirectory).count, (NSUInteger)2,
 								@"cold offline fresh-process reopen rebuilt disk layout records from persisted rows");
+#endif
 }
 
 - (void)testLayoutBackedAggregateOfflineChild {
