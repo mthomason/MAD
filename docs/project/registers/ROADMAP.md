@@ -58,6 +58,12 @@ and `TODO.md` is never edited by agents.
 
 ### Candidates
 
+- **Stage 3E.3B.4 cleanup candidate (`fix/3e3b4-cleanup-reliability`).** CLI SQLite
+  header alignment with bundled 3.53.3, removal of stale `libsqlite3.tbd` references,
+  deterministic MADQL timeout-test readiness plus independent preparation-deadline
+  coverage, and malformed binding fail-closed characterization (`BUG-067`,
+  `docs/project/design/MAD_CLEANUP_RELIABILITY.md`), pending review/merge.
+
 Candidates are evidenced directions awaiting scope approval, not self-starting tasks:
 
 1. **3E.3C.1 SQLite ownership — all targets.** Ownership evidence now identifies

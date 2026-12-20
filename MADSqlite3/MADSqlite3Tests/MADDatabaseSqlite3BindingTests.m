@@ -254,17 +254,54 @@
 
 - (void)testHandBuiltBindingOutsideTheContractAsserts {
 	// A binding that bypasses -initWithDataType:fieldIndex:value: reaches the
-	// binder with a class its type cannot have: debug asserts; release logs
-	// once and stores NULL.  KVC writes through the readonly property's ivar,
-	// the way a hand-built binding would.
+	// binder with a class its type cannot have: assertion-enabled builds raise;
+	// assertion-disabled builds log once, bind SQL NULL and report success.
+	// KVC writes through the readonly property's ivar, the way a hand-built
+	// binding would.
 	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@1];
+	XCTAssertNil(binding.error);
 	[binding setValue:@"not a number" forKey:@"value"];
 
 	sqlite3_stmt *statement = NULL;
 	XCTAssertEqual(sqlite3_prepare_v2(self.database, "INSERT INTO t (c) VALUES (?);", -1, &statement, NULL), SQLITE_OK);
-	XCTAssertThrowsSpecificNamed([self.sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
-								 NSException, NSInternalInconsistencyException);
+#if defined(NS_BLOCK_ASSERTIONS) && NS_BLOCK_ASSERTIONS
+	// Assertion-disabled (Release): NSAssert is compiled out, so the binder
+	// falls through to sqlite3_bind_null and answers YES.  The stored cell is
+	// SQL NULL, indistinguishable from a genuine SQL NULL binding.
+	XCTAssertTrue([self.sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
+				  @"release binder reports success after substituting NULL");
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_DONE);
 	sqlite3_finalize(statement);
+	statement = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(self.database, "SELECT c, typeof(c) FROM t;", -1, &statement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertEqual(sqlite3_column_type(statement, 0), SQLITE_NULL);
+	XCTAssertEqualObjects([NSString stringWithUTF8String:(const char *)sqlite3_column_text(statement, 1)], @"null");
+	XCTAssertEqualObjects([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0], [NSNull null]);
+	sqlite3_finalize(statement);
+	statement = NULL;
+	XCTAssertEqual(sqlite3_exec(self.database, "DELETE FROM t;", NULL, NULL, NULL), SQLITE_OK);
+	// Genuine SQL NULL under the same declared type stores the same SQLite
+	// storage class.  The database cannot distinguish the malformed value from
+	// a legitimate NULL once the release binder substitutes it.
+	int storage = 0;
+	MADDatabaseDataBinding *genuineNull = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:[NSNull null]];
+	XCTAssertNil(genuineNull.error);
+	id genuineStored = [self storedValueForType:MADDataTypeInteger value:[NSNull null] storageClass:&storage];
+	XCTAssertEqual(storage, SQLITE_NULL);
+	XCTAssertEqual(genuineStored, [NSNull null]);
+#else
+	// Assertion-enabled (Debug): the contract violation raises before binding.
+	XCTAssertThrowsSpecificNamed([self.sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
+								 NSException, NSInternalInconsistencyException,
+								 @"assertion-enabled binder raises on a hand-built binding");
+	sqlite3_finalize(statement);
+	statement = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(self.database, "SELECT COUNT(*) FROM t;", -1, &statement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertEqual(sqlite3_column_int64(statement, 0), 0);
+	sqlite3_finalize(statement);
+#endif
 }
 
 - (void)testDecimalStoresCanonicalTextAndReadsBackAsNSDecimalNumber {

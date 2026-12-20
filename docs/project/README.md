@@ -78,6 +78,9 @@ gitignored local-only scratch; they are not in version control.
 * [MAD_LAYOUT_CACHE.md](design/MAD_LAYOUT_CACHE.md) — derived layout dependency
   identity, compact per-page record format, versioned namespace, validation,
   recovery and bounded decoded-page cache.
+* [MAD_CLEANUP_RELIABILITY.md](design/MAD_CLEANUP_RELIABILITY.md) — SQLite
+  header alignment for the CLI, MADQL timeout test readiness and malformed
+  binding fail-closed proposal.
 
 ## Build
 
