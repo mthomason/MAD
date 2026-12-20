@@ -4240,6 +4240,272 @@ static void MADPreparedEscapingTestRun(void) {
 static void testEscapingRunsMatchPriorBehaviorAcrossOutputs(void) {
 	MADPreparedEscapingTestRun();
 }
+#define MAD_IDX_CHECK(condition, message) MAD_PASS((condition), "%s", message)
+#define MAD_IDX_EQUAL(actual, expected, message) MAD_PASS_EQUAL((actual), (expected), "%s", message)
+#define MAD_IDX_REFRESH(document, error) MADExporterRefreshDocument((document), (error))
+
+static RptqQueryGroup *MADIndexTestAddGroup(RptqStoreContext *context, RptqQuery *query, RptqQueryField *field) {
+	RptqQueryGroup *group = [RptqQueryGroup newQueryGroupQueryWithSortOrder:MADSortOrderAccending
+													 andManagedObjectContext:context];
+	group.hasField = field;
+	group.inQuery = query;
+	[query addHasQueryGroupsObject:group];
+	return group;
+}
+
+static RptqDocumentSection *MADIndexTestAddBand(RptqStoreContext *context, RptqQueryGroup *group,
+												MADDocumentSectionType type) {
+	RptqDocumentSection *section = [RptqDocumentSection newDocumentSectionOfType:type
+													  forManagedObjectContext:context];
+	section.inGroup = group;
+	RptqDocumentSectionRows *row = [RptqDocumentSectionRows newDocumentSectionRowsForManagedObjectContext:context];
+	row.inSection = section;
+	[section addHasRowsFixed:row];
+	[group addHasSectionObject:section];
+	[section setInterfaceHeight:30.0];
+	return section;
+}
+
+static RptqDocumentElementAggregate *MADIndexTestAggregate(RptqStoreContext *context, RptqQueryField *field,
+														   MTAggregateFunctionType function,
+														   MTAggregateGroupByType groupType,
+														   int32_t groupNumber) {
+	RptqDocumentElementAggregate *aggregate =
+		(RptqDocumentElementAggregate *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementAggregate class]) identifier:0];
+	aggregate.type = MADPrintPageElementTypeAggregate;
+	aggregate.aggregateField = field;
+	aggregate.functionType = function;
+	aggregate.groupType = groupType;
+	aggregate.groupNumber = groupNumber;
+	return aggregate;
+}
+
+static void MADIndexTestRun(void) {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"sales.sqlite"]];
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject:
+		@"CREATE TABLE sales (id INTEGER, region TEXT, amount \"TEXT MAD_DECIMAL(38,2)\");"];
+	NSMutableDictionary<NSNumber *, NSString *> *amountByID = [NSMutableDictionary dictionary];
+	[statements addObject:@"INSERT INTO sales VALUES (1, 'A', '12.50');"];
+	amountByID[@1] = @"12.50";
+	for (int identifier = 2; identifier <= 39; identifier++) {
+		[statements addObject:[NSString stringWithFormat:@"INSERT INTO sales VALUES (%d, 'A', '0.01');", identifier]];
+		amountByID[@(identifier)] = @"0.01";
+	}
+	[statements addObject:@"INSERT INTO sales VALUES (40, 'A', '0.05');"];
+	amountByID[@40] = @"0.05";
+	NSArray<NSArray<NSString *> *> *bRows = @[
+		@[ @"41", @"1.00" ], @[ @"42", @"2.00" ], @[ @"43", @"0.00" ], @[ @"44", @"3.50" ], @[ @"45", @"4.50" ],
+	];
+	for (NSArray<NSString *> *row in bRows) {
+		[statements addObject:[NSString stringWithFormat:@"INSERT INTO sales VALUES (%@, 'B', '%@');", row[0], row[1]]];
+		amountByID[@(row[0].integerValue)] = row[1];
+	}
+	MAD_IDX_CHECK(MADCompositionCreateSource(sourceURL, statements), "page-index source written");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocument(@"Indexed.mad", sourceURL, @"sales",
+														   @[@"id", @"region", @"amount"], &errorDescription);
+	MAD_IDX_CHECK(document != nil, "page-index document opened");
+	if (document == nil) return;
+	RptqStoreContext *context = document.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqQuery *query = model.mainQuery;
+	RptqQueryField *regionField = query ? MADRenderTestFieldNamed(query, @"region") : nil;
+	RptqQueryField *idField = query ? MADRenderTestFieldNamed(query, @"id") : nil;
+	RptqQueryField *amountField = query ? MADRenderTestFieldNamed(query, @"amount") : nil;
+	MAD_IDX_CHECK(regionField && idField && amountField && model.hasDetailSection &&
+				  model.hasPageFooterSection && model.hasReportFooterSection,
+				  "page-index fields and bands exist");
+	if (!(regionField && idField && amountField && model.hasDetailSection &&
+		  model.hasPageFooterSection && model.hasReportFooterSection)) return;
+
+	RptqQueryGroup *group = MADIndexTestAddGroup(context, query, regionField);
+	RptqDocumentSection *groupHeader = MADIndexTestAddBand(context, group, MADDocumentSectionTypeGroupHeader);
+	RptqDocumentSection *groupFooter = MADIndexTestAddBand(context, group, MADDocumentSectionTypeGroupFooter);
+	[groupHeader setProducesFormFeed:YES];
+	RptqDocumentElementGroupKey *keyElement = (RptqDocumentElementGroupKey *)[context insertObjectForEntity:
+		NSStringFromClass([RptqDocumentElementGroupKey class]) identifier:0];
+	keyElement.type = MADPrintPageElementTypeGroupKey;
+	keyElement.groupNumber = 0;
+	MADPreparedTestAddElement(context, groupHeader, keyElement, 8, 2, 120, 18);
+	MADPreparedTestAddElement(context, groupFooter,
+		MADIndexTestAggregate(context, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeSection, 0),
+		8, 2, 140, 18);
+	MADPreparedTestAddElement(context, model.hasPageFooterSection,
+		MADIndexTestAggregate(context, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypePage, 0),
+		8, 2, 140, 18);
+	MADPreparedTestAddElement(context, model.hasReportFooterSection,
+		MADIndexTestAggregate(context, amountField, MTAggregateFunctionTypeSum, MTAggregateGroupByTypeReport, 0),
+		8, 2, 140, 18);
+	RptqDocumentElementLabel *detailLabel =
+		(RptqDocumentElementLabel *)[context insertObjectForEntity:NSStringFromClass([RptqDocumentElementLabel class]) identifier:0];
+	detailLabel.type = MADPrintPageElementTypeLabelStatic;
+	detailLabel.text = @"D";
+	MADPreparedTestAddElement(context, model.hasDetailSection, detailLabel, 220, 2, 24, 40);
+	RptqDocumentElementLabelDataField *idElement =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	idElement.type = MADPrintPageElementTypeLabelDynamic;
+	idElement.referencesQueryField = idField;
+	MADPreparedTestAddElement(context, model.hasDetailSection, idElement, 8, 2, 40, 40);
+	RptqDocumentElementLabelDataField *amountElement =
+		(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:
+			NSStringFromClass([RptqDocumentElementLabelDataField class]) identifier:0];
+	amountElement.type = MADPrintPageElementTypeLabelDynamic;
+	amountElement.referencesQueryField = amountField;
+	MADPreparedTestAddElement(context, model.hasDetailSection, amountElement, 80, 2, 110, 40);
+
+	NSError *error = nil;
+	MAD_IDX_CHECK([context save:&error], "page-index layout saved");
+	[document invalidateQueryAndModelCaches];
+	MAD_IDX_CHECK(MAD_IDX_REFRESH(document, &error), "page-index document refreshed");
+	MAD_IDX_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error], "page-index document formatted");
+	MADReportFormatter *formatter = document.reportFormatter;
+	NSUInteger pageCount = formatter.numberOfPages;
+	MAD_IDX_CHECK(pageCount >= 3, "forced-break grouped report has several pages");
+
+	NSMutableArray<NSArray<NSNumber *> *> *snapshots = [NSMutableArray array];
+	NSMutableArray<NSArray<NSNumber *> *> *snapshotValues = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *flattened = [NSMutableArray array];
+	BOOL allImmutable = YES, allDistinct = YES, hasEmptyPage = NO;
+	for (NSUInteger page = 0; page < pageCount; page++) {
+		NSArray<NSNumber *> *ids = [formatter rowIDsForPage:page];
+		if (ids == nil) ids = @[];
+		if (![ids isKindOfClass:[NSArray class]]) allImmutable = NO;
+		for (NSArray<NSNumber *> *earlier in snapshots) {
+			if (earlier == ids) allDistinct = NO;
+		}
+		[snapshots addObject:ids];
+		[snapshotValues addObject:[ids copy]];
+		if (ids.count == 0) hasEmptyPage = YES;
+		[flattened addObjectsFromArray:ids];
+	}
+	NSMutableArray<NSNumber *> *expectedIDs = [NSMutableArray array];
+	for (NSUInteger identifier = 1; identifier <= 45; identifier++) {
+		[expectedIDs addObject:@(identifier)];
+	}
+	MAD_IDX_CHECK(allImmutable, "every committed page index is a retained NSArray snapshot");
+	MAD_IDX_CHECK(allDistinct, "adjacent and non-adjacent pages have distinct index objects");
+	MAD_IDX_CHECK(hasEmptyPage, "a forced page break creates an empty page index");
+	MAD_IDX_EQUAL(flattened, expectedIDs, "page indexes partition the exact ordered detail membership");
+
+	// Page-scoped totals: each page footer SUM equals the exact sum of that page's rows.
+	NSURL *reportURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"paged.json-report"]];
+	id <MADReportExporting> reportExporter = [[MADReportExporterJSONReport alloc] init];
+	NSError *exportError = nil;
+	MAD_IDX_CHECK([reportExporter exportDocument:document toURL:reportURL options:MADReportExportOptionsDeterministic error:&exportError],
+				  "page-index json-report export succeeds");
+	NSData *reportData = [NSData dataWithContentsOfURL:reportURL];
+	id reportRoot = reportData != nil ? [NSJSONSerialization JSONObjectWithData:reportData options:0 error:NULL] : nil;
+	NSArray *reportPages = [reportRoot isKindOfClass:[NSDictionary class]] ? reportRoot[@"report"][@"pages"] : nil;
+	MAD_IDX_CHECK([reportRoot isKindOfClass:[NSDictionary class]] && reportPages.count == pageCount,
+				  "json-report has one page per formatter page");
+	BOOL totalsMatch = YES;
+	if ([reportPages isKindOfClass:[NSArray class]] && reportPages.count == pageCount) {
+		for (NSUInteger page = 0; page < pageCount; page++) {
+			NSString *footerText = nil;
+			for (NSDictionary *section in reportPages[page][@"sections"]) {
+				if (![section[@"type"] isEqualToString:@"PageFooter"]) continue;
+				for (NSDictionary *row in section[@"rows"]) {
+					for (NSDictionary *line in row[@"lines"]) {
+						if ([line[@"kind"] isEqualToString:@"Aggregate"] &&
+							[line[@"text"] isKindOfClass:[NSString class]]) {
+							footerText = line[@"text"];
+						}
+					}
+				}
+			}
+			NSDecimalNumber *expected = [NSDecimalNumber zero];
+			for (NSNumber *identifier in snapshots[page]) {
+				NSString *amount = amountByID[identifier];
+				if (amount != nil) {
+					expected = [expected decimalNumberByAdding:[NSDecimalNumber decimalNumberWithString:amount]];
+				}
+			}
+			NSString *text = footerText ?: @"";
+			NSDecimalNumber *rendered = text.length > 0 ? [NSDecimalNumber decimalNumberWithString:text] : [NSDecimalNumber zero];
+			if (rendered == nil || [rendered compare:expected] != NSOrderedSame) totalsMatch = NO;
+		}
+	}
+	MAD_IDX_CHECK(totalsMatch, "each page footer total matches the exact sum of its page's membership");
+
+	// Reformat to dense pages: the same builder shrinks row height; membership stays exact
+	// and the previously committed page snapshots keep their old values.
+	[idElement setSizeWidth:40 height:4];
+	[amountElement setSizeWidth:110 height:4];
+	[detailLabel setSizeWidth:24 height:4];
+	[document invalidateQueryAndModelCaches];
+	MAD_IDX_CHECK(MAD_IDX_REFRESH(document, &error), "dense reformat refresh succeeds");
+	MAD_IDX_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error], "dense reformat succeeds");
+	NSUInteger densePageCount = formatter.numberOfPages;
+	MAD_IDX_CHECK(densePageCount > 0 && densePageCount < pageCount, "dense reformat reduces page count");
+	NSMutableArray<NSNumber *> *denseFlattened = [NSMutableArray array];
+	NSUInteger maxPageRows = 0;
+	for (NSUInteger page = 0; page < densePageCount; page++) {
+		NSArray<NSNumber *> *ids = [formatter rowIDsForPage:page] ?: @[];
+		[denseFlattened addObjectsFromArray:ids];
+		if (ids.count > maxPageRows) maxPageRows = ids.count;
+	}
+	MAD_IDX_EQUAL(denseFlattened, expectedIDs, "dense reformat keeps exact ordered page membership");
+	MAD_IDX_CHECK(maxPageRows >= 40, "a dense page packs many detail rows");
+	BOOL snapshotsUnchanged = YES;
+	for (NSUInteger page = 0; page < snapshots.count; page++) {
+		if (![snapshots[page] isEqualToArray:snapshotValues[page]]) snapshotsUnchanged = NO;
+	}
+	MAD_IDX_CHECK(snapshotsUnchanged, "prior page snapshots are not aliased or mutated by reformat");
+
+	// Cancellation: a cancelled export publishes nothing, preserves the destination,
+	// and leaves the formatter's committed page indexes coherent.
+	NSURL *cancelURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"cancelled.json-report"]];
+	NSData *sentinel = [@"prior destination" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_IDX_CHECK([sentinel writeToURL:cancelURL atomically:YES], "cancellation sentinel written");
+	MADReportExportCancellation *cancellation = [[MADReportExportCancellation alloc] init];
+	[cancellation cancel];
+	[MADReportExportCancellation pushCurrentCancellation:cancellation];
+	NSError *cancelError = nil;
+	BOOL cancelledExported = [reportExporter exportDocument:document toURL:cancelURL
+													options:MADReportExportOptionsDeterministic error:&cancelError];
+	[MADReportExportCancellation popCurrentCancellation];
+	MAD_IDX_CHECK(!cancelledExported && cancelError != nil &&
+				  cancelError.code == MADReportExportErrorCancelled,
+				  "cancelled export reports cancellation");
+	MAD_IDX_CHECK([[NSData dataWithContentsOfURL:cancelURL] isEqualToData:sentinel],
+				  "cancelled export preserves the destination");
+	NSMutableArray<NSNumber *> *afterCancelFlattened = [NSMutableArray array];
+	for (NSUInteger page = 0; page < formatter.numberOfPages; page++) {
+		[afterCancelFlattened addObjectsFromArray:[formatter rowIDsForPage:page] ?: @[]];
+	}
+	MAD_IDX_EQUAL(afterCancelFlattened, expectedIDs, "page indexes stay coherent after cancellation");
+
+	// Empty result: no detail rows means every page index is an immutable empty snapshot.
+	NSURL *emptySourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"empty.sqlite"]];
+	MAD_IDX_CHECK(MADCompositionCreateSource(emptySourceURL, @[
+		@"CREATE TABLE items (id INTEGER, name TEXT);"]), "empty source written");
+	NSString *emptyError = nil;
+	MADHeadlessDocument *emptyDocument = MADCompositionDocument(@"Empty.mad", emptySourceURL, @"items",
+																@[@"id", @"name"], &emptyError);
+	MAD_IDX_CHECK(emptyDocument != nil, "empty document opened");
+	if (emptyDocument != nil) {
+		[emptyDocument invalidateQueryAndModelCaches];
+		NSError *emptyRefreshError = nil;
+		MAD_IDX_CHECK(MAD_IDX_REFRESH(emptyDocument, &emptyRefreshError), "empty document refreshed");
+		MAD_IDX_CHECK([MADReportPageBuilder prepareDocumentForRender:emptyDocument error:&emptyRefreshError],
+					  "empty document formatted");
+		MADReportFormatter *emptyFormatter = emptyDocument.reportFormatter;
+		BOOL emptyIndexes = YES;
+		for (NSUInteger page = 0; page < emptyFormatter.numberOfPages; page++) {
+			NSArray<NSNumber *> *ids = [emptyFormatter rowIDsForPage:page];
+			if (ids == nil || ![ids isKindOfClass:[NSArray class]] || ids.count != 0) emptyIndexes = NO;
+		}
+		MAD_IDX_CHECK(emptyIndexes, "empty result pages have empty row membership");
+	}
+}
+
+static void testFormatterPageIndexBuilderSnapshotsMembershipAndTotals(void) {
+	MADIndexTestRun();
+}
 
 MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testTheFormatsAreRegistered),
@@ -4301,4 +4567,5 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testComposedBarcodeUsesExplicitOutputKeys),
 	MAD_TEST(testImageValidationFailurePreservesDestinationAndReusesResources),
 	MAD_TEST(testPageBuilderPreparedDefinitionsTrackDefinitionChanges),
-	MAD_TEST(testEscapingRunsMatchPriorBehaviorAcrossOutputs));
+	MAD_TEST(testEscapingRunsMatchPriorBehaviorAcrossOutputs),
+	MAD_TEST(testFormatterPageIndexBuilderSnapshotsMembershipAndTotals));
