@@ -79,6 +79,22 @@
 @property (nonatomic, readonly) RptqDocumentElementGroupKey *item;
 @end
 
+// Render-scoped field metadata for a dynamic data label: the resolved public
+// field key, its effective data type (including legacy Number -> Decimal
+// recovery from a materialized result column) and the schema decimal scale.
+// MADReportPageBuilder owns one instance per stable element definition and
+// applies it to each placement's reference; it is never attached to the shared
+// document model, so its lifetime is bounded by the builder's prepared-definition
+// cache and cleared on any definition/context/result/table/node change.
+@interface MADPreparedFieldMetadata : NSObject
+@property (nonatomic, copy, nullable) NSString *fieldKey;
+@property (nonatomic, assign) MADDataType dataType;
+@property (nonatomic, assign) NSInteger decimals;
+@end
+
+@implementation MADPreparedFieldMetadata
+@end
+
 @implementation MADDocumentObjectDataReference
 
 + (instancetype)newDocumentObjectDataReference:(NSObject <MADPrintPageRendererDataSourceProtocol> *)datasource
@@ -141,6 +157,17 @@
 
 - (void)dealloc {
 	[_fontDescriptors removeAllObjects];
+}
+
+// Render-internal hooks used by MADReportPageBuilder's prepared-definition cache.
+// The base reference has no per-placement-field metadata; the dynamic data label
+// overrides them.
+- (nullable id)preparedFieldMetadataSnapshot {
+	return nil;
+}
+
+- (void)applyPreparedFieldMetadata:(nullable id)metadata {
+	(void)metadata;
 }
 
 - (instancetype)initWithDataSource:(NSObject <MADPrintPageRendererDataSourceProtocol> *)datasource
@@ -297,16 +324,51 @@ MADValueResolutionStatus MADResolveRowValue(NSDictionary<NSString *, id> *rowDat
 
 @end
 
-@implementation MADDocumentObjectDataReferenceLabelDynamic
+@implementation MADDocumentObjectDataReferenceLabelDynamic {
+	MADPreparedFieldMetadata *_preparedFieldMetadata;
+}
 
 @dynamic item;
 @dynamic fieldKey;
 
 - (NSString *)fieldKey {
+	MADPreparedFieldMetadata *metadata = _preparedFieldMetadata;
+	if (metadata != nil) return metadata.fieldKey;
 	return [self valueFieldKeyForQueryField: self.item.referencesQueryField];
 }
 
+- (nullable id)preparedFieldMetadataSnapshot {
+	MADPreparedFieldMetadata *metadata = [[MADPreparedFieldMetadata alloc] init];
+	RptqQueryField *field = self.item.referencesQueryField;
+	RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
+	NSString *fieldKey = [self valueFieldKeyForQueryField: field];
+	// Resolve the effective type exactly as the live per-cell path does: only an
+	// ambiguous legacy Number field consults the materialized result column.
+	MADDataType dataType = (MADDataType)schemaField.dataType;
+	if (schemaField != nil && dataType == MADDataTypeNumber) {
+		dataType = [self resolvedDataTypeForQueryField: field fieldKey: fieldKey];
+	}
+	metadata.fieldKey = fieldKey;
+	metadata.dataType = dataType;
+	metadata.decimals = schemaField.decimals;
+	return metadata;
+}
+
+- (void)applyPreparedFieldMetadata:(nullable id)metadata {
+	if (metadata != nil && ![metadata isKindOfClass:[MADPreparedFieldMetadata class]]) {
+		NSAssert(NO, @"Unexpected prepared field metadata class.");
+		return;
+	}
+	_preparedFieldMetadata = metadata;
+}
+
 - (NSString *)formattedStringForValue:(id)value {
+	MADPreparedFieldMetadata *metadata = _preparedFieldMetadata;
+	if (metadata != nil) {
+		return [self.item formattedString:metadata.dataType
+								 forValue:value
+								 decimals:metadata.decimals];
+	}
 	RptqQueryField *field = self.item.referencesQueryField;
 	RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
 	// Keep the per-cell hot path to the schema lookup; only an ambiguous legacy
