@@ -11,7 +11,7 @@ plan for the portable store, which is its own track (§4.2 / `TASKS.md` §9). Wo
 Written 2026-10-01 against `master` at `073bb2e24`; reordered the same day against `master` at
 `c6e5cab0f`, once the user settled what the core task is.
 
-> **Status note (2026-12-14; refreshed 2026-12-20):** The sections below are a historical plan; they are kept for context
+> **Status note (2026-12-14; refreshed 2026-12-21):** The sections below are a historical plan; they are kept for context
 > and is not current status or a task queue. Statements below that the `mad` CLI
 > does not ship, that plaintext `--credentials user:pass` may be accepted, or that
 > the unimplemented CLI surface is two verbs are superseded: the CLI is part of
@@ -28,7 +28,7 @@ Written 2026-10-01 against `master` at `073bb2e24`; reordered the same day again
 
 ## Current roadmap (2026-12-20)
 
-This is the current planning snapshot. The 2026-10-01 plan below is kept as historical
+Refreshed 2026-12-21. This is the current planning snapshot. The 2026-10-01 plan below is kept as historical
 context and its anchors remain valid; where it conflicts with this section or
 [STATUS.md](../STATUS.md), the current snapshot and the registers govern. Planning order
 is not authorization to start work; `TASKS.md` remains the approved engineering queue,
@@ -39,15 +39,16 @@ and `TODO.md` is never edited by agents.
 - The portable `.mad` container/store, shared Objective-C/C engine, drivers, exporters,
   `mad` CLI and all four platform surfaces exist; 0.8.0 shipped composition reports and
   the version manifest governs intended releases.
-- Integrated master at this date (`9cab00657`) includes the Stage 3E.3B.1 exact
+- Integrated master at this date (`e53dd9c02`) includes the Stage 3E.3B.1 exact
   aggregate corrections (exact decimal AVG/SUM and scale-six rounding across Apple and
   GNUstep), the Stage 3E.3B.2 measured rendering improvements (prepared element
   definitions scoped by revision, page-index builder snapshots, UTF-16 export run
   appending and Viewer navigation/lifecycle tests), the continuity package merged by
   PR #131, PR #132 exact signed row-id/type/rendering corrections, PR #134 cleanup
-  reliability, PR #133 derived layout cache and PR #136 fail-closed canonical binding
-  (`BUG-067` fixed and moved to `BUGS_FIXED.md`). Live-provider suites remain
-  conditional on available test servers.
+  reliability, PR #133 derived layout cache, PR #136 fail-closed canonical binding
+  (`BUG-067` fixed and moved to `BUGS_FIXED.md`) and PR #135 visible-page aggregate
+  scheduler (`BUG-068` fixed and moved to `BUGS_FIXED.md`; `DEBT-015` remains open).
+  Live-provider suites remain conditional on available test servers.
 - Verified result publication, pinned/offline reads, private operation scratch and
   shared-engine contracts are in force across UIKit, AppKit, WPF/serve and the headless
   Linux/Windows builds.
@@ -61,16 +62,18 @@ and `TODO.md` is never edited by agents.
 
 ### Candidates
 
-- **Stage 3E.3B.4 visible-page scheduler candidate (`perf/3e3b4-visible-page-scheduler`).**
-  Bounded UIKit Viewer visible-page aggregate scheduling with shared-engine ownership,
-  pending accessibility, stale delivery rejection, visible-page key protection,
-  shared-exporter live-layout preservation (`BUG-068`) and synchronous
-  headless/print/export fallback (`docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`),
-  verified by live Release simulator ledger acceptance and full Apple MAD tests;
-  `BUG-068` remains open pending the merge of PR #135; `BUG-069` remains open with the
-  approved immutable bound-statement direction for a separate production assignment;
-  `DEBT-015` records the measured serial-worker head-of-line blocking and obsolete
-  worker computation; pending review/merge.
+- **Stage 3E.3B.5 immutable MADQL bound-statement candidate (`fix/3e3b5-madql-execution-isolation`).**
+  Addresses `BUG-069`: bound statements are read-only and immutable after bind;
+  runtime column kind/scale resolution is execution-local rather than written into
+  bound outputs or `columnsByNodeID`; bind-known metadata precedence, compound/set
+  typing and refusals are preserved; authoring stable-ID adoption clones and remaps
+  the bound graph without mutating the caller's statement; persistence maps
+  authoritative bound node IDs. Sequential heterogeneous reuse, deep bound-graph
+  immutability, compound/composition, shared-statement concurrent execution with
+  distinguishable fixtures/independent errors/cancellation/workspace cleanup and
+  authoring round-trip coverage are added across Apple/Linux/Windows; see
+  `docs/project/design/MADQL_IMPLEMENTATION_MAP.md`. `BUG-069` remains open pending
+  independent review/merge.
 
 Candidates are evidenced directions awaiting scope approval, not self-starting tasks:
 
@@ -100,8 +103,11 @@ Candidates are evidenced directions awaiting scope approval, not self-starting t
    acceptance demonstration.
 10. **Scheduling review.** Derived layout cache work merged in PR #133
     (`docs/project/design/MAD_LAYOUT_CACHE.md`; DESIGN-013 resolved, BUG-065/066
-    fixed). Visible-page aggregate scheduling remains a separate candidate listed
-    above and awaits review; do not ship further scheduling changes before review.
+    fixed). Visible-page aggregate scheduling merged in PR #135 at master
+    `e53dd9c02` (`BUG-068` fixed and moved to `BUGS_FIXED.md`; `DEBT-015` records
+    the measured serial-worker head-of-line blocking and obsolete worker
+    computation). Do not ship further scheduling changes before the owner's
+    `DEBT-015` cancellation/prioritization decision.
 
 ### Owner decisions
 
@@ -114,10 +120,14 @@ candidates:
   DESIGN-012 aggregate authoring surface.
 - DESIGN-004/007 formula representation and conditional appearance; DESIGN-005 generated
   overflow policy; DESIGN-006 bounded grid contract; DESIGN-009 arrangement persistence.
-- Review and merge the Stage 3E.3B.4 visible-page scheduler candidate (PR #135,
-  `BUG-068`, `DEBT-015`); any bounded scheduling strategy for expensive first-page
-  aggregates must avoid shared mutable renderer state across queues and added stalls
-  on every open.
+- Review and merge the Stage 3E.3B.5 immutable MADQL bound-statement candidate
+  (`fix/3e3b5-madql-execution-isolation`, `BUG-069`); bound statements must remain
+  reusable across independent concurrent executors without stale metadata or
+  bound-graph mutation.
+- Decide whether to add safe in-flight cancellation and/or prioritization for the
+  merged visible-page scheduler (`DEBT-015`); any bounded scheduling strategy for
+  expensive first-page aggregates must avoid shared mutable renderer state across
+  queues and added stalls on every open.
 
 ### Proposals
 
