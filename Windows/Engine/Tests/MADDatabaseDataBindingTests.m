@@ -16,6 +16,16 @@
 #import <Foundation/NSDecimalNumber.h>
 #import <MADAPI/MADDatabaseDataBinding.h>
 #include <limits.h>
+#include <math.h>
+
+static MADDatabaseDataBinding *MADBindingTestMalformed(MADDataType datatype, id value, NSUInteger fieldIndex) {
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString
+																			fieldIndex:fieldIndex
+																				value:@"seed"];
+	[binding setValue:value forKey:@"value"];
+	[binding setValue:@(datatype) forKey:@"datatype"];
+	return binding;
+}
 
 #pragma mark - Default init
 
@@ -619,6 +629,85 @@ static void testDatabaseParameterRejectionDoesNotEchoValue(void) {
 	MAD_PASS(threw, "fractional integer raises NSInvalidArgumentException");
 }
 
+static void testCanonicalValidationAndDecodedArchiveContract(void) {
+	NSArray<MADDatabaseDataBinding *> *valid = @[
+		[[MADDatabaseDataBinding alloc] init],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@(-42)],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:[NSNull null]],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDouble fieldIndex:0 value:@1.5],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString fieldIndex:0 value:@""],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDate fieldIndex:0 value:@"2026-10-28"],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal fieldIndex:0 value:@"1158.38"],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal fieldIndex:0 value:@"NaN"],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeBlob fieldIndex:0 value:[NSData data]],
+	];
+	for (MADDatabaseDataBinding *binding in valid) {
+		MAD_PASS(binding.error == nil && [binding canonicalValidationError] == nil, "a valid canonical binding passes validation");
+	}
+	NSString *secret = @"SECRET_PAIRING_VALUE";
+	NSArray<NSDictionary *> *cases = @[
+		@{ @"datatype": @(MADDataTypeInteger), @"value": secret },
+		@{ @"datatype": @(MADDataTypeInteger), @"value": @3.5 },
+		@{ @"datatype": @(MADDataTypeDouble), @"value": secret },
+		@{ @"datatype": @(MADDataTypeString), @"value": [NSData data] },
+		@{ @"datatype": @(MADDataTypeString), @"value": @(INFINITY) },
+		@{ @"datatype": @(MADDataTypeBlob), @"value": @1 },
+		@{ @"datatype": @(MADDataTypeDecimal), @"value": @"not-a-number" },
+		@{ @"datatype": @(MADDataTypeDecimal), @"value": @"001.0" },
+		@{ @"datatype": @(MADDataTypeDecimal), @"value": @1.5 },
+		@{ @"datatype": @(MADDataTypeNull), @"value": @42 },
+		@{ @"datatype": @(MADDataTypeBit), @"value": @1 },
+		@{ @"datatype": @((MADDataType)999), @"value": @"x" },
+	];
+	for (NSDictionary *testCase in cases) {
+		MADDataType datatype = (MADDataType)[testCase[@"datatype"] intValue];
+		MADDatabaseDataBinding *binding = MADBindingTestMalformed(datatype, testCase[@"value"], 4);
+		NSError *error = [binding canonicalValidationError];
+		MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseDataBindingErrorDomain] &&
+				 error.code == MADDatabaseDataBindingErrorMalformedValuePairing,
+				 "a malformed pairing reports the canonical error");
+		MAD_PASS_EQUAL(error.userInfo[MADDatabaseDataBindingFieldIndexErrorKey], @4, "the field index is reported");
+		MAD_PASS_EQUAL(error.userInfo[MADDatabaseDataBindingColumnNumberErrorKey], @5, "the column number is reported");
+		MAD_PASS_EQUAL(error.userInfo[MADDatabaseDataBindingDataTypeErrorKey], @(datatype), "the declared type is reported");
+		MAD_PASS([error.localizedFailureReason containsString:@"Column 5"], "the reason names the column");
+		MAD_PASS(![error.localizedFailureReason containsString:secret], "the reason does not echo the value");
+		MADDatabaseDataBinding *copy = [binding copy];
+		MAD_PASS([copy canonicalValidationError].code == MADDatabaseDataBindingErrorMalformedValuePairing,
+				 "a copied malformed binding stays rejected");
+	}
+
+	MADDatabaseDataBinding *validBinding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@7];
+	MADDatabaseDataBinding *badBinding = MADBindingTestMalformed(MADDataTypeInteger, secret, 0);
+#if __APPLE__
+	NSData *validArchive = [NSKeyedArchiver archivedDataWithRootObject:validBinding requiringSecureCoding:YES error:NULL];
+	MADDatabaseDataBinding *decodedValid = [NSKeyedUnarchiver unarchivedObjectOfClass:[MADDatabaseDataBinding class] fromData:validArchive error:NULL];
+	NSData *badArchive = [NSKeyedArchiver archivedDataWithRootObject:badBinding requiringSecureCoding:YES error:NULL];
+	MADDatabaseDataBinding *decodedBad = [NSKeyedUnarchiver unarchivedObjectOfClass:[MADDatabaseDataBinding class] fromData:badArchive error:NULL];
+#else
+	NSData *validArchive = [NSKeyedArchiver archivedDataWithRootObject:validBinding requiringSecureCoding:NO error:NULL];
+	MADDatabaseDataBinding *decodedValid = [NSKeyedUnarchiver unarchiveTopLevelObjectWithData:validArchive error:NULL];
+	NSData *badArchive = [NSKeyedArchiver archivedDataWithRootObject:badBinding requiringSecureCoding:NO error:NULL];
+	MADDatabaseDataBinding *decodedBad = [NSKeyedUnarchiver unarchiveTopLevelObjectWithData:badArchive error:NULL];
+#endif
+	MAD_PASS(decodedValid != nil && [decodedValid canonicalValidationError] == nil && [decodedValid.value isEqual:@7],
+			 "a valid archive decodes and validates");
+	MAD_PASS(decodedBad == nil, "a malformed archive decodes as nil");
+
+	MADDatabaseDataBinding *failed = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		   fieldIndex:0
+																				value:@"not-a-number"];
+#if __APPLE__
+	NSData *failedArchive = [NSKeyedArchiver archivedDataWithRootObject:failed requiringSecureCoding:YES error:NULL];
+	MADDatabaseDataBinding *decodedFailed = [NSKeyedUnarchiver unarchivedObjectOfClass:[MADDatabaseDataBinding class] fromData:failedArchive error:NULL];
+#else
+	NSData *failedArchive = [NSKeyedArchiver archivedDataWithRootObject:failed requiringSecureCoding:NO error:NULL];
+	MADDatabaseDataBinding *decodedFailed = [NSKeyedUnarchiver unarchiveTopLevelObjectWithData:failedArchive error:NULL];
+#endif
+	MAD_PASS(decodedFailed != nil && decodedFailed.error != nil &&
+			 decodedFailed.error.code == MADDatabaseDataBindingErrorInvalidDecimal,
+			 "a failed binding archive stays failed and unbindable");
+}
+
 MAD_TEST_MAIN("MADDatabaseDataBindingTests",
 	MAD_TEST(testInitDefaults),
 	MAD_TEST(testInitWithStringValue),
@@ -650,4 +739,5 @@ MAD_TEST_MAIN("MADDatabaseDataBindingTests",
 	MAD_TEST(testDatabaseParameterRejectsMismatchedValues),
 	MAD_TEST(testDatabaseParameterRejectsInvalidIntegerAndBooleanValues),
 	MAD_TEST(testDatabaseParameterRejectsInvalidDecimalAndTemporalValues),
-	MAD_TEST(testDatabaseParameterRejectionDoesNotEchoValue));
+	MAD_TEST(testDatabaseParameterRejectionDoesNotEchoValue),
+	MAD_TEST(testCanonicalValidationAndDecodedArchiveContract));

@@ -1368,140 +1368,126 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 	completion(success, nil, result);
 }
 
-//  One log line per (datatype, value class) pair per process, for a hand-built
-//  binding that reached the binder outside the canonical contract.
-static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
-	static NSMutableSet *loggedViolations;
-	static dispatch_once_t onceToken;
-	dispatch_once(&onceToken, ^{
-		loggedViolations = [[NSMutableSet alloc] init];
-	});
-	NSString *key = [[NSString alloc] initWithFormat:@"%d:%@", (int)datatype, NSStringFromClass(valueClass)];
-	@synchronized (loggedViolations) {
-		if (![loggedViolations containsObject:key]) {
-			[loggedViolations addObject:key];
-			os_log_error(GetSqlite3Log(), "%s: a %@ value in a %@ column is not the column's canonical class; storing NULL.",
-						 __PRETTY_FUNCTION__, NSStringFromClass(valueClass), NSStringFromMADDataType(datatype));
-		}
-	}
+static void MADSqlite3LogMalformedBinding(MADDatabaseDataBinding *databinding, NSError *error) {
+	os_log_error(GetSqlite3Log(), "%s: refusing to bind column %lu: %@",
+				 __PRETTY_FUNCTION__, (unsigned long)databinding.columnNumber,
+				 error.localizedFailureReason ?: error.localizedDescription);
 }
 
 //  Binding is where a column's declared MADDataType becomes a storage class.
-//  The contract (docs/project/registers/BUGS.md, the MADReportFormatter untyped-compare entry) is one
-//  canonical class per declared type -- number -> NSNumber, string -> NSString
-//  stored as TEXT, blob -> NSData stored as BLOB, date -> NSNumber epoch stored
-//  REAL, decimal -> NSNumber double stored REAL, null -> NSNull --
-//  MADDatabaseDataBinding -initWithDataType:fieldIndex:value: is where the
-//  canonicalisation happens, so each case below sees its own class only.  A
-//  hand-built binding that reaches here with anything else is a contract
-//  violation: asserted in debug, logged once and bound NULL in release.
+//  MADDatabaseDataBinding validates canonical values and defines the one class
+//  per resolved type (number -> NSNumber, string/epoch -> NSString or finite
+//  NSNumber, blob -> NSData, decimal -> canonical text or recognized non-finite
+//  text, null -> nil/NSNull).  A binding that bypasses those validating
+//  initializers is refused in both Debug and Release before any sqlite3_bind
+//  call: never a fabricated SQL NULL and never an assertion-only guard.
 - (BOOL)bindStatement:(void ** /* sqlite3_stmt ** */)statement withBindings:(MADDatabaseDataBinding *)databinding {
-	if (databinding.error != nil) {
-		os_log_error(GetSqlite3Log(), "%s: refusing to bind an invalid value in column %lu: %@",
-					 __PRETTY_FUNCTION__, (unsigned long)databinding.columnNumber,
-					 databinding.error.localizedFailureReason ?: databinding.error.localizedDescription);
+	if (databinding == nil) {
+		os_log_error(GetSqlite3Log(), "%s: refusing to bind a missing binding", __PRETTY_FUNCTION__);
 		return NO;
 	}
-	if ([databinding.value isEqual:[NSNull null]]) {
+	NSError *validationError = [databinding canonicalValidationError];
+	if (validationError != nil) {
+		MADSqlite3LogMalformedBinding(databinding, validationError);
+		return NO;
+	}
+	id value = databinding.value;
+	if (value == nil || [value isKindOfClass:[NSNull class]]) {
 		int sqlite3_bind_result = sqlite3_bind_null(*statement, (int)databinding.columnNumber);
 		if (sqlite3_bind_result != SQLITE_OK) {
 			os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 		}
 		return sqlite3_bind_result == SQLITE_OK;
-	} else {
-		switch (databinding.datatype) {
-			case MADDataTypeBlob: {
-				if ([databinding.value isKindOfClass:[NSData class]]) {
-					NSData *data = (NSData *)databinding.value;
-					NSUInteger length = data.length;
-					if (length > (NSUInteger)INT_MAX) return NO;
-					const void *bytes = length > 0 ? data.bytes : NULL;
-					if (length > 0 && bytes == NULL) return NO;
-					const void *safeBytes = length > 0 ? bytes : (const void *)"";
-					int sqlite3_bind_result = sqlite3_bind_blob(*statement, (int)databinding.columnNumber,
-															   safeBytes, (int)length, SQLITE_TRANSIENT);
-					if (sqlite3_bind_result != SQLITE_OK) {
-						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
-					}
-					return sqlite3_bind_result == SQLITE_OK;
-				}
-				break;
-			}
-			case MADDataTypeInteger: {
-				if ([databinding.value isKindOfClass:[NSNumber class]]) {
-					int sqlite3_bind_result = sqlite3_bind_int64(*statement, (int)databinding.columnNumber, ((NSNumber *)databinding.value).longLongValue);
-					if (sqlite3_bind_result != SQLITE_OK) {
-						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
-					}
-					return sqlite3_bind_result == SQLITE_OK;
-				}
-				break;
-			}
-
-			case MADDataTypeDecimal: {
-				if ([databinding.value isKindOfClass:[NSString class]]) {
-					int sqlite3_bind_result = MADSQLiteBindUTF8Text(*statement, (int)databinding.columnNumber,
-																   (NSString *)databinding.value);
-					if (sqlite3_bind_result < 0) return NO;
-					if (sqlite3_bind_result != SQLITE_OK) {
-						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
-					}
-					return sqlite3_bind_result == SQLITE_OK;
-				}
-				break;
-			}
-			case MADDataTypeString: {
-				if ([databinding.value isKindOfClass:[NSString class]]) {
-					int sqlite3_bind_result = MADSQLiteBindUTF8Text(*statement, (int)databinding.columnNumber,
-																   (NSString *)databinding.value);
-					if (sqlite3_bind_result < 0) return NO;
-					if (sqlite3_bind_result != SQLITE_OK) {
-						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
-					}
-					return sqlite3_bind_result == SQLITE_OK;
-				} else if ([databinding.value isKindOfClass:[NSNumber class]]) {
-					double epoch = ((NSNumber *)databinding.value).doubleValue;
-					if (!isfinite(epoch)) return NO;
-					int sqlite3_bind_result = sqlite3_bind_double(*statement, (int)databinding.columnNumber, epoch);
-					if (sqlite3_bind_result != SQLITE_OK) {
-						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
-					}
-					return sqlite3_bind_result == SQLITE_OK;
-				}
-				break;
-
-			}
-			case MADDataTypeFloat:
-			case MADDataTypeDouble: {
-				if ([databinding.value isKindOfClass:[NSNumber class]]) {
-					double numeric = ((NSNumber *)databinding.value).doubleValue;
-					if (!isfinite(numeric)) return NO;
-					int sqlite3_bind_result = sqlite3_bind_double(*statement, (int)databinding.columnNumber, numeric);
-					if (sqlite3_bind_result != SQLITE_OK) {
-						os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
-					}
-					return sqlite3_bind_result == SQLITE_OK;
-				}
-				break;
-			}
-
-			case MADDataTypeNull: {
-				int sqlite3_bind_result = sqlite3_bind_null(*statement, (int)databinding.columnNumber);
+	}
+	switch (databinding.datatype) {
+		case MADDataTypeBlob: {
+			if ([value isKindOfClass:[NSData class]]) {
+				NSData *data = (NSData *)value;
+				NSUInteger length = data.length;
+				if (length > (NSUInteger)INT_MAX) return NO;
+				const void *bytes = length > 0 ? data.bytes : NULL;
+				if (length > 0 && bytes == NULL) return NO;
+				const void *safeBytes = length > 0 ? bytes : (const void *)"";
+				int sqlite3_bind_result = sqlite3_bind_blob(*statement, (int)databinding.columnNumber,
+														   safeBytes, (int)length, SQLITE_TRANSIENT);
 				if (sqlite3_bind_result != SQLITE_OK) {
 					os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
 				}
 				return sqlite3_bind_result == SQLITE_OK;
 			}
-			default:
-				break;
-
+			break;
 		}
+		case MADDataTypeInteger: {
+			if ([value isKindOfClass:[NSNumber class]]) {
+				int sqlite3_bind_result = sqlite3_bind_int64(*statement, (int)databinding.columnNumber, ((NSNumber *)value).longLongValue);
+				if (sqlite3_bind_result != SQLITE_OK) {
+					os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
+				}
+				return sqlite3_bind_result == SQLITE_OK;
+			}
+			break;
+		}
+		case MADDataTypeDecimal: {
+			if ([value isKindOfClass:[NSString class]]) {
+				int sqlite3_bind_result = MADSQLiteBindUTF8Text(*statement, (int)databinding.columnNumber,
+															   (NSString *)value);
+				if (sqlite3_bind_result < 0) return NO;
+				if (sqlite3_bind_result != SQLITE_OK) {
+					os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
+				}
+				return sqlite3_bind_result == SQLITE_OK;
+			}
+			break;
+		}
+		case MADDataTypeString: {
+			if ([value isKindOfClass:[NSString class]]) {
+				int sqlite3_bind_result = MADSQLiteBindUTF8Text(*statement, (int)databinding.columnNumber,
+															   (NSString *)value);
+				if (sqlite3_bind_result < 0) return NO;
+				if (sqlite3_bind_result != SQLITE_OK) {
+					os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
+				}
+				return sqlite3_bind_result == SQLITE_OK;
+			} else if ([value isKindOfClass:[NSNumber class]]) {
+				double epoch = ((NSNumber *)value).doubleValue;
+				if (!isfinite(epoch)) return NO;
+				int sqlite3_bind_result = sqlite3_bind_double(*statement, (int)databinding.columnNumber, epoch);
+				if (sqlite3_bind_result != SQLITE_OK) {
+					os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
+				}
+				return sqlite3_bind_result == SQLITE_OK;
+			}
+			break;
+		}
+		case MADDataTypeFloat:
+		case MADDataTypeDouble: {
+			if ([value isKindOfClass:[NSNumber class]]) {
+				double numeric = ((NSNumber *)value).doubleValue;
+				if (!isfinite(numeric)) return NO;
+				int sqlite3_bind_result = sqlite3_bind_double(*statement, (int)databinding.columnNumber, numeric);
+				if (sqlite3_bind_result != SQLITE_OK) {
+					os_log_error(GetSqlite3Log(), "%s Error: %s", __PRETTY_FUNCTION__, sqlite3_errmsg(_database));
+				}
+				return sqlite3_bind_result == SQLITE_OK;
+			}
+			break;
+		}
+		case MADDataTypeNull: {
+			// canonicalValidationError allows only nil/NSNull here; handled above.
+			break;
+		}
+		default:
+			break;
 	}
-	MADSqlite3LogBindViolation(databinding.datatype, [databinding.value class]);
-	NSAssert(NO, @"A %@ value in a %@ column is not the column's canonical class.",
-			 NSStringFromClass([databinding.value class]), NSStringFromMADDataType(databinding.datatype));
-	int sqlite3_bind_result = sqlite3_bind_null(*statement, (int)databinding.columnNumber);
-	return sqlite3_bind_result == SQLITE_OK;
+	NSError *unexpected = [databinding canonicalValidationError];
+	if (unexpected != nil) {
+		MADSqlite3LogMalformedBinding(databinding, unexpected);
+	} else {
+		os_log_error(GetSqlite3Log(), "%s: refusing to bind column %lu: value cannot be bound as %@",
+					 __PRETTY_FUNCTION__, (unsigned long)databinding.columnNumber,
+					 NSStringFromMADDataType(databinding.datatype));
+	}
+	return NO;
 }
 - (void)executeQueryWithSql:(NSString *)queryString
 		queryBinaryBindings:(NSArray *)queryBinaryBindings
@@ -1530,8 +1516,6 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			}
 		}
 
-		NSAssert(success, @"ExecuteQueryWithSql failed (%s).", (char *)sqlite3_errmsg(_database));
-		
 		if (!success) {
 			if (statement != NULL) sqlite3_finalize(statement);
 			sqlite3_free(sql);
@@ -1731,7 +1715,8 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	// There is nothing to step; the result is an empty, valid table, not a
 	// SQLITE_MISUSE that would otherwise surface as "not an error".
 	if (statement == NULL && success) {
-		if (parameters.count == 0) {
+		NSUInteger suppliedCount = parameters.count + binaryBindings.count;
+		if (suppliedCount == 0) {
 			sqlite3_free(csql);
 			return YES;
 		}
@@ -1740,7 +1725,7 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 										  userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
 			NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat: @"The query has no parameter placeholders for %lu bound values.",
-											   (unsigned long)parameters.count],
+											   (unsigned long)suppliedCount],
 		}];
 		success = NO;
 	}
@@ -1771,6 +1756,23 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 		}
 	}
 
+	if (parameters == nil && success) {
+		int placeholderCount = sqlite3_bind_parameter_count(statement);
+		NSUInteger bindingsCount = binaryBindings.count;
+		if ((placeholderCount > 0 || bindingsCount > 0) &&
+			(NSUInteger)placeholderCount != bindingsCount) {
+			success = NO;
+			validationError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+													code:MADDatabaseSqlite3ErrorExecuteFailed
+												userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+				NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:
+					@"The query has %d parameter placeholders for %lu bound values.",
+					placeholderCount, (unsigned long)bindingsCount],
+			}];
+		}
+	}
+
 	if (binaryBindings.count > 0 && success) {
 		for (MADDatabaseDataBinding *databinding in binaryBindings) {
 			NSError *bindingError = databinding.error;
@@ -1787,12 +1789,23 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 			}
 			if (![self bindStatement:(void **)&statement withBindings:databinding]) {
 				success = NO;
-				validationError = [NSError errorWithDomain:NSStringFromClass([self class])
-													  code:MADDatabaseSqlite3ErrorExecuteFailed
-												  userInfo:@{
-					NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when an aggregate or select query fails to bind its parameters."),
-					NSLocalizedFailureReasonErrorKey: [NSString stringWithUTF8String:sqlite3_errmsg(_database)] ?: @"",
-				}];
+				NSError *pairingError = [databinding canonicalValidationError];
+				if (pairingError != nil) {
+					validationError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+														   code:MADDatabaseSqlite3ErrorValueUnrepresentable
+													   userInfo:@{
+						NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when a query parameter cannot be bound."),
+						NSLocalizedFailureReasonErrorKey: pairingError.localizedFailureReason ?: pairingError.localizedDescription ?: @"",
+						NSUnderlyingErrorKey: pairingError,
+					}];
+				} else {
+					validationError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+														   code:MADDatabaseSqlite3ErrorExecuteFailed
+													   userInfo:@{
+						NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when an aggregate or select query fails to bind its parameters."),
+						NSLocalizedFailureReasonErrorKey: [NSString stringWithUTF8String:sqlite3_errmsg(_database)] ?: @"",
+					}];
+				}
 				break;
 			}
 		}
@@ -1964,6 +1977,7 @@ static void MADSqlite3LogBindViolation(MADDataType datatype, Class valueClass) {
 	} else {
 		BOOL resetOK = NO;
 		if (statement != NULL) {
+			if (!success) sqlite3_clear_bindings(statement);
 			int resetResult = sqlite3_reset(statement);
 			resetOK = (resetResult == SQLITE_OK);
 			if (!resetOK) {

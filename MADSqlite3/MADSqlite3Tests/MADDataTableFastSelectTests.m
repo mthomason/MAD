@@ -1048,6 +1048,46 @@ static BOOL MADSelectRawSetTextValue(MADDataTableFast *table, const char *bytes,
 	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)[bulk objectAtRow:0 column:0] stringValue]), @"0.005");
 }
 
+- (void)testBulkInsertMalformedRowPreservesExistingRowsAndDoesNotBindStaleValues {
+	MADDataTableFast *bulk = [[MADDataTableFast alloc] initWithId:114 cacheDirectory:self.directory];
+	MADDataColumn *label = [MADDataColumn newDataColumnWithIdentifier:@"label"];
+	label.fieldName = label.identifier;
+	label.type = MADDataTypeString;
+	[bulk addColumn:label];
+	[self decimalColumnNamed:@"amount" table:bulk];
+	[bulk beginBulkInsert];
+	NSError *error = nil;
+	NSDictionary *firstRow = @{ @"label": @"first", @"amount": @"1.25" };
+	XCTAssertTrue([bulk addRowWithDataForFieldKeys:firstRow error:&error], @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual([bulk numberOfRows], (NSUInteger)1);
+	error = nil;
+	NSDictionary *badRow = @{ @"label": @"SECRET_SECOND", @"amount": @"not-a-number" };
+	XCTAssertFalse([bulk addRowWithDataForFieldKeys:badRow error:&error],
+				   @"the malformed middle row must not insert");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+	XCTAssertEqualObjects(underlying.domain, MADDatabaseDataBindingErrorDomain);
+	XCTAssertEqual(underlying.code, MADDatabaseDataBindingErrorInvalidDecimal);
+	XCTAssertEqualObjects(underlying.userInfo[MADDatabaseDataBindingColumnNumberErrorKey], @2);
+	XCTAssertFalse([error.localizedDescription containsString:@"SECRET_SECOND"]);
+	XCTAssertFalse([error.localizedFailureReason containsString:@"not-a-number"]);
+	XCTAssertEqual([bulk numberOfRows], (NSUInteger)1);
+	error = nil;
+	NSDictionary *thirdRow = @{ @"label": @"third", @"amount": @"3.50" };
+	XCTAssertTrue([bulk addRowWithDataForFieldKeys:thirdRow error:&error], @"%@", error);
+	XCTAssertNil(error);
+	[bulk endBulkInsert];
+	XCTAssertEqual([bulk numberOfRows], (NSUInteger)2);
+	XCTAssertEqualObjects([bulk objectAtRow:0 column:0], @"first");
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)[bulk objectAtRow:0 column:1] stringValue]), @"1.25");
+	XCTAssertEqualObjects([bulk objectAtRow:1 column:0], @"third");
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)[bulk objectAtRow:1 column:1] stringValue]), @"3.5");
+	XCTAssertFalse([bulk containsNonFiniteNumericValueWithDetail:NULL incomplete:NULL handled:NULL]);
+}
+
 - (void)testDecimalMaterializationPreservesMixedSourceExactValuesAndTotals {
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:15 cacheDirectory:self.directory];
 	[self decimalColumnNamed:@"amount" table:table];

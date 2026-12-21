@@ -20,6 +20,15 @@
 @interface MADDatabaseDataBindingTests : XCTestCase
 @end
 
+static MADDatabaseDataBinding *MADBindingTestMalformed(MADDataType datatype, id value, NSUInteger fieldIndex) {
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString
+																			fieldIndex:fieldIndex
+																				value:@"seed"];
+	[binding setValue:value forKey:@"value"];
+	[binding setValue:@(datatype) forKey:@"datatype"];
+	return binding;
+}
+
 @implementation MADDatabaseDataBindingTests
 
 #pragma mark - Default init
@@ -664,6 +673,139 @@
 	} @catch (NSException *exception) {
 		XCTAssertFalse([exception.reason containsString: @"3.5"]);
 	}
+}
+
+#pragma mark - Canonical validation and archive integrity (BUG-067)
+
+- (void)testCanonicalValidationAcceptsLegitimateValuesAndPreservesNull {
+	NSArray<MADDatabaseDataBinding *> *valid = @[
+		[[MADDatabaseDataBinding alloc] init],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@(-42)],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:[NSNull null]],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeFloat fieldIndex:0 value:@1.5f],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDouble fieldIndex:0 value:@1.5],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString fieldIndex:0 value:@""],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString fieldIndex:0 value:@"text"],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDate fieldIndex:0 value:@"2026-10-28"],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal fieldIndex:0 value:@"1158.38"],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal fieldIndex:0 value:@"NaN"],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeBlob fieldIndex:0 value:[NSData data]],
+	];
+	for (MADDatabaseDataBinding *binding in valid) {
+		XCTAssertNil(binding.error, @"%@", binding);
+		XCTAssertNil([binding canonicalValidationError], @"datatype %d value %@", (int)binding.datatype, binding.value);
+	}
+	MADDatabaseDataBinding *failed = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		   fieldIndex:0
+																				value:@"not-a-number"];
+	XCTAssertNotNil(failed.error);
+	XCTAssertEqual([failed canonicalValidationError].code, MADDatabaseDataBindingErrorInvalidDecimal);
+}
+
+- (void)testCanonicalValidationRejectsMalformedPairingsWithoutEchoingValue {
+	NSString *secret = @"SECRET_PAIRING_VALUE";
+	NSArray<NSDictionary *> *cases = @[
+		@{ @"datatype": @(MADDataTypeInteger), @"value": secret },
+		@{ @"datatype": @(MADDataTypeInteger), @"value": @3.5 },
+		@{ @"datatype": @(MADDataTypeDouble), @"value": secret },
+		@{ @"datatype": @(MADDataTypeString), @"value": [NSData data] },
+		@{ @"datatype": @(MADDataTypeString), @"value": @(INFINITY) },
+		@{ @"datatype": @(MADDataTypeBlob), @"value": @1 },
+		@{ @"datatype": @(MADDataTypeDecimal), @"value": @"not-a-number" },
+		@{ @"datatype": @(MADDataTypeDecimal), @"value": @"001.0" },
+		@{ @"datatype": @(MADDataTypeDecimal), @"value": @1.5 },
+		@{ @"datatype": @(MADDataTypeNull), @"value": @42 },
+		@{ @"datatype": @(MADDataTypeBit), @"value": @1 },
+		@{ @"datatype": @((MADDataType)999), @"value": @"x" },
+	];
+	for (NSDictionary *testCase in cases) {
+		MADDataType datatype = (MADDataType)[testCase[@"datatype"] intValue];
+		MADDatabaseDataBinding *binding = MADBindingTestMalformed(datatype, testCase[@"value"], 4);
+		NSError *error = [binding canonicalValidationError];
+		XCTAssertNotNil(error, @"datatype %d must reject %@", (int)datatype, testCase[@"value"]);
+		XCTAssertEqualObjects(error.domain, MADDatabaseDataBindingErrorDomain);
+		XCTAssertEqual(error.code, MADDatabaseDataBindingErrorMalformedValuePairing);
+		XCTAssertEqualObjects(error.userInfo[MADDatabaseDataBindingFieldIndexErrorKey], @4);
+		XCTAssertEqualObjects(error.userInfo[MADDatabaseDataBindingColumnNumberErrorKey], @5);
+		XCTAssertEqualObjects(error.userInfo[MADDatabaseDataBindingDataTypeErrorKey], @(datatype));
+		NSString *reason = error.localizedFailureReason;
+		XCTAssertTrue([reason containsString:@"Column 5"], @"%@", reason);
+		XCTAssertFalse([reason containsString:secret]);
+		XCTAssertFalse([error.localizedDescription containsString:secret]);
+
+		MADDatabaseDataBinding *copied = [binding copy];
+		NSError *copyError = [copied canonicalValidationError];
+		XCTAssertNotNil(copyError);
+		XCTAssertEqual(copyError.code, MADDatabaseDataBindingErrorMalformedValuePairing);
+		XCTAssertFalse([copyError.localizedFailureReason containsString:secret]);
+	}
+	MADDatabaseDataBinding *malformed = MADBindingTestMalformed(MADDataTypeInteger, secret, 0);
+	MADDatabaseDataBinding *copy = [malformed copy];
+	XCTAssertFalse([[malformed canonicalValidationError].localizedFailureReason containsString:secret]);
+	XCTAssertEqualObjects(copy.value, secret, @"copy preserves the malformed state for the binder to reject");
+}
+
+- (void)testArchiveRoundTripPreservesAllCanonicalBindingsIncludingNull {
+	NSArray<MADDatabaseDataBinding *> *bindings = @[
+		[[MADDatabaseDataBinding alloc] init],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:1 value:@(-9223372036854775807LL - 1)],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDouble fieldIndex:2 value:@1.5],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal fieldIndex:3 value:@"12.50"],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString fieldIndex:4 value:@""],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeBlob fieldIndex:5 value:[@"blob" dataUsingEncoding:NSUTF8StringEncoding]],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString fieldIndex:6 value:[NSNull null]],
+	];
+	for (MADDatabaseDataBinding *binding in bindings) {
+		NSError *archiveError = nil;
+		NSData *archive = [NSKeyedArchiver archivedDataWithRootObject:binding requiringSecureCoding:YES error:&archiveError];
+		XCTAssertNotNil(archive, @"%@", archiveError);
+		NSError *decodeError = nil;
+		MADDatabaseDataBinding *decoded = [NSKeyedUnarchiver unarchivedObjectOfClass:[MADDatabaseDataBinding class]
+																		   fromData:archive
+																			  error:&decodeError];
+		XCTAssertNotNil(decoded, @"%@", decodeError);
+		XCTAssertEqual(decoded.datatype, binding.datatype);
+		XCTAssertEqual(decoded.fieldIndex, binding.fieldIndex);
+		XCTAssertNil([decoded canonicalValidationError]);
+		XCTAssertEqualObjects(decoded.value, binding.value);
+	}
+}
+
+- (void)testMalformedArchiveIsRejectedAndFailedBindingArchiveRemainsUnbindable {
+	NSString *secret = @"SECRET_ARCHIVE_PAYLOAD";
+	NSArray<MADDatabaseDataBinding *> *malformed = @[
+		MADBindingTestMalformed(MADDataTypeInteger, secret, 0),
+		MADBindingTestMalformed(MADDataTypeInteger, @3.5, 0),
+		MADBindingTestMalformed(MADDataTypeString, [NSDate dateWithTimeIntervalSince1970:1], 0),
+		MADBindingTestMalformed(MADDataTypeDecimal, @"not-a-number", 0),
+		MADBindingTestMalformed(MADDataTypeNull, @42, 0),
+		MADBindingTestMalformed((MADDataType)999, @"x", 0),
+	];
+	for (MADDatabaseDataBinding *bad in malformed) {
+		NSData *archive = [NSKeyedArchiver archivedDataWithRootObject:bad requiringSecureCoding:YES error:NULL];
+		XCTAssertNotNil(archive);
+		NSError *decodeError = nil;
+		MADDatabaseDataBinding *decoded = [NSKeyedUnarchiver unarchivedObjectOfClass:[MADDatabaseDataBinding class]
+																		   fromData:archive
+																			  error:&decodeError];
+		XCTAssertNil(decoded, @"malformed archive must decode as nil");
+		if (decodeError != nil) {
+			XCTAssertFalse([decodeError.localizedDescription containsString:secret]);
+		}
+	}
+
+	MADDatabaseDataBinding *failed = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal
+																		   fieldIndex:0
+																				value:@"not-a-number"];
+	NSData *failedArchive = [NSKeyedArchiver archivedDataWithRootObject:failed requiringSecureCoding:YES error:NULL];
+	MADDatabaseDataBinding *decodedFailed = [NSKeyedUnarchiver unarchivedObjectOfClass:[MADDatabaseDataBinding class]
+																			 fromData:failedArchive
+																				error:NULL];
+	XCTAssertNotNil(decodedFailed);
+	XCTAssertNotNil(decodedFailed.error);
+	XCTAssertEqual(decodedFailed.error.code, MADDatabaseDataBindingErrorInvalidDecimal);
+	XCTAssertNil(decodedFailed.value);
+	XCTAssertEqual([decodedFailed canonicalValidationError].code, MADDatabaseDataBindingErrorInvalidDecimal);
 }
 
 @end

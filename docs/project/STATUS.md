@@ -5,12 +5,12 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-20. **Integrated master at this date:** `66e75c637`
+**Snapshot date:** 2026-12-20. **Integrated master at this date:** `0868ba04f`
 (Stage 3E.3B.1 exact aggregate corrections, Stage 3E.3B.2 measured rendering
-improvements, continuity orientation and PR #132 exact signed row-id corrections
-merged). Stage 3E.3B.4 layout-cache changes are a review candidate
-(`fix/3e3b4-layout-cache`, code commit `4ae98a70e`), not yet merged; later stages
-remain unmerged until their pull requests are reviewed and merged.
+improvements, continuity orientation, PR #132 row-id/type/rendering corrections,
+PR #134 cleanup reliability and PR #133 derived layout cache merged). The Stage
+3E.3B.4 fail-closed canonical binding candidate remains unmerged until its pull
+request is reviewed and merged.
 
 ## Merged facts
 
@@ -27,39 +27,45 @@ remain unmerged until their pull requests are reviewed and merged.
   frame/style definitions scoped by definition revision, page-index builder snapshots,
   UTF-16 export run appending and UIKit Viewer navigation/lifecycle measurement tests;
   deterministic outputs stayed byte-identical with reduced page-walk/export cost.
-- **Continuity and candidate state.** The continuity orientation package and
-  `mad-continuity` guidance are merged. The Stage 3E.3B.3 production candidate (under
-  review, not merged) returns exact signed 64-bit row ids (BUG-064 fix), adds
-  render-scoped prepared field metadata, reduces decimal-presentation overhead and
-  records BUG-065/BUG-066 and DESIGN-013 in the registers.
+- **Continuity and row-id corrections.** The continuity orientation package and
+  `mad-continuity` guidance are merged. Stage 3E.3B.3 production changes merged in
+  PR #132 at master `66e75c637`: exact signed 64-bit row ids in `MADDataTableFast`
+  reads (BUG-064, moved to `BUGS_FIXED.md`), render-scoped prepared field metadata and
+  direct scaled-decimal presentation with cached format properties.
+- **Cleanup reliability.** PR #134 merged at master `b04ccd3aa`: CLI SQLite header
+  alignment with bundled 3.53.3, removal of stale `libsqlite3.tbd` references,
+  deterministic MADQL timeout-test readiness with independent preparation-deadline
+  coverage, and the BUG-067 malformed-binding characterization. The production
+  fail-closed binding correction is the unmerged candidate below.
 - **Platforms.** UIKit Designer/Viewer, AppKit Designer/Viewer, WPF Designer/Viewer
   through the shared engine and `serve`, and the Linux/Windows headless engine and CLI
   share the engine contracts. Platform-specific UI remains in each app target.
 - **Layout cache.** Published rows and receipts are authoritative. Layout pages
   (`reportIndexes` membership and `reportLayout` placements) are derived caches in
-  `.madac` stores; scratch overrides keep preview and export pagination isolated. On
-  merged master the on-disk layout encoding remains NSKeyedArchiver. The Stage 3E.3B.4
-  candidate (`fix/3e3b4-layout-cache`, commit `4ae98a70e`) replaces it with compact
-  `MADPG001` records in a versioned namespace, canonical dependency identity,
-  open-vs-access validation, one offline rebuild from pinned rows or explicit failure,
-  and a 64 KiB decoded-page LRU; see `docs/project/design/MAD_LAYOUT_CACHE.md`. BUG-065,
-  BUG-066 and DESIGN-013 record the candidate resolution pending PR review/merge. The
-  corrective pass adds a checked-in independent correctness oracle, record/store
-  corruption and receipt-preservation stress tests, concurrent export/stream contract
-  coverage, ASan+UBSan and TSan checks, and a corrected-head cold/warm/budget performance
-  recheck matching prior candidate measurements.
+  versioned `.madac` stores with a canonical dependency identity, compact validated
+  `MADPG001` records, open-vs-access validation, one offline rebuild from pinned rows
+  or explicit failure, and a 64 KiB decoded-page LRU; scratch overrides keep preview
+  and export pagination isolated. Merged in PR #133 at master `0868ba04f`; DESIGN-013
+  is resolved and BUG-065/BUG-066 are fixed and moved to `BUGS_FIXED.md`. The corrected
+  head includes the checked-in independent correctness oracle, record/store corruption
+  and receipt-preservation stress tests, concurrent export/stream contract coverage,
+  ASan+UBSan and TSan checks, and the cold/warm/budget performance recheck; see
+  `docs/project/design/MAD_LAYOUT_CACHE.md`.
 - **Contracts in force.** Publication pinning, offline reads, private operation scratch,
   credential separation, exact numeric/NULL/date semantics and the shared engine
   boundaries in `AGENTS.md` apply to all interfaces.
 
 ## Candidates for upcoming work
 
-- **Cleanup reliability (Stage 3E.3B.4 candidate).** `fix/3e3b4-cleanup-reliability`
-  aligns the CLI's `<sqlite3.h>` resolution with the bundled 3.53.3 header, removes
-  stale `usr/lib/libsqlite3.tbd` references, makes the MADQL local-timeout interrupt
-  test readiness deterministic with an independent preparation-deadline and positive
-  control, and characterizes Release malformed-binding NULL substitution for owner
-  review (`BUG-067`, `docs/project/design/MAD_CLEANUP_RELIABILITY.md`); not yet merged.
+- **Fail-closed canonical binding contract (Stage 3E.3B.4 correction candidate).**
+  `fix/3e3b4-bug067` implements BUG-067: malformed datatype/value pairings are
+  refused in Debug and Release with a payload-free `MADDatabaseDataBindingErrorMalformedValuePairing`
+  (code 9) before any SQLite bind call, decoded binding archives are revalidated,
+  binary placeholder counts are checked and failed bulk statements clear bindings;
+  legitimate values and genuine SQL NULL remain unchanged. Merged cleanup PR #134 at
+  master `0868ba04f` supplied the CLI SQLite header alignment, timeout-test readiness
+  and binding characterization (`docs/project/design/MAD_CLEANUP_RELIABILITY.md`); this
+  candidate is pending review/merge.
 
 These are evidenced candidates, not authorization to start them:
 
@@ -83,17 +89,12 @@ These are evidenced candidates, not authorization to start them:
   generated layouts and printable bounds (3E.4), and a bounded data grid over a
   reviewed result (3F). User-controlled MADQL exchange (3G) remains the end-to-end
   acceptance direction.
-- **Layout-cache candidate review.** The Stage 3E.3B.4 assignment approved the compact
-  per-page SQLite direction (DESIGN-013) and dependency identity/rebuild rules
-  (BUG-065/066); the candidate PR remains subject to review and merge. The indexed-file
-  and whole-report memory alternatives remain excluded.
 
 ## Owner decisions needed
 
 - SQLite linkage and build-flag changes, if ownership evidence supports them.
-- Review and merge the Stage 3E.3B.4 derived-layout candidate (DESIGN-013, BUG-065/066);
-  the encoding, compatibility/rollback and 64 KiB per-cache default are recorded in
-  `docs/project/design/MAD_LAYOUT_CACHE.md`.
+- Review and merge the Stage 3E.3B.4 fail-closed canonical binding candidate (PR #136,
+  `BUG-067`, `docs/project/design/MAD_CLEANUP_RELIABILITY.md`).
 - Field interpretation and temporal representation (DESIGN-008), group hierarchy and
   detail ordering (DESIGN-011), formula evaluation (DESIGN-004, DESIGN-007), generated
   layout overflow (DESIGN-005), selected-result grid (DESIGN-006), arrangement

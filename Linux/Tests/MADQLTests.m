@@ -11,8 +11,21 @@
 //
 
 #import "MADTestSupport.h"
+#import <dispatch/dispatch.h>
 
+#import <objc/runtime.h>
 #import <sqlite3.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+#if defined(_WIN32)
+#include <direct.h>
+#include <process.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <time.h>
 #if defined(_WIN32)
 #include <windows.h>
@@ -571,7 +584,332 @@ static NSDictionary<NSString *, NSURL *> *MADQLProbeBigFixture(NSUInteger rowCou
 	return @{ @"big": url };
 }
 
+#pragma mark - Test-process temporary directory isolation
+
+#if !defined(__APPLE__)
+// Each GNUstep test executable gets its own temporary root, so parallel test
+// processes cannot observe or interfere with each other's MADQL workspaces and
+// scratch files.  GNUstep on Linux resolves NSTemporaryDirectory() from a
+// cached NSProcessInfo environment snapshot, so after creating the private root
+// the constructor installs an environment hook that exposes it as TMP, TEMP
+// and TMPDIR.  Windows GetTempPath() reads the process environment updated
+// below.  Apple's NSTemporaryDirectory() is a fixed per-user path; Apple tests
+// instead rely on per-thread workspace ownership below.
+#if defined(_WIN32)
+static char MADQLTestPrivateTemporaryPath[1024];
+#else
+static char MADQLTestPrivateTemporaryPath[PATH_MAX];
+#endif
+
+#if defined(_WIN32)
+static void MADQLTestInstallEnvironmentObservation(void) {
+}
+#else
+static IMP MADQLTestEnvironmentOriginalIMP = NULL;
+
+static id MADQLTestEnvironmentObservation(id self, SEL _cmd) {
+	NSDictionary *original = ((id (*)(id, SEL))MADQLTestEnvironmentOriginalIMP)(self, _cmd);
+	NSMutableDictionary *environment = original != nil
+		? [NSMutableDictionary dictionaryWithDictionary: original]
+		: [NSMutableDictionary dictionary];
+	if (MADQLTestPrivateTemporaryPath[0] != '\0') {
+		NSString *root = [NSString stringWithUTF8String: MADQLTestPrivateTemporaryPath];
+		environment[@"TMP"] = root;
+		environment[@"TEMP"] = root;
+		environment[@"TMPDIR"] = root;
+	}
+	return environment;
+}
+
+static void MADQLTestInstallEnvironmentObservation(void) {
+	static BOOL installed = NO;
+	if (installed) return;
+	installed = YES;
+	Method method = class_getInstanceMethod([NSProcessInfo class], @selector(environment));
+	if (method != NULL) {
+		MADQLTestEnvironmentOriginalIMP = method_setImplementation(method, (IMP)MADQLTestEnvironmentObservation);
+	}
+}
+#endif
+
+static void MADQLTestPreparePrivateTemporaryDirectory(void) __attribute__((constructor));
+static void MADQLTestPreparePrivateTemporaryDirectory(void) {
+#if defined(_WIN32)
+	const char *base = getenv("TEMP");
+	if (base == NULL || base[0] == '\0') base = getenv("TMP");
+	if (base == NULL || base[0] == '\0') base = getenv("TMPDIR");
+	if (base == NULL || base[0] == '\0') base = "C:\\Windows\\Temp";
+	char path[1024];
+	snprintf(path, sizeof(path), "%s\\mad-madql-tests-%lu-%lu", base,
+			 (unsigned long)_getpid(), (unsigned long)time(NULL));
+	if (_mkdir(path) == 0) {
+		strncpy(MADQLTestPrivateTemporaryPath, path, sizeof(MADQLTestPrivateTemporaryPath) - 1);
+		_putenv_s("TMP", path);
+		_putenv_s("TEMP", path);
+	}
+#else
+	const char *base = getenv("TMP");
+	if (base == NULL || base[0] == '\0') base = getenv("TEMP");
+	if (base == NULL || base[0] == '\0') base = getenv("TMPDIR");
+	if (base == NULL || base[0] == '\0') base = "/tmp";
+	char path[PATH_MAX];
+	snprintf(path, sizeof(path), "%s/mad-madql-tests-XXXXXX", base);
+	char *created = mkdtemp(path);
+	if (created != NULL) {
+		strncpy(MADQLTestPrivateTemporaryPath, created, sizeof(MADQLTestPrivateTemporaryPath) - 1);
+		setenv("TMP", created, 1);
+		setenv("TEMP", created, 1);
+		setenv("TMPDIR", created, 1);
+	}
+#endif
+	MADQLTestInstallEnvironmentObservation();
+}
+#endif
+
+#pragma mark - Operation-specific workspace ownership observation (test-only)
+
+/// Records mad-run-* workspaces created by this test process, per thread, by
+/// observing NSFileManager directory creation.  The production executor is not
+/// modified: the hook only remembers the exact paths created on the current
+/// test thread so cleanup assertions can verify those paths were removed without
+/// scanning NSTemporaryDirectory() for another concurrent process's work.
+@interface MADQLTestWorkspaceObserver : NSObject
++ (void)install;
++ (NSUInteger)mark;
++ (NSArray<NSString *> *)createdPathsSinceMark:(NSUInteger)mark;
++ (NSSet<NSString *> *)existingWorkspaceNames;
++ (void)recordCreatedPath:(NSString *)path;
+@end
+
+static IMP MADQLTestCreateDirectoryOriginalIMP = NULL;
+static NSObject *MADQLTestObserverLock = nil;
+
+static BOOL MADQLTestCreateDirectoryObservation(id self, SEL _cmd, NSString *path,
+												BOOL withIntermediateDirectories,
+												NSDictionary *attributes,
+												NSError **error) {
+	BOOL result = ((BOOL (*)(id, SEL, NSString *, BOOL, NSDictionary *, NSError **))MADQLTestCreateDirectoryOriginalIMP)(
+		self, _cmd, path, withIntermediateDirectories, attributes, error);
+	if (result && path.length > 0 && [[path lastPathComponent] hasPrefix: @"mad-run-"]) {
+		[MADQLTestWorkspaceObserver recordCreatedPath: path];
+	}
+	return result;
+}
+
+@implementation MADQLTestWorkspaceObserver
+
++ (void)initialize {
+	if (self != [MADQLTestWorkspaceObserver class]) return;
+	MADQLTestObserverLock = [[NSObject alloc] init];
+	Method method = class_getInstanceMethod([NSFileManager class],
+										   @selector(createDirectoryAtPath:withIntermediateDirectories:attributes:error:));
+	if (method != NULL) {
+		MADQLTestCreateDirectoryOriginalIMP = method_setImplementation(method, (IMP)MADQLTestCreateDirectoryObservation);
+	}
+}
+
++ (void)install {
+	// Trigger +initialize and the NSFileManager hook before any operation runs.
+	(void)MADQLTestObserverLock;
+}
+
++ (NSMutableArray<NSString *> *)pathsForCurrentThreadLocked {
+	NSMutableDictionary *threadDictionary = [[NSThread currentThread] threadDictionary];
+	NSMutableArray<NSString *> *paths = threadDictionary[@"MADQLTestObservedWorkspacePaths"];
+	if (paths == nil) {
+		paths = [[NSMutableArray alloc] init];
+		threadDictionary[@"MADQLTestObservedWorkspacePaths"] = paths;
+	}
+	return paths;
+}
+
++ (void)recordCreatedPath:(NSString *)path {
+	if (path.length == 0) return;
+	@synchronized(MADQLTestObserverLock) {
+		[[self pathsForCurrentThreadLocked] addObject: [path copy]];
+	}
+}
+
++ (NSUInteger)mark {
+	@synchronized(MADQLTestObserverLock) {
+		return [self pathsForCurrentThreadLocked].count;
+	}
+}
+
++ (NSArray<NSString *> *)createdPathsSinceMark:(NSUInteger)mark {
+	@synchronized(MADQLTestObserverLock) {
+		NSMutableArray<NSString *> *paths = [self pathsForCurrentThreadLocked];
+		if (mark >= paths.count) return @[];
+		return [paths subarrayWithRange: NSMakeRange(mark, paths.count - mark)];
+	}
+}
+
++ (NSSet<NSString *> *)existingWorkspaceNames {
+	NSArray<NSString *> *paths = nil;
+	@synchronized(MADQLTestObserverLock) {
+		paths = [[self pathsForCurrentThreadLocked] copy];
+	}
+	NSMutableSet<NSString *> *names = [NSMutableSet set];
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	for (NSString *path in paths) {
+		if ([fileManager fileExistsAtPath: path]) [names addObject: path.lastPathComponent];
+	}
+	return names;
+}
+
+@end
+
+static BOOL MADQLWorkspacePathsAllRemoved(NSArray<NSString *> *paths, NSString **outLeakedPath) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	for (NSString *path in paths) {
+		if ([fileManager fileExistsAtPath: path]) {
+			if (outLeakedPath != NULL) *outLeakedPath = path.lastPathComponent;
+			return NO;
+		}
+	}
+	return YES;
+}
+
+static NSUInteger MADQLWorkspaceFixtureRowCount(NSUInteger workerIndex) {
+	return 16 + workerIndex;
+}
+
+static long long MADQLWorkspaceFixtureRowID(NSUInteger workerIndex, NSUInteger rowIndex) {
+	return (long long)((workerIndex + 1) * 1000 + rowIndex + 1);
+}
+
+static NSString *MADQLWorkspaceFixtureLabel(NSUInteger workerIndex, NSUInteger rowIndex) {
+	return [NSString stringWithFormat: @"worker-%lu-row-%02lu",
+			(unsigned long)workerIndex, (unsigned long)rowIndex];
+}
+
+static NSDictionary<NSString *, NSURL *> *MADQLWorkspaceFixture(NSUInteger workerIndex, NSString *fileName) {
+	NSUInteger rowCount = MADQLWorkspaceFixtureRowCount(workerIndex);
+	NSMutableArray<NSString *> *statements = [NSMutableArray arrayWithObject: @"CREATE TABLE Big(id INTEGER, label TEXT);"];
+	[statements addObject: @"BEGIN;"];
+	for (NSUInteger rowIndex = 0; rowIndex < rowCount; rowIndex++) {
+		[statements addObject: [NSString stringWithFormat: @"INSERT INTO Big VALUES (%lld, '%@');",
+								MADQLWorkspaceFixtureRowID(workerIndex, rowIndex),
+								MADQLWorkspaceFixtureLabel(workerIndex, rowIndex)]];
+	}
+	[statements addObject: @"COMMIT;"];
+	NSURL *url = MADQLCreateSQLiteFile(fileName, statements);
+	return @{ @"big": url };
+}
+
+@interface MADQLTestWorkspaceConcurrentWorker : NSObject
+@property (nonatomic, copy) NSString *query;
+@property (nonatomic, copy) NSDictionary<NSString *, NSURL *> *urls;
+@property (nonatomic, assign) NSUInteger workerIndex;
+@property (nonatomic, assign) NSUInteger expectedRowCount;
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) BOOL succeeded;
+@property (nonatomic, copy) NSString *failure;
+- (void)run:(id)__unused unused;
+- (BOOL)isFinished;
+- (BOOL)isSucceeded;
+- (NSString *)failureMessage;
+@end
+
+@implementation MADQLTestWorkspaceConcurrentWorker
+- (void)run:(id)__unused unused {
+	@autoreleasepool {
+		BOOL succeeded = NO;
+		NSString *failure = nil;
+		@try {
+			NSUInteger mark = [MADQLTestWorkspaceObserver mark];
+			NSDictionary<NSString *, MADQLSourceDescriptor *> *bindings = MADQLBindingsForSources(self.urls);
+			MADQLStatementParseResult *parsed = MADQLParseStatement(self.query);
+			MADQLBoundStatement *bound = parsed.succeeded
+				? [MADQLBinder bindStatement: parsed.statement bindings: bindings catalog: nil]
+				: nil;
+			if (!parsed.succeeded) {
+				failure = [NSString stringWithFormat: @"worker %lu query parse failed: %@",
+						   (unsigned long)self.workerIndex, parsed.diagnostics];
+			} else if (bound == nil || !bound.succeeded) {
+				failure = [NSString stringWithFormat: @"worker %lu query bind failed: %@",
+						   (unsigned long)self.workerIndex, bound.diagnostics ?: @[]];
+			} else {
+				NSError *error = nil;
+				MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+				provider.urls = self.urls;
+				MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																				 bindings: bindings
+																				 provider: provider
+																				  options: nil];
+				MADQueryResult *result = [executor executeWithError: &error];
+				NSArray<NSArray *> *rows = result.rows;
+				NSArray<NSString *> *paths = [MADQLTestWorkspaceObserver createdPathsSinceMark: mark];
+				NSString *leaked = nil;
+				BOOL removed = MADQLWorkspacePathsAllRemoved(paths, &leaked);
+				BOOL exact = (result != nil && error == nil &&
+							  result.rowCount == self.expectedRowCount &&
+							  result.returned == self.expectedRowCount &&
+							  !result.truncated &&
+							  rows.count == self.expectedRowCount &&
+							  result.columns.count == 2 &&
+							  result.columns[0].kind == MADQueryValueKindInteger &&
+							  result.columns[1].kind == MADQueryValueKindText);
+				for (NSUInteger rowIndex = 0; exact && rowIndex < rows.count; rowIndex++) {
+					NSArray *row = rows[rowIndex];
+					long long expectedID = MADQLWorkspaceFixtureRowID(self.workerIndex, rowIndex);
+					NSString *expectedLabel = MADQLWorkspaceFixtureLabel(self.workerIndex, rowIndex);
+					exact = (row.count == 2 &&
+							 [row[0] isKindOfClass: [NSNumber class]] &&
+							 [row[0] longLongValue] == expectedID &&
+							 [row[1] isKindOfClass: [NSString class]] &&
+							 [row[1] isEqual: expectedLabel]);
+				}
+				succeeded = (exact && paths.count > 0 && removed);
+				if (!succeeded) {
+					failure = [NSString stringWithFormat:
+							   @"worker=%lu exact=%d result=%d error=%@ rows=%lu expected=%lu workspaces=%lu removed=%d leaked=%@",
+							   (unsigned long)self.workerIndex, exact ? 1 : 0,
+							   result != nil ? 1 : 0, error.localizedDescription ?: @"none",
+							   (unsigned long)rows.count, (unsigned long)self.expectedRowCount,
+							   (unsigned long)paths.count, removed ? 1 : 0, leaked ?: @"none"];
+				}
+			}
+		} @catch (NSException *exception) {
+			succeeded = NO;
+			failure = [NSString stringWithFormat: @"exception: %@", exception.reason ?: exception.name];
+		}
+		@synchronized(self) {
+			self.succeeded = succeeded;
+			self.failure = failure;
+		}
+	}
+	// Publish completion only after the autorelease pool and its temporaries are gone.
+	@synchronized(self) { self.finished = YES; }
+}
+
+- (BOOL)isFinished {
+	@synchronized(self) { return self.finished; }
+}
+
+- (BOOL)isSucceeded {
+	@synchronized(self) { return self.succeeded; }
+}
+
+- (NSString *)failureMessage {
+	NSString *failure = nil;
+	@synchronized(self) {
+		failure = self.failure;
+#if !__has_feature(objc_arc)
+		failure = [[failure retain] autorelease];
+#endif
+	}
+	return failure;
+}
+@end
+
+
 static NSSet<NSString *> *MADQLTemporaryEntryNames(void) {
+	[MADQLTestWorkspaceObserver install];
+	return [MADQLTestWorkspaceObserver existingWorkspaceNames];
+}
+
+static NSSet<NSString *> *MADQLUnownedTemporaryEntryNames(void) {
 	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: NSTemporaryDirectory()
 																				   error: NULL];
 	return [NSSet setWithArray: names ?: @[]];
@@ -3600,6 +3938,85 @@ static void testExecutorTimeoutDeadlineIncludesPreparation(void) {
 	}
 }
 
+static void testWorkspaceOwnershipObservationNegativeControl(void) {
+	[MADQLTestWorkspaceObserver install];
+#if !defined(__APPLE__)
+	MAD_PASS([NSTemporaryDirectory() rangeOfString: @"mad-madql-tests-"].location != NSNotFound,
+			 "the GNUstep test process uses its private temporary directory");
+#endif
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *name = [NSString stringWithFormat: @"mad-run-%@", NSUUID.UUID.UUIDString];
+	NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent: name];
+	NSUInteger mark = [MADQLTestWorkspaceObserver mark];
+	MAD_PASS([fileManager createDirectoryAtPath: path withIntermediateDirectories: NO attributes: nil error: NULL],
+			 "the negative-control workspace directory is created");
+	NSArray<NSString *> *created = [MADQLTestWorkspaceObserver createdPathsSinceMark: mark];
+	MAD_PASS([created containsObject: path], "the observer records workspace creation for this thread");
+	MAD_PASS(!MADQLWorkspacePathsAllRemoved(created, NULL),
+			 "negative control: a retained workspace is detected as a leak");
+	MAD_PASS([fileManager removeItemAtPath: path error: NULL], "the negative-control workspace directory is removed");
+	MAD_PASS(MADQLWorkspacePathsAllRemoved(created, NULL), "removing the workspace clears the leak detection");
+}
+
+static NSArray<NSString *> *MADQLWorkspaceConcurrentRunRounds(void) {
+	[MADQLTestWorkspaceObserver install];
+	const NSUInteger workerCount = 8;
+	const NSUInteger rounds = 8;
+	NSString *query = @"SELECT a.id AS id, a.label AS label FROM big.Big AS a ORDER BY a.id ASC;";
+	NSMutableArray<NSDictionary<NSString *, NSURL *> *> *workerURLs =
+		[NSMutableArray arrayWithCapacity: workerCount];
+	for (NSUInteger index = 0; index < workerCount; index++) {
+		[workerURLs addObject: MADQLWorkspaceFixture(index, [NSString stringWithFormat: @"workspace-observation-%lu.sqlite3",
+																			 (unsigned long)index])];
+	}
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+	for (NSUInteger round = 0; round < rounds; round++) {
+		NSMutableArray<MADQLTestWorkspaceConcurrentWorker *> *workers =
+			[NSMutableArray arrayWithCapacity: workerCount];
+		for (NSUInteger index = 0; index < workerCount; index++) {
+			MADQLTestWorkspaceConcurrentWorker *worker = [[MADQLTestWorkspaceConcurrentWorker alloc] init];
+			worker.query = query;
+			worker.urls = workerURLs[index];
+			worker.workerIndex = index;
+			worker.expectedRowCount = MADQLWorkspaceFixtureRowCount(index);
+			[workers addObject: worker];
+		}
+		dispatch_group_t group = dispatch_group_create();
+		for (NSUInteger index = 0; index < workerCount; index++) {
+			MADQLTestWorkspaceConcurrentWorker *worker = workers[index];
+			dispatch_group_async(group, queue, ^{
+				[worker run: nil];
+			});
+		}
+		long waitResult = dispatch_group_wait(group,
+			dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)));
+		if (waitResult != 0) {
+			[failures addObject: [NSString stringWithFormat: @"round %lu workers timed out",
+								  (unsigned long)round]];
+			break;
+		}
+		for (MADQLTestWorkspaceConcurrentWorker *worker in workers) {
+			if (![worker isFinished]) {
+				[failures addObject: [NSString stringWithFormat: @"round %lu worker %lu reported before cleanup completion",
+								  (unsigned long)round, (unsigned long)worker.workerIndex]];
+			}
+			if (![worker isSucceeded]) {
+				[failures addObject: [NSString stringWithFormat: @"round %lu: %@",
+								  (unsigned long)round, [worker failureMessage] ?: @"unknown"]];
+			}
+		}
+		if (failures.count > 0) break;
+	}
+	return failures;
+}
+
+static void testWorkspaceOwnershipIsolatesRepeatedConcurrentExecutions(void) {
+	NSArray<NSString *> *failures = MADQLWorkspaceConcurrentRunRounds();
+	MAD_PASS(failures.count == 0, "repeated concurrent workspace ownership failures: %s",
+			 [[failures description] UTF8String] ?: "(none)");
+}
+
 static void testExecutorMaterializedSourceCacheBoundary(void) {
 	NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
 	[MADDatabaseDriverRegistry registerDriverClass: [MADQLTestCountingConnection class]];
@@ -3621,6 +4038,7 @@ static void testExecutorMaterializedSourceCacheBoundary(void) {
 																 provider: provider
 																  options: nil];
 	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	NSSet<NSString *> *beforeTemp = MADQLUnownedTemporaryEntryNames();
 	NSError *error = nil;
 	MADQueryResult *result = [executor executeWithError: &error];
 	MAD_PASS(result != nil, "the nested program completes after the refusal is enabled: %s",
@@ -3636,6 +4054,7 @@ static void testExecutorMaterializedSourceCacheBoundary(void) {
 	MADQLExpectObjectsEqual(MADQLSortedRowStrings(result), MADQLExpectedNestedRowsSorted(),
 							"the nested program returns the exact expected rows");
 	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
+	NSSet<NSString *> *afterTemp = MADQLUnownedTemporaryEntryNames();
 
 	NSArray<MADQLExecutionRecord *> *trace = executor.executionTrace;
 	MAD_PASS(trace.count == 3, "the trace has one record per node");
@@ -3657,6 +4076,8 @@ static void testExecutorMaterializedSourceCacheBoundary(void) {
 	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
 		MAD_PASS(![name hasPrefix: @"mad-run-"], "the workspace directory was removed: %s",
 				 [name UTF8String] ?: "(nil)");
+	}
+	for (NSString *name in MADQLNewTemporaryEntryNames(beforeTemp, afterTemp)) {
 		NSString *extension = [[name pathExtension] lowercaseString];
 		BOOL published = [extension isEqualToString: @"maddb"] ||
 						 [extension isEqualToString: @"mdcache"] ||
@@ -3907,6 +4328,7 @@ static void testExecutorDiskBackedResultRowsPagingAndCleanup(void) {
 	NSString *query = @"SELECT a.id AS id, a.label AS label FROM big.Big AS a ORDER BY a.id ASC;";
 	NSError *error = nil;
 	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	NSUInteger workspaceMark = [MADQLTestWorkspaceObserver mark];
 	@autoreleasepool {
 		MADQueryResult *result = MADQLExecuteProgramText(query, urls, provider, nil, &error);
 		MAD_PASS(result != nil, "the disk-backed result query completes: %s",
@@ -3915,9 +4337,10 @@ static void testExecutorDiskBackedResultRowsPagingAndCleanup(void) {
 		MAD_PASS(result.rowCount == 3000, "the disk-backed result reports 3000 rows");
 		MAD_PASS(result.returned == 3000, "the disk-backed result returns 3000 rows");
 		MAD_PASS(!result.truncated, "the full disk-backed result is not truncated");
-		BOOL ownsWorkspace = NO;
-		for (NSString *name in MADQLNewTemporaryEntryNames(before, MADQLTemporaryEntryNames())) {
-			if ([name hasPrefix: @"mad-run-"]) ownsWorkspace = YES;
+		NSArray<NSString *> *ownedWorkspaces = [MADQLTestWorkspaceObserver createdPathsSinceMark: workspaceMark];
+		BOOL ownsWorkspace = ownedWorkspaces.count > 0;
+		for (NSString *path in ownedWorkspaces) {
+			if (![[NSFileManager defaultManager] fileExistsAtPath: path]) ownsWorkspace = NO;
 		}
 		MAD_PASS(ownsWorkspace, "a live result owns its private workspace");
 		NSUInteger indexes[] = { 2999, 0, 1500, 1, 2998, 42, 1234 };
@@ -4426,6 +4849,8 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testExecutorLocalTimeoutDetectsIneffectiveInterrupt),
 	MAD_TEST(testExecutorTimeoutDeadlineIncludesPreparation),
 	MAD_TEST(testExecutorMaterializedSourceCacheBoundary),
+	MAD_TEST(testWorkspaceOwnershipObservationNegativeControl),
+	MAD_TEST(testWorkspaceOwnershipIsolatesRepeatedConcurrentExecutions),
 	MAD_TEST(testExecutorWithSharedNodeExecutesOnce),
 	MAD_TEST(testSourceParameterValuesAreRedactedFromDriverErrors),
 	MAD_TEST(testTextParameterRejectsInvalidUTF8),
