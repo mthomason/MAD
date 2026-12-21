@@ -14,6 +14,7 @@ A user reviewing generation A must receive A on an explicit reviewed export or a
 - The MADQL executor has a private workspace. A lazy reader may still depend on that storage after query execution returns. Inspect handle ownership before cleanup.
 - Publication metadata identifies committed results. Inspect the applicable receipt, namespace, query, generation and binding identity. Modern integrity failures must not trigger a legacy fallback. Avoid printing credentials or parameter values.
 - Formatter page indexes and layouts belong to the render cache. Use mad-reporting for stale page layout. Export staging is a separate temporary output with its own delivery boundary.
+- Approved result-integrity directions and pending verification decisions (receipt content binding, verification timing, legacy/unverified policy, derived-layout reuse) are in `docs/project/design/MAD_RESULT_INTEGRITY.md` (see §1 D1) and `DESIGN_ISSUES.md` DESIGN-014; capability coverage of verification-state surfaces is in `docs/project/registers/UI_COVERAGE.md` (UI-104). Current receipts validate identity/metadata/existence, not row content: do not describe them as proving content integrity before the approved verification work lands.
 
 ## Trace refresh and review
 
@@ -30,3 +31,4 @@ A user reviewing generation A must receive A on an explicit reviewed export or a
 - `CLI/Source/Commands/MADCLIPublication.m` — `MADCLIPublishExistingResultWithReceiptWithParameters`
 - `MAD/Source/MADReportExportSource.m` — `registerProtectedResultWithError:`
 - `MAD/MADTests/MADReportExporterTests.m` — `testSupersededPublicationsPruneGenerationsAndKeepPinnedResult`
+- `docs/project/design/MAD_RESULT_INTEGRITY.md` — `## 1. D1`

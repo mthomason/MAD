@@ -18,6 +18,17 @@ First decide what the recipient should see. Data uses the ordered public project
 
 Use a fixture with public order different from layout order, Unicode, quoted text, NULL, an empty cell and exact money. Check escaping, binary versus text output, deterministic mode where supported and bounded processing at scale. Test required-path refusal and a write failure after partial progress. Compare the destination bytes from disk, including an existing sentinel. A stream cannot retract bytes already sent, so test final status and framing separately. Keep diagnostics out of the payload. Hold A, publish B, then export A or explicitly refuse.
 
+## Integrity and coverage
+
+An export must emit complete verified values or fail explicitly and preserve an
+existing destination (`AGENTS.md`, `ENGINEERING_PRINCIPLES.md`). Confirmed R1.0
+findings include BUG-076 (HTML rendered export succeeds with incomplete content),
+BUG-077 (`inspect`/summary availability metadata) and BUG-078 (CSV scale loss under
+wrong metadata); approved failure behavior is D1 in
+`docs/project/design/MAD_RESULT_INTEGRITY.md`. Record exporter platform coverage
+(for example iOS PDF-only share-sheet export, `UI_COVERAGE.md` UI-097) with
+`mad-ui-coverage`.
+
 ## Source anchors
 
 - `MAD/Source/MADReportExporting.h` — `requiresOutputPath`
