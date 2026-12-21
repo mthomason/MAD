@@ -169,3 +169,11 @@ rules. At the receipt/identity level:
   receipt validation and prune rules keep the guarantee that a failed or
   interrupted publication leaves the previous valid generation intact; exact
   test outcomes belong to the Stage 3C evidence record, not this design note.
+
+> **Result-integrity boundary (R1.0G, 2026-12-21):** Receipts v1/v2 establish
+> identity, definition/parameter binding, column metadata agreement and row-file
+> existence/non-zero size; they do not bind row content or validate SQLite
+> schema/count against record. The confirmed R1.0 findings (`BUG-073`–`BUG-080`),
+> owner-approved directions (D1–D4) and pending receipt v3/verification decisions
+> are recorded in [`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md) and
+> `DESIGN_ISSUES.md` DESIGN-014/DESIGN-015.

@@ -1,0 +1,283 @@
+# Authoritative result integrity — approved directions and finding traceability
+
+**Status:** internal design and continuity record. Records owner-approved
+directions from Stage R1.0G (2026-12-21) separately from pending implementation
+decisions. Does not authorize implementation, format changes, UI work or test
+changes by itself.
+
+**Source revision reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38`
+(2026-12-21).
+
+**Related records:** [`../registers/BUGS.md`](../registers/BUGS.md) (BUG-073 to
+BUG-080), [`../registers/TECHNICAL_DEBT.md`](../registers/TECHNICAL_DEBT.md)
+(DEBT-016, DEBT-017), [`../registers/DESIGN_ISSUES.md`](../registers/DESIGN_ISSUES.md)
+(DESIGN-014 to DESIGN-016), [`../registers/UI_COVERAGE.md`](../registers/UI_COVERAGE.md)
+(UI-104 and others), [`../STATUS.md`](../STATUS.md),
+[`../registers/ROADMAP.md`](../registers/ROADMAP.md),
+[`../ENGINEERING_PRINCIPLES.md`](../ENGINEERING_PRINCIPLES.md) ("Report
+Integrity"), [`MAD_REFRESH_PUBLICATION.md`](MAD_REFRESH_PUBLICATION.md) §6.
+
+---
+
+## 0. Context
+
+The R1.0 Authoritative Result Integrity Assessment (private evidence, 2026-12-21,
+assessed revision `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38`) confirmed that a
+publication receipt establishes generation identity, definition/parameter
+binding, declared column metadata, a recorded row count and the existence and
+non-zero size of the row database, but does not bind or verify the SQLite row
+content. Warm-cache synthetic-fixture experiments demonstrated silent incorrect
+success on macOS, Linux and Windows for same-count content changes, truncation
+that SQLite reports as malformed, incomplete databases and stripped-publication
+fallbacks, and showed that a reviewed pinned generation can change after
+selection.
+
+R1.0 was an experimental investigation: no production source, test, format or
+register was changed by it. Stage R1.0G records the findings in the engineering
+registers (see §5) and records the owner-approved directions below.
+
+The approved directions are **principles and scope decisions**. They do not
+choose receipt fields, encoding, algorithms, verification frequency, performance
+budgets, UI layouts, file formats or implementation order; those remain pending
+owner decisions recorded in `DESIGN_ISSUES.md` and §"Pending decisions".
+
+---
+
+## 1. D1 — Graceful failure on confirmed invalid data (owner-approved)
+
+When data is *confirmed invalid* (for example, a verification failure under an
+approved integrity contract, a failed SQLite read or a count/schema disagreement),
+the affected operation must fail safely and the native application must remain
+responsive and usable.
+
+Requirements:
+
+- Do not display confirmed invalid result data.
+- Withdraw affected displayed results when invalidity is discovered.
+- Preserve healthy unrelated documents and operations.
+- Preserve the report definition and user edits.
+- Explain the failure in actionable, understandable language.
+- Offer appropriate actions such as refresh, return to design, select another
+  result or close the affected report.
+- Never automatically reconnect during an offline operation.
+- Never silently substitute another generation.
+- Preserve existing export destinations on failure.
+- Preserve evidence and avoid destructive automatic recovery where practical.
+- Rebuild disposable derived caches from healthy authoritative results when the
+  contract permits.
+
+The exact application UI (dialogs, banners, status-line wording, page
+withdrawal, which actions are offered on each platform) remains a design and
+implementation task. `UI_COVERAGE.md` records where native workflows for
+verification state and failure handling are incomplete today (for example
+UI-104, UI-103, UI-097). Implementing any part of this direction is subject to
+the normal approval and sequencing rules.
+
+**Boundary:** This direction describes required behavior once invalidity is
+confirmed. It does not define how invalidity is detected; detection scope and
+mechanisms are pending under D3 and DESIGN-014.
+
+## 2. D2 — Compatibility baseline (owner-approved deferral)
+
+The owner does not require permanent support for every intermediate
+development-era cache and storage representation.
+
+- Preserve existing behavior where practical.
+- Avoid silent reinterpretation or destruction of historical data.
+- Explicitly defer the formal compatibility baseline until the storage and
+  field-type architecture is sufficiently stable.
+- A future compatibility commitment must identify the supported:
+  - container formats;
+  - document store revisions;
+  - publication receipt versions;
+  - logical field-type contracts;
+  - historical snapshot representations;
+  - migration and refusal behavior.
+- Do not designate MAD 1.0 or any specific current revision as the approved
+  baseline.
+- No new legacy readers or migration infrastructure are introduced by this
+  direction.
+
+**Current behavior remains as implemented:** existing legacy compatibility reads
+(where present), strict receipt validation and "a modern cache failure never
+falls back to legacy" remain in force. The confirmed ambiguity where a stripped
+modern cache looks like a legacy cache is recorded as BUG-079; the surface
+policy for legacy/unverified reads is part of pending decision D5 in
+DESIGN-014, not decided by D2.
+
+## 3. D3 — Integrity objective (owner-approved scope)
+
+The initial integrity objective covers:
+
+- accidental storage corruption;
+- incomplete operations;
+- unintended result modifications;
+- publication and metadata inconsistencies;
+- incorrect generation substitution;
+- preservation of reviewed result identity.
+
+Authentication against deliberate replacement of both data and verification
+metadata is **outside** the initial guarantee.
+
+- Ordinary content verification must not be presented as proof of authenticity.
+- If the threat model later includes malicious local modification, a keyed
+  mechanism (or the accepted residual risk) must be explicitly decided; see
+  DESIGN-014.
+
+The exact receipt fields, encoding choices, algorithm implementation,
+verification frequency and performance budgets remain pending decisions
+(DESIGN-014). Measurements from R1.0 prototypes (whole-file hashing and
+canonical/segment digests at small/medium/large sizes) are retained in the
+private assessment for that decision; they are not production estimates.
+
+## 4. D4 — Historical report snapshots (owner-approved future product proposal)
+
+A future product direction makes report data transparent and explicitly
+preservable by users. It is recorded as a proposal; it does not authorize a new
+file extension, persistent format, UI implementation or any change to current
+default save behavior.
+
+Distinguish these objects:
+
+| Object | Owner and lifetime |
+|---|---|
+| Portable report definition (`.mad` document) | User-saved definition/layout; never contains credentials or materialized rows. |
+| Engine-managed disposable cache | Derived from the definition and sources; purgeable; rebuilt or refused offline. |
+| User-managed historical data snapshot | Explicitly saved data chosen by a user; independent of later source/refresh changes. |
+| Historical report snapshot | A user-saved snapshot that also preserves the applicable report definitions/layout needed to view it later. |
+| Fixed rendered archive (for example PDF) | A rendered artifact; not queryable and not a substitute for the definition or rows. |
+
+Considered future workflows:
+
+- View report data information: display refresh date, source identity, size,
+  record count and verification status.
+- Save an explicitly selected historical snapshot.
+- Open a compatible historical snapshot.
+- Save a portable report with an explicitly selected data snapshot.
+- Manage historical snapshots.
+- Clear eligible disposable cache data.
+- Review and export historical results offline.
+
+Design questions that must be answered before implementation:
+
+- Definition compatibility: what happens when the snapshot's layout/definition
+  no longer matches the current format or app version?
+- Field-type compatibility: how are logical types, decimals, temporals, NULLs
+  and binary values preserved and interpreted?
+- Composition: does a snapshot capture the root result, contributing node
+  results, or both, and how are their identities validated?
+- Historical calculation and layout semantics: are aggregates/layouts
+  recomputed from stored rows under current rules, or frozen as rendered?
+- Confidentiality: included business data leaves the engine-managed cache and
+  may contain confidential records; what consent, warnings and protection apply?
+- Explicit inclusion consent: saving definitions and data together must be an
+  explicit user action, never a silent default.
+- Backward compatibility and refusal behavior for older/newer snapshots.
+- Storage overhead, retention and cleanup ownership.
+- Result origin and historical labeling (distinguish a snapshot from a live
+  verified publication).
+- Credential exclusion: snapshots never carry credentials or decryption keys
+  beyond what the approved storage protection requires.
+
+Current portable document and cache separation remains in force. The proposal is
+tracked as DESIGN-016.
+
+---
+
+## 5. R1.0 finding traceability
+
+Every material R1.0 silent incorrect-success finding maps to a maintained record.
+Multiple experiments that share an underlying cause map to the same record
+(BUG-073 covers all missing row-content verification classes, including the
+post-pin and composition-root/node cases).
+
+| R1.0 experiments | Finding summary | Primary record |
+|---|---|---|
+| C2-01…C2-12, C2-P, C5-01, C5-02, C6-03b, D-02…D-05, D-11, D-12, L-02, W-02 | Same-count row-content changes, swaps, offsetting changes, row deletion/insertion, NULL/empty changes, late-row change (C2-12 preserves row count and changes the grand total 5284.41→5284.51; the R1.0 summary's "total unchanged" annotation is superseded by this correct reading), parameterized v2 gap, composition root/node mutation and post-pin reviewed-generation mutation are returned/exported with exit 0; no content binding exists. | **BUG-073** (Confirmed); DESIGN-014; R1.0C/D/E |
+| C2-06, C2-07, C3-07, C4-02a/b/c, D-03, D-04, D-09 | Recorded row count is never compared with the observed SQLite count; a failed recount falls back to the recorded count; deleted/inserted rows, incomplete DBs and receipt/map count disagreements are silently accepted (C4-02a mismatch is refused). | **BUG-074** (Confirmed); R1.0A |
+| C3-03, D-05, L-04, W-04 | Truncated/corrupt `.maddb` produces 12 all-NULL rows with exit 0 on every data surface; SQLite `quick_check` reports malformed/rowid-out-of-order. | **BUG-075** (Confirmed); R1.0A |
+| C3-04, C3-05, D-06, D-07 | HTML rendered export exits 0 with an incomplete 1-page/7-line document when row reads fail or the table is missing (healthy 79 lines/15,210 bytes); data surfaces refuse with `E_OUTPUT`. | **BUG-076** (Confirmed); R1.0B |
+| C3-04, C3-05, C3-06, D-06, D-07, D-08, W-05 | `inspect` and `result --summary` report `available:true, rowCount:12` when the row DB is structurally damaged, the table is dropped or a column is missing. | **BUG-077** (Confirmed); R1.0B |
+| C4-03b, C4-03c | Consistent wrong column-kind metadata is accepted: receipt+map declare Integer while cells are TEXT decimals; CSV loses scale (`1250` vs `1250.00`); map scale changes are unvalidated. | **BUG-078** (Confirmed); R1.0B; DESIGN-008 |
+| C4-04c, C4-04d, D-10 | Stripping modern receipt/marker/retained map/telemetry leaves stable map + `.maddb` accepted through the legacy compatibility path with no unverified label; a same-count mutation then returns silently (`1251.00`). | **BUG-079** (Confirmed); R1.0C/D |
+| C5-05 | Healthy derived layout cache is reused against damaged authoritative rows; rendered export shows corrupted values and shifted totals. | **BUG-080** (Confirmed); DESIGN-014; R1.0D |
+| C5-03 | Missing contributing node row file refuses the root read too (current receipt validates every node). | DESIGN-014 (invariant semantics decision); no new defect |
+| C4-04a, C4-04b, C4-05a/b, C4-06, C4-01, C4-02a, C4-03a, C3-01, C3-02 | Missing/renamed/malformed receipt and maps, zero-length rows, receipt/map count mismatch and receipt-only type mismatch are correctly refused with `E_GENERATION`; no legacy fallback. | Verified control; no defect |
+| C4-07 | Constructed genuine legacy zero-row cache is accepted as supported legacy behavior (no unverified label). | Verified control; DESIGN-014 (legacy labelling policy) |
+| C5-04a/b, C5-06 | Damaged or deleted derived `.madac` caches are detected and rebuilt once from pinned rows with identical page structure; missing `.maddb` refuses (`E_GENERATION`). | Verified control; `MAD_LAYOUT_CACHE.md`, DESIGN-013 |
+| C6-01, C6-02, C6-03a | Generation ownership, pinning, pruning, reviewed selection and explicit refusal without substitution behave as documented; destination sentinels preserved. | Verified control; no defect |
+| C1-01, C1-04, C1-05, C1-06, D-01, F-01, F-02, T-01 | Healthy controls, offline reads, zero-row publication, repeat generations, source stability and no provider contact on cached reads behave correctly. | Verified control; evidence for DESIGN-014 |
+| E-01…E-06 | Injected publication failures, rollback, interrupted writer/serve/export process termination leave prior publications/destinations intact and are reclaimed; **process-termination tests only** (no power-loss/crash/ENOSPC/Windows-handle coverage). | **DEBT-016**; no defect in tested bounds |
+| D-08 | Missing column is refused by all row-consuming surfaces including HTML; metadata remains misleadingly available (`BUG-077`). | BUG-077 |
+| Research D surface matrix (68 silent successes) | Surface-by-surface distribution of the classes above; HTML is the only rendered exporter that succeeds on structural failure. | BUG-073…BUG-080 (mapped by class above) |
+| Research E/F stability and measurement data | Byte stability across legitimate reads, deterministic identical refresh row bytes, prototype verification costs at small/medium/large sizes. | DESIGN-014 (verification timing/performance pending); private R1.0 evidence |
+| U1 (summary `Number` vs `describe`/receipt `Decimal` naming) | Metadata naming inconsistency observed on B1. | DESIGN-008 / DESIGN-014 evidence; no new defect |
+| Linux L-01, L-03, L-05…L-07 and Windows W-01, W-03, W-05…W-08 | Platform confirmation maps to the same classes as macOS above (build/identity details recorded in the private assessment). | Mapped via classes above |
+
+Additional debt records:
+
+- **DEBT-016** — durability and fault-injection verification stops at
+  process-termination and single-filesystem assumptions; OS crash/power-loss,
+  ENOSPC/EIO/permission failures, deterministic syscall-boundary crash windows
+  (stable map → receipt → marker, prune interruption) and Windows open-handle
+  races remain unexercised.
+- **DEBT-017** — the repository has no permanent automated acceptance tests for
+  published-result content integrity, row-count enforcement, SQLite row-read
+  error propagation or rendered-exporter failure completeness; the R1.0
+  experiments are private evidence until ported to permanent tests (proposed
+  permanent acceptance tests in R1.0 §14).
+
+## 6. Approved directions versus pending decisions
+
+**Owner-approved in R1.0G (this record):**
+
+- D1 graceful failure on confirmed invalid data (§1).
+- D2 deferral of the formal compatibility baseline; no baseline designation; no
+  new legacy readers/migration infrastructure (§2).
+- D3 integrity objective covering accidental corruption, incomplete operations,
+  unintended modifications, metadata/publication inconsistencies, generation
+  substitution and reviewed identity; authenticity against deliberate
+  replacement of data and metadata outside the initial guarantee (§3).
+- D4 historical report snapshots recorded as a future product proposal only (§4).
+
+**Pending owner decisions (tracked in `DESIGN_ISSUES.md`):**
+
+- DESIGN-014: receipt v3 field set and version compatibility; canonical logical
+  row encoding and its tie to DESIGN-008; cryptographic primitive/dependency
+  stance (`MADSHA256` vs accelerated); verification timing/frequency and
+  performance budgets; TOCTOU/immutability assumptions and verified-segment
+  caching; legacy/unverified surface policy and machine contracts; derived
+  layout content-identity policy; authenticity/keying if later in scope; node
+  invalidation semantics (root vs node reads); error code/capability additions.
+- DESIGN-015: when the storage/field-type architecture is stable enough to
+  commit a compatibility baseline, and the supported container/store/receipt/
+  field-type/snapshot/migration matrix.
+- DESIGN-016: whether and how to pursue user-managed historical report snapshots
+  and their format/consent/confidentiality/compatibility rules.
+- Existing DESIGN-003, DESIGN-004, DESIGN-005, DESIGN-006, DESIGN-007,
+  DESIGN-008, DESIGN-009, DESIGN-010, DESIGN-011, DESIGN-012 remain pending.
+
+**Intended engineering sequence (not blanket authorization):**
+
+1. R1.0A — SQLite read failures and row-count integrity.
+2. R1.0B — Schema validation and complete error propagation.
+3. R1.0C — Receipt v3 architecture and compatibility specification.
+4. R1.0D — Publication content integrity implementation.
+5. R1.0E — Pinned verification and durability/performance acceptance.
+6. R1.1 — Independent numerical verification.
+7. R1.2 — Relational and reporting correctness.
+8. R1.3 — Expanded fault injection and recovery.
+9. 3E.3C — Field-type and storage architecture.
+
+This sequence is an intended direction recorded by the owner; each stage requires
+its own assignment and approvals.
+
+## 7. Non-authorization
+
+Recording D1–D4 and the R1.0 findings does not authorize:
+
+- production source, test, format, UI or script changes;
+- a new file extension, persistent format or change to default save behavior;
+- new legacy readers, migration infrastructure or compatibility commitments;
+- implementation of R1.0A–R1.0E or later stages;
+- automatic remediation of any recorded BUG, DEBT or DESIGN entry.
