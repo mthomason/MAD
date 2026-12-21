@@ -46,6 +46,7 @@ For changes to project skills, their routing or their checker run `python3 scrip
 
 ```sh
 python3 -I scripts/docs/check_links.py
+python3 -I scripts/docs/check_registers.py
 python3 -I scripts/docs/check_site_facts.py --docs docs --repo .
 python3 -I scripts/localization/audit.py
 python3 -I scripts/localization/sync_catalog.py --check
@@ -56,6 +57,11 @@ python3 -I scripts/dev/check_source_lists.py
 The docs CI runs `check_translations.py --require-complete`; locally, omit
 `--require-complete` while a translation is in progress. The Linux CI runs the
 three `scripts/localization/` checks.
+
+For register or policy edits also run `python3 -I scripts/docs/check_registers_test.py`.
+A substantive capability change needs the `mad-ui-coverage` disposition for
+`docs/project/registers/UI_COVERAGE.md`; a documentation-only change with no
+capability change still confirms or explains that disposition in the PR/handoff.
 
 ### Tier 1 — one Apple target
 
@@ -137,7 +143,7 @@ When sharing a regression across platforms, check test discovery as well as comp
 
 | Changed | Run |
 |---|---|
-| `docs/**`, root `*.md` | Tier 0 docs |
+| `docs/**`, root `*.md`, `.claude/skills/**` | Tier 0 docs (+ `check_mad_skills.py` for skills) |
 | `*.xcstrings`, `*.strings`, `*.storyboard`, `*.xib` | Tier 0 localization + Tier 1 app |
 | `Linux/cmake/*.cmake`, `Windows/Engine/cmake/*.cmake` | Tier 0 parity; Tier 2/3 if a source changed |
 | `MAD*/Source/**` named in a source inventory | Tier 1 (that framework) + Tier 2, Tier 3 Linux before the PR |

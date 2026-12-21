@@ -17,6 +17,8 @@ At the end of substantial work, compare the change with the current snapshot:
    owner decisions, proposals or platform status change. Keep it short and dated;
    separate merged facts from candidates, owner decisions and proposals. Do not claim
    unmerged work as integrated.
+   Keep approved directions distinct from pending implementation decisions (for
+   example the result-integrity directions in `MAD_RESULT_INTEGRITY.md`).
 2. Update [ROADMAP.md](../../../docs/project/registers/ROADMAP.md) when order, active
    tracks, retained routes or platform coverage change. Preserve useful history and
    existing anchors; append or replace only what changed, and never rewrite historical
@@ -30,6 +32,10 @@ At the end of substantial work, compare the change with the current snapshot:
 5. Record detailed findings or decisions in the appropriate register with
    `mad-engineering-review`. Link entries instead of copying detail. Keep `TASKS.md`
    as the approved queue; never edit `TODO.md`.
+6. Update [UI_COVERAGE.md](../../../docs/project/registers/UI_COVERAGE.md) with
+   `mad-ui-coverage` when a capability, platform workflow, save/reopen contract or
+   parity claim changes; record additions, updates, confirmations or an intentional
+   headless explanation in the handoff.
 
 ## Constraints
 
@@ -59,3 +65,4 @@ links resolve and that a fresh reader can start at `docs/project/README.md` → 
 - `docs/project/ARCHITECTURE.md` — `## Capability route`
 - `docs/project/ENGINEERING_PRINCIPLES.md` — `Correctness and data integrity beat speed and convenience.`
 - `docs/project/registers/ROADMAP.md` — `## Current roadmap (2026-12-20)`
+- `docs/project/registers/UI_COVERAGE.md` — `## Maintenance procedure`

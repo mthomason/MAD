@@ -78,3 +78,11 @@ same guarantee applies wherever MAD produces or presents report content:
 This applies to every result path, including asynchronous evaluation, refresh,
 cancellation, reopen, composition and export; tests and evidence must exercise the
 failure and stale paths, not only successful rendering.
+
+Owner-approved directions for realizing this principle in authoritative result
+integrity (graceful failure on confirmed invalid data, deferred compatibility
+baseline, integrity-objective scope and the historical-snapshot proposal) are
+recorded separately from pending decisions in
+[`design/MAD_RESULT_INTEGRITY.md`](design/MAD_RESULT_INTEGRITY.md); user-facing
+capability coverage across surfaces is tracked in
+[`registers/UI_COVERAGE.md`](registers/UI_COVERAGE.md).
