@@ -37,6 +37,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// draw order, with the frame the element's definition places it at.
 typedef void (^MADReportPageElementDrawBlock)(__kindof MADPrintPageElement *element, CGRect frame);
 
+/// Restores a document formatter's pre-export live layout.  Returned +1 by
+/// +newRenderGuardAfterPreparingDocument:error:; -restore is idempotent and
+/// -dealloc performs it when the guard is released.
+@interface MADReportRenderGuard : NSObject
+- (void)restore;
+@end
+
 @interface MADReportPageBuilder : NSObject
 
 /// The page every render-side format lays out on: US Letter by default, or the
@@ -60,6 +67,17 @@ typedef void (^MADReportPageElementDrawBlock)(__kindof MADPrintPageElement *elem
 + (BOOL)prepareDocumentForRender:(id <MADDocumentRenderProtocol>)document
 						   error:(NSError * _Nullable __autoreleasing *)error;
 
+/// The same preparation for a shared exporter, returning a +1 retained guard.
+/// When the document already had a formatted live layout (for example an open
+/// Viewer document), the guard snapshots it; keep the guard alive until every
+/// page of the render pass is built or drawn, then call -restore or release it.
+/// The document's own formatter then returns to the live layout, margins and
+/// override namespace it had before the export, so an export does not change
+/// the Viewer's displayed pagination.  Returns nil with @c error set when the
+/// preparation failed (restoring any live layout it had partially replaced).
++ (nullable MADReportRenderGuard *)newRenderGuardAfterPreparingDocument:(id <MADDocumentRenderProtocol>)document
+																   error:(NSError * _Nullable __autoreleasing *)error;
+
 /// A builder over a document, prepared as above.
 + (nullable instancetype)builderForDocument:(id <MADDocumentRenderProtocol>)document;
 
@@ -68,6 +86,12 @@ typedef void (^MADReportPageElementDrawBlock)(__kindof MADPrintPageElement *elem
 									  error:(NSError * _Nullable __autoreleasing *)error;
 
 - (instancetype)initWithDataSource:(NSObject <MADPrintPageRendererDataSourceProtocol> *)dataSource;
+
+/// Completes a render pass and immediately restores any live layout state the
+/// document had before +builderForDocument:... prepared it for a preview/export
+/// format.  Safe to call more than once; deallocation performs the same restore
+/// if the caller does not call it.
+- (void)restoreDocumentRenderState;
 
 /// The object that turns an element's definition into drawing attributes, held weakly.
 /// MADPrintPageRenderer is one, with its font-descriptor cache; where nothing is set

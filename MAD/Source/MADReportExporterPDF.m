@@ -328,9 +328,12 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 	id <MADDocumentRenderProtocol> renderDocument = (id <MADDocumentRenderProtocol>)document;
 
 	// The reload the viewer runs after a refresh, then the page's letter-and-1pt-trim
-	// geometry: the same preparation the other render-side formats run.
+	// geometry: the same preparation the other render-side formats run.  The guard
+	// restores an already-open Viewer document's own layout when this export returns.
 	NSError *prepareError = nil;
-	if (![MADReportPageBuilder prepareDocumentForRender: renderDocument error: &prepareError]) {
+	__attribute__((objc_precise_lifetime)) MADReportRenderGuard *restoreGuard =
+		[MADReportPageBuilder newRenderGuardAfterPreparingDocument: renderDocument error: &prepareError];
+	if (restoreGuard == nil) {
 		if (error) *error = prepareError ?: [NSError errorWithDomain: @"MADReportExport" code: 5
 															   userInfo: @{ NSLocalizedDescriptionKey:
 			NSLocalizedString(@"The report could not be rendered.", @"Error when the report layout cache could not be initialized.") }];

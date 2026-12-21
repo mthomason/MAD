@@ -165,6 +165,7 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 
 - (void)dealloc {
 	[self cancelActiveRefresh];
+	[self detachVisiblePageAggregateScheduler];
 	if (_timerLabelTimeSinceRefreh != nil) {
 		if ([_timerLabelTimeSinceRefreh respondsToSelector:@selector(isValid)]) {
 			if (_timerLabelTimeSinceRefreh.valid) {
@@ -393,6 +394,7 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	[super willMoveToParentViewController:parent];
 	if (parent == nil) {
 		[self cancelActiveRefresh];
+		[self.visiblePageAggregateScheduler invalidate];
 	}
 }
 
@@ -408,7 +410,10 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 		self.navigationController.isBeingDismissed ||
 		(self.tabBarController != nil &&
 		 (self.tabBarController.isMovingFromParentViewController || self.tabBarController.isBeingDismissed));
-	if (leaving) [self cancelActiveRefresh];
+	if (leaving) {
+		[self cancelActiveRefresh];
+		[self.visiblePageAggregateScheduler invalidate];
+	}
 }
 
 - (void)viewWillLayoutSubviews {
@@ -623,9 +628,25 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	self.barButtonItemPaperSize.enabled = YES;
 	[self.navigationItem setRightBarButtonItems: @[buttonRefresh, self.barButtonItemPaperSize]
 									   animated: YES];
+	// A refresh invalidates the visible-page scheduler when it starts.  If the
+	// refresh fails without installing a new page, an existing page may still be
+	// displaying the pending placeholder that invalidation discarded; redraw it so
+	// the page requests the aggregate again instead of being stranded on the
+	// placeholder.  A page replaced by -finishReload has no pending draw yet.
+	[self redrawVisiblePageIfPendingAggregate];
+}
+
+- (void)redrawVisiblePageIfPendingAggregate {
+	MADDocumentPageController *visible = [self visiblePageViewController];
+	if (![visible isKindOfClass:[MADDocumentPageController class]]) return;
+	MADReportPageView *pageView = (MADReportPageView *)visible.documentView;
+	if ([pageView isKindOfClass:[MADReportPageView class]] && pageView.hasPendingAggregate) {
+		[pageView setNeedsDisplay];
+	}
 }
 
 - (void)setDisplayInactive {
+	[self.visiblePageAggregateScheduler invalidate];
 	self.pageingEnabled = NO;
 	self.tabBarItemsEnabled = NO;
 	self.pageSlider.enabled = NO;
@@ -1312,6 +1333,14 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 		}
 		strongSelf.pageSlider.enabled = YES;
 		if (reloadDisplayUpdate) {
+			// Do not invalidate the visible-page scheduler here.  -finishReload:
+			// already invalidated it before installing the reloaded page, and this
+			// terminal notification arrives after that page's first draw has queued
+			// its aggregates: a second invalidation would discard the visible
+			// page's result and leave it showing the pending placeholder.  Failed
+			// operations never reach -finishReload, and the document result
+			// generation/change revision in the scheduler context still clears
+			// cached values when the published result does not match.
 			strongSelf->_lastCacheDate = nil;
 			strongSelf.pageSlider.numberOfPages = strongSelf->_currentLocation.totalPages;
 			if (!hadErrors) {
@@ -1439,6 +1468,7 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 	}
 	if (_document != document) {
 		[self cancelActiveRefresh];
+		[self detachVisiblePageAggregateScheduler];
 		self.lastFinishedRefreshOperation = nil;
 		self.lastFinishedReloadOperation = nil;
 		_document = document;
@@ -1446,7 +1476,67 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 		self.lastRenderErrorSignature = nil;
 		[self timerDealloc];
 		[self.labelStatus clearErrorStatus];
+		[self configureVisiblePageAggregateSchedulerForDocument:document];
 	}
+}
+
+- (void)detachVisiblePageAggregateScheduler {
+	MADVisiblePageAggregateScheduler *scheduler = _visiblePageAggregateScheduler;
+	_visiblePageAggregateScheduler = nil;
+	if (scheduler == nil) return;
+	[scheduler invalidate];
+	scheduler.deliveryHandler = nil;
+	scheduler.contextProvider = nil;
+	MADocument *document = _document;
+	if (document != nil && document.visiblePageAggregateScheduler == scheduler) {
+		document.visiblePageAggregateScheduler = nil;
+	}
+}
+
+- (NSString *)visiblePageAggregateContextIdentifierForDocument:(nullable MADocument *)document {
+	if (document == nil) return @"";
+	MADDataResult *result = document.currentResult;
+	NSString *generation = result.identifier ?: @"";
+	NSString *effectiveGeneration = document.resultVerified ? generation : [@"unverified:" stringByAppendingString:generation];
+	BOOL stale = document.isCurrentResultStaleForQueryChange;
+	CGSize paper = document.paperSize;
+	return [NSString stringWithFormat:@"%@|%lld|%lu|%.2fx%.2f|%d",
+		effectiveGeneration, (long long)document.renderQueryIdentifier,
+		(unsigned long)document.storeContext.changeRevision,
+		(double)paper.width, (double)paper.height, stale ? 1 : 0];
+}
+
+- (void)configureVisiblePageAggregateSchedulerForDocument:(nullable MADocument *)document {
+	if (document == nil) return;
+	MADVisiblePageAggregateScheduler *scheduler = [[MADVisiblePageAggregateScheduler alloc] init];
+	__weak MADocument *weakDocument = document;
+	__weak MADViewerController *weakSelf = self;
+	scheduler.contextProvider = ^NSString * {
+		MADocument *strongDocument = weakDocument;
+		MADViewerController *strongSelf = weakSelf;
+		if (strongDocument == nil || strongSelf == nil) return @"";
+		return [strongSelf visiblePageAggregateContextIdentifierForDocument:strongDocument];
+	};
+	scheduler.deliveryHandler = ^(NSUInteger pageIndex, id<NSCopying> key, id value, NSError *error, BOOL accepted) {
+		(void)key; (void)value; (void)error;
+		MADViewerController *strongSelf = weakSelf;
+		if (strongSelf == nil || !accepted) return;
+		[strongSelf visiblePageAggregateSchedulerDidDeliverForPage:pageIndex];
+	};
+	self.visiblePageAggregateScheduler = scheduler;
+	document.visiblePageAggregateScheduler = scheduler;
+}
+
+- (void)visiblePageAggregateSchedulerDidDeliverForPage:(NSUInteger)pageIndex {
+	if (![NSThread isMainThread]) return;
+	MADDocumentPageController *visible = [self visiblePageViewController];
+	if (visible == nil) return;
+	NSUInteger visiblePageNumber = visible.pageViewAttributes.pageNumber;
+	if (visiblePageNumber == 0 || visiblePageNumber - 1 != pageIndex) return;
+	MADReportPageView *pageView = (MADReportPageView *)visible.documentView;
+	if (pageView == nil) return;
+	[pageView setNeedsDisplay];
+	UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, pageView);
 }
 
 #pragma mark -
@@ -1497,6 +1587,7 @@ static NSString *MADViewerErrorSignature(NSError * _Nullable error) {
 /// document identity at this delivery point.
 - (void)finishReload:(MADocument *)document {
 	if (![NSThread isMainThread]) return;
+	[self.visiblePageAggregateScheduler invalidate];
 	if (!self.labelStatus.isDisplayingErrorStatus) {
 		self.lastRenderError = nil;
 		self.lastRenderErrorSignature = nil;

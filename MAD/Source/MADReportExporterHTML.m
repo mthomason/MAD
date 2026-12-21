@@ -213,7 +213,7 @@ static const NSUInteger MADReportExporterHTMLSinkFlushThreshold = 262144;
 	MADReportFormatter *reportFormatter = renderDocument.reportFormatter;
 
 	MADReportExportWriter *writer = [MADReportExportWriter streamingWriterToURL: url error: error];
-	if (writer == nil) return NO;
+	if (writer == nil) { [builder restoreDocumentRenderState]; return NO; }
 	MADReportExporterHTMLSink *html = [[MADReportExporterHTMLSink alloc] initWithWriter: writer];
 	[html appendString: @"<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"];
 	[html appendFormat: @"<title>%@</title>\n", [MADReportExporterHTML escapedString: renderDocument.filename]];
@@ -239,6 +239,7 @@ static const NSUInteger MADReportExporterHTMLSinkFlushThreshold = 262144;
 		if (html.error != nil) break;
 		if ([MADReportExportCancellation isCurrentCancelled]) {
 			[html cancel];
+			[builder restoreDocumentRenderState];
 			if (error) *error = [MADReportExportCancellation currentCancellationError];
 			return NO;
 		}
@@ -249,6 +250,7 @@ static const NSUInteger MADReportExporterHTMLSinkFlushThreshold = 262144;
 		}
 		if (page == nil) {
 			[html cancel];
+			[builder restoreDocumentRenderState];
 			if (error) {
 				*error = pageError ?: [NSError errorWithDomain: @"MADReportExport"
 														  code: 5
@@ -264,13 +266,16 @@ static const NSUInteger MADReportExporterHTMLSinkFlushThreshold = 262144;
 	if (html.error != nil) {
 		NSError *writeError = html.error;
 		[html cancel];
+		[builder restoreDocumentRenderState];
 		if (error) *error = writeError;
 		return NO;
 	}
 
 	[html appendString: @"</body>\n</html>\n"];
 
-	return [html finishWithError: error];
+	BOOL finished = [html finishWithError: error];
+	[builder restoreDocumentRenderState];
+	return finished;
 }
 
 #pragma mark - Pages

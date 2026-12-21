@@ -78,6 +78,9 @@ gitignored local-only scratch; they are not in version control.
 * [MAD_LAYOUT_CACHE.md](design/MAD_LAYOUT_CACHE.md) — derived layout dependency
   identity, compact per-page record format, versioned namespace, validation,
   recovery and bounded decoded-page cache.
+* [MAD_VISIBLE_PAGE_SCHEDULER.md](design/MAD_VISIBLE_PAGE_SCHEDULER.md) —
+  bounded visible-page aggregate scheduling for the UIKit Viewer, shared engine
+  seams and platform coverage.
 * [MAD_CLEANUP_RELIABILITY.md](design/MAD_CLEANUP_RELIABILITY.md) — SQLite
   header alignment for the CLI, MADQL timeout test readiness and implemented
   fail-closed canonical binding contract (BUG-067).

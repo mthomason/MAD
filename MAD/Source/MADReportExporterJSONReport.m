@@ -201,6 +201,7 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 	NSUInteger pageIndex = 0;
 	for (pageIndex = 0; pageIndex < reportFormatter.numberOfPages; pageIndex++) {
 		if ([MADReportExportCancellation isCurrentCancelled]) {
+			[builder restoreDocumentRenderState];
 			if (error != NULL) *error = [MADReportExportCancellation currentCancellationError];
 			return NO;
 		}
@@ -210,6 +211,7 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 			page = [builder buildPageAtIndex: pageIndex inPageRect: trimBox draw: NULL error: &pageError];
 		}
 		if (page == nil) {
+			[builder restoreDocumentRenderState];
 			if (error != NULL) {
 				*error = pageError ?: [NSError errorWithDomain: @"MADReportExport"
 														  code: 5
@@ -224,6 +226,7 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 		}
 	}
 	if (pageIndex > 0) [json appendString: @"\n    ]\n"]; else [json appendString: @"]\n"];
+	[builder restoreDocumentRenderState];
 	return YES;
 }
 

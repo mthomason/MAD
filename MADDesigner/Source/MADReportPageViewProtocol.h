@@ -11,7 +11,7 @@
 
 #import <MAD/MADPrintPageRenderer.h>
 
-@class MADReportPageView;
+@class MADReportPageView, MADVisiblePageAggregateScheduler;
 
 @protocol MADReportPageViewProtocol <NSObject>
   @required
@@ -21,6 +21,9 @@
 	- (NSURL * _Nonnull)thumbnailURL;
 	- (NSURL * _Nonnull)documentURL;
   @optional
+	/// Visible-page aggregate scheduler of the document this page belongs to;
+	/// nil when the Viewer has none.
+	- (nullable MADVisiblePageAggregateScheduler *)visiblePageAggregateScheduler;
 	- (NSUInteger)numberOfPages;
 	- (void)reportPageView:(MADReportPageView * _Nonnull)pageView
 	  didFailToRenderPage:(NSUInteger)pageNumber

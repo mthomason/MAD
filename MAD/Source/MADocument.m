@@ -1592,6 +1592,14 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	return self.renderDataSource.resultPinnedExplicitly;
 }
 
+- (nullable MADVisiblePageAggregateScheduler *)visiblePageAggregateScheduler {
+	return self.renderDataSource.visiblePageAggregateScheduler;
+}
+
+- (void)setVisiblePageAggregateScheduler:(nullable MADVisiblePageAggregateScheduler *)visiblePageAggregateScheduler {
+	self.renderDataSource.visiblePageAggregateScheduler = visiblePageAggregateScheduler;
+}
+
 - (void)beginReadTransaction { [self.renderDataSource beginReadTransaction]; }
 
 - (void)commitReadTransaction { [self.renderDataSource commitReadTransaction]; }

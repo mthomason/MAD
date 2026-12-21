@@ -19,6 +19,9 @@
 @property (nonatomic, assign) BOOL drawBlankPage;
 /// The error from the most recent page draw, or nil when the page drew successfully.
 @property (nonatomic, strong, readonly, nullable) NSError *renderError;
+/// YES while the last successful draw used the localized pending state for an
+/// aggregate still being evaluated by the visible-page scheduler.
+@property (nonatomic, assign, readonly) BOOL hasPendingAggregate;
 
 @end
 

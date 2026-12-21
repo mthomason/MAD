@@ -29,6 +29,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@class MADVisiblePageAggregateScheduler;
+
 @interface MADDocumentRenderDataSource : NSObject
 	<MADPrintPageRendererDataSourceProtocol, MADReportFormatterDataSource>
 
@@ -37,6 +39,17 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)new NS_UNAVAILABLE;
 
 @property (nonatomic, weak, readonly, nullable) id <MADDocumentRenderProtocol> document;
+
+/// Optional visible-page scheduler attached by a UIKit Viewer render session.
+/// Nil on headless/CLI/print/export paths, so those stay synchronous.  Only
+/// requests made while the scheduler's deferral bracket is active for the
+/// visible page are deferred; everything else evaluates synchronously.
+@property (nonatomic, strong, nullable) MADVisiblePageAggregateScheduler *visiblePageAggregateScheduler;
+
+/// Row-count threshold at or above which report/section-scope aggregates are
+/// eligible for deferred evaluation while a visible page is being drawn.  Page
+/// scope and in-memory First/Last stay synchronous; defaults to 10,000 rows.
+@property (nonatomic) NSUInteger scheduledAggregateRowThreshold;
 
 /// The generation this data source reads from.  The formatter pins it to the
 /// document's `currentResult` at the start of a render, so every row, column,

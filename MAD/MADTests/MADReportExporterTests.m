@@ -25,6 +25,8 @@
 #import <MAD/MADOperationRefreshInitalizeMainDataTable.h>
 #import <MAD/MADReportExporting.h>
 #import <MAD/MADReportFormatter.h>
+#import <MAD/MADPageOptions.h>
+#import <MADCocoaExtensions/CGGeometry+Extras.h>
 #import <MAD/MADReportExporterCSV.h>
 #import <MAD/MADReportExporterHTML.h>
 #import <MAD/MADReportExporterHTMLFlow.h>
@@ -8519,6 +8521,80 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
 	XCTAssertNotEqualObjects(document.currentResult.identifier, resultBefore.identifier);
 	XCTAssertEqualWithAccuracy(MADCompositionValue(document.dataTable, 1, amountKey), 9.99, 0.0001);
+}
+
+- (void)testSharedExportsPreserveLiveDocumentFormatterLayout {
+	MADHeadlessDocument *document = MADReportExporterNewPublicationDocument();
+	XCTAssertNotNil(document, @"the London fixture could not be copied and opened");
+	if (document == nil) return;
+	NSError *error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	MADReportFormatter *formatter = document.reportFormatter;
+	formatter.didRefresh = YES;
+	[formatter format:document.paperSize contentChanged:YES];
+	XCTAssertGreaterThan(formatter.numberOfPages, (NSUInteger)0);
+	UIEdgeInsets liveMargins = formatter.page.margins;
+	CGSize liveSize = formatter.page.layoutSize;
+	NSString *liveOverride = formatter.overrideIdentifier;
+	NSUInteger livePages = formatter.numberOfPages;
+	NSArray<NSNumber *> *liveRows0 = [[formatter rowIDsForPage:0] copy];
+
+	MADReportPageBuilder *viewerBuilder = [[MADReportPageBuilder alloc] initWithDataSource:document];
+	CGRect viewerPage = [MADReportPageBuilder pageBoundsForDocument:document];
+	NSError *pageError = nil;
+	NSArray<MADReportLineRepresentation *> *beforeLines =
+		MADPreparedTestPageLines(viewerBuilder, 0, viewerPage, &pageError);
+	XCTAssertNil(pageError, @"%@", pageError);
+	NSMutableArray<NSString *> *beforeTexts = [NSMutableArray array];
+	for (MADReportLineRepresentation *line in beforeLines) [beforeTexts addObject:line.text ?: @""];
+
+	NSArray<Class> *exporterClasses = @[
+		[MADReportExporterJSONReport class],
+		[MADReportExporterHTML class],
+		[MADReportExporterHTMLFlow class],
+		[MADReportExporterPDF class],
+	];
+	for (Class exporterClass in exporterClasses) {
+		NSString *name = [NSString stringWithFormat:@"live-state-%@", NSStringFromClass(exporterClass)];
+		NSURL *url = MADReportExporterOutputURL(name);
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		error = nil;
+		XCTAssertTrue([exporter exportDocument:document toURL:url options:MADReportExportOptionsNone error:&error],
+					  @"%@ export failed: %@", NSStringFromClass(exporterClass), error);
+		MADReportFormatter *after = document.reportFormatter;
+		XCTAssertEqual(after, formatter, @"export keeps the document's formatter instance");
+		XCTAssertEqual(after.numberOfPages, livePages, @"%@ export restored the live page count", NSStringFromClass(exporterClass));
+		XCTAssertTrue(UIEdgeInsetsEqualToEdgeInsets(after.page.margins, liveMargins),
+					  @"%@ export restored live margins (%.2f,%.2f,%.2f,%.2f) -> (%.2f,%.2f,%.2f,%.2f)",
+					  NSStringFromClass(exporterClass),
+					  liveMargins.top, liveMargins.left, liveMargins.bottom, liveMargins.right,
+					  after.page.margins.top, after.page.margins.left, after.page.margins.bottom, after.page.margins.right);
+		XCTAssertTrue(CGSizeEqualToSize(after.page.layoutSize, liveSize),
+					  @"%@ export restored live layout size", NSStringFromClass(exporterClass));
+		XCTAssertEqualObjects(after.overrideIdentifier, liveOverride,
+							  @"%@ export restored the live override namespace", NSStringFromClass(exporterClass));
+		XCTAssertEqualObjects([[after rowIDsForPage:0] copy], liveRows0,
+							  @"%@ export restored the live first-page membership", NSStringFromClass(exporterClass));
+		pageError = nil;
+		NSArray<MADReportLineRepresentation *> *afterLines =
+			MADPreparedTestPageLines(viewerBuilder, 0, viewerPage, &pageError);
+		XCTAssertNil(pageError, @"%@", pageError);
+		NSMutableArray<NSString *> *afterTexts = [NSMutableArray array];
+		for (MADReportLineRepresentation *line in afterLines) [afterTexts addObject:line.text ?: @""];
+		XCTAssertEqualObjects(afterTexts, beforeTexts,
+							  @"%@ export left the live page representation unchanged", NSStringFromClass(exporterClass));
+	}
+
+	// A failed export after preparation restores the live state too.
+	NSURL *directoryURL = MADReportExporterOutputURL(@"live-state-directory");
+	XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtURL:directoryURL withIntermediateDirectories:YES attributes:nil error:NULL]);
+	error = nil;
+	XCTAssertFalse([[[MADReportExporterHTML alloc] init] exportDocument:document toURL:directoryURL
+																options:MADReportExportOptionsNone error:&error]);
+	MADReportFormatter *afterFailure = document.reportFormatter;
+	XCTAssertTrue(UIEdgeInsetsEqualToEdgeInsets(afterFailure.page.margins, liveMargins));
+	XCTAssertEqual(afterFailure.numberOfPages, livePages);
+	XCTAssertEqualObjects([[afterFailure rowIDsForPage:0] copy], liveRows0);
 }
 
 - (void)testLayoutCacheIdentityInvalidatesAndReusesByDependency {

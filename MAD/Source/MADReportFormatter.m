@@ -1535,6 +1535,51 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 	return didRefresh || cachesEmpty || cacheMissing;
 }
 
+- (nullable id)captureLiveRenderState {
+	if (self.reportLayout == nil || self.reportLayout.count == 0) return nil;
+	CGSize layoutSize = self.page.layoutSize;
+	UIEdgeInsets margins = self.page.margins;
+	id document = self.layout;
+	if (document == nil) return nil;
+	return @{
+		@"document": document,
+		@"overrideIdentifier": self.overrideIdentifier ?: [NSNull null],
+		@"layoutSize": @[ @(layoutSize.width), @(layoutSize.height) ],
+		@"margins": @[ @(margins.top), @(margins.left), @(margins.bottom), @(margins.right) ],
+		@"didRefresh": @(self.didRefresh),
+		@"renderError": self.renderError ?: [NSNull null],
+	};
+}
+
+- (void)restoreLiveRenderState:(nullable id)state {
+	if (![state isKindOfClass:[NSDictionary class]]) return;
+	NSDictionary *values = (NSDictionary *)state;
+	id document = values[@"document"];
+	if (document == nil || self.layout != document) return;
+	NSArray<NSNumber *> *sizeValues = values[@"layoutSize"];
+	NSArray<NSNumber *> *marginValues = values[@"margins"];
+	if (sizeValues.count < 2 || marginValues.count < 4) return;
+	CGSize layoutSize = CGSizeMake(sizeValues[0].doubleValue, sizeValues[1].doubleValue);
+	UIEdgeInsets margins = UIEdgeInsetsMake(marginValues[0].doubleValue, marginValues[1].doubleValue,
+											marginValues[2].doubleValue, marginValues[3].doubleValue);
+	id overrideValue = values[@"overrideIdentifier"];
+	NSString *previousOverride = ([overrideValue isKindOfClass:[NSString class]]) ? overrideValue : nil;
+	BOOL previousDidRefresh = [values[@"didRefresh"] boolValue];
+	id errorValue = values[@"renderError"];
+	NSError *previousError = [errorValue isKindOfClass:[NSError class]] ? errorValue : nil;
+
+	// Release the preview scratch layout this export created, then restore the
+	// document's own formatter options and reload its shared layout/index cache.
+	[self discardScratchCaches];
+	self.overrideIdentifier = previousOverride;
+	self.page.layoutSize = layoutSize;
+	self.page.margins = margins;
+	self.didRefresh = NO;
+	[self format:layoutSize contentChanged:NO];
+	self.didRefresh = previousDidRefresh;
+	if (self.renderError == nil) self.renderError = previousError;
+}
+
 - (void)format:(CGSize)printableSize {
 	[self format:printableSize contentChanged:YES];
 }
