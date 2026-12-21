@@ -5,12 +5,11 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-20. **Integrated master at this date:** `9cab00657`
+**Snapshot date:** 2026-12-21. **Integrated master at this date:** `e53dd9c02`
 (Stage 3E.3B.1 exact aggregate corrections, Stage 3E.3B.2 measured rendering
 improvements, continuity orientation, PR #132 row-id/type/rendering corrections,
-PR #134 cleanup reliability, PR #133 derived layout cache and PR #136 fail-closed
-canonical binding merged). The Stage 3E.3B.4 visible-page scheduler candidate
-remains unmerged until PR #135 is reviewed and merged.
+PR #134 cleanup reliability, PR #133 derived layout cache, PR #136 fail-closed
+canonical binding and PR #135 visible-page aggregate scheduler merged).
 
 ## Merged facts
 
@@ -43,6 +42,16 @@ remains unmerged until PR #135 is reviewed and merged.
   counts are checked and failed bulk statements clear bindings; legitimate values
   and genuine SQL NULL remain unchanged. BUG-067 is fixed and moved to
   `BUGS_FIXED.md` (`docs/project/design/MAD_CLEANUP_RELIABILITY.md`).
+- **Visible-page aggregate scheduler.** PR #135 merged at master `e53dd9c02`
+  (fix commit `75ffc2d6c`): the bounded UIKit Viewer scheduler adds one active
+  operation per session over a global serial worker, coalesced exact keys, latest
+  visible-page queued values, localized accessible pending state, stale-delivery
+  rejection, visible-page key protection beyond the 64-entry cache bound,
+  window-gated page-view participation, shared-exporter live-layout preservation
+  and synchronous unchanged headless/print/export paths. BUG-068 is fixed and moved
+  to `BUGS_FIXED.md`; DEBT-015 remains open for the measured serial-worker
+  head-of-line blocking and obsolete worker computation
+  (`docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`).
 - **Platforms.** UIKit Designer/Viewer, AppKit Designer/Viewer, WPF Designer/Viewer
   through the shared engine and `serve`, and the Linux/Windows headless engine and CLI
   share the engine contracts. Platform-specific UI remains in each app target.
@@ -63,23 +72,19 @@ remains unmerged until PR #135 is reviewed and merged.
 
 ## Candidates for upcoming work
 
-- **Visible-page aggregate scheduler (Stage 3E.3B.4 candidate).**
-  `perf/3e3b4-visible-page-scheduler` adds a bounded visible-page scheduler for the
-  UIKit Viewer over shared engine seams: one active operation per session (one global
-  serial worker), coalesced exact keys, latest visible page queued values, localized
-  accessible pending state, stale-delivery rejection on navigation/refresh/edit/
-  replacement/dismissal, visible-page key protection beyond the 64-entry cache bound,
-  window-gated page-view participation, shared exporter live-layout preservation
-  (`BUG-068`), and synchronous unchanged headless/print/export paths; see
-  `docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`. Live Release simulator
-  acceptance on the 331,603-row ledger and full Apple MAD tests passed on the
-  corrected branch. `BUG-068` remains open pending the merge of PR #135; `BUG-069`
-  (concurrent shared MADQL bound-statement runtime metadata, with the approved
-  immutable bound-statement direction for a separate production assignment) remains
-  open; `DEBT-015` records the measured serial-worker head-of-line blocking and
-  obsolete worker computation; the MADQL temporary-workspace tests use
-  per-process/per-thread workspace ownership observation on Apple, Linux and
-  Windows. Not yet merged.
+- **Immutable MADQL bound statements (Stage 3E.3B.5 candidate).**
+  `fix/3e3b5-madql-execution-isolation` addresses `BUG-069`: bound statements are
+  read-only and immutable after bind; runtime column kind/scale resolution is
+  execution-local instead of writing bound outputs or `columnsByNodeID`; bind-known
+  metadata precedence, compound/set-operation typing and refusal semantics are
+  preserved; authoring stable-ID adoption clones and remaps the bound graph without
+  mutating the caller's statement; document persistence maps authoritative bound
+  node IDs. Sequential heterogeneous reuse, deep immutability, compound/composition,
+  shared-statement concurrent stress (distinguishable fixtures, independent errors
+  and cancellation, workspace cleanup) and repeated authoring round-trip coverage
+  are added on Apple/Linux/Windows; see
+  `docs/project/design/MADQL_IMPLEMENTATION_MAP.md`. `BUG-069` remains open pending
+  independent review/merge.
 
 These are evidenced candidates, not authorization to start them:
 
@@ -112,9 +117,12 @@ These are evidenced candidates, not authorization to start them:
   layout overflow (DESIGN-005), selected-result grid (DESIGN-006), arrangement
   persistence (DESIGN-009), UIKit result trust (DESIGN-010), aggregate authoring
   surface (DESIGN-012) and financial decimal mappings (DESIGN-003).
-- Review and merge the Stage 3E.3B.4 visible-page scheduler candidate (PR #135,
-  `BUG-068`, `DEBT-015`); any scheduling change must stay bounded, cancellable and
-  isolated from shared renderer state.
+- Review and merge the Stage 3E.3B.5 immutable MADQL bound-statement candidate
+  (`BUG-069`); bound statements must remain reusable across independent concurrent
+  executors without stale metadata or bound-graph mutation.
+- Decide whether to add safe in-flight cancellation and/or prioritization for the
+  merged visible-page scheduler (`DEBT-015`); any scheduling change must stay
+  bounded, cancellable and isolated from shared renderer state.
 
 ## Proposals
 

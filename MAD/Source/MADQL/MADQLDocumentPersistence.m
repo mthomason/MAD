@@ -3049,15 +3049,17 @@ static BOOL MADQLQueryUsesExtendedLanguage(MADQLSelectQuery *query) {
 
 	// Map bound queries to node IDs by pointer and by span so a separately parsed
 	// structure statement can be written without expanding stars or annotations.
+	// The bound nodes are authoritative: an immutable bound statement produced
+	// by stable-ID adoption carries its adopted IDs on the nodes rather than in
+	// the shared parsed AST.
 	NSMutableDictionary<NSValue *, NSString *> *boundNodeIDByPointer = [NSMutableDictionary dictionary];
 	NSMutableDictionary<NSString *, NSString *> *boundNodeIDBySpan = [NSMutableDictionary dictionary];
-	NSMutableArray<MADQLSelectQuery *> *boundQueries = [NSMutableArray array];
-	MADQLCollectQueryList(boundStatement.statement.rootQuery, boundQueries);
-	for (MADQLSelectQuery *query in boundQueries) {
-		if (query.nodeID.length == 0) continue;
-		boundNodeIDByPointer[[NSValue valueWithPointer: (__bridge const void *)query]] = query.nodeID;
+	for (MADQLBoundNode *boundNode in boundStatement.nodesByID.allValues) {
+		MADQLSelectQuery *query = boundNode.query;
+		if (boundNode.isSynthetic || query == nil || boundNode.nodeID.length == 0) continue;
+		boundNodeIDByPointer[[NSValue valueWithPointer: (__bridge const void *)query]] = boundNode.nodeID;
 		NSString *spanKey = MADQLSpanKey(query.span);
-		if (spanKey != nil) boundNodeIDBySpan[spanKey] = query.nodeID;
+		if (spanKey != nil) boundNodeIDBySpan[spanKey] = boundNode.nodeID;
 	}
 
 	NSMutableArray<MADQLSelectQuery *> *structureQueries = [NSMutableArray array];

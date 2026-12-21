@@ -3,6 +3,9 @@
 This record covers the Stage 3E.3B.4 visible-page scheduler for the ordinary
 UIKit Viewer and the shared engine seams it uses. It follows the bounded C3
 proposal without changing headless, CLI, WPF/serve, print or export semantics.
+**Status:** Merged in PR #135 at master `e53dd9c02` (fix commit `75ffc2d6c`);
+`BUG-068` is fixed and moved to `BUGS_FIXED.md`; `DEBT-015` remains open for the
+measured serial-worker cancellation/prioritization trade-off.
 
 ## Platform coverage and behavior
 

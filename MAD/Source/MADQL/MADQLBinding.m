@@ -10,10 +10,114 @@
 //
 
 #import "MADQLBinding.h"
+#import "MADQLBindingPrivate.h"
 #import "MADQLError.h"
 
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseSQLProtocol.h>
+
+#pragma mark - Bound model construction
+
+// The public header declares the bound snapshot read-only after binding.  These
+// class extensions expose construction-time setters to the binder and to the
+// internal remapping finalizer in this file only.
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface MADQLBoundOutput ()
+@property (readwrite, copy, nonatomic) NSString *identifier;
+@property (readwrite, copy, nonatomic) NSString *key;
+@property (readwrite, copy, nonatomic) NSString *name;
+@property (readwrite, nonatomic) NSUInteger ordinal;
+@property (readwrite, strong, nonatomic) MADQLExpression *expression;
+@property (readwrite, nonatomic) MADQueryValueKind kind;
+@property (readwrite, nonatomic) int16_t scale;
+@property (readwrite, nonatomic) BOOL nullable;
+@property (readwrite, nonatomic) BOOL offsetAware;
+@property (readwrite, nonatomic) BOOL nullLiteral;
+@property (readwrite, copy, nonatomic) NSArray<NSString *> *lineage;
+@property (readwrite, nonatomic) BOOL isSimpleField;
+@property (readwrite, copy, nonatomic, nullable) NSString *sourceAlias;
+@property (readwrite, copy, nonatomic, nullable) NSString *sourceField;
+@property (readwrite, copy, nonatomic, nullable) NSString *sourceFieldName;
+@property (readwrite, nonatomic) BOOL isPrivate;
+@end
+
+@interface MADQLBoundInput ()
+@property (readwrite, copy, nonatomic) NSString *alias;
+@property (readwrite, strong, nonatomic, nullable) MADQLIdentifier *declaredAlias;
+@property (readwrite, nonatomic) BOOL explicitAlias;
+@property (readwrite, nonatomic) NSUInteger index;
+@property (readwrite, nonatomic) MADQLRelationKind relationKind;
+@property (readwrite, nonatomic) BOOL isDerived;
+@property (readwrite, copy, nonatomic, nullable) NSString *upstreamNodeID;
+@property (readwrite, copy, nonatomic, nullable) NSString *sourceName;
+@property (readwrite, copy, nonatomic) NSArray<NSString *> *physicalPathComponents;
+@property (readwrite, copy, nonatomic) NSArray<NSString *> *tablePath;
+@property (readwrite, copy, nonatomic, nullable) NSString *withName;
+@property (readwrite, strong, nonatomic) MADQLRelation *relation;
+@property (readwrite, strong, nonatomic, nullable) MADQLSpan *span;
+@property (readwrite, copy, nonatomic, nullable) NSDictionary<NSString *, MADQLBoundOutput *> *upstreamOutputsByKey;
+@end
+
+@interface MADQLBoundOrderKey ()
+@property (readwrite, strong, nonatomic) MADQLOrderKey *sourceKey;
+@property (readwrite, nonatomic) MADQLReferenceBindingKind referenceBindingKind;
+@property (readwrite, copy, nonatomic, nullable) NSString *inputAlias;
+@property (readwrite, copy, nonatomic, nullable) NSString *fieldName;
+@property (readwrite, copy, nonatomic, nullable) NSString *outputKey;
+@property (readwrite, copy, nonatomic, nullable) NSString *ownerNodeID;
+@property (readwrite, nonatomic) MADQLOrderDirection direction;
+@property (readwrite, nonatomic) MADQLNullsPlacement nullsPlacement;
+@property (readwrite, nonatomic) MADQueryValueKind kind;
+@property (readwrite, nonatomic) int16_t scale;
+@property (readwrite, strong, nonatomic) MADQLSpan *span;
+@end
+
+@interface MADQLBoundNode ()
+@property (readwrite, copy, nonatomic) NSString *nodeID;
+@property (readwrite, copy, nonatomic) NSString *name;
+@property (readwrite, nonatomic) MADQLBoundNodeKind kind;
+@property (readwrite, nonatomic) BOOL isSynthetic;
+@property (readwrite, nonatomic) BOOL isRoot;
+@property (readwrite, nonatomic) BOOL reachable;
+@property (readwrite, strong, nonatomic, nullable) MADQLSelectQuery *query;
+@property (readwrite, copy, nonatomic) NSArray<MADQLBoundInput *> *inputs;
+@property (readwrite, copy, nonatomic) NSArray<NSString *> *dependencies;
+@property (readwrite, nonatomic) MADQLSetOperationKind setOperation;
+@property (readwrite, copy, nonatomic, nullable) NSString *setLeftNodeID;
+@property (readwrite, copy, nonatomic, nullable) NSString *setRightNodeID;
+@property (readwrite, copy, nonatomic) NSArray<MADQLBoundOutput *> *outputs;
+@property (readwrite, copy, nonatomic) NSArray<MADQLBoundOrderKey *> *orderKeys;
+@property (readwrite, copy, nonatomic, nullable) NSString *sourceName;
+@property (readwrite, copy, nonatomic, nullable) NSString *driverToken;
+@property (readwrite, copy, nonatomic, nullable) NSArray<NSString *> *physicalPathComponents;
+@property (readwrite, copy, nonatomic, nullable) NSString *effectiveTableAlias;
+@property (readwrite, copy, nonatomic, nullable) NSString *physicalTableName;
+@property (readwrite, nonatomic) BOOL distinct;
+@property (readwrite, nonatomic) BOOL hasAggregates;
+@property (readwrite, nonatomic) BOOL hasGrouping;
+@property (readwrite, nonatomic) BOOL hasHaving;
+@property (readwrite, nonatomic) BOOL pushable;
+@property (readwrite, copy, nonatomic) NSArray<NSString *> *localOperations;
+@property (readwrite, copy, nonatomic) NSArray<NSString *> *warnings;
+@property (readwrite, strong, nonatomic, nullable) MADQLSpan *span;
+@end
+
+@interface MADQLBoundStatement ()
+@property (readwrite, strong, nonatomic) MADQLStatement *statement;
+@property (readwrite, copy, nonatomic) NSString *rootNodeID;
+@property (readwrite, copy, nonatomic) NSDictionary<NSString *, MADQLBoundNode *> *nodesByID;
+@property (readwrite, copy, nonatomic) NSArray<MADQLBoundNode *> *orderedNodes;
+@property (readwrite, copy, nonatomic) NSDictionary<NSString *, NSArray<MADQueryColumn *> *> *columnsByNodeID;
+@property (readwrite, copy, nonatomic) NSArray<MADQLDiagnostic *> *diagnostics;
+@property (readwrite, copy, nonatomic) NSArray<NSString *> *warnings;
+@property (readwrite, copy, nonatomic) NSArray<NSString *> *checksPerformed;
+@property (readwrite, copy, nonatomic) NSArray<NSString *> *checksPending;
+@property (readwrite, nonatomic) BOOL catalogChecked;
+@end
+
+NS_ASSUME_NONNULL_END
 
 #pragma mark - Internal value types
 
@@ -4607,6 +4711,241 @@ NS_ASSUME_NONNULL_END
 - (BOOL)succeeded {
 	return self.diagnostics.count == 0;
 }
+@end
+
+static NSString *MADQLRemappedNodeID(NSString * _Nullable nodeID, NSDictionary<NSString *, NSString *> *mapping) {
+	if (nodeID == nil) return nil;
+	NSString *mapped = mapping[nodeID];
+	return mapped != nil ? mapped : nodeID;
+}
+
+static NSString *MADQLRemappedDottedIdentifier(NSString *identifier, NSDictionary<NSString *, NSString *> *mapping) {
+	if (identifier.length == 0 || mapping.count == 0) return identifier;
+	NSRange dot = [identifier rangeOfString: @"."];
+	NSString *head = dot.location == NSNotFound ? identifier : [identifier substringToIndex: dot.location];
+	NSString *mapped = mapping[head];
+	if (mapped == nil || [mapped isEqualToString: head]) return identifier;
+	if (dot.location == NSNotFound) return mapped;
+	return [mapped stringByAppendingString: [identifier substringFromIndex: dot.location]];
+}
+
+static NSArray<NSString *> *MADQLRemappedDependencyList(NSArray<NSString *> *dependencies,
+													   NSDictionary<NSString *, NSString *> *mapping) {
+	if (dependencies.count == 0 || mapping.count == 0) return dependencies;
+	NSMutableArray<NSString *> *result = [NSMutableArray arrayWithCapacity: dependencies.count];
+	for (NSString *entry in dependencies) {
+		[result addObject: MADQLRemappedNodeID(entry, mapping) ?: entry];
+	}
+	return [result copy];
+}
+
+@implementation MADQLBoundOrderKey (MADQLInternalFinalization)
+
++ (MADQLBoundOrderKey *)madql_boundOrderKeyFromQueryOrderKey:(MADQLOrderKey *)sourceKey {
+	MADQLBoundOrderKey *key = [[self alloc] init];
+	key.sourceKey = sourceKey;
+	key.referenceBindingKind = sourceKey.referenceBindingKind;
+	key.inputAlias = sourceKey.boundInputAlias;
+	key.fieldName = sourceKey.boundFieldName;
+	key.outputKey = sourceKey.boundOutputKey;
+	key.ownerNodeID = sourceKey.boundOwnerNodeID;
+	key.direction = sourceKey.direction;
+	key.nullsPlacement = sourceKey.nullsPlacement;
+	key.kind = MADQueryValueKindUnknown;
+	key.scale = 0;
+	key.span = sourceKey.span;
+	return key;
+}
+
+@end
+
+@implementation MADQLBoundStatement (MADQLInternalFinalization)
+
+- (nullable MADQLBoundStatement *)madql_boundStatementByRemappingNodeIDs:(NSDictionary<NSString *, NSString *> *)nodeIDMapping
+																   error:(NSError * _Nullable * _Nullable)error {
+	NSDictionary<NSString *, NSString *> *mapping = nodeIDMapping ?: @{};
+	for (id key in mapping) {
+		id value = mapping[key];
+		if (![key isKindOfClass: [NSString class]] || ![value isKindOfClass: [NSString class]] ||
+			[(NSString *)key length] == 0 || [(NSString *)value length] == 0) {
+			if (error) {
+				*error = MADQLErrorMake(MADQLErrorInternal, @"E_INTERNAL",
+										@"The bound node ID remapping must map non-empty identifiers to non-empty identifiers.",
+										@"bind", nil, nil);
+			}
+			return nil;
+		}
+	}
+
+	NSMutableDictionary<NSString *, NSString *> *newIDByOldID = [NSMutableDictionary dictionary];
+	NSMutableSet<NSString *> *usedNewIDs = [NSMutableSet set];
+	for (MADQLBoundNode *node in self.nodesByID.allValues) {
+		NSString *newID = MADQLRemappedNodeID(node.nodeID, mapping) ?: @"";
+		if (newID.length == 0 || [usedNewIDs containsObject: newID]) {
+			if (error) {
+				*error = MADQLErrorMake(MADQLErrorInternal, @"E_INTERNAL",
+										[NSString stringWithFormat: @"The bound node ID remapping produced an empty or duplicate node ID '%@'.",
+										 newID],
+										@"bind", nil, node.nodeID);
+			}
+			return nil;
+		}
+		[usedNewIDs addObject: newID];
+		newIDByOldID[node.nodeID] = newID;
+	}
+
+	NSMutableDictionary<NSString *, MADQLBoundNode *> *newNodesByID = [NSMutableDictionary dictionaryWithCapacity: self.nodesByID.count];
+	NSMutableDictionary<NSValue *, MADQLBoundOutput *> *newOutputByOldOutput = [NSMutableDictionary dictionary];
+	for (MADQLBoundNode *oldNode in self.nodesByID.allValues) {
+		NSString *newNodeID = newIDByOldID[oldNode.nodeID] ?: oldNode.nodeID;
+		MADQLBoundNode *newNode = [[MADQLBoundNode alloc] init];
+		newNode.nodeID = newNodeID;
+		newNode.name = oldNode.name;
+		newNode.kind = oldNode.kind;
+		newNode.isSynthetic = oldNode.isSynthetic;
+		newNode.isRoot = oldNode.isRoot;
+		newNode.reachable = oldNode.reachable;
+		newNode.query = oldNode.query;
+		newNode.setOperation = oldNode.setOperation;
+		newNode.setLeftNodeID = MADQLRemappedNodeID(oldNode.setLeftNodeID, mapping);
+		newNode.setRightNodeID = MADQLRemappedNodeID(oldNode.setRightNodeID, mapping);
+		newNode.sourceName = oldNode.sourceName;
+		newNode.driverToken = oldNode.driverToken;
+		newNode.physicalPathComponents = oldNode.physicalPathComponents;
+		newNode.effectiveTableAlias = oldNode.effectiveTableAlias;
+		newNode.physicalTableName = oldNode.physicalTableName;
+		newNode.distinct = oldNode.distinct;
+		newNode.hasAggregates = oldNode.hasAggregates;
+		newNode.hasGrouping = oldNode.hasGrouping;
+		newNode.hasHaving = oldNode.hasHaving;
+		newNode.pushable = oldNode.pushable;
+		newNode.localOperations = [oldNode.localOperations copy];
+		newNode.warnings = [oldNode.warnings copy];
+		newNode.span = oldNode.span;
+		newNode.dependencies = MADQLRemappedDependencyList(oldNode.dependencies, mapping);
+
+		NSMutableArray<MADQLBoundOutput *> *newOutputs = [NSMutableArray arrayWithCapacity: oldNode.outputs.count];
+		for (MADQLBoundOutput *oldOutput in oldNode.outputs) {
+			MADQLBoundOutput *newOutput = [[MADQLBoundOutput alloc] init];
+			newOutput.identifier = MADQLRemappedDottedIdentifier(oldOutput.identifier, mapping);
+			newOutput.key = oldOutput.key;
+			newOutput.name = oldOutput.name;
+			newOutput.ordinal = oldOutput.ordinal;
+			newOutput.expression = oldOutput.expression;
+			newOutput.kind = oldOutput.kind;
+			newOutput.scale = oldOutput.scale;
+			newOutput.nullable = oldOutput.nullable;
+			newOutput.offsetAware = oldOutput.offsetAware;
+			newOutput.nullLiteral = oldOutput.nullLiteral;
+			NSMutableArray<NSString *> *lineage = [NSMutableArray arrayWithCapacity: oldOutput.lineage.count];
+			for (NSString *entry in oldOutput.lineage) {
+				[lineage addObject: MADQLRemappedDottedIdentifier(entry, mapping) ?: entry];
+			}
+			newOutput.lineage = [lineage copy];
+			newOutput.isSimpleField = oldOutput.isSimpleField;
+			newOutput.sourceAlias = oldOutput.sourceAlias;
+			newOutput.sourceField = oldOutput.sourceField;
+			newOutput.sourceFieldName = oldOutput.sourceFieldName;
+			newOutput.isPrivate = oldOutput.isPrivate;
+			[newOutputs addObject: newOutput];
+			newOutputByOldOutput[[NSValue valueWithPointer: (__bridge const void *)oldOutput]] = newOutput;
+		}
+		newNode.outputs = [newOutputs copy];
+		newNodesByID[newNodeID] = newNode;
+	}
+
+	NSMutableDictionary<NSString *, MADQLBoundNode *> *newNodeByOldID = [NSMutableDictionary dictionaryWithCapacity: self.nodesByID.count];
+	for (MADQLBoundNode *oldNode in self.nodesByID.allValues) {
+		NSString *newNodeID = newIDByOldID[oldNode.nodeID] ?: oldNode.nodeID;
+		MADQLBoundNode *newNode = newNodesByID[newNodeID];
+		newNodeByOldID[oldNode.nodeID] = newNode;
+
+		NSMutableArray<MADQLBoundInput *> *inputs = [NSMutableArray arrayWithCapacity: oldNode.inputs.count];
+		for (MADQLBoundInput *oldInput in oldNode.inputs) {
+			MADQLBoundInput *newInput = [[MADQLBoundInput alloc] init];
+			newInput.alias = oldInput.alias;
+			newInput.declaredAlias = oldInput.declaredAlias;
+			newInput.explicitAlias = oldInput.explicitAlias;
+			newInput.index = oldInput.index;
+			newInput.relationKind = oldInput.relationKind;
+			newInput.isDerived = oldInput.isDerived;
+			newInput.upstreamNodeID = MADQLRemappedNodeID(oldInput.upstreamNodeID, mapping);
+			newInput.sourceName = oldInput.sourceName;
+			newInput.physicalPathComponents = [oldInput.physicalPathComponents copy];
+			newInput.tablePath = [oldInput.tablePath copy];
+			newInput.withName = oldInput.withName;
+			newInput.relation = oldInput.relation;
+			newInput.span = oldInput.span;
+			if (oldInput.upstreamOutputsByKey != nil) {
+				NSMutableDictionary<NSString *, MADQLBoundOutput *> *outputsByKey =
+					[NSMutableDictionary dictionaryWithCapacity: oldInput.upstreamOutputsByKey.count];
+				for (NSString *key in oldInput.upstreamOutputsByKey) {
+					MADQLBoundOutput *oldOutput = oldInput.upstreamOutputsByKey[key];
+					MADQLBoundOutput *newOutput =
+						newOutputByOldOutput[[NSValue valueWithPointer: (__bridge const void *)oldOutput]];
+					outputsByKey[key] = newOutput ?: oldOutput;
+				}
+				newInput.upstreamOutputsByKey = [outputsByKey copy];
+			}
+			[inputs addObject: newInput];
+		}
+		newNode.inputs = [inputs copy];
+
+		NSMutableArray<MADQLBoundOrderKey *> *orderKeys = [NSMutableArray arrayWithCapacity: oldNode.orderKeys.count];
+		for (MADQLBoundOrderKey *oldKey in oldNode.orderKeys) {
+			MADQLBoundOrderKey *newKey = [[MADQLBoundOrderKey alloc] init];
+			newKey.sourceKey = oldKey.sourceKey;
+			newKey.referenceBindingKind = oldKey.referenceBindingKind;
+			newKey.inputAlias = oldKey.inputAlias;
+			newKey.fieldName = oldKey.fieldName;
+			newKey.outputKey = oldKey.outputKey;
+			newKey.ownerNodeID = MADQLRemappedNodeID(oldKey.ownerNodeID, mapping);
+			newKey.direction = oldKey.direction;
+			newKey.nullsPlacement = oldKey.nullsPlacement;
+			newKey.kind = oldKey.kind;
+			newKey.scale = oldKey.scale;
+			newKey.span = oldKey.span;
+			[orderKeys addObject: newKey];
+		}
+		newNode.orderKeys = [orderKeys copy];
+	}
+
+	NSMutableArray<MADQLBoundNode *> *orderedNodes = [NSMutableArray arrayWithCapacity: self.orderedNodes.count];
+	for (MADQLBoundNode *oldNode in self.orderedNodes) {
+		MADQLBoundNode *newNode = newNodeByOldID[oldNode.nodeID];
+		if (newNode != nil) [orderedNodes addObject: newNode];
+	}
+
+	NSMutableDictionary<NSString *, NSArray<MADQueryColumn *> *> *columnsByNodeID =
+		[NSMutableDictionary dictionaryWithCapacity: self.columnsByNodeID.count];
+	for (NSString *oldNodeID in self.columnsByNodeID) {
+		NSString *newNodeID = MADQLRemappedNodeID(oldNodeID, mapping) ?: oldNodeID;
+		if (columnsByNodeID[newNodeID] != nil) {
+			if (error) {
+				*error = MADQLErrorMake(MADQLErrorInternal, @"E_INTERNAL",
+										[NSString stringWithFormat: @"The bound column remapping produced duplicate node ID '%@'.",
+										 newNodeID],
+										@"bind", nil, oldNodeID);
+			}
+			return nil;
+		}
+		columnsByNodeID[newNodeID] = [self.columnsByNodeID[oldNodeID] copy];
+	}
+
+	MADQLBoundStatement *result = [[MADQLBoundStatement alloc] init];
+	result.statement = self.statement;
+	result.rootNodeID = MADQLRemappedNodeID(self.rootNodeID, mapping) ?: @"";
+	result.nodesByID = [newNodesByID copy];
+	result.orderedNodes = [orderedNodes copy];
+	result.columnsByNodeID = [columnsByNodeID copy];
+	result.diagnostics = [self.diagnostics copy];
+	result.warnings = [self.warnings copy];
+	result.checksPerformed = [self.checksPerformed copy];
+	result.checksPending = [self.checksPending copy];
+	result.catalogChecked = self.catalogChecked;
+	return result;
+}
+
 @end
 
 #pragma mark - Canonical text

@@ -143,6 +143,19 @@ static MADDataType MADQLRefreshCacheDataType(MADQueryValueKind kind) {
 
 @end
 
+static BOOL MADQLRefreshResultColumnMatchesOutput(MADQueryColumn *column, MADQLBoundOutput *output) {
+	if (![column.key isEqualToString: output.key]) return NO;
+	// The bound output keeps bind-time declarations; runtime kinds and scales
+	// are execution-local.  Unknown and untyped NULL bind kinds declared no
+	// concrete type, so the execution's resolved kind is accepted.  A positive
+	// bind-time decimal scale remains authoritative; a zero scale is unspecified
+	// and may be resolved from the source's runtime metadata.
+	if (output.kind == MADQueryValueKindUnknown || output.kind == MADQueryValueKindNull) return YES;
+	if (column.kind != output.kind) return NO;
+	if (output.kind == MADQueryValueKindNumber && output.scale <= 0) return YES;
+	return column.scale == output.scale;
+}
+
 @implementation MADQLDocumentRefresh
 
 + (BOOL)refreshDocument:(id<MADDocumentDataProtocol>)document
@@ -263,7 +276,7 @@ static MADDataType MADQLRefreshCacheDataType(MADQueryValueKind kind) {
 	for (NSUInteger index = 0; index < rootOutputs.count; index++) {
 		MADQLBoundOutput *output = rootOutputs[index];
 		MADQueryColumn *column = result.columns[index];
-		if (![column.key isEqualToString: output.key] || column.kind != output.kind || column.scale != output.scale) {
+		if (!MADQLRefreshResultColumnMatchesOutput(column, output)) {
 			restorePublicationValues();
 			if (error) *error = MADQLRefreshError(@"E_INVALID", @"output_projection_mismatch",
 				[NSString stringWithFormat: @"The executed result column '%@' disagrees with the stored output '%@'.",

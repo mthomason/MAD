@@ -11,6 +11,13 @@
 //  workspace.  Parent composition never re-opens a live source, and nothing is
 //  published to a report cache.
 //
+//  A successfully bound MADQLBoundStatement is an immutable snapshot that
+//  independent executors may reuse sequentially or concurrently.  Each executor
+//  owns its private workspace, source sessions, parameters, cancellation/trace
+//  state and runtime-resolved column kinds/scales; execution never writes those
+//  runtime values back into the bound statement or its AST.  A single executor
+//  instance is stateful and is not itself safe for concurrent calls.
+//
 
 #ifndef MAD_MADQLExecutor_h
 #define MAD_MADQLExecutor_h
@@ -43,11 +50,18 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface MADQLExecutor : NSObject
 
+/// Binds and executes a parsed statement; the executor owns the resulting
+/// binding for its calls.  Prefer `initWithBoundStatement:` when one immutable
+/// binding will be reused across executions or shared by independent executors.
 - (instancetype)initWithStatement:(MADQLStatement *)statement
 						 bindings:(NSDictionary<NSString *, MADQLSourceDescriptor *> *)bindings
 						  provider:(nullable id<MADQLSourceConnectionProvider>)provider
 						   options:(nullable MADQLExecutionOptions *)options;
 
+/// Initializes with an immutable bound statement.  The executor never mutates
+/// `boundStatement` or its referenced AST; runtime column kinds and scales
+/// resolved during execution live only in this executor's execution state.
+/// Independent executors may share the same bound statement concurrently.
 - (instancetype)initWithBoundStatement:(MADQLBoundStatement *)boundStatement
 							  bindings:(NSDictionary<NSString *, MADQLSourceDescriptor *> *)bindings
 							  provider:(nullable id<MADQLSourceConnectionProvider>)provider
@@ -56,7 +70,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;
 
-/// The bound statement used by the last execute/plan/check call.
+/// The bound statement used or created by the last execute/plan/check call in
+/// this executor.  `checkWithCatalog:` may replace this reference with a new
+/// binding; the bound statement object itself is never mutated in place.
 @property (readonly, strong, nonatomic, nullable) MADQLBoundStatement *boundStatement;
 /// Ordered trace of nodes executed by the last executeWithError: call.
 @property (readonly, copy, nonatomic) NSArray<MADQLExecutionRecord *> *executionTrace;
