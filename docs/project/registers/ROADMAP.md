@@ -39,16 +39,19 @@ and `TODO.md` is never edited by agents.
 - The portable `.mad` container/store, shared Objective-C/C engine, drivers, exporters,
   `mad` CLI and all four platform surfaces exist; 0.8.0 shipped composition reports and
   the version manifest governs intended releases.
-- Integrated master at this date (`e53dd9c02`) includes the Stage 3E.3B.1 exact
+- Integrated master at this date (`74f93529d`) includes the Stage 3E.3B.1 exact
   aggregate corrections (exact decimal AVG/SUM and scale-six rounding across Apple and
   GNUstep), the Stage 3E.3B.2 measured rendering improvements (prepared element
   definitions scoped by revision, page-index builder snapshots, UTF-16 export run
   appending and Viewer navigation/lifecycle tests), the continuity package merged by
   PR #131, PR #132 exact signed row-id/type/rendering corrections, PR #134 cleanup
   reliability, PR #133 derived layout cache, PR #136 fail-closed canonical binding
-  (`BUG-067` fixed and moved to `BUGS_FIXED.md`) and PR #135 visible-page aggregate
-  scheduler (`BUG-068` fixed and moved to `BUGS_FIXED.md`; `DEBT-015` remains open).
-  Live-provider suites remain conditional on available test servers.
+  (`BUG-067` fixed and moved to `BUGS_FIXED.md`), PR #135 visible-page aggregate
+  scheduler (`BUG-068` fixed and moved to `BUGS_FIXED.md`; `DEBT-015` remains open)
+  and PR #137 immutable MADQL bound statements (`BUG-069` fixed and moved to
+  `BUGS_FIXED.md`; pre-existing `BUG-070`, `BUG-071` and `BUG-072` recorded by its
+  sanitizer review). Live-provider suites remain conditional on available test
+  servers.
 - Verified result publication, pinned/offline reads, private operation scratch and
   shared-engine contracts are in force across UIKit, AppKit, WPF/serve and the headless
   Linux/Windows builds.
@@ -62,18 +65,19 @@ and `TODO.md` is never edited by agents.
 
 ### Candidates
 
-- **Stage 3E.3B.5 immutable MADQL bound-statement candidate (`fix/3e3b5-madql-execution-isolation`).**
-  Addresses `BUG-069`: bound statements are read-only and immutable after bind;
-  runtime column kind/scale resolution is execution-local rather than written into
-  bound outputs or `columnsByNodeID`; bind-known metadata precedence, compound/set
-  typing and refusals are preserved; authoring stable-ID adoption clones and remaps
-  the bound graph without mutating the caller's statement; persistence maps
-  authoritative bound node IDs. Sequential heterogeneous reuse, deep bound-graph
-  immutability, compound/composition, shared-statement concurrent execution with
-  distinguishable fixtures/independent errors/cancellation/workspace cleanup and
-  authoring round-trip coverage are added across Apple/Linux/Windows; see
-  `docs/project/design/MADQL_IMPLEMENTATION_MAP.md`. `BUG-069` remains open pending
-  independent review/merge.
+- **Stage 3E.3B.6 cooperative cancellation and test synchronization candidate
+  (`fix/3e3b6-cancellation-synchronization`).** Addresses `BUG-070` and `BUG-072`:
+  `MADQLExecutionOptions` cancellation becomes a C11 `stdatomic` release/acquire
+  latch; the executor deadline becomes `_Atomic NSTimeInterval` for the test-only
+  readiness seam; `MADQLTestProbeCanceller` publishes observed/completion state
+  under an `NSCondition` with deterministic bounded waiting. Cross-platform tests
+  cover cancellation semantics, independent options, shared immutable bound
+  statements, near-completion cancellation, cancellation/timeout precedence,
+  cleanup and probe completion synchronization; TSan eliminates Groups B, C and D
+  while preserving visibility of Groups A, E and F. See
+  `docs/project/design/MADQL_IMPLEMENTATION_MAP.md`. `BUG-070` and `BUG-072` remain
+  open pending independent review/merge; `BUG-071` remains open for a separate
+  runtime/toolchain decision.
 
 Candidates are evidenced directions awaiting scope approval, not self-starting tasks:
 
@@ -120,10 +124,13 @@ candidates:
   DESIGN-012 aggregate authoring surface.
 - DESIGN-004/007 formula representation and conditional appearance; DESIGN-005 generated
   overflow policy; DESIGN-006 bounded grid contract; DESIGN-009 arrangement persistence.
-- Review and merge the Stage 3E.3B.5 immutable MADQL bound-statement candidate
-  (`fix/3e3b5-madql-execution-isolation`, `BUG-069`); bound statements must remain
-  reusable across independent concurrent executors without stale metadata or
-  bound-graph mutation.
+- Review and merge the Stage 3E.3B.6 cooperative-cancellation and test-synchronization
+  candidate (`fix/3e3b6-cancellation-synchronization`, `BUG-070`, `BUG-072`); preserve
+  idempotent monotonic cancellation, cancellation-over-timeout precedence and
+  deterministic timeout/probe test behavior.
+- Decide whether to update or pin GNUstep libobjc2 so `@synchronized` initializes its
+  hidden-class mutex before publishing it (`BUG-071`); no runtime remediation is included
+  in the candidate.
 - Decide whether to add safe in-flight cancellation and/or prioritization for the
   merged visible-page scheduler (`DEBT-015`); any bounded scheduling strategy for
   expensive first-page aggregates must avoid shared mutable renderer state across

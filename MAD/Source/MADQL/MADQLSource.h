@@ -164,7 +164,14 @@ typedef NS_ENUM(NSInteger, MADQLDriverFamily) {
 @property (nonatomic) NSUInteger pageOffset;
 @property (copy, nonatomic, nullable) NSArray<NSString *> *selectedColumnKeys;
 
-/// Cooperative cancellation.  The executor checks between rows and stages.
+/// Cooperative cancellation.  The executor checks between rows and stages and
+/// its SQLite interrupt monitors poll it from their own threads.  Both members
+/// are safe to use from any thread, including concurrently: -cancel is
+/// idempotent, monotonic for the options object's lifetime and may be called
+/// repeatedly or from several threads; `cancelled` observes the request across
+/// threads and never clears.  Separate options objects cancel independently.
+/// When a cancellation request and the execution timeout are both present at
+/// failure classification, cancellation takes precedence (E_CANCELLED).
 - (void)cancel;
 @property (readonly, nonatomic) BOOL cancelled;
 
