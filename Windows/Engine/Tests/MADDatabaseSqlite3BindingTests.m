@@ -24,6 +24,7 @@
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/sqlite3.h>
 #include <string.h>
+#include <math.h>
 
 // One round trip: bind one value under its declared type into a NONE-affinity
 // column, then answer what the untyped reader gives back for the stored cell,
@@ -49,6 +50,15 @@ static id MADBindStoredValue(sqlite3 *database, MADDatabaseSqlite3 *sqliteDataba
 
 	if (outStorageClass != NULL) *outStorageClass = storage;
 	return stored;
+}
+
+static MADDatabaseDataBinding *MADMalformedBinding(MADDataType datatype, id value, NSUInteger fieldIndex) {
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString
+																			fieldIndex:fieldIndex
+																				value:@"seed"];
+	[binding setValue:value forKey:@"value"];
+	[binding setValue:@(datatype) forKey:@"datatype"];
+	return binding;
 }
 
 #pragma mark - Characterization (the pairs the contract keeps)
@@ -428,66 +438,203 @@ static void testImageStoresABlob(void) {
 	sqlite3_close(database);
 }
 
-static void testHandBuiltBindingOutsideTheContractAsserts(void) {
-	// A binding that bypasses -initWithDataType:fieldIndex:value: reaches the
-	// binder with a class its type cannot have: assertion-enabled builds raise;
-	// assertion-disabled builds log once, bind SQL NULL and report success.
-	// KVC writes through the readonly property's ivar, the way a hand-built
-	// binding would.
+static void testHandBuiltBindingOutsideTheContractFailsClosed(void) {
 	sqlite3 *database = NULL;
 	sqlite3_open(":memory:", &database);
 	sqlite3_exec(database, "CREATE TABLE t (c);", NULL, NULL, NULL);
 	MADDatabaseSqlite3 *sqliteDatabase = [[MADDatabaseSqlite3 alloc] init];
 
+	NSString *secret = @"SECRET_MALFORMED_PAYLOAD";
 	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@1];
 	MAD_PASS(binding.error == nil, "the initial binding is valid");
-	[binding setValue:@"not a number" forKey:@"value"];
+	[binding setValue:secret forKey:@"value"];
+	NSError *validationError = [binding canonicalValidationError];
+	MAD_PASS(validationError != nil && [validationError.domain isEqualToString:MADDatabaseDataBindingErrorDomain] &&
+			 validationError.code == MADDatabaseDataBindingErrorMalformedValuePairing,
+			 "a hand-built binding reports the malformed pairing error");
+	MAD_PASS_EQUAL(validationError.userInfo[MADDatabaseDataBindingColumnNumberErrorKey], @1, "the column is reported");
+	MAD_PASS([validationError.localizedFailureReason containsString:@"Column 1"], "the reason names the column");
+	MAD_PASS([validationError.localizedFailureReason containsString:@"Integer"], "the reason names the declared type");
+	MAD_PASS([validationError.localizedFailureReason containsString:@"NSString"], "the reason names the value class");
+	MAD_PASS(![validationError.localizedFailureReason containsString:secret], "the reason does not echo the value");
 
 	sqlite3_stmt *statement = NULL;
 	MAD_PASS(sqlite3_prepare_v2(database, "INSERT INTO t (c) VALUES (?);", -1, &statement, NULL) == SQLITE_OK,
 			 "the insert prepares");
 	if (statement != NULL) {
-#if defined(NS_BLOCK_ASSERTIONS) && NS_BLOCK_ASSERTIONS
-		MAD_PASS([sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
-				 "release binder reports success after substituting NULL");
-		MAD_PASS(sqlite3_step(statement) == SQLITE_DONE, "the row inserts with the substituted NULL");
+		MAD_PASS(![sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
+				 "malformed binding is refused in every build configuration");
 		sqlite3_finalize(statement);
-		statement = NULL;
-		MAD_PASS(sqlite3_prepare_v2(database, "SELECT c, typeof(c) FROM t;", -1, &statement, NULL) == SQLITE_OK,
-				 "the select prepares");
-		if (statement != NULL) {
-			MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the inserted row is present");
-			MAD_PASS(sqlite3_column_type(statement, 0) == SQLITE_NULL, "the malformed value stored SQL NULL");
-			const char *typeName = (const char *)sqlite3_column_text(statement, 1);
-			MAD_PASS(typeName != NULL && strcmp(typeName, "null") == 0, "the stored storage class is SQLite NULL");
-			MAD_PASS_EQUAL([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0], [NSNull null],
-						   "the untyped reader sees SQL NULL");
-			sqlite3_finalize(statement);
-			statement = NULL;
-		}
-		sqlite3_exec(database, "DELETE FROM t;", NULL, NULL, NULL);
-		int storage = 0;
-		MADDatabaseDataBinding *genuineNull = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:[NSNull null]];
-		MAD_PASS(genuineNull.error == nil, "a genuine SQL NULL binding is valid");
-		id genuineStored = MADBindStoredValue(database, sqliteDatabase, MADDataTypeInteger, [NSNull null], &storage);
-		MAD_PASS(storage == SQLITE_NULL, "a genuine SQL NULL stores SQLite NULL");
-		MAD_PASS_EQUAL(genuineStored, [NSNull null], "the genuine NULL reads back as NSNull");
-#else
-		MAD_THROWS_NAMED([sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
-						 @"NSInternalInconsistencyException", "a hand-built binding outside the contract asserts");
+	}
+	MAD_PASS(sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM t;", -1, &statement, NULL) == SQLITE_OK,
+			 "the count prepares");
+	if (statement != NULL) {
+		MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the count has a row");
+		MAD_PASS(sqlite3_column_int64(statement, 0) == 0, "the refused binding stored no row");
 		sqlite3_finalize(statement);
-		statement = NULL;
-		MAD_PASS(sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM t;", -1, &statement, NULL) == SQLITE_OK,
-				 "the count prepares");
-		if (statement != NULL) {
-			MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "the count has a row");
-			MAD_PASS(sqlite3_column_int64(statement, 0) == 0, "no row was inserted after the raised bind");
-			sqlite3_finalize(statement);
-		}
-#endif
 	}
 
+	int storage = 0;
+	MADDatabaseDataBinding *genuineNull = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:[NSNull null]];
+	MAD_PASS(genuineNull.error == nil && [genuineNull canonicalValidationError] == nil, "genuine SQL NULL is valid");
+	id genuineStored = MADBindStoredValue(database, sqliteDatabase, MADDataTypeInteger, [NSNull null], &storage);
+	MAD_PASS(storage == SQLITE_NULL, "a genuine SQL NULL stores SQLite NULL");
+	MAD_PASS_EQUAL(genuineStored, [NSNull null], "the genuine NULL reads back as NSNull");
+	id emptyStored = MADBindStoredValue(database, sqliteDatabase, MADDataTypeString, @"", &storage);
+	MAD_PASS(storage == SQLITE3_TEXT && [emptyStored isEqualToString:@""], "empty text stays empty text");
+	id zeroStored = MADBindStoredValue(database, sqliteDatabase, MADDataTypeInteger, @0, &storage);
+	MAD_PASS(storage == SQLITE_INTEGER && [zeroStored isEqual:@0], "zero stays integer zero");
 	sqlite3_close(database);
+}
+
+static void testCanonicalValidationRejectsMalformedMatrix(void) {
+	NSArray<MADDatabaseDataBinding *> *valid = @[
+		[[MADDatabaseDataBinding alloc] init],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@(-42)],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:[NSNull null]],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDouble fieldIndex:0 value:@1.5],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString fieldIndex:0 value:@""],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDate fieldIndex:0 value:@"2026-10-28"],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal fieldIndex:0 value:@"1158.38"],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeDecimal fieldIndex:0 value:@"NaN"],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeBlob fieldIndex:0 value:[NSData data]],
+	];
+	for (MADDatabaseDataBinding *binding in valid) {
+		MAD_PASS(binding.error == nil && [binding canonicalValidationError] == nil, "valid canonical binding passes validation");
+	}
+
+	NSString *secret = @"SECRET_PAIRING_VALUE";
+	NSArray<NSDictionary *> *cases = @[
+		@{ @"datatype": @(MADDataTypeInteger), @"value": secret },
+		@{ @"datatype": @(MADDataTypeInteger), @"value": @3.5 },
+		@{ @"datatype": @(MADDataTypeDouble), @"value": secret },
+		@{ @"datatype": @(MADDataTypeString), @"value": [NSData data] },
+		@{ @"datatype": @(MADDataTypeString), @"value": @(INFINITY) },
+		@{ @"datatype": @(MADDataTypeBlob), @"value": @1 },
+		@{ @"datatype": @(MADDataTypeDecimal), @"value": @"not-a-number" },
+		@{ @"datatype": @(MADDataTypeDecimal), @"value": @"001.0" },
+		@{ @"datatype": @(MADDataTypeDecimal), @"value": @1.5 },
+		@{ @"datatype": @(MADDataTypeNull), @"value": @42 },
+		@{ @"datatype": @(MADDataTypeBit), @"value": @1 },
+		@{ @"datatype": @((MADDataType)999), @"value": @"x" },
+	];
+	sqlite3 *database = NULL;
+	sqlite3_open(":memory:", &database);
+	sqlite3_exec(database, "CREATE TABLE t (c);", NULL, NULL, NULL);
+	MADDatabaseSqlite3 *sqliteDatabase = [[MADDatabaseSqlite3 alloc] init];
+	for (NSDictionary *testCase in cases) {
+		MADDataType datatype = (MADDataType)[testCase[@"datatype"] intValue];
+		MADDatabaseDataBinding *binding = MADMalformedBinding(datatype, testCase[@"value"], 4);
+		NSError *error = [binding canonicalValidationError];
+		MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseDataBindingErrorDomain] &&
+				 error.code == MADDatabaseDataBindingErrorMalformedValuePairing,
+				 "malformed pairing is rejected with the canonical error code");
+		MAD_PASS_EQUAL(error.userInfo[MADDatabaseDataBindingColumnNumberErrorKey], @5, "column number is reported");
+		MAD_PASS_EQUAL(error.userInfo[MADDatabaseDataBindingDataTypeErrorKey], @(datatype), "declared datatype is reported");
+		MAD_PASS(![error.localizedFailureReason containsString:secret], "the malformed value is not echoed");
+		sqlite3_stmt *statement = NULL;
+		if (sqlite3_prepare_v2(database, "INSERT INTO t (c) VALUES (?);", -1, &statement, NULL) == SQLITE_OK) {
+			MAD_PASS(![sqliteDatabase bindStatement:(void **)&statement withBindings:binding],
+					 "the binder refuses every malformed pairing");
+			sqlite3_finalize(statement);
+		}
+		MADDatabaseDataBinding *copy = [binding copy];
+		NSError *copyError = [copy canonicalValidationError];
+		MAD_PASS(copyError != nil && copyError.code == MADDatabaseDataBindingErrorMalformedValuePairing,
+				 "a copied malformed binding stays rejected");
+	}
+	sqlite3_stmt *count = NULL;
+	if (sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM t;", -1, &count, NULL) == SQLITE_OK) {
+		MAD_PASS(sqlite3_step(count) == SQLITE_ROW && sqlite3_column_int64(count, 0) == 0,
+				 "no malformed binding stored a row");
+		sqlite3_finalize(count);
+	}
+	sqlite3_close(database);
+}
+
+static void testMalformedFirstMiddleAndLastParametersAndResetRetry(void) {
+	sqlite3 *database = NULL;
+	sqlite3_open(":memory:", &database);
+	sqlite3_exec(database, "CREATE TABLE triples (a, b, c);", NULL, NULL, NULL);
+	MADDatabaseSqlite3 *sqliteDatabase = [[MADDatabaseSqlite3 alloc] init];
+	for (NSUInteger target = 0; target < 3; target++) {
+		sqlite3_stmt *statement = NULL;
+		MAD_PASS(sqlite3_prepare_v2(database, "INSERT INTO triples (a, b, c) VALUES (?, ?, ?);", -1, &statement, NULL) == SQLITE_OK,
+				 "the triple insert prepares");
+		NSString *secret = [NSString stringWithFormat:@"SECRET_PARAM_%lu", (unsigned long)target];
+		for (NSUInteger index = 0; index < 3; index++) {
+			MADDatabaseDataBinding *binding = index == target
+				? MADMalformedBinding(MADDataTypeInteger, secret, index)
+				: [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:index value:@(index + 10)];
+			BOOL bound = [sqliteDatabase bindStatement:(void **)&statement withBindings:binding];
+			MAD_PASS(bound == (index != target), "only the malformed parameter is rejected");
+		}
+		sqlite3_finalize(statement);
+	}
+	sqlite3_stmt *count = NULL;
+	if (sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM triples;", -1, &count, NULL) == SQLITE_OK) {
+		MAD_PASS(sqlite3_step(count) == SQLITE_ROW && sqlite3_column_int64(count, 0) == 0,
+				 "no partially bound insert executed");
+		sqlite3_finalize(count);
+	}
+	// Reset/retry: a failed second parameter must not leak into the fresh values.
+	sqlite3_stmt *statement = NULL;
+	MAD_PASS(sqlite3_prepare_v2(database, "SELECT ?1 AS first, ?2 AS second;", -1, &statement, NULL) == SQLITE_OK,
+			 "the select prepares");
+	MADDatabaseDataBinding *first = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@11];
+	MADDatabaseDataBinding *badSecond = MADMalformedBinding(MADDataTypeInteger, @"SECRET", 1);
+	MAD_PASS([sqliteDatabase bindStatement:(void **)&statement withBindings:first], "first parameter binds");
+	MAD_PASS(![sqliteDatabase bindStatement:(void **)&statement withBindings:badSecond], "malformed second parameter is refused");
+	sqlite3_clear_bindings(statement);
+	sqlite3_reset(statement);
+	MADDatabaseDataBinding *freshFirst = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@21];
+	MADDatabaseDataBinding *freshSecond = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:1 value:@22];
+	MAD_PASS([sqliteDatabase bindStatement:(void **)&statement withBindings:freshFirst], "fresh first parameter binds");
+	MAD_PASS([sqliteDatabase bindStatement:(void **)&statement withBindings:freshSecond], "fresh second parameter binds");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int64(statement, 0) == 21 &&
+			 sqlite3_column_int64(statement, 1) == 22,
+			 "reset/retry executes with the fresh values only");
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
+}
+
+static void testDecodedBindingArchiveValidatesCanonicalContract(void) {
+	MADDatabaseDataBinding *valid = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@7];
+#if __APPLE__
+	NSData *archive = [NSKeyedArchiver archivedDataWithRootObject:valid requiringSecureCoding:YES error:NULL];
+	MADDatabaseDataBinding *decoded = [NSKeyedUnarchiver unarchivedObjectOfClass:[MADDatabaseDataBinding class] fromData:archive error:NULL];
+#else
+	NSData *archive = [NSKeyedArchiver archivedDataWithRootObject:valid requiringSecureCoding:NO error:NULL];
+	MADDatabaseDataBinding *decoded = [NSKeyedUnarchiver unarchiveTopLevelObjectWithData:archive error:NULL];
+#endif
+	MAD_PASS(decoded != nil && [decoded canonicalValidationError] == nil, "a valid binding archive decodes and validates");
+	MAD_PASS_EQUAL(decoded.value, @7, "the archived integer survives");
+
+	NSString *secret = @"SECRET_ARCHIVE_PAYLOAD";
+	NSArray<MADDatabaseDataBinding *> *malformed = @[
+		MADMalformedBinding(MADDataTypeInteger, secret, 0),
+		MADMalformedBinding(MADDataTypeInteger, @3.5, 0),
+		MADMalformedBinding(MADDataTypeDecimal, @"not-a-number", 0),
+		MADMalformedBinding(MADDataTypeNull, @42, 0),
+		MADMalformedBinding((MADDataType)999, @"x", 0),
+	];
+	for (MADDatabaseDataBinding *bad in malformed) {
+#if __APPLE__
+		NSData *badArchive = [NSKeyedArchiver archivedDataWithRootObject:bad requiringSecureCoding:YES error:NULL];
+		NSError *decodeError = nil;
+		MADDatabaseDataBinding *badDecoded = [NSKeyedUnarchiver unarchivedObjectOfClass:[MADDatabaseDataBinding class]
+																			  fromData:badArchive
+																				 error:&decodeError];
+		MAD_PASS(badDecoded == nil, "a malformed archive is rejected");
+		if (decodeError != nil) {
+			MAD_PASS(![decodeError.localizedDescription containsString:secret], "decode error does not echo payload");
+		}
+#else
+		NSData *badArchive = [NSKeyedArchiver archivedDataWithRootObject:bad requiringSecureCoding:NO error:NULL];
+		MADDatabaseDataBinding *badDecoded = [NSKeyedUnarchiver unarchiveTopLevelObjectWithData:badArchive error:NULL];
+		MAD_PASS(badDecoded == nil, "a malformed archive is rejected");
+#endif
+	}
 }
 
 static void testDecimalMalformedEmptyAndOutOfRangeFailExplicitly(void) {
@@ -561,5 +708,8 @@ MAD_TEST_MAIN("MADDatabaseSqlite3BindingTests",
 	MAD_TEST(testBitStoresAnInteger),
 	MAD_TEST(testSetYearAndGeometryStoreText),
 	MAD_TEST(testImageStoresABlob),
-	MAD_TEST(testHandBuiltBindingOutsideTheContractAsserts),
+	MAD_TEST(testHandBuiltBindingOutsideTheContractFailsClosed),
+	MAD_TEST(testCanonicalValidationRejectsMalformedMatrix),
+	MAD_TEST(testMalformedFirstMiddleAndLastParametersAndResetRetry),
+	MAD_TEST(testDecodedBindingArchiveValidatesCanonicalContract),
 	MAD_TEST(testDecimalMalformedEmptyAndOutOfRangeFailExplicitly));

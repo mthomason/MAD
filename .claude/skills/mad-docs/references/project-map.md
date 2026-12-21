@@ -52,7 +52,7 @@ Verify deployment targets and current platform support against source/build guid
 - `docs/project/MAD_FORMAT.md`, `docs/project/design/MAD_STORE_MIGRATION.md`, `docs/README.md` and numbered format chapters: format and migration contracts.
 - `docs/project/design/MAD_LAYOUT_CACHE.md`: derived layout dependency identity, `MADPG001` record format, versioned `.madac` namespace, validation/recovery and decoded-page LRU (DESIGN-013, BUG-065, BUG-066).
 - `docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`: visible-page aggregate scheduling ownership, pending presentation, cancellation and platform coverage.
-- `docs/project/design/MAD_CLEANUP_RELIABILITY.md`: CLI SQLite header alignment, MADQL timeout test readiness and malformed hand-built binding fail-closed proposal (BUG-067).
+- `docs/project/design/MAD_CLEANUP_RELIABILITY.md`: CLI SQLite header alignment, MADQL timeout test readiness and implemented fail-closed canonical binding contract (BUG-067, branch `fix/3e3b4-bug067`).
 - `docs/project/design/MAD_ERROR_AND_NULLABILITY.md`: full error and nullability policy, adoption order and known violations.
 - `docs/project/README.md` is the project-record entry point; `STATUS.md`, `ARCHITECTURE.md` and `ENGINEERING_PRINCIPLES.md` orient a new reader, and `mad-continuity` governs keeping them and `ROADMAP.md` current for substantial PRs.
 - `docs/project/registers/BUGS.md`, `BUGS_FIXED.md`, `TECHNICAL_DEBT.md`, `DESIGN_ISSUES.md`, `TASKS.md`, `ROADMAP.md`: engineering records, not autonomous instructions; record and triage them with `mad-engineering-review` and verify with `python3 -I scripts/docs/check_registers.py`. `TODO.md` is user-owned and never edited by agents.

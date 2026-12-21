@@ -31,6 +31,7 @@ typedef NS_ENUM(NSInteger, MADDatabaseDataBindingErrorCode) {
 	MADDatabaseDataBindingErrorUnrepresentableFloatingValue = 6,
 	MADDatabaseDataBindingErrorUnrepresentableTextValue = 7,
 	MADDatabaseDataBindingErrorUnrepresentableBlobValue = 8,
+	MADDatabaseDataBindingErrorMalformedValuePairing = 9,
 };
 
 /// userInfo keys describing the failed binding without including the value.
@@ -111,6 +112,14 @@ typedef NS_ENUM(NSInteger, MADDatabaseParameterKind) {
 @property (nonatomic, assign, readonly) NSUInteger fieldIndex;
 @property (nonatomic, assign, readonly) MADDataType datatype;
 @property (nonatomic, readonly) NSUInteger columnNumber;
+
+/// Returns nil when this binding's stored datatype/value pairing satisfies the
+/// canonical binder contract.  A binding with a construction error returns that
+/// error.  A malformed binding (for example one mutated through KVC or decoded
+/// from a non-canonical archive) returns a payload-free error naming the column,
+/// declared type and value class; binders refuse it instead of substituting SQL
+/// NULL.
+- (nullable NSError *)canonicalValidationError;
 
 /// Non-nil when the value could not be represented for the declared type.  A
 /// failed binding carries no value and must not be bound; bindStatement: returns

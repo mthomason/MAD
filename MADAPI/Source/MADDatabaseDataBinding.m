@@ -728,6 +728,128 @@ static BOOL MADBindingResolveValue(MADResult *value,
 	return YES;
 }
 
+static BOOL MADBindingDataTypeIsCanonical(MADDataType datatype) {
+	switch (datatype) {
+		case MADDataTypeNull:
+		case MADDataTypeInteger:
+		case MADDataTypeFloat:
+		case MADDataTypeDouble:
+		case MADDataTypeDecimal:
+		case MADDataTypeString:
+		case MADDataTypeBlob:
+			return YES;
+		default:
+			return NO;
+	}
+}
+
+static NSString *MADBindingValueClassDescription(id value) {
+	if (value == nil) return @"nil";
+	if ([value isKindOfClass:[NSNull class]]) return @"NSNull";
+	if ([value isKindOfClass:[NSDecimalNumber class]]) return @"NSDecimalNumber";
+	if ([value isKindOfClass:[NSNumber class]]) return @"NSNumber";
+	if ([value isKindOfClass:[NSString class]]) return @"NSString";
+	if ([value isKindOfClass:[NSData class]]) return @"NSData";
+	if ([value isKindOfClass:[NSDate class]]) return @"NSDate";
+	if ([value isKindOfClass:[NSDateComponents class]]) return @"NSDateComponents";
+	NSString *name = value != nil ? NSStringFromClass([value class]) : nil;
+	return name.length > 0 ? name : @"unknown class";
+}
+
+static NSError *MADBindingCanonicalPairingError(MADDataType datatype,
+												NSUInteger fieldIndex,
+												id value,
+												NSString *detail) {
+	NSString *className = MADBindingValueClassDescription(value);
+	NSString *reason = [NSString stringWithFormat:
+		@"Column %lu declares %@ but carries %@; %@.",
+		(unsigned long)(fieldIndex + 1), NSStringFromMADDataType(datatype), className, detail];
+	return [NSError errorWithDomain: MADDatabaseDataBindingErrorDomain
+							   code: MADDatabaseDataBindingErrorMalformedValuePairing
+						   userInfo: @{
+		NSLocalizedDescriptionKey: NSLocalizedString(@"The query result value is not representable in its column.", @"Error when a result value cannot be represented."),
+		NSLocalizedFailureReasonErrorKey: reason,
+		MADDatabaseDataBindingFieldIndexErrorKey: @(fieldIndex),
+		MADDatabaseDataBindingColumnNumberErrorKey: @(fieldIndex + 1),
+		MADDatabaseDataBindingDataTypeErrorKey: @(datatype),
+	}];
+}
+
+/// Checks a stored value against the canonical class/range for its resolved
+/// datatype without echoing the value in the error payload.
+static BOOL MADBindingCanonicalValueIsValid(id value,
+											MADDataType datatype,
+											NSUInteger fieldIndex,
+											NSError * _Nullable * _Nullable outError) {
+	if (outError != NULL) *outError = nil;
+	NSString *reason = nil;
+	switch (datatype) {
+		case MADDataTypeNull: {
+			if (value == nil || [value isKindOfClass:[NSNull class]]) return YES;
+			reason = @"the NULL type requires nil or NSNull";
+			break;
+		}
+		case MADDataTypeInteger: {
+			if ([value isKindOfClass:[NSNumber class]]) {
+				long long integer = 0;
+				if (MADExactInt64FromNumber((NSNumber *)value, &integer)) return YES;
+			}
+			reason = @"the value is not an exact signed 64-bit integer";
+			break;
+		}
+		case MADDataTypeFloat:
+		case MADDataTypeDouble: {
+			if ([value isKindOfClass:[NSNumber class]]) {
+				double numeric = ((NSNumber *)value).doubleValue;
+				if (isfinite(numeric) && !(numeric == 0.0 && signbit(numeric))) return YES;
+			}
+			reason = @"the value is not a finite floating-point number";
+			break;
+		}
+		case MADDataTypeString: {
+			if ([value isKindOfClass:[NSString class]]) {
+				if (MADTextIsRepresentableUTF8((NSString *)value)) return YES;
+				reason = @"the text cannot be represented as UTF-8";
+				break;
+			}
+			if ([value isKindOfClass:[NSNumber class]]) {
+				if (isfinite(((NSNumber *)value).doubleValue)) return YES;
+				reason = @"the epoch value is not finite";
+				break;
+			}
+			reason = @"the value is not UTF-8 text or a finite epoch number";
+			break;
+		}
+		case MADDataTypeDecimal: {
+			if ([value isKindOfClass:[NSString class]]) {
+				NSString *text = (NSString *)value;
+				if (MADDecimalStringIsNonFinite(text)) return YES;
+				NSString *canonical = MADDecimalCanonicalString(text);
+				if (canonical != nil && [canonical isEqualToString:text]) return YES;
+			}
+			reason = @"the value is not canonical decimal text";
+			break;
+		}
+		case MADDataTypeBlob: {
+			if ([value isKindOfClass:[NSData class]]) {
+				NSUInteger length = ((NSData *)value).length;
+				if (length <= (NSUInteger)INT_MAX &&
+					(length == 0 || ((NSData *)value).bytes != NULL)) return YES;
+			}
+			reason = @"the value is not bounded binary data";
+			break;
+		}
+		default: {
+			reason = @"the stored datatype is not a canonical binding type";
+			break;
+		}
+	}
+	if (outError != NULL) {
+		*outError = MADBindingCanonicalPairingError(datatype, fieldIndex, value, reason);
+	}
+	return NO;
+}
+
 @interface MADDatabaseDataBinding ()
 
 @property (nonatomic, strong, readwrite, nullable) MADResult *value;
@@ -764,31 +886,52 @@ static BOOL MADBindingResolveValue(MADResult *value,
 		NSUInteger fieldIndex = 0;
 		NSUInteger returnedLength = 0;
 		const uint8_t *bytes = [decoder decodeBytesForKey:NSStringFromSelector(@selector(fieldIndex)) returnedLength:&returnedLength];
-		if (returnedLength == sizeof(NSUInteger) && bytes != NULL) {
-			memcpy(&fieldIndex, bytes, sizeof(NSUInteger));
-			_fieldIndex = fieldIndex;
-		} else {
-			os_log_error(OS_LOG_DEFAULT, "Error decoding calculatedWidth");
+		if (returnedLength != sizeof(NSUInteger) || bytes == NULL) {
+			os_log_error(OS_LOG_DEFAULT, "%s: malformed binding archive: missing field index", __PRETTY_FUNCTION__);
+			return nil;
 		}
-		NSError *error = nil;
-		_value = [decoder decodeTopLevelObjectOfClasses: [NSSet setWithObjects:[NSNull class], [NSString class], [NSNumber class], [NSData class], [NSDate class], nil]
-												 forKey: NSStringFromSelector(@selector(value))
-												  error: &error];
-		if (error != nil) {
-			os_log_error(OS_LOG_DEFAULT, "%s: Error decoding fieldIndex: %@", __PRETTY_FUNCTION__, error);
+		memcpy(&fieldIndex, bytes, sizeof(NSUInteger));
+		_fieldIndex = fieldIndex;
+		if ([decoder containsValueForKey:NSStringFromSelector(@selector(value))]) {
+			NSSet *valueClasses = [NSSet setWithObjects:[NSNull class], [NSString class], [NSNumber class], [NSData class], [NSDate class], nil];
+			@try {
+				_value = [decoder decodeObjectOfClasses:valueClasses
+												 forKey:NSStringFromSelector(@selector(value))];
+			} @catch (NSException *exception) {
+				os_log_error(OS_LOG_DEFAULT, "%s: malformed binding archive value: %@", __PRETTY_FUNCTION__, exception.name);
+				return nil;
+			}
+		}
+		if (![decoder containsValueForKey:NSStringFromSelector(@selector(datatype))]) {
+			os_log_error(OS_LOG_DEFAULT, "%s: malformed binding archive: missing datatype", __PRETTY_FUNCTION__);
+			return nil;
 		}
 		_datatype = (MADDataType)[decoder decodeIntForKey:NSStringFromSelector(@selector(datatype))];
-		NSError *errorCoding = nil;
-		NSSet *errorClasses = [NSSet setWithObjects:[NSError class], [NSString class],
-							   [NSNumber class], [NSDictionary class], [NSArray class], [NSNull class], nil];
 		if ([decoder containsValueForKey:NSStringFromSelector(@selector(error))]) {
-			_error = [decoder decodeTopLevelObjectOfClasses: errorClasses
-													 forKey: NSStringFromSelector(@selector(error))
-													  error: &errorCoding];
-			if (errorCoding != nil) {
-				os_log_error(OS_LOG_DEFAULT, "%s: Error decoding binding error: %@", __PRETTY_FUNCTION__, errorCoding);
-				_error = nil;
+			NSSet *errorClasses = [NSSet setWithObjects:[NSError class], [NSString class],
+								   [NSNumber class], [NSDictionary class], [NSArray class], [NSNull class], nil];
+			@try {
+				_error = [decoder decodeObjectOfClasses:errorClasses
+												 forKey:NSStringFromSelector(@selector(error))];
+			} @catch (NSException *exception) {
+				os_log_error(OS_LOG_DEFAULT, "%s: malformed binding archive error: %@", __PRETTY_FUNCTION__, exception.name);
+				return nil;
 			}
+		}
+		if (_error != nil) {
+			// A failed binding legitimately carries its construction error and no
+			// value; it remains un-bindable.  Any value beside an error is malformed.
+			if (_value != nil || !MADBindingDataTypeIsCanonical(_datatype)) {
+				os_log_error(OS_LOG_DEFAULT, "%s: malformed binding archive: inconsistent failed binding", __PRETTY_FUNCTION__);
+				return nil;
+			}
+			return self;
+		}
+		NSError *pairingError = nil;
+		if (!MADBindingCanonicalValueIsValid(_value, _datatype, _fieldIndex, &pairingError)) {
+			os_log_error(OS_LOG_DEFAULT, "%s: malformed binding archive: %@", __PRETTY_FUNCTION__,
+						 pairingError.localizedFailureReason ?: pairingError.localizedDescription);
+			return nil;
 		}
 	}
 	return self;
@@ -817,6 +960,15 @@ static BOOL MADBindingResolveValue(MADResult *value,
 		self.error = nil;
 	}
 	return self;
+}
+
+- (nullable NSError *)canonicalValidationError {
+	if (_error != nil) return _error;
+	NSError *pairingError = nil;
+	if (!MADBindingCanonicalValueIsValid(_value, _datatype, _fieldIndex, &pairingError)) {
+		return pairingError;
+	}
+	return nil;
 }
 
 - (nullable instancetype)initWithDataType:(MADDataType)datatype

@@ -38,6 +38,7 @@
 #import <MAD/MADReportExportSource.h>
 #import <MAD/MADReportExportWriter.h>
 #import <MAD/MADReportPageBuilder.h>
+#import <MAD/MADPublicationReceipt.h>
 #import "MADReportPageRepresentation.h"
 #import "MADReportSectionRepresentation.h"
 #import "MADReportSectionRowsRepresentation.h"
@@ -8440,6 +8441,86 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 
 - (void)testFormatterPageIndexBuilderSnapshotsMembershipAndTotals {
 	MADIndexTestRun();
+}
+
+- (void)testFailedRefreshFromMalformedDecimalPreservesPublishedResultReceiptAndOutput {
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"refresh-source.sqlite"]];
+	XCTAssertTrue(MADCompositionCreateSource(sourceURL, @[
+		@"CREATE TABLE items (id INTEGER, amount \"TEXT MAD_DECIMAL(38,2)\");",
+		@"INSERT INTO items VALUES (1, '1.25'), (2, '2.50');",
+	]), @"valid source created");
+	NSString *errorDescription = nil;
+	MADHeadlessDocument *document = MADCompositionDocumentOfClass([MADHeadlessDocument class],
+																   @"Bug067Refresh.mad", sourceURL,
+																   @"items", @[@"id", @"amount"], &errorDescription);
+	XCTAssertNotNil(document, @"%@", errorDescription);
+	if (document == nil) return;
+	MADDataResult *resultBefore = document.currentResult;
+	XCTAssertNotNil(resultBefore);
+	NSString *amountKey = MADCompositionLogicalKey(resultBefore, @"amount");
+	XCTAssertNotNil(amountKey);
+	XCTAssertEqual(resultBefore.numberOfRows, (NSUInteger)2);
+	XCTAssertEqualWithAccuracy(MADCompositionValue(document.dataTable, 1, amountKey), 1.25, 0.0001);
+
+	NSDictionary *manifestBefore = nil;
+	NSError *error = nil;
+	MADPublicationReceiptState receiptStateBefore = MADPublicationReadReceipt(document, &manifestBefore, &error);
+	XCTAssertEqual(receiptStateBefore, MADPublicationReceiptStateValid, @"%@", error);
+	NSString *receiptPath = [document.cachedFilesDirectory.path stringByAppendingPathComponent:@"generation.json"];
+	NSData *receiptBefore = [NSData dataWithContentsOfFile:receiptPath];
+	XCTAssertNotNil(receiptBefore);
+	XCTAssertNotNil(manifestBefore);
+
+	NSURL *beforeURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"before.report.json"]];
+	error = nil;
+	XCTAssertTrue([[[MADReportExporterJSONReport alloc] init] exportDocument:document
+																	   toURL:beforeURL
+																	 options:MADReportExportOptionsDeterministic
+																	   error:&error], @"%@", error);
+	NSData *outputBefore = [NSData dataWithContentsOfURL:beforeURL];
+	XCTAssertNotNil(outputBefore);
+
+	// A refresh encountering a malformed Decimal from the source must fail and
+	// leave the previous result, receipt and exported output untouched.
+	XCTAssertTrue(MADCompositionCreateSource(sourceURL, @[
+		@"UPDATE items SET amount = 'not-a-number' WHERE id = 1;",
+	]), @"source corrupted");
+	[document invalidateQueryAndModelCaches];
+	error = nil;
+	XCTAssertFalse(MADReportExporterRefreshDocument(document, &error), @"malformed Decimal must fail refresh");
+	XCTAssertNotNil(error);
+	XCTAssertNil(document.pendingResult);
+	XCTAssertEqualObjects(document.currentResult.identifier, resultBefore.identifier);
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)2);
+	XCTAssertEqualWithAccuracy(MADCompositionValue(document.dataTable, 1, amountKey), 1.25, 0.0001);
+	XCTAssertEqualWithAccuracy(MADCompositionValue(document.dataTable, 2, amountKey), 2.50, 0.0001);
+
+	NSDictionary *manifestAfter = nil;
+	error = nil;
+	XCTAssertEqual(MADPublicationReadReceipt(document, &manifestAfter, &error), receiptStateBefore, @"%@", error);
+	XCTAssertEqualObjects(manifestAfter, manifestBefore);
+	XCTAssertEqualObjects([NSData dataWithContentsOfFile:receiptPath], receiptBefore, @"the receipt is unchanged");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:beforeURL], outputBefore, @"the previous output file is untouched");
+	NSURL *afterURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"after-failure.report.json"]];
+	error = nil;
+	XCTAssertTrue([[[MADReportExporterJSONReport alloc] init] exportDocument:document
+																	   toURL:afterURL
+																	 options:MADReportExportOptionsDeterministic
+																	   error:&error], @"%@", error);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:afterURL], outputBefore,
+						  @"the failed refresh leaves the published output identical");
+
+	// Repairing the source permits a fresh generation with the new exact value.
+	XCTAssertTrue(MADCompositionCreateSource(sourceURL, @[
+		@"UPDATE items SET amount = '9.99' WHERE id = 1;",
+	]), @"source repaired");
+	[document invalidateQueryAndModelCaches];
+	error = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &error), @"%@", error);
+	XCTAssertNotEqualObjects(document.currentResult.identifier, resultBefore.identifier);
+	XCTAssertEqualWithAccuracy(MADCompositionValue(document.dataTable, 1, amountKey), 9.99, 0.0001);
 }
 
 - (void)testSharedExportsPreserveLiveDocumentFormatterLayout {

@@ -1044,10 +1044,15 @@ static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
 				if (![_databaseForInserts bindStatement:(void **)&_statementInsert withBindings:databinding]) {
 					result = false;
 					if (error != NULL) {
-						*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:3239 userInfo:@{
-							NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
-							NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
-						}];
+						NSError *pairingError = [databinding canonicalValidationError];
+						if (pairingError != nil) {
+							*error = MADDataTableFastBindingError(pairingError, column.identifier ?: fieldName);
+						} else {
+							*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:3239 userInfo:@{
+								NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
+								NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errmsg(sqlite_database) encoding:NSUTF8StringEncoding] ?: @""
+							}];
+						}
 					}
 					break;
 				}
@@ -1831,6 +1836,10 @@ static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
 		}
 		if (![databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding]) {
 			bound = NO;
+			NSError *pairingError = [dataBinding canonicalValidationError];
+			if (pairingError != nil) {
+				bindingFailure = MADDataTableFastBindingError(pairingError, nil);
+			}
 			break;
 		}
 	}
@@ -2144,6 +2153,10 @@ static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
 		}
 		if (![databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding]) {
 			bound = NO;
+			NSError *pairingError = [dataBinding canonicalValidationError];
+			if (pairingError != nil) {
+				bindingFailure = MADDataTableFastBindingError(pairingError, nil);
+			}
 			break;
 		}
 	}

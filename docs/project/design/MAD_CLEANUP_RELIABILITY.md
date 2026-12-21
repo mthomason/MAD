@@ -63,44 +63,66 @@ production deadline. Both tests passed repeated runs under CPU load (six
 completed iterations, two tests each, zero failures) and in the full Apple
 Debug suite; Linux and Windows ports carry the same changes.
 
-## Malformed hand-built binding behavior (owner decision deferred)
+## Fail-closed canonical binding contract (BUG-067 implemented on `fix/3e3b4-bug067`)
 
-`MADDatabaseDataBinding` constructors validate canonical values and set
+`MADDatabaseDataBinding` constructors already validate canonical values and set
 `error`; `MADDatabaseSqlite3 -bindStatement:withBindings:` refuses a binding
-whose `error` is non-nil. A binding that bypasses the constructors (KVC/direct
-ivar mutation, copy of such a binding, or `NSCopying`/`NSSecureCoding` peer
-construction) can hold a value class outside its declared type with no error.
-In assertion-enabled builds the binder raises
-`NSInternalInconsistencyException`; in assertion-disabled (Release) builds
-`NSAssert` compiles out, the binder logs once and calls `sqlite3_bind_null`,
-returns success, and stores SQL NULL. The corrected
-`MADDatabaseSqlite3BindingTests.testHandBuiltBindingOutsideTheContractAsserts`
-asserts both branches: Debug raises with no row inserted; Release returns YES,
-`sqlite3_step` returns `SQLITE_DONE`, the stored column has `typeof(c) = 'null'`,
-and it reads back as `[NSNull null]`, indistinguishable at the database from a
-genuine `[NSNull null]` binding of the same declared type. Valid bindings and
-genuine SQL NULL behavior are unchanged.
+whose `error` is non-nil. A binding that bypassed the constructors (KVC or
+direct ivar mutation, copying such a binding, or `NSCopying`/`NSSecureCoding`
+decoding) could hold a value class outside its declared type with no error. In
+assertion-enabled builds the old binder raised `NSInternalInconsistencyException`;
+in assertion-disabled Release builds `NSAssert` compiled out, the binder logged
+once, called `sqlite3_bind_null`, returned success and stored SQL NULL. The
+characterization test `MADDatabaseSqlite3BindingTests.testHandBuiltBindingOutsideTheContractAsserts`
+proved the old Release behavior (stored column `typeof(c) = 'null'`, read back as
+`[NSNull null]`), indistinguishable from a genuine SQL NULL of the same declared
+type. Reachability is unchanged: all production construction sites use the
+validating constructors and check `error` or the bind result; no production
+archive/unarchive caller exists for `MADDatabaseDataBinding`. The remaining
+reachable paths are malformed hand-built, copied or decoded objects.
 
-Reachability in the current tree: all production construction sites
-(`MADDataTableFast` insert/select/group paths, `MADQueryCacheAddRow`,
-`MADQuery+Sqlite3`, and typed parameter paths) call the validating constructors
-and check `error` or the bind result. No production archive/unarchive caller
-was found for `MADDatabaseDataBinding`; the remaining reachable paths are KVC or
-direct ivar mutation, a copy of such an object, and public `NSCoding` decoding
-of a crafted/corrupt archive (the coder accepts NSString/NSNumber/NSData/NSDate/
-NSNull without re-validating the datatype/value class pairing). The binder's
-Release fallback would therefore silently substitute NULL for any such
-malformed binding once it reaches a bind call, including a future/third-party
-caller.
+The implemented contract (owner-authorized in the Stage 3E.3B.4 correction
+assignment) rejects malformed inputs in both Debug and Release:
 
-Concrete fail-closed proposal (not implemented; owner review required):
-`bindStatement:withBindings:` should return `NO` (with an actionable log/
-diagnostic and no sqlite3_bind call) for any value/type combination outside the
-canonical value classes, instead of asserting and falling back to
-`sqlite3_bind_null`; genuine SQL NULL remains the explicit
-`MADDataTypeNull`/`[NSNull null]` path. `MADDatabaseDataBinding
--initWithCoder:` should re-run canonical validation (or reject a malformed
-archive with nil/error) so public archive decoding cannot create an invalid
-binding, and callers already treat a `NO` bind as a failed query/bulk insert.
-This changes the production binding contract for malformed inputs and is
-deferred to the owner under `BUG-067`.
+- **Canonical contract and error.** `MADDatabaseDataBinding -canonicalValidationError`
+  validates the stored datatype/value pairing against canonical resolved types:
+  Null accepts only nil or `NSNull`; Integer an exact signed 64-bit `NSNumber`;
+  Float/Double a finite non-negative-zero `NSNumber`; String UTF-8 text or a
+  finite epoch `NSNumber`; Decimal canonical exact-decimal text or a recognized
+  non-finite token; Blob bounded `NSData` (`<= INT_MAX` bytes, non-null bytes
+  when non-empty); unknown datatypes are refused. A construction `error` is
+  returned unchanged. Malformed pairings return
+  `MADDatabaseDataBindingErrorMalformedValuePairing` (code 9) in
+  `com.everydayapps.mad.binding` with column number, declared type and stable
+  value-class category only — never the value payload.
+- **Binder fail-closed behavior.** `MADDatabaseSqlite3 -bindStatement:withBindings:`
+  calls `canonicalValidationError` before any `sqlite3_bind` call and returns
+  `NO` for nil or malformed bindings; the `NSAssert` debug exception and Release
+  `sqlite3_bind_null` fallback were removed. Every valid canonical value is
+  bound with the same storage class as before; genuine SQL NULL remains the
+  explicit `MADDataTypeNull`/nil/`NSNull` path. `executeSQL:` validates binary
+  placeholder counts when no parameter array is supplied, propagates a
+  malformed-pairing failure as `MADDatabaseSqlite3ErrorValueUnrepresentable`
+  (4786) with the payload-free underlying binding error, and clears reused
+  bulk-statement bindings after a failed transaction set so no stale or
+  fabricated value survives a retry.
+- **Decoded archives.** `MADDatabaseDataBinding -initWithCoder:` requires the
+  encoded field index and datatype, decodes value/error with secure classes,
+  catches decoding exceptions, rejects a failed binding that carries a value or
+  non-canonical datatype, and re-runs canonical pairing validation on decoded
+  values. Malformed archives return nil; a valid binding (including a genuine
+  NULL or a valid failed binding) keeps its existing archive form.
+- **Callers and failure preservation.** `MADDataTableFast` insert/query paths
+  report malformed bindings through `MADDataTableFastBindingError` rather than
+  treating a failed bind as a zero-row or stale-row success. Refresh failures
+  preserve the prior published result, receipt, manifest and existing output;
+  rollback and retry publish a fresh generation with correct values.
+
+Regression coverage is in `MADAPI/MADAPITests/MADDatabaseDataBindingTests.m`,
+`MADSqlite3/MADSqlite3Tests/MADDatabaseSqlite3BindingTests.m`,
+`MADSqlite3/MADSqlite3Tests/MADDatabaseSqlite3DatabaseTests.m`,
+`MADSqlite3/MADSqlite3Tests/MADDataTableFastSelectTests.m`, and
+`MAD/MADTests/MADReportExporterTests.m`
+(`testFailedRefreshFromMalformedDecimalPreservesPublishedResultReceiptAndOutput`),
+with Linux and Windows test copies. Apple Debug and Release, Linux and Windows
+verification results are recorded in the Stage 3E.3B.4 correction evidence.

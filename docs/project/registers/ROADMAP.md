@@ -60,6 +60,14 @@ and `TODO.md` is never edited by agents.
 
 ### Candidates
 
+- **Stage 3E.3B.4 binding candidate (`fix/3e3b4-bug067`).** Implements the
+  fail-closed canonical binding contract (`BUG-067`, `docs/project/design/MAD_CLEANUP_RELIABILITY.md`):
+  malformed datatype/value pairs refuse before binding in Debug and Release with a
+  payload-free error, decoded archives revalidate, placeholder counts are checked and
+  reused failed bulk statements clear bindings; valid values and genuine SQL NULL are
+  preserved. CLI SQLite header alignment, timeout-test readiness and binding
+  characterization merged in PR #134 at master `0868ba04f`; this candidate is pending
+  review/merge.
 - **Stage 3E.3B.4 visible-page scheduler candidate (`perf/3e3b4-visible-page-scheduler`).**
   Bounded UIKit Viewer visible-page aggregate scheduling with shared-engine ownership,
   pending accessibility, stale delivery rejection, visible-page key protection,
@@ -68,10 +76,6 @@ and `TODO.md` is never edited by agents.
   verified by live Release simulator ledger acceptance and full Apple MAD tests;
   `DEBT-015` records the measured serial-worker head-of-line blocking and obsolete
   worker computation; pending review/merge.
-- **Stage 3E.3B.4 fail-closed binding candidate.** The independently published
-  `BUG-067` canonical binding fix remains an unmerged correction candidate pending
-  review; the cleanup reliability PR #134 (CLI SQLite header alignment, timeout-test
-  readiness and binding characterization) merged at master `b04ccd3aa`.
 
 Candidates are evidenced directions awaiting scope approval, not self-starting tasks:
 
@@ -110,6 +114,8 @@ Michael retains architecture and merge authority. Decisions that block or reshap
 candidates:
 
 - SQLite vendor/linkage/flag changes, if the ownership evidence justifies them.
+- Review and merge the Stage 3E.3B.4 fail-closed canonical binding candidate (PR #136,
+  `BUG-067`, `docs/project/design/MAD_CLEANUP_RELIABILITY.md`).
 - DESIGN-008 temporal/type fidelity contract; DESIGN-003 financial decimal mappings;
   DESIGN-011 group hierarchy/detail ordering; DESIGN-010 UIKit result trust boundary;
   DESIGN-012 aggregate authoring surface.

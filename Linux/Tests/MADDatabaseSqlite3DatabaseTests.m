@@ -1856,6 +1856,186 @@ static void testLayoutDecodedCacheBudgetZeroOversizeEvictionAndConcurrency(void)
 	removeTempDirectory(tempDirectory);
 }
 
+static MADDatabaseDataBinding *MADDatabaseTestMalformedBinding(MADDataType datatype, id value, NSUInteger fieldIndex) {
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString
+																			fieldIndex:fieldIndex
+																				value:@"seed"];
+	[binding setValue:value forKey:@"value"];
+	[binding setValue:@(datatype) forKey:@"datatype"];
+	return binding;
+}
+
+static void testExecuteSQLRejectsMalformedBinaryBindingsAndWrongCount(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *databaseURL = [tempDirectory URLByAppendingPathComponent:@"test.sqlite"];
+	MADDatabaseSqlite3 *database = makeOpenDatabase(databaseURL);
+	sqlite3 *handle = (sqlite3 *)database.databaseHandle;
+	MAD_PASS(sqlite3_exec(handle, "CREATE TABLE triples (a, b, c);", NULL, NULL, NULL) == SQLITE_OK,
+			 "the triples table is created");
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	for (NSUInteger target = 0; target < 3; target++) {
+		NSMutableArray<MADDatabaseDataBinding *> *bindings = [NSMutableArray array];
+		NSString *secret = [NSString stringWithFormat:@"SECRET_CALLER_%lu", (unsigned long)target];
+		for (NSUInteger index = 0; index < 3; index++) {
+			MADDatabaseDataBinding *binding = index == target
+				? MADDatabaseTestMalformedBinding(MADDataTypeInteger, secret, index)
+				: [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:index value:@(index + 10)];
+			[bindings addObject:binding];
+		}
+		NSError *error = nil;
+		BOOL success = [database executeSQL:@"INSERT INTO triples (a, b, c) VALUES (?, ?, ?)"
+								  fieldKeys:@[]
+							   onConnection:nil
+							intoResultTable:recorder
+							 transactionSet:NO
+							 returnsResults:NO
+							binaryBindings:bindings
+								  withError:&error];
+		MAD_PASS(!success, "a malformed binary binding fails the statement");
+		MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+				 error.code == MADDatabaseSqlite3ErrorValueUnrepresentable,
+				 "the malformed binding reports the unrepresentable error");
+		NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+		MAD_PASS([underlying.domain isEqualToString:MADDatabaseDataBindingErrorDomain] &&
+				 underlying.code == MADDatabaseDataBindingErrorMalformedValuePairing,
+				 "the underlying error is the canonical pairing error");
+		NSString *columnPrefix = [NSString stringWithFormat:@"Column %lu", (unsigned long)target + 1];
+		MAD_PASS([underlying.localizedFailureReason containsString:columnPrefix], "the error names the column");
+		MAD_PASS([underlying.localizedFailureReason containsString:@"Integer"], "the error names the type");
+		MAD_PASS([underlying.localizedFailureReason containsString:@"NSString"], "the error names the value class");
+		MAD_PASS(![underlying.localizedFailureReason containsString:secret], "the error does not echo the value");
+	}
+	sqlite3_stmt *count = NULL;
+	if (sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM triples;", -1, &count, NULL) == SQLITE_OK) {
+		MAD_PASS(sqlite3_step(count) == SQLITE_ROW && sqlite3_column_int64(count, 0) == 0,
+				 "no partially bound statement executed");
+		sqlite3_finalize(count);
+	}
+	NSArray<MADDatabaseDataBinding *> *shortBindings = @[
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@999],
+	];
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"INSERT INTO triples (a, b, c) VALUES (?, ?, ?)"
+							  fieldKeys:@[]
+						   onConnection:nil
+						intoResultTable:recorder
+						 transactionSet:NO
+						 returnsResults:NO
+						binaryBindings:shortBindings
+							  withError:&error];
+	MAD_PASS(!success, "a binding count mismatch is refused");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorExecuteFailed &&
+			 [error.localizedFailureReason containsString:@"3 parameter placeholders for 1 bound values"],
+			 "the mismatch reports the placeholder and binding counts");
+	removeTempDirectory(tempDirectory);
+}
+
+static void testExecuteSQLBulkStatementRetriesWithoutStaleBindingsOrNull(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *databaseURL = [tempDirectory URLByAppendingPathComponent:@"test.sqlite"];
+	MADDatabaseSqlite3 *database = makeOpenDatabase(databaseURL);
+	sqlite3 *handle = (sqlite3 *)database.databaseHandle;
+	MAD_PASS(sqlite3_exec(handle, "CREATE TABLE pairs (a, b, c);", NULL, NULL, NULL) == SQLITE_OK,
+			 "the pairs table is created");
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	MADDatabaseDataBinding *validA = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@1];
+	MADDatabaseDataBinding *badB = MADDatabaseTestMalformedBinding(MADDataTypeInteger, @"SECRET_STALE", 1);
+	MADDatabaseDataBinding *validC = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:2 value:@3];
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"INSERT INTO pairs (a, b, c) VALUES (?, ?, ?)"
+							  fieldKeys:@[]
+						   onConnection:nil
+						intoResultTable:recorder
+						 transactionSet:YES
+						 returnsResults:NO
+						binaryBindings:@[validA, badB, validC]
+							  withError:&error];
+	MAD_PASS(!success, "the malformed middle binding fails the bulk statement");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorValueUnrepresentable,
+			 "the bulk statement reports the unrepresentable error");
+	MAD_PASS(![error.localizedFailureReason containsString:@"SECRET_STALE"], "the bulk error does not echo the value");
+
+	NSArray<MADDatabaseDataBinding *> *fresh1 = @[
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@7],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:1 value:@8],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:2 value:@9],
+	];
+	error = nil;
+	success = [database executeSQL:@"INSERT INTO pairs (a, b, c) VALUES (?, ?, ?)"
+						  fieldKeys:@[]
+					   onConnection:nil
+					intoResultTable:recorder
+					 transactionSet:YES
+					 returnsResults:NO
+					binaryBindings:fresh1
+						  withError:&error];
+	MAD_PASS(success, "retry on the reused bulk statement succeeds: %s", [[error description] UTF8String]);
+
+	MADDatabaseDataBinding *badC = MADDatabaseTestMalformedBinding(MADDataTypeInteger, @"SECRET_LAST", 2);
+	NSArray<MADDatabaseDataBinding *> *secondBad = @[
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@11],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:1 value:@12],
+		badC,
+	];
+	error = nil;
+	success = [database executeSQL:@"INSERT INTO pairs (a, b, c) VALUES (?, ?, ?)"
+						  fieldKeys:@[]
+					   onConnection:nil
+					intoResultTable:recorder
+					 transactionSet:YES
+					 returnsResults:NO
+					binaryBindings:secondBad
+						  withError:&error];
+	MAD_PASS(!success, "a malformed last binding after a success is refused");
+
+	NSArray<MADDatabaseDataBinding *> *shortBindings = @[
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@999],
+	];
+	error = nil;
+	success = [database executeSQL:@"INSERT INTO pairs (a, b, c) VALUES (?, ?, ?)"
+						  fieldKeys:@[]
+					   onConnection:nil
+					intoResultTable:recorder
+					 transactionSet:YES
+					 returnsResults:NO
+					binaryBindings:shortBindings
+						  withError:&error];
+	MAD_PASS(!success, "a wrong binding count on the reused statement is refused");
+
+	NSArray<MADDatabaseDataBinding *> *fresh2 = @[
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@13],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:1 value:@14],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:2 value:@15],
+	];
+	error = nil;
+	success = [database executeSQL:@"INSERT INTO pairs (a, b, c) VALUES (?, ?, ?)"
+						  fieldKeys:@[]
+					   onConnection:nil
+					intoResultTable:recorder
+					 transactionSet:YES
+					 returnsResults:NO
+					binaryBindings:fresh2
+						  withError:&error];
+	MAD_PASS(success, "the second retry succeeds: %s", [[error description] UTF8String]);
+
+	sqlite3_stmt *statement = NULL;
+	NSMutableArray<NSArray<NSNumber *> *> *rows = [NSMutableArray array];
+	if (sqlite3_prepare_v2(handle, "SELECT a, b, c FROM pairs ORDER BY rowid;", -1, &statement, NULL) == SQLITE_OK) {
+		while (sqlite3_step(statement) == SQLITE_ROW) {
+			MAD_PASS(sqlite3_column_type(statement, 0) == SQLITE_INTEGER &&
+					 sqlite3_column_type(statement, 1) == SQLITE_INTEGER &&
+					 sqlite3_column_type(statement, 2) == SQLITE_INTEGER,
+					 "the stored columns are integer values, never fabricated NULL");
+			[rows addObject:@[@(sqlite3_column_int64(statement, 0)),
+							  @(sqlite3_column_int64(statement, 1)),
+							  @(sqlite3_column_int64(statement, 2))]];
+		}
+		sqlite3_finalize(statement);
+	}
+	MAD_PASS_EQUAL(rows, (@[ @[@7, @8, @9], @[@13, @14, @15] ]), "only completely bound rows exist");
+	removeTempDirectory(tempDirectory);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDatabaseHandleNilBeforeOpen),
 	MAD_TEST(testOpenDatabaseCreatesHandleAndFile),
@@ -1900,4 +2080,6 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testLayoutStoreGoldenNamespacePublicationAndDamage),
 	MAD_TEST(testLayoutStoreRejectsIncompletePublicationAndRollsBack),
 	MAD_TEST(testLayoutDecodedCacheBudgetZeroOversizeEvictionAndConcurrency),
-	MAD_TEST(testLayoutStoreStressMutatedDuplicatedReorderedForeignAndLegacy));
+	MAD_TEST(testLayoutStoreStressMutatedDuplicatedReorderedForeignAndLegacy),
+	MAD_TEST(testExecuteSQLRejectsMalformedBinaryBindingsAndWrongCount),
+	MAD_TEST(testExecuteSQLBulkStatementRetriesWithoutStaleBindingsOrNull));

@@ -2141,4 +2141,172 @@ static BOOL MADLayoutTestWriteRecord(NSURL *url, NSUInteger page, NSData *record
 	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
 }
 
+static MADDatabaseDataBinding *MADDatabaseTestMalformedBinding(MADDataType datatype, id value, NSUInteger fieldIndex) {
+	MADDatabaseDataBinding *binding = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeString
+																			fieldIndex:fieldIndex
+																				value:@"seed"];
+	[binding setValue:value forKey:@"value"];
+	[binding setValue:@(datatype) forKey:@"datatype"];
+	return binding;
+}
+
+- (void)testExecuteSQLRejectsMalformedBinaryBindingsInFirstMiddleAndLastPositions {
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	sqlite3 *handle = (sqlite3 *)database.databaseHandle;
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE triples (a, b, c);", NULL, NULL, NULL), SQLITE_OK);
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	NSArray<MADDatabaseDataBinding *> *(^validTriple)(void) = ^NSArray<MADDatabaseDataBinding *> *(void) {
+		return @[
+			[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@10],
+			[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:1 value:@20],
+			[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:2 value:@30],
+		];
+	};
+	for (NSUInteger target = 0; target < 3; target++) {
+		NSString *secret = [NSString stringWithFormat:@"SECRET_CALLER_%lu", (unsigned long)target];
+		NSMutableArray<MADDatabaseDataBinding *> *bindings = [validTriple() mutableCopy];
+		bindings[target] = MADDatabaseTestMalformedBinding(MADDataTypeInteger, secret, target);
+		NSError *error = nil;
+		BOOL success = [database executeSQL:@"INSERT INTO triples (a, b, c) VALUES (?, ?, ?)"
+								  fieldKeys:@[]
+							   onConnection:nil
+							intoResultTable:recorder
+							 transactionSet:NO
+							 returnsResults:NO
+							binaryBindings:bindings
+								  withError:&error];
+		XCTAssertFalse(success, @"malformed parameter %lu must fail the statement", (unsigned long)target);
+		XCTAssertNotNil(error);
+		XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+		XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+		XCTAssertEqualObjects(underlying.domain, MADDatabaseDataBindingErrorDomain);
+		XCTAssertEqual(underlying.code, MADDatabaseDataBindingErrorMalformedValuePairing);
+		NSString *reason = error.localizedFailureReason ?: @"";
+		NSString *columnPrefix = [NSString stringWithFormat:@"Column %lu", (unsigned long)target + 1];
+		XCTAssertTrue([reason containsString:columnPrefix], @"%@", reason);
+		XCTAssertTrue([reason containsString:@"Integer"], @"%@", reason);
+		XCTAssertTrue([reason containsString:@"NSString"], @"%@", reason);
+		XCTAssertFalse([reason containsString:secret], @"the diagnostic must not echo the rejected value");
+		XCTAssertFalse([error.localizedDescription containsString:secret]);
+	}
+	sqlite3_stmt *count = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM triples;", -1, &count, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(count), SQLITE_ROW);
+	XCTAssertEqual(sqlite3_column_int64(count, 0), 0, @"no partially bound statement may execute");
+	sqlite3_finalize(count);
+}
+
+- (void)testExecuteSQLReusedBulkStatementRetriesCleanlyWithoutStaleBindingsOrFabricatedNull {
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	sqlite3 *handle = (sqlite3 *)database.databaseHandle;
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE pairs (a, b, c);", NULL, NULL, NULL), SQLITE_OK);
+	MADWritePortRecorder *recorder = [[MADWritePortRecorder alloc] init];
+	MADDatabaseDataBinding *validA = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@1];
+	MADDatabaseDataBinding *badB = MADDatabaseTestMalformedBinding(MADDataTypeInteger, @"SECRET_STALE", 1);
+	MADDatabaseDataBinding *validC = [[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:2 value:@3];
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"INSERT INTO pairs (a, b, c) VALUES (?, ?, ?)"
+							  fieldKeys:@[]
+						   onConnection:nil
+						intoResultTable:recorder
+						 transactionSet:YES
+						 returnsResults:NO
+						binaryBindings:@[validA, badB, validC]
+							  withError:&error];
+	XCTAssertFalse(success);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+	XCTAssertEqualObjects(underlying.domain, MADDatabaseDataBindingErrorDomain);
+	XCTAssertEqual(underlying.code, MADDatabaseDataBindingErrorMalformedValuePairing);
+	XCTAssertFalse([error.localizedDescription containsString:@"SECRET_STALE"]);
+	XCTAssertFalse([error.localizedFailureReason containsString:@"SECRET_STALE"]);
+
+	// Retry the same reused bulk statement with fresh valid values.
+	NSArray<MADDatabaseDataBinding *> *(^bindings)(NSInteger, NSInteger, NSInteger) =
+		^NSArray<MADDatabaseDataBinding *> *(NSInteger a, NSInteger b, NSInteger c) {
+		return @[
+			[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@(a)],
+			[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:1 value:@(b)],
+			[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:2 value:@(c)],
+		];
+	};
+	error = nil;
+	success = [database executeSQL:@"INSERT INTO pairs (a, b, c) VALUES (?, ?, ?)"
+						  fieldKeys:@[]
+					   onConnection:nil
+					intoResultTable:recorder
+					 transactionSet:YES
+					 returnsResults:NO
+					binaryBindings:bindings(7, 8, 9)
+						  withError:&error];
+	XCTAssertTrue(success, @"%@", error);
+	XCTAssertNil(error);
+
+	// A malformed last parameter after a successful call must not poison the next row.
+	MADDatabaseDataBinding *badC = MADDatabaseTestMalformedBinding(MADDataTypeInteger, @"SECRET_LAST", 2);
+	NSArray<MADDatabaseDataBinding *> *secondBad = @[
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@11],
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:1 value:@12],
+		badC,
+	];
+	error = nil;
+	success = [database executeSQL:@"INSERT INTO pairs (a, b, c) VALUES (?, ?, ?)"
+						  fieldKeys:@[]
+					   onConnection:nil
+					intoResultTable:recorder
+					 transactionSet:YES
+					 returnsResults:NO
+					binaryBindings:secondBad
+						  withError:&error];
+	XCTAssertFalse(success);
+
+	// A wrong binding count is refused rather than executing with unbound NULLs.
+	error = nil;
+	NSArray<MADDatabaseDataBinding *> *shortBindings = @[
+		[[MADDatabaseDataBinding alloc] initWithDataType:MADDataTypeInteger fieldIndex:0 value:@999],
+	];
+	success = [database executeSQL:@"INSERT INTO pairs (a, b, c) VALUES (?, ?, ?)"
+						  fieldKeys:@[]
+					   onConnection:nil
+					intoResultTable:recorder
+					 transactionSet:YES
+					 returnsResults:NO
+					binaryBindings:shortBindings
+						  withError:&error];
+	XCTAssertFalse(success);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorExecuteFailed);
+	XCTAssertTrue([error.localizedFailureReason containsString:@"3 parameter placeholders for 1 bound values"],
+				  @"%@", error.localizedFailureReason);
+
+	error = nil;
+	success = [database executeSQL:@"INSERT INTO pairs (a, b, c) VALUES (?, ?, ?)"
+						  fieldKeys:@[]
+					   onConnection:nil
+					intoResultTable:recorder
+					 transactionSet:YES
+					 returnsResults:NO
+					binaryBindings:bindings(13, 14, 15)
+						  withError:&error];
+	XCTAssertTrue(success, @"%@", error);
+	XCTAssertNil(error);
+
+	sqlite3_stmt *statement = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(handle, "SELECT a, b, c FROM pairs ORDER BY rowid;", -1, &statement, NULL), SQLITE_OK);
+	NSMutableArray<NSArray<NSNumber *> *> *rows = [NSMutableArray array];
+	while (sqlite3_step(statement) == SQLITE_ROW) {
+		XCTAssertEqual(sqlite3_column_type(statement, 0), SQLITE_INTEGER);
+		XCTAssertEqual(sqlite3_column_type(statement, 1), SQLITE_INTEGER);
+		XCTAssertEqual(sqlite3_column_type(statement, 2), SQLITE_INTEGER);
+		[rows addObject:@[@(sqlite3_column_int64(statement, 0)),
+						  @(sqlite3_column_int64(statement, 1)),
+						  @(sqlite3_column_int64(statement, 2))]];
+	}
+	sqlite3_finalize(statement);
+	XCTAssertEqualObjects(rows, (@[ @[@7, @8, @9], @[@13, @14, @15] ]),
+						  @"only the two completely bound rows exist");
+}
+
 @end
