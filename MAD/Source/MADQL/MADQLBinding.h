@@ -31,137 +31,157 @@ typedef NS_ENUM(NSInteger, MADQLBoundNodeKind) {
 	MADQLBoundNodeKindSetOperation = 3,	// local UNION/INTERSECT/EXCEPT over materialized operands
 };
 
+/// Bound model objects are immutable snapshots once `MADQLBinder` returns a
+/// successfully bound statement.  Independent `MADQLExecutor` instances may
+/// reuse the same bound statement, including concurrently: execution resolves
+/// runtime column kinds and scales into execution-local state and never writes
+/// back into this graph.  The bound nodes reference the bound statement's
+/// parsed AST (`statement`, `node.query`, `output.expression` and the order-key
+/// source expressions); binding annotates that AST once, so callers must treat
+/// the statement and its referenced AST objects as read-only after binding.
 @interface MADQLBoundOutput : NSObject
 
 /// Stable identity within the bound statement, independent of display alias
 /// renames: `<nodeID>.o<ordinal>`.
-@property (copy, nonatomic) NSString *identifier;
+@property (readonly, copy, nonatomic) NSString *identifier;
 /// Public output key (explicit alias, inherited field name, or generated key).
-@property (copy, nonatomic) NSString *key;
-@property (copy, nonatomic) NSString *name;
-@property (nonatomic) NSUInteger ordinal;
-@property (strong, nonatomic) MADQLExpression *expression;
-@property (nonatomic) MADQueryValueKind kind;
-@property (nonatomic) int16_t scale;
-@property (nonatomic) BOOL nullable;
+@property (readonly, copy, nonatomic) NSString *key;
+@property (readonly, copy, nonatomic) NSString *name;
+@property (readonly, nonatomic) NSUInteger ordinal;
+@property (readonly, strong, nonatomic) MADQLExpression *expression;
+/// Bind-time declared kind.  `MADQueryValueKindUnknown` and
+/// `MADQueryValueKindNull` leave the runtime kind to per-execution resolution.
+@property (readonly, nonatomic) MADQueryValueKind kind;
+/// Bind-time declared decimal scale; zero defers to runtime source metadata.
+@property (readonly, nonatomic) int16_t scale;
+@property (readonly, nonatomic) BOOL nullable;
 /// YES for an offset-aware TIMESTAMPTZ expression (runtime typing aid).
-@property (nonatomic) BOOL offsetAware;
+@property (readonly, nonatomic) BOOL offsetAware;
 /// YES when the output is the untyped NULL literal (used by compound typing).
-@property (nonatomic) BOOL nullLiteral;
+@property (readonly, nonatomic) BOOL nullLiteral;
 /// Source lineage strings such as `sales.InvoiceHeader.Amount` or `q1.Outstanding`.
-@property (copy, nonatomic) NSArray<NSString *> *lineage;
+@property (readonly, copy, nonatomic) NSArray<NSString *> *lineage;
 /// YES when the output is a direct field reference (possibly through a child output).
-@property (nonatomic) BOOL isSimpleField;
+@property (readonly, nonatomic) BOOL isSimpleField;
 /// For a simple field: its effective input alias and field name.
-@property (copy, nonatomic, nullable) NSString *sourceAlias;
-@property (copy, nonatomic, nullable) NSString *sourceField;
+@property (readonly, copy, nonatomic, nullable) NSString *sourceAlias;
+@property (readonly, copy, nonatomic, nullable) NSString *sourceField;
 /// For a synthetic scan output: the physical source field name.
-@property (copy, nonatomic, nullable) NSString *sourceFieldName;
+@property (readonly, copy, nonatomic, nullable) NSString *sourceFieldName;
 /// YES for a private column of a synthetic scan or an internal dependency.
-@property (nonatomic) BOOL isPrivate;
+@property (readonly, nonatomic) BOOL isPrivate;
 
 @end
 
 @interface MADQLBoundInput : NSObject
 
 /// The effective alias this input is named by in the SELECT.
-@property (copy, nonatomic) NSString *alias;
-@property (strong, nonatomic, nullable) MADQLIdentifier *declaredAlias;
-@property (nonatomic) BOOL explicitAlias;
-@property (nonatomic) NSUInteger index;
-@property (nonatomic) MADQLRelationKind relationKind;
-@property (nonatomic) BOOL isDerived;
+@property (readonly, copy, nonatomic) NSString *alias;
+@property (readonly, strong, nonatomic, nullable) MADQLIdentifier *declaredAlias;
+@property (readonly, nonatomic) BOOL explicitAlias;
+@property (readonly, nonatomic) NSUInteger index;
+@property (readonly, nonatomic) MADQLRelationKind relationKind;
+@property (readonly, nonatomic) BOOL isDerived;
 /// Upstream materialized node (derived child, WITH definition, or synthetic scan).
-@property (copy, nonatomic, nullable) NSString *upstreamNodeID;
+@property (readonly, copy, nonatomic, nullable) NSString *upstreamNodeID;
 /// Logical source nickname for a physical table input.
-@property (copy, nonatomic, nullable) NSString *sourceName;
+@property (readonly, copy, nonatomic, nullable) NSString *sourceName;
 /// Physical table path remainder (after the source nickname), e.g. `InvoiceHeader`.
-@property (copy, nonatomic) NSArray<NSString *> *physicalPathComponents;
+@property (readonly, copy, nonatomic) NSArray<NSString *> *physicalPathComponents;
 /// Full written path components for lineage and full-qualified field matching.
-@property (copy, nonatomic) NSArray<NSString *> *tablePath;
+@property (readonly, copy, nonatomic) NSArray<NSString *> *tablePath;
 /// WITH definition name when this input resolved to one.
-@property (copy, nonatomic, nullable) NSString *withName;
-@property (strong, nonatomic) MADQLRelation *relation;
-@property (strong, nonatomic, nullable) MADQLSpan *span;
-@property (copy, nonatomic, nullable) NSDictionary<NSString *, MADQLBoundOutput *> *upstreamOutputsByKey;
+@property (readonly, copy, nonatomic, nullable) NSString *withName;
+@property (readonly, strong, nonatomic) MADQLRelation *relation;
+@property (readonly, strong, nonatomic, nullable) MADQLSpan *span;
+@property (readonly, copy, nonatomic, nullable) NSDictionary<NSString *, MADQLBoundOutput *> *upstreamOutputsByKey;
 
 @end
 
 @interface MADQLBoundOrderKey : NSObject
 
-@property (strong, nonatomic) MADQLOrderKey *sourceKey;
-@property (nonatomic) MADQLReferenceBindingKind referenceBindingKind;
-@property (copy, nonatomic, nullable) NSString *inputAlias;
-@property (copy, nonatomic, nullable) NSString *fieldName;
-@property (copy, nonatomic, nullable) NSString *outputKey;
-@property (copy, nonatomic, nullable) NSString *ownerNodeID;
-@property (nonatomic) MADQLOrderDirection direction;
-@property (nonatomic) MADQLNullsPlacement nullsPlacement;
-@property (nonatomic) MADQueryValueKind kind;
-@property (nonatomic) int16_t scale;
-@property (strong, nonatomic) MADQLSpan *span;
+@property (readonly, strong, nonatomic) MADQLOrderKey *sourceKey;
+@property (readonly, nonatomic) MADQLReferenceBindingKind referenceBindingKind;
+@property (readonly, copy, nonatomic, nullable) NSString *inputAlias;
+@property (readonly, copy, nonatomic, nullable) NSString *fieldName;
+@property (readonly, copy, nonatomic, nullable) NSString *outputKey;
+@property (readonly, copy, nonatomic, nullable) NSString *ownerNodeID;
+@property (readonly, nonatomic) MADQLOrderDirection direction;
+@property (readonly, nonatomic) MADQLNullsPlacement nullsPlacement;
+@property (readonly, nonatomic) MADQueryValueKind kind;
+@property (readonly, nonatomic) int16_t scale;
+@property (readonly, strong, nonatomic) MADQLSpan *span;
 
 @end
 
 @interface MADQLBoundNode : NSObject
 
 /// Stable structural node ID assigned in source order (`q0`, `q1`, ...).
-@property (copy, nonatomic) NSString *nodeID;
+@property (readonly, copy, nonatomic) NSString *nodeID;
 /// User-facing name: `root`, the derived alias (`s`, `w`), or a WITH name.
-@property (copy, nonatomic) NSString *name;
-@property (nonatomic) MADQLBoundNodeKind kind;
-@property (nonatomic) BOOL isSynthetic;
-@property (nonatomic) BOOL isRoot;
-@property (nonatomic) BOOL reachable;
-@property (strong, nonatomic, nullable) MADQLSelectQuery *query;
+@property (readonly, copy, nonatomic) NSString *name;
+@property (readonly, nonatomic) MADQLBoundNodeKind kind;
+@property (readonly, nonatomic) BOOL isSynthetic;
+@property (readonly, nonatomic) BOOL isRoot;
+@property (readonly, nonatomic) BOOL reachable;
+@property (readonly, strong, nonatomic, nullable) MADQLSelectQuery *query;
 
 /// Inputs in FROM/JOIN left-to-right textual order.
-@property (copy, nonatomic) NSArray<MADQLBoundInput *> *inputs;
+@property (readonly, copy, nonatomic) NSArray<MADQLBoundInput *> *inputs;
 /// Upstream node IDs this node reads (derived, WITH and synthetic scan nodes).
-@property (copy, nonatomic) NSArray<NSString *> *dependencies;
+@property (readonly, copy, nonatomic) NSArray<NSString *> *dependencies;
 /// Set-operation metadata: the operator (`None` for a single-operand wrapper)
 /// and its materialized operand nodes.
-@property (nonatomic) MADQLSetOperationKind setOperation;
-@property (copy, nonatomic, nullable) NSString *setLeftNodeID;
-@property (copy, nonatomic, nullable) NSString *setRightNodeID;
+@property (readonly, nonatomic) MADQLSetOperationKind setOperation;
+@property (readonly, copy, nonatomic, nullable) NSString *setLeftNodeID;
+@property (readonly, copy, nonatomic, nullable) NSString *setRightNodeID;
 /// Public ordered outputs (for a synthetic scan: its private projected fields).
-@property (copy, nonatomic) NSArray<MADQLBoundOutput *> *outputs;
-@property (copy, nonatomic) NSArray<MADQLBoundOrderKey *> *orderKeys;
+@property (readonly, copy, nonatomic) NSArray<MADQLBoundOutput *> *outputs;
+@property (readonly, copy, nonatomic) NSArray<MADQLBoundOrderKey *> *orderKeys;
 
 /// Source-local and synthetic scan metadata.
-@property (copy, nonatomic, nullable) NSString *sourceName;
-@property (copy, nonatomic, nullable) NSString *driverToken;
-@property (copy, nonatomic, nullable) NSArray<NSString *> *physicalPathComponents;
-@property (copy, nonatomic, nullable) NSString *effectiveTableAlias;
-@property (copy, nonatomic, nullable) NSString *physicalTableName;
+@property (readonly, copy, nonatomic, nullable) NSString *sourceName;
+@property (readonly, copy, nonatomic, nullable) NSString *driverToken;
+@property (readonly, copy, nonatomic, nullable) NSArray<NSString *> *physicalPathComponents;
+@property (readonly, copy, nonatomic, nullable) NSString *effectiveTableAlias;
+@property (readonly, copy, nonatomic, nullable) NSString *physicalTableName;
 
-@property (nonatomic) BOOL distinct;
-@property (nonatomic) BOOL hasAggregates;
-@property (nonatomic) BOOL hasGrouping;
-@property (nonatomic) BOOL hasHaving;
+@property (readonly, nonatomic) BOOL distinct;
+@property (readonly, nonatomic) BOOL hasAggregates;
+@property (readonly, nonatomic) BOOL hasGrouping;
+@property (readonly, nonatomic) BOOL hasHaving;
 /// Whole SELECT may be generated as one source statement.
-@property (nonatomic) BOOL pushable;
-@property (copy, nonatomic) NSArray<NSString *> *localOperations;
-@property (copy, nonatomic) NSArray<NSString *> *warnings;
-@property (strong, nonatomic, nullable) MADQLSpan *span;
+@property (readonly, nonatomic) BOOL pushable;
+@property (readonly, copy, nonatomic) NSArray<NSString *> *localOperations;
+@property (readonly, copy, nonatomic) NSArray<NSString *> *warnings;
+@property (readonly, strong, nonatomic, nullable) MADQLSpan *span;
 
 @end
 
+/// A finalized binding result.  After `MADQLBinder` returns, the statement and
+/// every bound node, input, output, order key, dictionary and array below are
+/// immutable read-only snapshots.  `columnsByNodeID` holds the bind-time
+/// declared columns; runtime-resolved columns are owned by each execution and
+/// are never stored here.  The statement is safe to pass to independent
+/// `MADQLExecutor` instances concurrently.
 @interface MADQLBoundStatement : NSObject
 
-@property (strong, nonatomic) MADQLStatement *statement;
-@property (copy, nonatomic) NSString *rootNodeID;
+/// The parsed AST the binding annotates and refers to.  The bound statement
+/// owns the read-only interpretation; callers must not mutate this statement
+/// after binding.
+@property (readonly, strong, nonatomic) MADQLStatement *statement;
+@property (readonly, copy, nonatomic) NSString *rootNodeID;
 /// All created nodes, keyed by nodeID.
-@property (copy, nonatomic) NSDictionary<NSString *, MADQLBoundNode *> *nodesByID;
+@property (readonly, copy, nonatomic) NSDictionary<NSString *, MADQLBoundNode *> *nodesByID;
 /// Reachable nodes in dependency order (children first, source-order ties).
-@property (copy, nonatomic) NSArray<MADQLBoundNode *> *orderedNodes;
-/// Public result columns per node.
-@property (copy, nonatomic) NSDictionary<NSString *, NSArray<MADQueryColumn *> *> *columnsByNodeID;
-@property (copy, nonatomic) NSArray<MADQLDiagnostic *> *diagnostics;
-@property (copy, nonatomic) NSArray<NSString *> *warnings;
-@property (copy, nonatomic) NSArray<NSString *> *checksPerformed;
-@property (copy, nonatomic) NSArray<NSString *> *checksPending;
-@property (nonatomic) BOOL catalogChecked;
+@property (readonly, copy, nonatomic) NSArray<MADQLBoundNode *> *orderedNodes;
+/// Bind-time public result columns per node.
+@property (readonly, copy, nonatomic) NSDictionary<NSString *, NSArray<MADQueryColumn *> *> *columnsByNodeID;
+@property (readonly, copy, nonatomic) NSArray<MADQLDiagnostic *> *diagnostics;
+@property (readonly, copy, nonatomic) NSArray<NSString *> *warnings;
+@property (readonly, copy, nonatomic) NSArray<NSString *> *checksPerformed;
+@property (readonly, copy, nonatomic) NSArray<NSString *> *checksPending;
+@property (readonly, nonatomic) BOOL catalogChecked;
 @property (readonly, nonatomic) BOOL succeeded;
 
 @end
@@ -171,6 +191,8 @@ typedef NS_ENUM(NSInteger, MADQLBoundNodeKind) {
 /// Bind one parsed statement.  `bindings` and `catalog` may be nil for a purely
 /// structural offline check.  Diagnostics carry stable codes, reasons and
 /// UTF-8 byte spans; a failed bind still returns a result with diagnostics.
+/// A successful result is an immutable snapshot: independent executors may
+/// reuse it sequentially or concurrently, and no execution mutates it.
 + (MADQLBoundStatement *)bindStatement:(MADQLStatement *)statement
 							  bindings:(nullable NSDictionary<NSString *, MADQLSourceDescriptor *> *)bindings
 							   catalog:(nullable id<MADQLSourceCatalog>)catalog;

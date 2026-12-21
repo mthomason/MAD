@@ -768,6 +768,11 @@ execution. `madql emit` always prints regenerated canonical text, with
 explicit `AS`, unambiguous joins, necessary parentheses, quoting and exact
 decimals. `madql apply` parses canonical text into a fresh structure, validates
 source/table binding and layout compatibility, and rewrites rows atomically.
+Stable node-ID adoption is an immutable finalization: the freshly bound
+statement is cloned with remapped node IDs, output identifiers/lineage and
+column map (the source bound statement and its parsed AST are unchanged), and
+the persistence writer maps the separately parsed structure tree to the bound
+nodes' authoritative IDs and spans.
 
 **Source, projection and layout preservation.**
 `MADQLDocumentAuthoring -applyProgram:toDocument:outURL:ifMatch:error:`

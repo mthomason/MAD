@@ -11,6 +11,7 @@
 //
 
 #import "MADQLDocumentAuthoring.h"
+#import "MADQLBindingPrivate.h"
 #import "MADQLError.h"
 
 #import <MAD/MADHeadlessDocument.h>
@@ -261,13 +262,12 @@ static NSArray<MADQLAuthoringNode *> * _Nullable MADQLAuthoringNodesForProgram(M
 																			   NSError **error) {
 	NSMutableDictionary<NSValue *, NSString *> *boundByPointer = [NSMutableDictionary dictionary];
 	NSMutableDictionary<NSString *, NSString *> *boundBySpan = [NSMutableDictionary dictionary];
-	NSMutableArray<MADQLSelectQuery *> *boundQueries = [NSMutableArray array];
-	MADQLAuthoringCollectQueries(bound.statement.rootQuery, boundQueries);
-	for (MADQLSelectQuery *query in boundQueries) {
-		if (query.nodeID.length == 0) continue;
-		boundByPointer[[NSValue valueWithPointer: (__bridge const void *)query]] = query.nodeID;
+	for (MADQLBoundNode *boundNode in bound.nodesByID.allValues) {
+		MADQLSelectQuery *query = boundNode.query;
+		if (boundNode.isSynthetic || query == nil) continue;
+		boundByPointer[[NSValue valueWithPointer: (__bridge const void *)query]] = boundNode.nodeID;
 		NSString *spanKey = MADQLAuthoringSpanKey(query.span);
-		if (spanKey != nil) boundBySpan[spanKey] = query.nodeID;
+		if (spanKey != nil) boundBySpan[spanKey] = boundNode.nodeID;
 	}
 	NSMutableArray<MADQLSelectQuery *> *structure = [NSMutableArray array];
 	MADQLAuthoringCollectQueries(program.rootQuery, structure);
@@ -1616,19 +1616,21 @@ static BOOL MADQLApplyIsReferenced(int64_t fieldID, NSDictionary<NSNumber *, NSA
 	return dependents.count > 0;
 }
 
-/// Renames bound nodes so nodes with the same structural key keep the stored
-/// document's stable node IDs.  Canonical text can omit redundant parentheses
-/// that originally changed span order; adopting stored IDs keeps bridge rows,
-/// output identifiers and field identities stable across such applies.
-static BOOL MADQLApplyAdoptStableNodeIDs(MADQLBoundStatement *bound,
-										 NSDictionary<NSString *, MADQLApplyNodeIdentity *> *oldNodeByKey,
-										 NSError **error) {
+/// Returns a new immutable bound statement whose nodes with the same structural
+/// key keep the stored document's stable node IDs.  Canonical text can omit
+/// redundant parentheses that originally changed span order; adopting stored
+/// IDs keeps bridge rows, output identifiers and field identities stable
+/// across such applies.  The freshly bound input and its AST are not mutated.
+static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableNodeIDs(
+	MADQLBoundStatement *bound,
+	NSDictionary<NSString *, MADQLApplyNodeIdentity *> *oldNodeByKey,
+	NSError **error) {
 	NSMutableDictionary<NSValue *, NSString *> *keys = [NSMutableDictionary dictionary];
 	NSError *keyError = nil;
 	MADQLApplyCollectStructuralKeys(bound.statement.rootQuery, @"root", keys, &keyError);
 	if (keyError != nil) {
 		if (error) *error = keyError;
-		return NO;
+		return nil;
 	}
 	NSMutableDictionary<NSString *, NSString *> *stableIDByNodeID = [NSMutableDictionary dictionary];
 	for (MADQLBoundNode *node in bound.nodesByID.allValues) {
@@ -1639,7 +1641,7 @@ static BOOL MADQLApplyAdoptStableNodeIDs(MADQLBoundStatement *bound,
 			stableIDByNodeID[node.nodeID] = oldNode.nodeID;
 		}
 	}
-	if (stableIDByNodeID.count == 0) return YES;
+	if (stableIDByNodeID.count == 0) return bound;
 	// Synthetic scan nodes derive their ID from the owning node's ID.
 	NSArray<NSString *> *changedIDs = [stableIDByNodeID.allKeys sortedArrayUsingSelector: @selector(compare:)];
 	NSArray<MADQLBoundNode *> *allNodes = [bound.nodesByID.allValues copy];
@@ -1654,66 +1656,15 @@ static BOOL MADQLApplyAdoptStableNodeIDs(MADQLBoundStatement *bound,
 			}
 		}
 	}
-	NSMutableDictionary<NSString *, MADQLBoundNode *> *nodesByID = [NSMutableDictionary dictionary];
-	for (MADQLBoundNode *node in allNodes) {
-		NSString *oldID = node.nodeID;
-		NSString *newID = stableIDByNodeID[oldID] ?: oldID;
-		if (![newID isEqualToString: oldID]) {
-			node.nodeID = newID;
-			NSMutableArray<NSString *> *dependencies = [NSMutableArray arrayWithCapacity: node.dependencies.count];
-			for (NSString *dependency in node.dependencies) {
-				[dependencies addObject: stableIDByNodeID[dependency] ?: dependency];
-			}
-			node.dependencies = dependencies;
-			if (node.setLeftNodeID.length > 0) node.setLeftNodeID = stableIDByNodeID[node.setLeftNodeID] ?: node.setLeftNodeID;
-			if (node.setRightNodeID.length > 0) node.setRightNodeID = stableIDByNodeID[node.setRightNodeID] ?: node.setRightNodeID;
-			for (MADQLBoundInput *input in node.inputs) {
-				if (input.upstreamNodeID.length > 0) input.upstreamNodeID = stableIDByNodeID[input.upstreamNodeID] ?: input.upstreamNodeID;
-			}
-			for (MADQLBoundOrderKey *orderKey in node.orderKeys) {
-				if (orderKey.ownerNodeID.length > 0) orderKey.ownerNodeID = stableIDByNodeID[orderKey.ownerNodeID] ?: orderKey.ownerNodeID;
-			}
-			NSMutableArray<MADQLBoundOutput *> *outputs = [NSMutableArray arrayWithCapacity: node.outputs.count];
-			for (NSUInteger ordinal = 0; ordinal < node.outputs.count; ordinal++) {
-				MADQLBoundOutput *output = node.outputs[ordinal];
-				NSString *prefix = [oldID stringByAppendingString: @"."];
-				if ([output.identifier hasPrefix: prefix]) {
-					output.identifier = [newID stringByAppendingFormat: @".%@", [output.identifier substringFromIndex: prefix.length]];
-				}
-				if ([output.lineage isKindOfClass: [NSArray class]]) {
-					NSMutableArray<NSString *> *lineage = [NSMutableArray arrayWithCapacity: output.lineage.count];
-					for (id entry in output.lineage) {
-						if (![entry isKindOfClass: [NSString class]]) { [lineage addObject: entry]; continue; }
-						NSString *text = entry;
-						NSRange dot = [text rangeOfString: @"."];
-						if (dot.location != NSNotFound) {
-							NSString *head = [text substringToIndex: dot.location];
-							NSString *mapped = stableIDByNodeID[head];
-							if (mapped != nil) text = [mapped stringByAppendingString: [text substringFromIndex: dot.location]];
-						} else if (stableIDByNodeID[text] != nil) {
-							text = stableIDByNodeID[text];
-						}
-						[lineage addObject: text];
-					}
-					output.lineage = lineage;
-				}
-				[outputs addObject: output];
-			}
-			node.outputs = outputs;
-			if (node.query != nil) node.query.nodeID = newID;
-		}
-		nodesByID[newID] = node;
+	NSError *mapError = nil;
+	MADQLBoundStatement *adopted = [bound madql_boundStatementByRemappingNodeIDs: stableIDByNodeID
+																			 error: &mapError];
+	if (adopted == nil) {
+		if (error) *error = mapError ?: MADQLAuthoringError(@"E_INVALID", @"node_identity_remap_failed",
+			@"The stored node identities could not be adopted for the applied program.", @"apply");
+		return nil;
 	}
-	bound.nodesByID = nodesByID;
-	if (stableIDByNodeID[bound.rootNodeID] != nil) bound.rootNodeID = stableIDByNodeID[bound.rootNodeID];
-	if (bound.columnsByNodeID.count > 0) {
-		NSMutableDictionary<NSString *, NSArray<MADQueryColumn *> *> *columns = [NSMutableDictionary dictionary];
-		for (NSString *nodeID in bound.columnsByNodeID) {
-			[columns setObject: bound.columnsByNodeID[nodeID] forKey: stableIDByNodeID[nodeID] ?: nodeID];
-		}
-		bound.columnsByNodeID = columns;
-	}
-	return YES;
+	return adopted;
 }
 
 @implementation MADQLDocumentAuthoring
@@ -2163,10 +2114,12 @@ static BOOL MADQLApplyAdoptStableNodeIDs(MADQLBoundStatement *bound,
 	NSMutableDictionary<NSString *, MADQLApplyNodeIdentity *> *oldNodeByKey = [NSMutableDictionary dictionary];
 	for (MADQLApplyNodeIdentity *node in oldNodes) oldNodeByKey[node.key] = node;
 	NSError *stableIDError = nil;
-	if (!MADQLApplyAdoptStableNodeIDs(newBound, oldNodeByKey, &stableIDError)) {
+	MADQLBoundStatement *adoptedBound = MADQLApplyBoundStatementByAdoptingStableNodeIDs(newBound, oldNodeByKey, &stableIDError);
+	if (adoptedBound == nil) {
 		if (error) *error = stableIDError;
 		return NO;
 	}
+	newBound = adoptedBound;
 	NSArray<MADQLApplyNodeIdentity *> *newNodes = MADQLApplyNodesForBoundStatement(newBound, error);
 	if (newNodes == nil) return NO;
 	NSMutableDictionary<NSString *, MADQLApplyNodeIdentity *> *newNodeByKey = [NSMutableDictionary dictionary];

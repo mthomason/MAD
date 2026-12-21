@@ -2018,6 +2018,1308 @@ static void MADQL3DRunSetOperationAndExpressionChecks(void) {
 				  "offset-aware TIMESTAMPTZ compound queries are refused rather than compared as text");
 }
 
+#pragma mark - Stage 3E.3B.5 (BUG-069) immutable bound statements and execution isolation
+
+// Internal finalization helper used by authoring stable-ID adoption; declared
+// here so the test can exercise a non-identity remap directly.
+@interface MADQLBoundStatement (MADQL069FinalizationTesting)
+- (nullable MADQLBoundStatement *)madql_boundStatementByRemappingNodeIDs:(NSDictionary<NSString *, NSString *> *)nodeIDMapping
+																   error:(NSError * _Nullable * _Nullable)error;
+@end
+
+// The shared bound statement is reused sequentially and concurrently; explicit
+// expected columns/values are asserted alongside comparisons with fresh
+// independent bindings.  No test below serializes executors.
+
+static NSString *MADQL069ColumnSignature(MADQueryResult *result) {
+	NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity: result.columns.count];
+	for (MADQueryColumn *column in result.columns) {
+		[parts addObject: [NSString stringWithFormat: @"%@:(%@,%d)", column.key,
+						   MADQueryValueTypeName(column.kind), (int)column.scale]];
+	}
+	return [parts componentsJoinedByString: @","];
+}
+
+static NSString *MADQL069RowSignature(MADQueryResult *result) {
+	NSMutableString *text = [NSMutableString string];
+	for (NSUInteger index = 0; index < result.returned; index++) {
+		NSArray *row = [result rowAtIndex: index];
+		NSMutableArray<NSString *> *cells = [NSMutableArray arrayWithCapacity: row.count];
+		for (id value in row ?: @[]) {
+			if (value == nil || value == [NSNull null]) [cells addObject: @"NULL"];
+			else if ([value isKindOfClass: [NSNumber class]]) {
+				[cells addObject: [NSString stringWithFormat: @"%lld", (long long)[(NSNumber *)value longLongValue]]];
+			} else {
+				[cells addObject: [value description]];
+			}
+		}
+		[text appendFormat: @"[%@]", [cells componentsJoinedByString: @","]];
+	}
+	return text;
+}
+
+static NSString *MADQL069ResultSignature(MADQueryResult *result) {
+	if (result == nil) return @"(nil)";
+	return [NSString stringWithFormat: @"%lu|%lu|%d|%@|%@",
+			(unsigned long)result.rowCount, (unsigned long)result.returned,
+			result.truncated ? 1 : 0, MADQL069ColumnSignature(result), MADQL069RowSignature(result)];
+}
+
+static void MADQL069AddFailure(NSMutableArray<NSString *> *failures, NSString *message) {
+	[failures addObject: message ?: @"<no failure detail>"];
+}
+
+static NSDictionary<NSString *, NSURL *> *MADQL069CreateT(NSString *fileName,
+														   NSString *amountType,
+														   NSArray<NSString *> *insertStatements) {
+	NSMutableArray<NSString *> *statements = [NSMutableArray array];
+	[statements addObject: [NSString stringWithFormat: @"CREATE TABLE T(id INTEGER, amount %@, label TEXT);", amountType]];
+	[statements addObjectsFromArray: insertStatements ?: @[]];
+	return @{ @"t": MADQLCreateSQLiteFile(fileName, statements) };
+}
+
+static NSDictionary<NSString *, NSURL *> *MADQL069CreateCompound(NSString *fileName,
+																  NSString *leftType,
+																  NSString *rightType,
+																  NSArray<NSString *> *leftRows,
+																  NSArray<NSString *> *rightRows) {
+	NSMutableArray<NSString *> *statements = [NSMutableArray array];
+	[statements addObject: [NSString stringWithFormat: @"CREATE TABLE L(id INTEGER, amount %@);", leftType]];
+	[statements addObject: [NSString stringWithFormat: @"CREATE TABLE R(id INTEGER, amount %@);", rightType]];
+	[statements addObjectsFromArray: leftRows ?: @[]];
+	[statements addObjectsFromArray: rightRows ?: @[]];
+	return @{ @"t": MADQLCreateSQLiteFile(fileName, statements) };
+}
+
+static MADQueryResult *MADQL069ExecuteBound(MADQLBoundStatement *bound,
+											NSDictionary<NSString *, NSURL *> *urls,
+											MADQLExecutionOptions *options,
+											NSError **outError,
+											MADQLTestProvider * _Nullable reusedProvider) {
+	MADQLTestProvider *provider = reusedProvider ?: [[MADQLTestProvider alloc] init];
+	if (provider.urls != urls) provider.urls = urls;
+	MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: bound
+																	bindings: MADQLBindingsForSources(urls)
+																	provider: provider
+																	 options: options];
+	return [executor executeWithError: outError];
+}
+
+static BOOL MADQL069CheckResult(NSString *label,
+								MADQueryResult *result,
+								NSError *error,
+								NSString *expectedColumns,
+								NSString *expectedRows,
+								NSUInteger expectedRowCount,
+								NSMutableArray<NSString *> *failures) {
+	if (result == nil) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: expected a result, got error %@ (%ld) %@",
+									  label, error.domain ?: @"(none)", (long)error.code,
+									  error.localizedDescription ?: @"(none)"]);
+		return NO;
+	}
+	if (error != nil) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: expected no error, got %@", label, error]);
+		return NO;
+	}
+	BOOL ok = YES;
+	NSString *columns = MADQL069ColumnSignature(result);
+	if (![columns isEqualToString: expectedColumns]) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: columns=%@ expected=%@", label, columns, expectedColumns]);
+		ok = NO;
+	}
+	NSString *rows = MADQL069RowSignature(result);
+	if (![rows isEqualToString: expectedRows]) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: rows=%@ expected=%@", label, rows, expectedRows]);
+		ok = NO;
+	}
+	if (result.rowCount != expectedRowCount || result.returned != expectedRowCount || result.truncated) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: rowCount=%lu returned=%lu truncated=%d expected=%lu",
+									  label, (unsigned long)result.rowCount, (unsigned long)result.returned,
+									  result.truncated ? 1 : 0, (unsigned long)expectedRowCount]);
+		ok = NO;
+	}
+	return ok;
+}
+
+static BOOL MADQL069CheckError(NSString *label,
+							   MADQueryResult *result,
+							   NSError *error,
+							   MADQLErrorCode expectedCode,
+							   NSString *expectedDiagnostic,
+							   NSString * _Nullable expectedReason,
+							   NSMutableArray<NSString *> *failures) {
+	if (result != nil) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: expected failure %@, got result %@",
+									  label, expectedDiagnostic, MADQL069ResultSignature(result)]);
+		return NO;
+	}
+	if (error == nil) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: expected %@ error, got no error", label, expectedDiagnostic]);
+		return NO;
+	}
+	BOOL ok = YES;
+	NSString *domain = error.domain ?: @"";
+	NSString *diagnostic = error.userInfo[MADQLDiagnosticCodeErrorKey] ?: @"";
+	NSString *reason = error.userInfo[MADQLReasonErrorKey];
+	if (![domain isEqualToString: MADQLErrorDomain] || error.code != expectedCode ||
+		![diagnostic isEqualToString: expectedDiagnostic] ||
+		(expectedReason != nil && ![reason isEqualToString: expectedReason])) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: error domain=%@ code=%ld diagnostic=%@ reason=%@; expected code=%ld diagnostic=%@ reason=%@ message=%@",
+									  label, domain, (long)error.code, diagnostic, reason ?: @"(none)",
+									  (long)expectedCode, expectedDiagnostic, expectedReason ?: @"(any)",
+									  error.localizedDescription ?: @"(none)"]);
+		ok = NO;
+	}
+	return ok;
+}
+
+static void MADQL069AppendSpan(NSMutableString *out, MADQLSpan * _Nullable span) {
+	if (span == nil) {
+		[out appendString: @"span=nil;"];
+		return;
+	}
+	[out appendFormat: @"span=%lu-%lu;", (unsigned long)span.startByte, (unsigned long)span.endByte];
+}
+
+static void MADQL069AppendExpression(NSMutableString *out, MADQLExpression * _Nullable expression) {
+	if (expression == nil) {
+		[out appendString: @"expr=nil;"];
+		return;
+	}
+	[out appendFormat: @"expr@%p(kind=%ld;op=%ld;", (__bridge const void *)expression,
+	 (long)expression.kind, (long)expression.operation];
+	MADQL069AppendSpan(out, expression.span);
+	if (expression.name != nil && expression.name.displayText.length > 0) {
+		[out appendFormat: @"name=%@;", expression.name.displayText];
+	}
+	[out appendFormat: @"param=%@;lit=%ld:%@:%d;agg=%ld:%d:%d;scalar=%ld;cast=%ld:%lu:%lu;binding=%ld:%@:%@:%@:%@;",
+	 expression.parameterName ?: @"-", (long)expression.literalKind, expression.literalText ?: @"-",
+	 expression.literalBoolean ? 1 : 0, (long)expression.aggregateKind,
+	 expression.aggregateDistinct ? 1 : 0, expression.aggregateStar ? 1 : 0,
+	 (long)expression.scalarFunction, (long)expression.castTypeKind,
+	 (unsigned long)expression.castPrecision, (unsigned long)expression.castScale,
+	 (long)expression.referenceBindingKind, expression.boundInputAlias ?: @"-",
+	 expression.boundFieldName ?: @"-", expression.boundOutputKey ?: @"-",
+	 expression.boundOwnerNodeID ?: @"-"];
+	MADQL069AppendExpression(out, expression.operand);
+	MADQL069AppendExpression(out, expression.left);
+	MADQL069AppendExpression(out, expression.right);
+	MADQL069AppendExpression(out, expression.elseExpression);
+	[out appendString: @"args["];
+	for (MADQLExpression *argument in expression.arguments ?: @[]) {
+		MADQL069AppendExpression(out, argument);
+	}
+	[out appendString: @"]);"];
+}
+
+static void MADQL069AppendOrderKey(NSMutableString *out, MADQLOrderKey *key) {
+	[out appendFormat: @"orderKey@%p(name=%@;dir=%ld;nulls=%ld;explicit=%d;kind=%ld;alias=%@;field=%@;out=%@;owner=%@;",
+	 (__bridge const void *)key, key.name.displayText ?: @"-", (long)key.direction,
+	 (long)key.nullsPlacement, key.nullsWasExplicit ? 1 : 0, (long)key.referenceBindingKind,
+	 key.boundInputAlias ?: @"-", key.boundFieldName ?: @"-", key.boundOutputKey ?: @"-",
+	 key.boundOwnerNodeID ?: @"-"];
+	MADQL069AppendSpan(out, key.span);
+	[out appendString: @");"];
+}
+
+static void MADQL069AppendRelation(NSMutableString *out, MADQLRelation * _Nullable relation) {
+	if (relation == nil) {
+		[out appendString: @"rel=nil;"];
+		return;
+	}
+	[out appendFormat: @"rel@%p(kind=%ld;join=%ld;paren=%d;path=%@;alias=%@:%d:%d;effective=%@;",
+	 (__bridge const void *)relation, (long)relation.kind, (long)relation.joinType,
+	 relation.explicitParentheses ? 1 : 0, relation.path.displayText ?: @"-",
+	 relation.alias.text ?: @"-", relation.alias.quoted ? 1 : 0, relation.aliasWasExplicit ? 1 : 0,
+	 relation.effectiveAlias ?: @"-"];
+	MADQL069AppendSpan(out, relation.span);
+	MADQL069AppendExpression(out, relation.onExpression);
+	MADQL069AppendRelation(out, relation.left);
+	MADQL069AppendRelation(out, relation.right);
+	if (relation.query != nil) {
+		// Forward declaration via recursive block-free helper below.
+		[out appendFormat: @"relQuery@%p(nodeID=%@);", (__bridge const void *)relation.query, relation.query.nodeID ?: @"-"];
+	}
+	[out appendString: @");"];
+}
+
+static void MADQL069AppendQuery(NSMutableString *out, MADQLSelectQuery *query);
+
+static void MADQL069AppendQueryFull(NSMutableString *out, MADQLSelectQuery * _Nullable query) {
+	if (query == nil) {
+		[out appendString: @"query=nil;"];
+		return;
+	}
+	[out appendFormat: @"query@%p(nodeID=%@;distinct=%d;isSet=%d;setOp=%ld;",
+	 (__bridge const void *)query, query.nodeID ?: @"-", query.distinct ? 1 : 0,
+	 query.isSetQuery ? 1 : 0, (long)query.setOperation];
+	MADQL069AppendSpan(out, query.span);
+	for (MADQLWithDefinition *definition in query.withDefinitions ?: @[]) {
+		[out appendFormat: @"with=%@:%d:", definition.name.text ?: @"-", definition.name.quoted ? 1 : 0];
+		MADQL069AppendSpan(out, definition.span);
+		MADQL069AppendQueryFull(out, definition.query);
+	}
+	for (MADQLSelectItem *item in query.selectItems ?: @[]) {
+		[out appendFormat: @"item@%p(kind=%ld;star=%@:%d;alias=%@:%d:%d;", (__bridge const void *)item,
+		 (long)item.kind, item.starQualifier.text ?: @"-", item.starQualifier.quoted ? 1 : 0,
+		 item.alias.text ?: @"-", item.alias.quoted ? 1 : 0, item.aliasWasExplicitAS ? 1 : 0];
+		MADQL069AppendSpan(out, item.span);
+		MADQL069AppendExpression(out, item.expression);
+		[out appendString: @");"];
+	}
+	// Relations and expressions are captured fully; the shallow relation helper above is
+	// supplemented with a recursive query walk for derived relations.
+	[out appendString: @"from="];
+	MADQL069AppendRelation(out, query.fromRelation);
+	[out appendString: @"where="];
+	MADQL069AppendExpression(out, query.whereExpression);
+	[out appendString: @"group=["];
+	for (MADQLExpression *expression in query.groupByExpressions ?: @[]) MADQL069AppendExpression(out, expression);
+	[out appendString: @"];having="];
+	MADQL069AppendExpression(out, query.havingExpression);
+	[out appendString: @"order=["];
+	for (MADQLOrderKey *key in query.orderByKeys ?: @[]) MADQL069AppendOrderKey(out, key);
+	[out appendString: @"];reportOrder=["];
+	for (MADQLOrderKey *key in query.reportGroupByKeys ?: @[]) MADQL069AppendOrderKey(out, key);
+	[out appendString: @"];setLeft="];
+	MADQL069AppendQueryFull(out, query.setLeft);
+	[out appendString: @"setRight="];
+	MADQL069AppendQueryFull(out, query.setRight);
+	// Derived relation queries are traversed separately to avoid unbounded context coupling.
+	NSMutableArray<MADQLSelectQuery *> *stack = [NSMutableArray array];
+	NSMutableArray<MADQLRelation *> *relationStack = [NSMutableArray array];
+	if (query.fromRelation != nil) [relationStack addObject: query.fromRelation];
+	while (relationStack.count > 0) {
+		MADQLRelation *relation = relationStack.lastObject;
+		[relationStack removeLastObject];
+		if (relation.kind == MADQLRelationKindJoin) {
+			if (relation.right != nil) [relationStack addObject: relation.right];
+			if (relation.left != nil) [relationStack addObject: relation.left];
+		} else if (relation.kind == MADQLRelationKindDerived && relation.query != nil) {
+			[stack addObject: relation.query];
+		}
+	}
+	for (MADQLSelectQuery *derived in stack) {
+		[out appendString: @"derivedQuery="];
+		MADQL069AppendQueryFull(out, derived);
+	}
+	[out appendString: @");"];
+}
+
+static void MADQL069AppendQuery(NSMutableString *out, MADQLSelectQuery *query) {
+	MADQL069AppendQueryFull(out, query);
+}
+
+static NSString *MADQL069BoundSummary(MADQLBoundStatement *bound) {
+	NSMutableString *out = [NSMutableString string];
+	[out appendFormat: @"root=%@ nodes=%lu cols=%lu columnsDict=%p nodesDict=%p;",
+	 bound.rootNodeID, (unsigned long)bound.nodesByID.count,
+	 (unsigned long)bound.columnsByNodeID.count,
+	 (__bridge const void *)bound.columnsByNodeID, (__bridge const void *)bound.nodesByID];
+	for (MADQLBoundNode *node in bound.orderedNodes) {
+		[out appendFormat: @"%@[%@] outs=(", node.nodeID, node.name];
+		for (MADQLBoundOutput *output in node.outputs) {
+			[out appendFormat: @"%@=%@,", output.key, MADQueryValueTypeName(output.kind)];
+			[out appendFormat: @"%d,", (int)output.scale];
+		}
+		[out appendString: @") cols=("];
+		for (MADQueryColumn *column in bound.columnsByNodeID[node.nodeID] ?: @[]) {
+			[out appendFormat: @"%@=%@:%d,", column.key, MADQueryValueTypeName(column.kind), (int)column.scale];
+		}
+		[out appendString: @");"];
+	}
+	return out;
+}
+
+static NSString *MADQL069BoundFingerprint(MADQLBoundStatement *bound) {
+	NSMutableString *out = [NSMutableString string];
+	[out appendFormat: @"bound@%p(statement@%p;root=%@;catalog=%d;columnsDict@%p;nodesDict@%p;",
+	 (__bridge const void *)bound, (__bridge const void *)bound.statement, bound.rootNodeID,
+	 bound.catalogChecked ? 1 : 0, (__bridge const void *)bound.columnsByNodeID,
+	 (__bridge const void *)bound.nodesByID];
+	[out appendFormat: @"diag=%lu;warn=%@;performed=%@;pending=%@;canonical=%@;",
+	 (unsigned long)bound.diagnostics.count, bound.warnings, bound.checksPerformed,
+	 bound.checksPending, MADQLCanonicalTextForBoundStatement(bound)];
+	MADQLStatement *statement = bound.statement;
+	[out appendFormat: @"statement@%p(rootQuery@%p;params=%lu;source=%@;",
+	 (__bridge const void *)statement, (__bridge const void *)statement.rootQuery,
+	 (unsigned long)statement.parameters.count, statement.sourceText ?: @"-"];
+	for (MADQLParameterDeclaration *parameter in statement.parameters ?: @[]) {
+		[out appendFormat: @"param(%@:%d:type=%ld:%lu:%lu:%d;", parameter.name.text ?: @"-",
+		 parameter.name.quoted ? 1 : 0, (long)parameter.typeKind, (unsigned long)parameter.precision,
+		 (unsigned long)parameter.scale, parameter.nullable ? 1 : 0];
+		MADQL069AppendSpan(out, parameter.span);
+		[out appendString: @");"];
+	}
+	MADQL069AppendQuery(out, statement.rootQuery);
+	[out appendString: @");"];
+	for (MADQLBoundNode *node in bound.orderedNodes) {
+		[out appendFormat: @"node@%p(id=%@;name=%@;kind=%ld;syn=%d;root=%d;reach=%d;dist=%d;agg=%d;grp=%d;having=%d;push=%d;query@%p:%@;set=%ld:%@:%@;deps=%@;local=%@;warn=%@;source=%@;driver=%@;path=%@;alias=%@;table=%@;",
+		 (__bridge const void *)node, node.nodeID, node.name, (long)node.kind,
+		 node.isSynthetic ? 1 : 0, node.isRoot ? 1 : 0, node.reachable ? 1 : 0,
+		 node.distinct ? 1 : 0, node.hasAggregates ? 1 : 0, node.hasGrouping ? 1 : 0,
+		 node.hasHaving ? 1 : 0, node.pushable ? 1 : 0,
+		 (__bridge const void *)node.query, node.query.nodeID ?: @"-",
+		 (long)node.setOperation, node.setLeftNodeID ?: @"-", node.setRightNodeID ?: @"-",
+		 node.dependencies, node.localOperations, node.warnings,
+		 node.sourceName ?: @"-", node.driverToken ?: @"-", node.physicalPathComponents ?: @[],
+		 node.effectiveTableAlias ?: @"-", node.physicalTableName ?: @"-"];
+		MADQL069AppendSpan(out, node.span);
+		[out appendFormat: @"inputsArr@%p(", (__bridge const void *)node.inputs];
+		for (MADQLBoundInput *input in node.inputs) {
+			[out appendFormat: @"in@%p(%@;decl=%@:%d;explicit=%d;idx=%lu;relKind=%ld;derived=%d;up=%@;src=%@;phys=%@;table=%@;with=%@;relation@%p:%ld:%@;",
+			 (__bridge const void *)input, input.alias, input.declaredAlias.text ?: @"-",
+			 input.declaredAlias.quoted ? 1 : 0, input.explicitAlias ? 1 : 0,
+			 (unsigned long)input.index, (long)input.relationKind, input.isDerived ? 1 : 0,
+			 input.upstreamNodeID ?: @"-", input.sourceName ?: @"-",
+			 input.physicalPathComponents, input.tablePath, input.withName ?: @"-",
+			 (__bridge const void *)input.relation, (long)input.relation.kind,
+			 input.relation.effectiveAlias ?: @"-"];
+			MADQL069AppendSpan(out, input.span);
+			if (input.upstreamOutputsByKey != nil) {
+				NSArray<NSString *> *keys = [input.upstreamOutputsByKey.allKeys sortedArrayUsingSelector: @selector(compare:)];
+				[out appendFormat: @"upstream=%@;", keys];
+				for (NSString *key in keys) {
+					MADQLBoundOutput *output = input.upstreamOutputsByKey[key];
+					[out appendFormat: @"%@=@%p:%@;", key, (__bridge const void *)output, output.identifier];
+				}
+			}
+			[out appendString: @");"];
+		}
+		[out appendFormat: @")outputsArr@%p(", (__bridge const void *)node.outputs];
+		for (MADQLBoundOutput *output in node.outputs) {
+			[out appendFormat: @"out@%p(id=%@;key=%@;name=%@;ord=%lu;expr@%p;kind=%ld;scale=%d;null=%d;offset=%d;nullLit=%d;simple=%d;srcAlias=%@;srcField=%@;srcFieldName=%@;private=%d;linArr@%p=%@;",
+			 (__bridge const void *)output, output.identifier, output.key, output.name,
+			 (unsigned long)output.ordinal, (__bridge const void *)output.expression,
+			 (long)output.kind, (int)output.scale, output.nullable ? 1 : 0,
+			 output.offsetAware ? 1 : 0, output.nullLiteral ? 1 : 0, output.isSimpleField ? 1 : 0,
+			 output.sourceAlias ?: @"-", output.sourceField ?: @"-", output.sourceFieldName ?: @"-",
+			 output.isPrivate ? 1 : 0, (__bridge const void *)output.lineage, output.lineage];
+			MADQL069AppendExpression(out, output.expression);
+			[out appendString: @");"];
+		}
+		[out appendFormat: @")orderArr@%p(", (__bridge const void *)node.orderKeys];
+		for (MADQLBoundOrderKey *key in node.orderKeys) {
+			[out appendFormat: @"key@%p(source@%p:%@:%ld:%ld:%d:%ld:%@:%@:%@:%@;ref=%ld;alias=%@;field=%@;out=%@;owner=%@;dir=%ld;nulls=%ld;kind=%ld;scale=%d;",
+			 (__bridge const void *)key, (__bridge const void *)(key.sourceKey),
+			 key.sourceKey.name.displayText ?: @"-", (long)key.sourceKey.direction,
+			 (long)key.sourceKey.nullsPlacement, key.sourceKey.nullsWasExplicit ? 1 : 0,
+			 (long)key.sourceKey.referenceBindingKind, key.sourceKey.boundInputAlias ?: @"-",
+			 key.sourceKey.boundFieldName ?: @"-", key.sourceKey.boundOutputKey ?: @"-",
+			 key.sourceKey.boundOwnerNodeID ?: @"-", (long)key.referenceBindingKind,
+			 key.inputAlias ?: @"-", key.fieldName ?: @"-", key.outputKey ?: @"-",
+			 key.ownerNodeID ?: @"-", (long)key.direction, (long)key.nullsPlacement,
+			 (long)key.kind, (int)key.scale];
+			MADQL069AppendSpan(out, key.span);
+			[out appendString: @");"];
+		}
+		[out appendFormat: @")colsArr@%p(", (__bridge const void *)bound.columnsByNodeID[node.nodeID]];
+		for (MADQueryColumn *column in bound.columnsByNodeID[node.nodeID] ?: @[]) {
+			[out appendFormat: @"col@%p(%@;%@;%ld;%d);", (__bridge const void *)column,
+			 column.key, column.name, (long)column.kind, (int)column.scale];
+		}
+		[out appendString: @");"];
+	}
+	[out appendString: @");"];
+	return out;
+}
+
+static void MADQL069CheckBoundUnchanged(NSString *label,
+										MADQLBoundStatement *bound,
+										NSString *before,
+										NSMutableArray<NSString *> *failures) {
+	NSString *after = MADQL069BoundFingerprint(bound);
+	if (![before isEqualToString: after]) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: bound graph mutated; current=%@",
+									  label, MADQL069BoundSummary(bound)]);
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: fingerprint before=%@", label, before]);
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: fingerprint after=%@", label, after]);
+	}
+}
+
+@interface MADQL069Barrier : NSObject
+@property (nonatomic, assign) NSUInteger expectedArrivals;
+@property (nonatomic, assign) NSUInteger arrived;
+@property (nonatomic, strong) NSCondition *condition;
+- (instancetype)initWithExpectedArrivals:(NSUInteger)expected;
+- (BOOL)arriveAndWaitForSeconds:(NSTimeInterval)seconds;
+@end
+
+@implementation MADQL069Barrier
+- (instancetype)initWithExpectedArrivals:(NSUInteger)expected {
+	if (self = [super init]) {
+		_expectedArrivals = expected;
+		_condition = [[NSCondition alloc] init];
+	}
+	return self;
+}
+- (BOOL)arriveAndWaitForSeconds:(NSTimeInterval)seconds {
+	[self.condition lock];
+	self.arrived += 1;
+	if (self.arrived >= self.expectedArrivals) [self.condition broadcast];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow: seconds];
+	while (self.arrived < self.expectedArrivals) {
+		if (![self.condition waitUntilDate: deadline]) break;
+	}
+	BOOL ok = self.arrived >= self.expectedArrivals;
+	[self.condition unlock];
+	return ok;
+}
+@end
+
+@interface MADQL069GatingProvider : MADQLTestProvider
+@property (nonatomic, strong) MADQL069Barrier *barrier;
+@property (nonatomic) BOOL barrierFailed;
+@end
+
+@implementation MADQL069GatingProvider
+- (MADDatabaseConnection *)connectionForSource:(MADQLSourceDescriptor *)source error:(NSError **)error {
+	if (self.barrier != nil && ![self.barrier arriveAndWaitForSeconds: 15.0]) {
+		self.barrierFailed = YES;
+		if (error) *error = [NSError errorWithDomain: @"MADQL069" code: 99 userInfo: @{
+			NSLocalizedDescriptionKey: @"deterministic concurrency barrier timed out" }];
+		return nil;
+	}
+	return [super connectionForSource: source error: error];
+}
+@end
+
+typedef NS_ENUM(NSInteger, MADQL069WorkerMode) {
+	MADQL069WorkerModeSuccess = 0,
+	MADQL069WorkerModeRefusedConnection = 1,
+	MADQL069WorkerModeCancelled = 2,
+};
+
+static NSUInteger MADQL069WorkerRowCount(NSUInteger workerIndex) {
+	return 16 + workerIndex;
+}
+
+static long long MADQL069WorkerRowID(NSUInteger workerIndex, NSUInteger rowIndex) {
+	return (long long)((workerIndex + 1) * 1000 + rowIndex + 1);
+}
+
+static NSString *MADQL069WorkerLabel(NSUInteger workerIndex, NSUInteger rowIndex) {
+	return [NSString stringWithFormat: @"worker-%lu-row-%02lu", (unsigned long)workerIndex, (unsigned long)rowIndex];
+}
+
+static NSString *MADQL069WorkerAmountType(NSUInteger workerIndex) {
+	switch (workerIndex % 3) {
+		case 0: return @"NUMERIC(12,2)";
+		case 1: return @"NUMERIC(18,4)";
+		default: return @"INTEGER";
+	}
+}
+
+static MADQueryValueKind MADQL069WorkerAmountKind(NSUInteger workerIndex) {
+	switch (workerIndex % 3) {
+		case 0: return MADQueryValueKindNumber;
+		case 1: return MADQueryValueKindNumber;
+		default: return MADQueryValueKindInteger;
+	}
+}
+
+static int16_t MADQL069WorkerAmountScale(NSUInteger workerIndex) {
+	return (workerIndex % 3 == 0) ? 2 : ((workerIndex % 3 == 1) ? 4 : 0);
+}
+
+static BOOL MADQL069WorkerRowIsNull(NSUInteger workerIndex, NSUInteger rowIndex) {
+	return (workerIndex == 4 && rowIndex == 1);
+}
+
+static id MADQL069WorkerExpectedAmount(NSUInteger workerIndex, NSUInteger rowIndex) {
+	if (MADQL069WorkerRowIsNull(workerIndex, rowIndex)) return [NSNull null];
+	if (workerIndex % 3 == 2) {
+		return @((long long)((workerIndex + 1) * 100 + rowIndex));
+	}
+	if (workerIndex % 3 == 0) {
+		long long whole = (long long)((workerIndex + 1) * 10 + rowIndex);
+		int fraction = (int)((rowIndex % 4) * 25);
+		return [NSString stringWithFormat: @"%lld.%02d", whole, fraction];
+	}
+	long long whole = (long long)((workerIndex + 1) * 10 + rowIndex);
+	int fraction = (int)(((rowIndex % 4) == 0) ? 0 : ((rowIndex % 4) == 1 ? 1250 : ((rowIndex % 4) == 2 ? 5000 : 6250)));
+	return [NSString stringWithFormat: @"%lld.%04d", whole, fraction];
+}
+
+static NSDictionary<NSString *, NSURL *> *MADQL069CreateWorkerFixture(NSUInteger workerIndex) {
+	NSUInteger rowCount = MADQL069WorkerRowCount(workerIndex);
+	NSString *type = MADQL069WorkerAmountType(workerIndex);
+	NSMutableArray<NSString *> *inserts = [NSMutableArray arrayWithCapacity: rowCount];
+	for (NSUInteger rowIndex = 0; rowIndex < rowCount; rowIndex++) {
+		id amount = MADQL069WorkerExpectedAmount(workerIndex, rowIndex);
+		NSString *value = [amount isKindOfClass: [NSString class]] ? [NSString stringWithFormat: @"'%@'", amount]
+			: [amount isKindOfClass: [NSNull class]] ? @"NULL" : [amount description];
+		[inserts addObject: [NSString stringWithFormat: @"INSERT INTO T VALUES (%lld, %@, '%@');",
+							 MADQL069WorkerRowID(workerIndex, rowIndex), value,
+							 MADQL069WorkerLabel(workerIndex, rowIndex)]];
+	}
+	return MADQL069CreateT([NSString stringWithFormat: @"bug069-concurrent-%lu.sqlite3", (unsigned long)workerIndex],
+						   type, inserts);
+}
+
+@interface MADQL069ConcurrentWorker : NSObject
+@property (nonatomic, strong) MADQLBoundStatement *boundStatement;
+@property (nonatomic, strong) NSDictionary<NSString *, NSURL *> *urls;
+@property (nonatomic, assign) NSUInteger workerIndex;
+@property (nonatomic, assign) MADQL069WorkerMode mode;
+@property (nonatomic, strong) MADQL069Barrier *barrier;
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) BOOL succeeded;
+@property (nonatomic, copy) NSString *failure;
+- (void)run:(id)__unused unused;
+- (BOOL)isFinished;
+- (BOOL)isSucceeded;
+- (NSString *)failureMessage;
+@end
+
+@implementation MADQL069ConcurrentWorker
+- (void)run:(id)__unused unused {
+	@autoreleasepool {
+		BOOL succeeded = NO;
+		NSString *failure = nil;
+		@try {
+			NSUInteger mark = [MADQLTestWorkspaceObserver mark];
+			MADQLExecutionOptions *options = nil;
+			MADQLTestProvider *provider = nil;
+			if (self.mode == MADQL069WorkerModeCancelled) {
+				options = [[MADQLExecutionOptions alloc] init];
+				[options cancel];
+				provider = [[MADQLTestProvider alloc] init];
+			} else {
+				MADQL069GatingProvider *gating = [[MADQL069GatingProvider alloc] init];
+				gating.barrier = self.barrier;
+				gating.refuseConnections = (self.mode == MADQL069WorkerModeRefusedConnection);
+				provider = gating;
+			}
+			provider.urls = self.urls;
+			MADQLExecutor *executor = [[MADQLExecutor alloc] initWithBoundStatement: self.boundStatement
+																		 bindings: MADQLBindingsForSources(self.urls)
+																		 provider: provider
+																		  options: options];
+			NSError *error = nil;
+			MADQueryResult *result = [executor executeWithError: &error];
+			if (self.mode == MADQL069WorkerModeSuccess && result != nil) {
+				// Materializing rows releases the lazily owned result workspace.
+				(void)result.rows;
+			}
+			NSArray<NSString *> *paths = [MADQLTestWorkspaceObserver createdPathsSinceMark: mark];
+			NSString *leaked = nil;
+			BOOL removed = MADQLWorkspacePathsAllRemoved(paths, &leaked);
+			BOOL exact = NO;
+			if (self.mode == MADQL069WorkerModeCancelled) {
+				exact = (result == nil && error != nil &&
+						 [error.domain isEqualToString: MADQLErrorDomain] &&
+						 error.code == MADQLErrorCancelled &&
+						 [error.userInfo[MADQLDiagnosticCodeErrorKey] isEqualToString: @"E_CANCELLED"] &&
+						 paths.count == 0 && removed);
+				if (!exact) {
+					failure = [NSString stringWithFormat: @"worker %lu cancelled: result=%d error=%@ code=%ld paths=%lu removed=%d",
+							   (unsigned long)self.workerIndex, result != nil ? 1 : 0,
+							   error.localizedDescription ?: @"none", (long)error.code,
+							   (unsigned long)paths.count, removed ? 1 : 0];
+				}
+			} else if (self.mode == MADQL069WorkerModeRefusedConnection) {
+				BOOL barrierOK = !((MADQL069GatingProvider *)provider).barrierFailed;
+				exact = (barrierOK && result == nil && error != nil &&
+						 [error.domain isEqualToString: MADQLErrorDomain] &&
+						 error.code == MADQLErrorSource &&
+						 [error.userInfo[MADQLDiagnosticCodeErrorKey] isEqualToString: @"E_SOURCE"] &&
+						 paths.count > 0 && removed);
+				if (!exact) {
+					failure = [NSString stringWithFormat: @"worker %lu refused: barrier=%d result=%d error=%@ code=%ld paths=%lu removed=%d leaked=%@",
+							   (unsigned long)self.workerIndex, barrierOK ? 1 : 0, result != nil ? 1 : 0,
+							   error.localizedDescription ?: @"none", (long)error.code,
+							   (unsigned long)paths.count, removed ? 1 : 0, leaked ?: @"none"];
+				}
+			} else {
+				NSUInteger expectedRows = MADQL069WorkerRowCount(self.workerIndex);
+				MADQueryValueKind expectedKind = MADQL069WorkerAmountKind(self.workerIndex);
+				int16_t expectedScale = MADQL069WorkerAmountScale(self.workerIndex);
+				exact = (error == nil && result != nil && !result.truncated &&
+						 result.rowCount == expectedRows && result.returned == expectedRows &&
+						 result.columns.count == 3 &&
+						 result.columns[0].kind == MADQueryValueKindInteger && result.columns[0].scale == 0 &&
+						 result.columns[1].kind == expectedKind && result.columns[1].scale == expectedScale &&
+						 result.columns[2].kind == MADQueryValueKindText && result.columns[2].scale == 0 &&
+						 paths.count > 0 && removed);
+				for (NSUInteger rowIndex = 0; exact && rowIndex < expectedRows; rowIndex++) {
+					NSArray *row = [result rowAtIndex: rowIndex];
+					exact = (row.count == 3 &&
+							 [row[0] isKindOfClass: [NSNumber class]] &&
+							 [row[0] longLongValue] == MADQL069WorkerRowID(self.workerIndex, rowIndex) &&
+							 [row[2] isKindOfClass: [NSString class]] &&
+							 [row[2] isEqualToString: MADQL069WorkerLabel(self.workerIndex, rowIndex)]);
+					if (!exact) break;
+					id expectedAmount = MADQL069WorkerExpectedAmount(self.workerIndex, rowIndex);
+					if (expectedAmount == [NSNull null]) {
+						exact = (row[1] == [NSNull null]);
+					} else if (expectedKind == MADQueryValueKindInteger) {
+						exact = ([row[1] isKindOfClass: [NSNumber class]] &&
+								 [row[1] longLongValue] == [expectedAmount longLongValue]);
+					} else {
+						exact = ([row[1] isKindOfClass: [NSString class]] &&
+								 [row[1] isEqualToString: expectedAmount]);
+					}
+				}
+				if (!exact) {
+					failure = [NSString stringWithFormat: @"worker %lu success: rows=%lu/%lu cols=%@ expectedKind=%@:%d paths=%lu removed=%d leaked=%@ error=%@ firstRow=%@",
+							   (unsigned long)self.workerIndex, (unsigned long)(result ? result.returned : 0),
+							   (unsigned long)expectedRows, result ? MADQL069ColumnSignature(result) : @"(nil)",
+							   MADQueryValueTypeName(expectedKind), (int)expectedScale,
+							   (unsigned long)paths.count, removed ? 1 : 0, leaked ?: @"none",
+							   error.localizedDescription ?: @"none",
+							   (result && result.returned > 0) ? [result rowAtIndex: 0] : @[]];
+				}
+			}
+			succeeded = exact;
+		} @catch (NSException *exception) {
+			succeeded = NO;
+			failure = [NSString stringWithFormat: @"worker %lu exception: %@", (unsigned long)self.workerIndex,
+					   exception.reason ?: exception.name];
+		}
+		@synchronized(self) {
+			self.succeeded = succeeded;
+			self.failure = failure;
+		}
+	}
+	// Publish completion only after the autorelease pool and its temporaries are gone.
+	@synchronized(self) { self.finished = YES; }
+}
+- (BOOL)isFinished {
+	@synchronized(self) { return self.finished; }
+}
+- (BOOL)isSucceeded {
+	@synchronized(self) { return self.succeeded; }
+}
+- (NSString *)failureMessage {
+	NSString *failure = nil;
+	@synchronized(self) {
+		failure = self.failure;
+#if !__has_feature(objc_arc)
+		failure = [[failure retain] autorelease];
+#endif
+	}
+	return failure;
+}
+@end
+
+static NSArray<NSString *> *MADQL069RunSequentialChecks(void) {
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	NSString *query = @"SELECT t.id AS id, t.amount AS amount, t.label AS label FROM t.T AS t ORDER BY t.id ASC;";
+	NSDictionary<NSString *, NSURL *> *urlA = MADQL069CreateT(@"bug069-seq-a.sqlite3", @"NUMERIC(12,2)", @[
+		@"INSERT INTO T VALUES (1, '12.34', 'two-scale'), (2, '0.10', 'second');"]);
+	NSDictionary<NSString *, NSURL *> *urlB = MADQL069CreateT(@"bug069-seq-b.sqlite3", @"NUMERIC(18,4)", @[
+		@"INSERT INTO T VALUES (1, '12.3456', 'four-scale'), (2, '0.1000', 'second');"]);
+	NSDictionary<NSString *, NSURL *> *urlC = MADQL069CreateT(@"bug069-seq-c.sqlite3", @"INTEGER", @[
+		@"INSERT INTO T VALUES (1, 7, 'integer'), (2, 0, 'second');"]);
+	NSDictionary<NSString *, NSURL *> *urlD = MADQL069CreateT(@"bug069-seq-d.sqlite3", @"NUMERIC(18,4)", @[
+		@"INSERT INTO T VALUES (1, NULL, 'null-value'), (2, '0.2500', 'second');"]);
+	NSDictionary<NSString *, NSURL *> *urlE = MADQL069CreateT(@"bug069-seq-e.sqlite3", @"NUMERIC(12,2)", @[]);
+	NSDictionary<NSString *, NSURL *> *urlBad = MADQL069CreateT(@"bug069-seq-bad.sqlite3", @"NUMERIC(12,2)", @[]);
+	sqlite3 *badDB = NULL;
+	if (sqlite3_open([urlBad[@"t"] path].UTF8String, &badDB) == SQLITE_OK) {
+		sqlite3_exec(badDB, "DROP TABLE T;", NULL, NULL, NULL);
+		sqlite3_close(badDB);
+	}
+
+	NSString *columnsA = @"id:(Integer,0),amount:(Number,2),label:(String,0)";
+	NSString *rowsA = @"[1,12.34,two-scale][2,0.10,second]";
+	NSString *columnsB = @"id:(Integer,0),amount:(Number,4),label:(String,0)";
+	NSString *rowsB = @"[1,12.3456,four-scale][2,0.1000,second]";
+	NSString *columnsC = @"id:(Integer,0),amount:(Integer,0),label:(String,0)";
+	NSString *rowsC = @"[1,7,integer][2,0,second]";
+	NSString *columnsD = @"id:(Integer,0),amount:(Number,4),label:(String,0)";
+	NSString *rowsD = @"[1,NULL,null-value][2,0.2500,second]";
+	NSString *columnsE = @"id:(Integer,0),amount:(Number,2),label:(String,0)";
+
+	NSArray<NSDictionary *> *cases = @[
+		@{ @"name": @"A", @"urls": urlA, @"columns": columnsA, @"rows": rowsA, @"count": @2 },
+		@{ @"name": @"B", @"urls": urlB, @"columns": columnsB, @"rows": rowsB, @"count": @2 },
+		@{ @"name": @"C", @"urls": urlC, @"columns": columnsC, @"rows": rowsC, @"count": @2 },
+		@{ @"name": @"D", @"urls": urlD, @"columns": columnsD, @"rows": rowsD, @"count": @2 },
+		@{ @"name": @"E", @"urls": urlE, @"columns": columnsE, @"rows": @"", @"count": @0 },
+	];
+
+	// Fresh independent bindings establish control signatures for every fixture.
+	NSMutableDictionary<NSString *, NSString *> *controls = [NSMutableDictionary dictionary];
+	for (NSDictionary *item in cases) {
+		NSString *itemName = item[@"name"];
+		NSDictionary<NSString *, NSURL *> *itemURLs = item[@"urls"];
+		NSString *itemColumns = item[@"columns"];
+		NSString *itemRows = item[@"rows"];
+		NSUInteger itemCount = [item[@"count"] unsignedIntegerValue];
+		MADQLStatementParseResult *parsed = MADQLParseStatement(query);
+		if (!parsed.succeeded) {
+			MADQL069AddFailure(failures, [NSString stringWithFormat: @"fresh %@ parse failed: %@", itemName, parsed.diagnostics]);
+			continue;
+		}
+		MADQLBoundStatement *control = [MADQLBinder bindStatement: parsed.statement
+														 bindings: MADQLBindingsForSources(itemURLs)
+														  catalog: nil];
+		if (!control.succeeded) {
+			MADQL069AddFailure(failures, [NSString stringWithFormat: @"fresh %@ bind failed: %@", itemName, control.diagnostics]);
+			continue;
+		}
+		NSString *before = MADQL069BoundFingerprint(control);
+		NSError *error = nil;
+		MADQueryResult *result = MADQL069ExecuteBound(control, itemURLs, nil, &error, nil);
+		if (MADQL069CheckResult([@"fresh-" stringByAppendingString: itemName], result, error,
+								itemColumns, itemRows, itemCount, failures)) {
+			controls[itemName] = MADQL069ResultSignature(result);
+		}
+		MADQL069CheckBoundUnchanged([@"fresh-" stringByAppendingString: itemName], control, before, failures);
+	}
+
+	// One shared structurally bound statement reused with a new executor per execution.
+	MADQLStatementParseResult *sharedParsed = MADQLParseStatement(query);
+	if (!sharedParsed.succeeded) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"shared parse failed: %@", sharedParsed.diagnostics]);
+		return failures;
+	}
+	MADQLBoundStatement *shared = [MADQLBinder bindStatement: sharedParsed.statement
+													bindings: MADQLBindingsForSources(urlA)
+													 catalog: nil];
+	if (!shared.succeeded) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"shared bind failed: %@", shared.diagnostics]);
+		return failures;
+	}
+	MADQLBoundNode *sharedRoot = shared.nodesByID[shared.rootNodeID];
+	for (MADQLBoundOutput *output in sharedRoot.outputs ?: @[]) {
+		if (output.kind != MADQueryValueKindUnknown || output.scale != 0) {
+			MADQL069AddFailure(failures, [NSString stringWithFormat: @"shared bind should leave output %@ Unknown/0, got %@/%d",
+										  output.key, MADQueryValueTypeName(output.kind), (int)output.scale]);
+		}
+	}
+	NSString *sharedBefore = MADQL069BoundFingerprint(shared);
+	NSUInteger sequence[] = { 0, 1, 2, 1, 0, 3, 4, 0, 1 };
+	for (NSUInteger i = 0; i < sizeof(sequence) / sizeof(sequence[0]); i++) {
+		NSDictionary *item = cases[sequence[i]];
+		NSString *itemName = item[@"name"];
+		NSDictionary<NSString *, NSURL *> *itemURLs = item[@"urls"];
+		NSString *itemColumns = item[@"columns"];
+		NSString *itemRows = item[@"rows"];
+		NSUInteger itemCount = [item[@"count"] unsignedIntegerValue];
+		NSError *error = nil;
+		MADQueryResult *result = MADQL069ExecuteBound(shared, itemURLs, nil, &error, nil);
+		NSString *label = [NSString stringWithFormat: @"shared-on-%@#%lu", itemName, (unsigned long)i];
+		if (MADQL069CheckResult(label, result, error, itemColumns, itemRows, itemCount, failures)) {
+			NSString *control = controls[itemName];
+			if (control != nil && ![MADQL069ResultSignature(result) isEqualToString: control]) {
+				MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: signature %@ differs from fresh control %@",
+											  label, MADQL069ResultSignature(result), control]);
+			}
+		}
+		MADQL069CheckBoundUnchanged(label, shared, sharedBefore, failures);
+	}
+
+	// Failed execution followed by successful execution on the same shared statement.
+	{
+		NSError *error = nil;
+		MADQueryResult *result = MADQL069ExecuteBound(shared, urlBad, nil, &error, nil);
+		MADQL069CheckError(@"shared-on-bad-source", result, error, MADQLErrorSource, @"E_SOURCE", nil, failures);
+		MADQL069CheckBoundUnchanged(@"shared-on-bad-source", shared, sharedBefore, failures);
+		error = nil;
+		result = MADQL069ExecuteBound(shared, urlA, nil, &error, nil);
+		MADQL069CheckResult(@"shared-on-A-after-failure", result, error, columnsA, rowsA, 2, failures);
+		MADQL069CheckBoundUnchanged(@"shared-on-A-after-failure", shared, sharedBefore, failures);
+	}
+	// Cancelled execution followed by successful execution on the same shared statement.
+	{
+		MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+		[options cancel];
+		NSError *error = nil;
+		MADQueryResult *result = MADQL069ExecuteBound(shared, urlA, options, &error, nil);
+		MADQL069CheckError(@"shared-cancelled", result, error, MADQLErrorCancelled, @"E_CANCELLED", nil, failures);
+		MADQL069CheckBoundUnchanged(@"shared-cancelled", shared, sharedBefore, failures);
+		error = nil;
+		result = MADQL069ExecuteBound(shared, urlB, nil, &error, nil);
+		MADQL069CheckResult(@"shared-on-B-after-cancel", result, error, columnsB, rowsB, 2, failures);
+		MADQL069CheckBoundUnchanged(@"shared-on-B-after-cancel", shared, sharedBefore, failures);
+	}
+
+	// Integer-first then four-decimal then two-decimal through one shared statement.
+	MADQLStatementParseResult *cfParsed = MADQLParseStatement(query);
+	MADQLBoundStatement *sharedCF = [MADQLBinder bindStatement: cfParsed.statement
+													  bindings: MADQLBindingsForSources(urlC)
+													   catalog: nil];
+	NSString *cfBefore = MADQL069BoundFingerprint(sharedCF);
+	NSError *cfError = nil;
+	MADQueryResult *cfResult = MADQL069ExecuteBound(sharedCF, urlC, nil, &cfError, nil);
+	MADQL069CheckResult(@"sharedCB-on-C", cfResult, cfError, columnsC, rowsC, 2, failures);
+	cfError = nil;
+	cfResult = MADQL069ExecuteBound(sharedCF, urlB, nil, &cfError, nil);
+	MADQL069CheckResult(@"sharedCB-on-B", cfResult, cfError, columnsB, rowsB, 2, failures);
+	cfError = nil;
+	cfResult = MADQL069ExecuteBound(sharedCF, urlA, nil, &cfError, nil);
+	MADQL069CheckResult(@"sharedCB-on-A", cfResult, cfError, columnsA, rowsA, 2, failures);
+	MADQL069CheckBoundUnchanged(@"sharedCB", sharedCF, cfBefore, failures);
+
+	// One executor reused sequentially while its provider swaps fixtures.
+	MADQLStatementParseResult *sameParsed = MADQLParseStatement(query);
+	MADQLBoundStatement *sameBound = [MADQLBinder bindStatement: sameParsed.statement
+													   bindings: MADQLBindingsForSources(urlA)
+														catalog: nil];
+	NSString *sameBefore = MADQL069BoundFingerprint(sameBound);
+	MADQLTestProvider *mutableProvider = [[MADQLTestProvider alloc] init];
+	mutableProvider.urls = urlA;
+	MADQLExecutor *sameExecutor = [[MADQLExecutor alloc] initWithBoundStatement: sameBound
+																	 bindings: MADQLBindingsForSources(urlA)
+																	 provider: mutableProvider
+																	  options: nil];
+	NSUInteger sameSequence[] = { 0, 1, 2, 3, 4, 0, 1 };
+	for (NSUInteger i = 0; i < sizeof(sameSequence) / sizeof(sameSequence[0]); i++) {
+		NSDictionary *item = cases[sameSequence[i]];
+		NSString *itemName = item[@"name"];
+		NSDictionary<NSString *, NSURL *> *itemURLs = item[@"urls"];
+		NSString *itemColumns = item[@"columns"];
+		NSString *itemRows = item[@"rows"];
+		NSUInteger itemCount = [item[@"count"] unsignedIntegerValue];
+		mutableProvider.urls = itemURLs;
+		NSError *error = nil;
+		MADQueryResult *result = [sameExecutor executeWithError: &error];
+		NSString *label = [NSString stringWithFormat: @"same-executor-%@#%lu", itemName, (unsigned long)i];
+		if (MADQL069CheckResult(label, result, error, itemColumns, itemRows, itemCount, failures)) {
+			NSString *control = controls[itemName];
+			if (control != nil && ![MADQL069ResultSignature(result) isEqualToString: control]) {
+				MADQL069AddFailure(failures, [NSString stringWithFormat: @"%@: signature %@ differs from fresh control %@",
+											  label, MADQL069ResultSignature(result), control]);
+			}
+		}
+		MADQL069CheckBoundUnchanged(label, sameBound, sameBefore, failures);
+	}
+	return failures;
+}
+
+static NSArray<NSString *> *MADQL069RunImmutabilityChecks(void) {
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	NSDictionary<NSString *, NSURL *> *urlA = MADQL069CreateT(@"bug069-imm-a.sqlite3", @"NUMERIC(12,2)", @[
+		@"INSERT INTO T VALUES (1, '12.34', 'two-scale'), (2, '0.10', 'second');"]);
+	NSDictionary<NSString *, NSURL *> *urlB = MADQL069CreateT(@"bug069-imm-b.sqlite3", @"NUMERIC(18,4)", @[
+		@"INSERT INTO T VALUES (1, '12.3456', 'four-scale'), (2, '0.1000', 'second');"]);
+	NSDictionary<NSString *, NSURL *> *urlBad = MADQL069CreateT(@"bug069-imm-bad.sqlite3", @"NUMERIC(12,2)", @[]);
+	sqlite3 *badDB = NULL;
+	if (sqlite3_open([urlBad[@"t"] path].UTF8String, &badDB) == SQLITE_OK) {
+		sqlite3_exec(badDB, "DROP TABLE T;", NULL, NULL, NULL);
+		sqlite3_close(badDB);
+	}
+	NSString *query = @"WITH D AS (SELECT a.id AS id, a.amount AS amount FROM t.T AS a) "
+					  @"SELECT d.id AS id, d.amount AS amount FROM D AS d ORDER BY d.id ASC;";
+	MADQLStatementParseResult *parsed = MADQLParseStatement(query);
+	if (!parsed.succeeded) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"immutability parse failed: %@", parsed.diagnostics]);
+		return failures;
+	}
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement: parsed.statement
+												   bindings: MADQLBindingsForSources(urlA)
+													catalog: nil];
+	if (!bound.succeeded) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"immutability bind failed: %@", bound.diagnostics]);
+		return failures;
+	}
+	if (bound.nodesByID.count < 2 || bound.orderedNodes.count < 2) {
+		MADQL069AddFailure(failures, @"immutability query should bind multiple nested nodes");
+	}
+	NSString *columns2 = @"id:(Integer,0),amount:(Number,2)";
+	NSString *rows2 = @"[1,12.34][2,0.10]";
+	NSString *columns4 = @"id:(Integer,0),amount:(Number,4)";
+	NSString *rows4 = @"[1,12.3456][2,0.1000]";
+	NSString *before = MADQL069BoundFingerprint(bound);
+	NSError *error = nil;
+	MADQueryResult *result = MADQL069ExecuteBound(bound, urlA, nil, &error, nil);
+	MADQL069CheckResult(@"immutable-success-A", result, error, columns2, rows2, 2, failures);
+	MADQL069CheckBoundUnchanged(@"immutable-success-A", bound, before, failures);
+	error = nil;
+	result = MADQL069ExecuteBound(bound, urlB, nil, &error, nil);
+	MADQL069CheckResult(@"immutable-success-B", result, error, columns4, rows4, 2, failures);
+	MADQL069CheckBoundUnchanged(@"immutable-success-B", bound, before, failures);
+	error = nil;
+	result = MADQL069ExecuteBound(bound, urlBad, nil, &error, nil);
+	MADQL069CheckError(@"immutable-failure", result, error, MADQLErrorSource, @"E_SOURCE", nil, failures);
+	MADQL069CheckBoundUnchanged(@"immutable-failure", bound, before, failures);
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	[options cancel];
+	error = nil;
+	result = MADQL069ExecuteBound(bound, urlB, options, &error, nil);
+	MADQL069CheckError(@"immutable-cancel", result, error, MADQLErrorCancelled, @"E_CANCELLED", nil, failures);
+	MADQL069CheckBoundUnchanged(@"immutable-cancel", bound, before, failures);
+	for (NSUInteger i = 0; i < 6; i++) {
+		BOOL useB = (i % 2) == 1;
+		error = nil;
+		result = MADQL069ExecuteBound(bound, useB ? urlB : urlA, nil, &error, nil);
+		MADQL069CheckResult([NSString stringWithFormat: @"immutable-repeat-%lu", (unsigned long)i], result, error,
+							useB ? columns4 : columns2, useB ? rows4 : rows2, 2, failures);
+		MADQL069CheckBoundUnchanged([NSString stringWithFormat: @"immutable-repeat-%lu", (unsigned long)i],
+									bound, before, failures);
+	}
+
+	// Catalog-bound immutable statement also stays unchanged across execution.
+	MADQLTestCatalog *catalog = [[MADQLTestCatalog alloc] init];
+	catalog.tables = @{ @"t": @[ MADQLTable(@"T", @[
+		MADQLField(@"id", @"Integer", MADQueryValueKindInteger),
+		MADQLField(@"amount", @"Numeric(18,4)", MADQueryValueKindNumber),
+		MADQLField(@"label", @"String", MADQueryValueKindText),
+	]) ] };
+	NSString *simpleQuery = @"SELECT t.id AS id, t.amount AS amount, t.label AS label FROM t.T AS t ORDER BY t.id ASC;";
+	MADQLStatementParseResult *catalogParsed = MADQLParseStatement(simpleQuery);
+	MADQLBoundStatement *catalogBound = [MADQLBinder bindStatement: catalogParsed.statement
+														  bindings: MADQLBindingsForSources(urlA)
+														   catalog: catalog];
+	if (!catalogBound.succeeded) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"catalog bind failed: %@", catalogBound.diagnostics]);
+	} else {
+		NSString *catalogBefore = MADQL069BoundFingerprint(catalogBound);
+		error = nil;
+		result = MADQL069ExecuteBound(catalogBound, urlA, nil, &error, nil);
+		MADQL069CheckResult(@"immutable-catalog-A", result, error,
+							@"id:(Integer,0),amount:(Number,4),label:(String,0)",
+							@"[1,12.3400,two-scale][2,0.1000,second]", 2, failures);
+		MADQL069CheckBoundUnchanged(@"immutable-catalog-A", catalogBound, catalogBefore, failures);
+	}
+
+	// Non-identity finalization (used by authoring stable-ID adoption) returns a new
+	// immutable statement without changing the receiver or its referenced AST.
+	{
+		NSMutableDictionary<NSString *, NSString *> *mapping = [NSMutableDictionary dictionary];
+		NSUInteger remapIndex = 0;
+		for (MADQLBoundNode *node in bound.orderedNodes) {
+			mapping[node.nodeID] = [NSString stringWithFormat: @"q%lu", (unsigned long)(remapIndex++ + 20)];
+		}
+		NSError *remapError = nil;
+		MADQLBoundStatement *adopted = [bound madql_boundStatementByRemappingNodeIDs: mapping error: &remapError];
+		if (adopted == nil) {
+			MADQL069AddFailure(failures, [NSString stringWithFormat: @"remapping returned nil: %@", remapError]);
+		} else {
+			if (adopted == bound) MADQL069AddFailure(failures, @"remapping must return a new bound statement");
+			if (![adopted.rootNodeID isEqualToString: mapping[bound.rootNodeID] ?: bound.rootNodeID]) {
+				MADQL069AddFailure(failures, [NSString stringWithFormat: @"remapped root=%@ expected=%@",
+											  adopted.rootNodeID, mapping[bound.rootNodeID]]);
+			}
+			if (adopted.statement != bound.statement) {
+				MADQL069AddFailure(failures, @"remapping should reuse the read-only parsed AST");
+			}
+			for (MADQLBoundNode *oldNode in bound.orderedNodes) {
+				NSString *newID = mapping[oldNode.nodeID];
+				MADQLBoundNode *newNode = adopted.nodesByID[newID];
+				if (newNode == nil) {
+					MADQL069AddFailure(failures, [NSString stringWithFormat: @"remapped node %@ missing", newID]);
+					continue;
+				}
+				if (![newNode.nodeID isEqualToString: newID] || newNode.query != oldNode.query) {
+					MADQL069AddFailure(failures, [NSString stringWithFormat: @"remapped node %@ identity mismatch", newID]);
+				}
+				NSArray<MADQueryColumn *> *oldColumns = bound.columnsByNodeID[oldNode.nodeID];
+				NSArray<MADQueryColumn *> *newColumns = adopted.columnsByNodeID[newID];
+				if (oldColumns.count != newColumns.count || !oldColumns.firstObject || !newColumns.firstObject ||
+					oldColumns.firstObject.kind != newColumns.firstObject.kind ||
+					oldColumns.firstObject.scale != newColumns.firstObject.scale) {
+					MADQL069AddFailure(failures, [NSString stringWithFormat: @"remapped columns mismatch for %@", newID]);
+				}
+				for (NSUInteger i = 0; i < oldNode.outputs.count && i < newNode.outputs.count; i++) {
+					MADQLBoundOutput *oldOut = oldNode.outputs[i];
+					MADQLBoundOutput *newOut = newNode.outputs[i];
+					NSString *expectedIdentifier = oldOut.identifier;
+					NSString *prefix = [oldNode.nodeID stringByAppendingString: @"."];
+					if ([expectedIdentifier hasPrefix: prefix]) {
+						expectedIdentifier = [newID stringByAppendingFormat: @".%@",
+											  [expectedIdentifier substringFromIndex: prefix.length]];
+					}
+					if (![newOut.identifier isEqualToString: expectedIdentifier] ||
+						![newOut.key isEqualToString: oldOut.key] ||
+						newOut.expression != oldOut.expression) {
+						MADQL069AddFailure(failures, [NSString stringWithFormat: @"remapped output mismatch %@->%@",
+													  oldOut.identifier, newOut.identifier]);
+					}
+				}
+				NSMutableArray<NSString *> *expectedDeps = [NSMutableArray array];
+				for (NSString *dep in oldNode.dependencies) {
+					[expectedDeps addObject: mapping[dep] ?: dep];
+				}
+				if (![[NSSet setWithArray: newNode.dependencies] isEqualToSet: [NSSet setWithArray: expectedDeps]]) {
+					MADQL069AddFailure(failures, [NSString stringWithFormat: @"remapped dependencies mismatch for %@", newID]);
+				}
+				for (MADQLBoundInput *input in newNode.inputs) {
+					if (input.upstreamNodeID != nil && mapping[input.upstreamNodeID] != nil) {
+						MADQL069AddFailure(failures, [NSString stringWithFormat: @"remapped input upstream %@ was not mapped",
+													  input.upstreamNodeID]);
+					}
+				}
+			}
+			MADQL069CheckBoundUnchanged(@"source-bound-after-remap", bound, before, failures);
+			// The original bound's summary must also differ only in the new object; executing
+			// the adopted statement resolves metadata identically to the source statement.
+			remapError = nil;
+			MADQueryResult *remappedResult = MADQL069ExecuteBound(adopted, urlB, nil, &remapError, nil);
+			MADQL069CheckResult(@"remapped-execute-B", remappedResult, remapError, columns4, rows4, 2, failures);
+			remapError = nil;
+			remappedResult = MADQL069ExecuteBound(adopted, urlA, nil, &remapError, nil);
+			MADQL069CheckResult(@"remapped-execute-A", remappedResult, remapError, columns2, rows2, 2, failures);
+		}
+		// Colliding new IDs are refused and leave the receiver unchanged.
+		NSMutableDictionary<NSString *, NSString *> *collision = [NSMutableDictionary dictionary];
+		for (MADQLBoundNode *node in bound.orderedNodes) collision[node.nodeID] = @"qX";
+		remapError = nil;
+		MADQLBoundStatement *collided = [bound madql_boundStatementByRemappingNodeIDs: collision error: &remapError];
+		if (collided != nil || remapError == nil ||
+			![remapError.domain isEqualToString: MADQLErrorDomain] || remapError.code != MADQLErrorInternal) {
+			MADQL069AddFailure(failures, @"colliding remap must fail with an internal MADQLError");
+		}
+		MADQL069CheckBoundUnchanged(@"source-bound-after-collision", bound, before, failures);
+	}
+	return failures;
+}
+
+static NSArray<NSString *> *MADQL069RunCompoundChecks(void) {
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	// Set-operation statement with a structural bind: operand and compound kinds/scales resolve at execution.
+	NSDictionary<NSString *, NSURL *> *soA = MADQL069CreateCompound(@"bug069-so-a.sqlite3",
+		@"NUMERIC(12,2)", @"NUMERIC(12,2)",
+		@[ @"INSERT INTO L VALUES (1, '12.34'), (2, '0.10');" ],
+		@[ @"INSERT INTO R VALUES (3, '1.20'), (4, '0.00');" ]);
+	NSDictionary<NSString *, NSURL *> *soB = MADQL069CreateCompound(@"bug069-so-b.sqlite3",
+		@"NUMERIC(18,4)", @"NUMERIC(18,4)",
+		@[ @"INSERT INTO L VALUES (1, '12.3456');" ],
+		@[ @"INSERT INTO R VALUES (3, '1.2000');" ]);
+	NSDictionary<NSString *, NSURL *> *soMix = MADQL069CreateCompound(@"bug069-so-mix.sqlite3",
+		@"NUMERIC(18,4)", @"NUMERIC(12,2)",
+		@[ @"INSERT INTO L VALUES (1, '12.3456');" ],
+		@[ @"INSERT INTO R VALUES (3, '1.20');" ]);
+	NSDictionary<NSString *, NSURL *> *soBad = MADQL069CreateCompound(@"bug069-so-bad.sqlite3",
+		@"INTEGER", @"TEXT",
+		@[ @"INSERT INTO L VALUES (1, 7);" ],
+		@[ @"INSERT INTO R VALUES (3, 'text');" ]);
+	NSString *compoundQuery =
+		@"SELECT l.id AS id, l.amount AS amount FROM t.L AS l "
+		@"UNION ALL SELECT r.id AS id, r.amount AS amount FROM t.R AS r ORDER BY id ASC;";
+	MADQLStatementParseResult *compoundParsed = MADQLParseStatement(compoundQuery);
+	if (!compoundParsed.succeeded) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"compound parse failed: %@", compoundParsed.diagnostics]);
+	} else {
+		MADQLBoundStatement *bound = [MADQLBinder bindStatement: compoundParsed.statement
+													   bindings: MADQLBindingsForSources(soA)
+														catalog: nil];
+		if (!bound.succeeded) {
+			MADQL069AddFailure(failures, [NSString stringWithFormat: @"compound bind failed: %@", bound.diagnostics]);
+		} else {
+			NSString *before = MADQL069BoundFingerprint(bound);
+			NSError *error = nil;
+			MADQueryResult *result = MADQL069ExecuteBound(bound, soA, nil, &error, nil);
+			MADQL069CheckResult(@"compound-A", result, error,
+								@"id:(Integer,0),amount:(Number,2)",
+								@"[1,12.34][2,0.10][3,1.20][4,0.00]", 4, failures);
+			MADQL069CheckBoundUnchanged(@"compound-A", bound, before, failures);
+			error = nil;
+			result = MADQL069ExecuteBound(bound, soB, nil, &error, nil);
+			MADQL069CheckResult(@"compound-B", result, error,
+								@"id:(Integer,0),amount:(Number,4)",
+								@"[1,12.3456][3,1.2000]", 2, failures);
+			MADQL069CheckBoundUnchanged(@"compound-B", bound, before, failures);
+			error = nil;
+			result = MADQL069ExecuteBound(bound, soMix, nil, &error, nil);
+			MADQL069CheckResult(@"compound-mixed-scales", result, error,
+								@"id:(Integer,0),amount:(Number,4)",
+								@"[1,12.3456][3,1.2000]", 2, failures);
+			MADQL069CheckBoundUnchanged(@"compound-mixed-scales", bound, before, failures);
+			error = nil;
+			result = MADQL069ExecuteBound(bound, soBad, nil, &error, nil);
+			MADQL069CheckError(@"compound-incompatible", result, error,
+							   MADQLErrorType, @"E_TYPE", @"incompatible_types", failures);
+			MADQL069CheckBoundUnchanged(@"compound-incompatible", bound, before, failures);
+			error = nil;
+			result = MADQL069ExecuteBound(bound, soB, nil, &error, nil);
+			MADQL069CheckResult(@"compound-B-after-refusal", result, error,
+								@"id:(Integer,0),amount:(Number,4)",
+								@"[1,12.3456][3,1.2000]", 2, failures);
+			MADQL069CheckBoundUnchanged(@"compound-B-after-refusal", bound, before, failures);
+		}
+		// All-untyped-NULL compound remains refused at bind time.
+		NSString *nullCompound = @"SELECT NULL AS v FROM t.L AS l UNION ALL SELECT NULL AS v FROM t.R AS r ORDER BY v ASC;";
+		MADQLStatementParseResult *nullParsed = MADQLParseStatement(nullCompound);
+		if (!nullParsed.succeeded) {
+			MADQL069AddFailure(failures, [NSString stringWithFormat: @"null compound should parse: %@", nullParsed.diagnostics]);
+		} else {
+			MADQLBoundStatement *nullBound = [MADQLBinder bindStatement: nullParsed.statement
+															   bindings: MADQLBindingsForSources(soA)
+																catalog: nil];
+			BOOL found = NO;
+			for (MADQLDiagnostic *diagnostic in nullBound.diagnostics) {
+				if ([diagnostic.code isEqualToString: @"E_TYPE"] &&
+					[diagnostic.reason isEqualToString: @"untyped_null"]) {
+					found = YES;
+				}
+			}
+			if (nullBound.succeeded || !found) {
+				MADQL069AddFailure(failures, [NSString stringWithFormat: @"all-NULL compound refusal lost: %@", nullBound.diagnostics]);
+			}
+		}
+	}
+
+	// Multi-source composition: alpha (join Orders/Lines) LEFT JOIN beta Accounts.
+	NSArray<NSString *> *betaStatements = @[
+		@"CREATE TABLE Accounts(AccountId INTEGER PRIMARY KEY, Email TEXT);",
+		@"INSERT INTO Accounts VALUES (100, 'north@example.invalid');",
+	];
+	NSMutableArray<NSString *> *alphaStatements1 = [NSMutableArray arrayWithObjects:
+		@"CREATE TABLE Orders(OrderId INTEGER PRIMARY KEY, OrderCode TEXT, OrderDay TEXT, AccountId INTEGER);",
+		@"CREATE TABLE Lines(OrderId INTEGER, Item TEXT, Qty INTEGER, LineTotal NUMERIC(12,2));",
+		@"INSERT INTO Orders VALUES (1, 'K-1', '2026-02-01', 100);",
+		@"INSERT INTO Lines VALUES (1, 'Bolt', 1, 50.00), (1, 'Nut', 2, 120.00), (1, 'Washer', 1, 30.00);",
+		nil];
+	NSMutableArray<NSString *> *alphaStatements2 = [NSMutableArray arrayWithObjects:
+		@"CREATE TABLE Orders(OrderId INTEGER PRIMARY KEY, OrderCode TEXT, OrderDay TEXT, AccountId INTEGER);",
+		@"CREATE TABLE Lines(OrderId INTEGER, Item TEXT, Qty INTEGER, LineTotal NUMERIC(18,4));",
+		@"INSERT INTO Orders VALUES (1, 'K-1', '2026-02-01', 100);",
+		@"INSERT INTO Lines VALUES (1, 'Bolt', 1, '50.1250'), (1, 'Nut', 2, '120.0625'), (1, 'Washer', 1, '30.0000');",
+		nil];
+	NSDictionary<NSString *, NSURL *> *urls1 = @{
+		@"alpha": MADQLCreateSQLiteFile(@"bug069-comp-alpha1.sqlite3", alphaStatements1),
+		@"beta": MADQLCreateSQLiteFile(@"bug069-comp-beta1.sqlite3", betaStatements),
+	};
+	NSDictionary<NSString *, NSURL *> *urls2 = @{
+		@"alpha": MADQLCreateSQLiteFile(@"bug069-comp-alpha2.sqlite3", alphaStatements2),
+		@"beta": MADQLCreateSQLiteFile(@"bug069-comp-beta2.sqlite3", betaStatements),
+	};
+	NSString *composedQuery =
+		@"SELECT o.OrderCode AS code, l.Item AS item, l.LineTotal AS lineTotal, a.Email AS email "
+		@"FROM alpha.Orders AS o INNER JOIN alpha.Lines AS l ON o.OrderId = l.OrderId "
+		@"LEFT OUTER JOIN beta.Accounts AS a ON o.AccountId = a.AccountId "
+		@"WHERE o.OrderId = 1 ORDER BY l.Item ASC;";
+	MADQLStatementParseResult *composedParsed = MADQLParseStatement(composedQuery);
+	if (!composedParsed.succeeded) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"composed parse failed: %@", composedParsed.diagnostics]);
+	} else {
+		MADQLBoundStatement *bound = [MADQLBinder bindStatement: composedParsed.statement
+													   bindings: MADQLBindingsForSources(urls1)
+														catalog: nil];
+		if (!bound.succeeded) {
+			MADQL069AddFailure(failures, [NSString stringWithFormat: @"composed bind failed: %@", bound.diagnostics]);
+		} else {
+			if (bound.nodesByID.count < 2) {
+				MADQL069AddFailure(failures, @"composed query should bind multiple nodes");
+			}
+			NSString *before = MADQL069BoundFingerprint(bound);
+			NSError *error = nil;
+			MADQueryResult *result = MADQL069ExecuteBound(bound, urls1, nil, &error, nil);
+			MADQL069CheckResult(@"composed-scale2", result, error,
+								@"code:(String,0),item:(String,0),lineTotal:(Number,2),email:(String,0)",
+								@"[K-1,Bolt,50.00,north@example.invalid][K-1,Nut,120.00,north@example.invalid][K-1,Washer,30.00,north@example.invalid]",
+								3, failures);
+			MADQL069CheckBoundUnchanged(@"composed-scale2", bound, before, failures);
+			error = nil;
+			result = MADQL069ExecuteBound(bound, urls2, nil, &error, nil);
+			MADQL069CheckResult(@"composed-scale4", result, error,
+								@"code:(String,0),item:(String,0),lineTotal:(Number,4),email:(String,0)",
+								@"[K-1,Bolt,50.1250,north@example.invalid][K-1,Nut,120.0625,north@example.invalid][K-1,Washer,30.0000,north@example.invalid]",
+								3, failures);
+			MADQL069CheckBoundUnchanged(@"composed-scale4", bound, before, failures);
+			error = nil;
+			result = MADQL069ExecuteBound(bound, urls1, nil, &error, nil);
+			MADQL069CheckResult(@"composed-scale2-again", result, error,
+								@"code:(String,0),item:(String,0),lineTotal:(Number,2),email:(String,0)",
+								@"[K-1,Bolt,50.00,north@example.invalid][K-1,Nut,120.00,north@example.invalid][K-1,Washer,30.00,north@example.invalid]",
+								3, failures);
+			MADQL069CheckBoundUnchanged(@"composed-scale2-again", bound, before, failures);
+		}
+	}
+	return failures;
+}
+
+static NSArray<NSString *> *MADQL069RunConcurrentChecks(void) {
+	[MADQLTestWorkspaceObserver install];
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	NSString *query = @"SELECT t.id AS id, t.amount AS amount, t.label AS label FROM t.T AS t ORDER BY t.id ASC;";
+	const NSUInteger workerCount = 8;
+	NSMutableArray<NSDictionary<NSString *, NSURL *> *> *urlsByWorker = [NSMutableArray arrayWithCapacity: workerCount];
+	for (NSUInteger worker = 0; worker < workerCount; worker++) {
+		[urlsByWorker addObject: MADQL069CreateWorkerFixture(worker)];
+	}
+	MADQLStatementParseResult *parsed = MADQLParseStatement(query);
+	if (!parsed.succeeded) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"concurrent parse failed: %@", parsed.diagnostics]);
+		return failures;
+	}
+	MADQLBoundStatement *shared = [MADQLBinder bindStatement: parsed.statement
+													bindings: MADQLBindingsForSources(urlsByWorker[0])
+													 catalog: nil];
+	if (!shared.succeeded) {
+		MADQL069AddFailure(failures, [NSString stringWithFormat: @"concurrent bind failed: %@", shared.diagnostics]);
+		return failures;
+	}
+	NSString *before = MADQL069BoundFingerprint(shared);
+	const NSUInteger rounds = 8;
+	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+	for (NSUInteger round = 0; round < rounds; round++) {
+		MADQL069Barrier *barrier = [[MADQL069Barrier alloc] initWithExpectedArrivals: workerCount - 1];
+		NSMutableArray<MADQL069ConcurrentWorker *> *workers = [NSMutableArray arrayWithCapacity: workerCount];
+		for (NSUInteger workerIndex = 0; workerIndex < workerCount; workerIndex++) {
+			MADQL069ConcurrentWorker *worker = [[MADQL069ConcurrentWorker alloc] init];
+			worker.boundStatement = shared;
+			worker.urls = urlsByWorker[workerIndex];
+			worker.workerIndex = workerIndex;
+			if (workerIndex == workerCount - 2) {
+				worker.mode = MADQL069WorkerModeRefusedConnection;
+				worker.barrier = barrier;
+			} else if (workerIndex == workerCount - 1) {
+				worker.mode = MADQL069WorkerModeCancelled;
+			} else {
+				worker.mode = MADQL069WorkerModeSuccess;
+				worker.barrier = barrier;
+			}
+			[workers addObject: worker];
+		}
+		dispatch_group_t group = dispatch_group_create();
+		for (NSUInteger workerIndex = 0; workerIndex < workerCount; workerIndex++) {
+			MADQL069ConcurrentWorker *worker = workers[workerIndex];
+			dispatch_group_async(group, queue, ^{
+				[worker run: nil];
+			});
+		}
+		long waitResult = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45 * NSEC_PER_SEC)));
+		if (waitResult != 0) {
+			MADQL069AddFailure(failures, [NSString stringWithFormat: @"round %lu workers timed out",
+										  (unsigned long)round]);
+			break;
+		}
+		for (MADQL069ConcurrentWorker *worker in workers) {
+			if (![worker isFinished]) {
+				MADQL069AddFailure(failures, [NSString stringWithFormat: @"round %lu worker %lu reported before cleanup completion",
+											  (unsigned long)round, (unsigned long)worker.workerIndex]);
+			}
+			if (![worker isSucceeded]) {
+				MADQL069AddFailure(failures, [NSString stringWithFormat: @"round %lu: %@",
+											  (unsigned long)round, [worker failureMessage] ?: @"unknown"]);
+			}
+		}
+		if (failures.count > 0) break;
+		MADQL069CheckBoundUnchanged([NSString stringWithFormat: @"concurrent-round-%lu", (unsigned long)round],
+									shared, before, failures);
+		if (failures.count > 0) break;
+	}
+	return failures;
+}
+
+static void testBug069SequentialHeterogeneousReuseAndImmutability(void) {
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	[failures addObjectsFromArray: MADQL069RunSequentialChecks()];
+	[failures addObjectsFromArray: MADQL069RunImmutabilityChecks()];
+	MAD_PASS(failures.count == 0, "BUG-069 sequential/immutability failures: %s",
+			 [[failures description] UTF8String] ?: "(none)");
+}
+
+static void testBug069CompoundAndComposedRuntimeResolution(void) {
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	[failures addObjectsFromArray: MADQL069RunCompoundChecks()];
+	MAD_PASS(failures.count == 0, "BUG-069 compound/composed failures: %s",
+			 [[failures description] UTF8String] ?: "(none)");
+}
+
+static void testBug069ConcurrentSharedStatementIsolation(void) {
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	[failures addObjectsFromArray: MADQL069RunConcurrentChecks()];
+	MAD_PASS(failures.count == 0, "BUG-069 concurrent shared-statement failures: %s",
+			 [[failures description] UTF8String] ?: "(none)");
+}
+
 static void testParserAndIdentifierHelpers(void) {
 	MADQLStatement *explicit = MADQLParseExpectSuccess(MADQLExplicitProgram());
 	MAD_PASS(explicit != nil, "the explicit program returns a statement");
@@ -4861,4 +6163,7 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testExecutorResultWorkspaceBudgetAndCleanup),
 	MAD_TEST(testStage3DParserPrinterAndBinder),
 	MAD_TEST(testStage3DAcceptanceAAndPlanning),
-	MAD_TEST(testStage3DSetOperationsExpressionsAndAggregates));
+	MAD_TEST(testStage3DSetOperationsExpressionsAndAggregates),
+	MAD_TEST(testBug069SequentialHeterogeneousReuseAndImmutability),
+	MAD_TEST(testBug069CompoundAndComposedRuntimeResolution),
+	MAD_TEST(testBug069ConcurrentSharedStatementIsolation));

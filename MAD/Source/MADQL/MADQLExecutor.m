@@ -6,6 +6,7 @@
 //
 
 #import "MADQLExecutor.h"
+#import "MADQLBindingPrivate.h"
 #import "MADQLError.h"
 
 #include <errno.h>
@@ -3487,7 +3488,6 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 						  provider:(id<MADQLSourceConnectionProvider>)provider
 						   options:(MADQLExecutionOptions *)options {
 	MADQLBoundStatement *unbound = [[MADQLBoundStatement alloc] init];
-	unbound.statement = statement;
 	if (self = [self initWithBoundStatement: unbound bindings: bindings provider: provider options: options]) {
 		self.boundStatement = nil;
 		_statement = statement;
@@ -7467,19 +7467,7 @@ static BOOL MADQLExpressionContainsOffsetAwareTimestamptz(MADQLExpression *expre
 	if (query.orderByKeys.count == 0) return @[];
 	NSMutableArray<MADQLBoundOrderKey *> *keys = [NSMutableArray arrayWithCapacity: query.orderByKeys.count];
 	for (MADQLOrderKey *sourceKey in query.orderByKeys) {
-		MADQLBoundOrderKey *key = [[MADQLBoundOrderKey alloc] init];
-		key.sourceKey = sourceKey;
-		key.referenceBindingKind = sourceKey.referenceBindingKind;
-		key.inputAlias = sourceKey.boundInputAlias;
-		key.fieldName = sourceKey.boundFieldName;
-		key.outputKey = sourceKey.boundOutputKey;
-		key.ownerNodeID = sourceKey.boundOwnerNodeID;
-		key.direction = sourceKey.direction;
-		key.nullsPlacement = sourceKey.nullsPlacement;
-		key.kind = MADQueryValueKindUnknown;
-		key.scale = 0;
-		key.span = sourceKey.span;
-		[keys addObject: key];
+		[keys addObject: [MADQLBoundOrderKey madql_boundOrderKeyFromQueryOrderKey: sourceKey]];
 	}
 	return keys;
 }
@@ -8107,19 +8095,10 @@ static NSString *MADQLColumnSQLDefinition(MADQueryColumn *column) {
 }
 
 - (void)registerResolvedColumns:(NSArray<MADQueryColumn *> *)columns forNode:(MADQLBoundNode *)node {
+	// Runtime-resolved column metadata belongs to this execution only.  The
+	// bound statement and its nodes/outputs are immutable and may be shared by
+	// independent concurrent executors, so this state is never written back.
 	_resolvedColumnsByNodeID[node.nodeID] = [columns copy];
-	for (NSUInteger i = 0; i < node.outputs.count && i < columns.count; i++) {
-		MADQLBoundOutput *output = node.outputs[i];
-		MADQueryColumn *column = columns[i];
-		output.kind = column.kind;
-		output.scale = column.scale;
-	}
-	MADQLBoundStatement *bound = self.boundStatement;
-	if (bound != nil) {
-		NSMutableDictionary *map = [bound.columnsByNodeID mutableCopy] ?: [NSMutableDictionary dictionary];
-		map[node.nodeID] = [columns copy];
-		bound.columnsByNodeID = map;
-	}
 }
 
 - (void)appendTraceRecordForNode:(MADQLBoundNode *)node
@@ -8824,6 +8803,9 @@ static int MADQLCastTargetCodeForValueKind(MADQueryValueKind kind) {
 		}
 		return NO;
 	}
+	// Compound output typing is resolved per execution from the materialized
+	// operand columns; the bound output's bind-time kind/scale is only an input
+	// to that resolution and is never overwritten with runtime metadata.
 	NSMutableArray<MADQueryColumn *> *columns = [NSMutableArray arrayWithCapacity: node.outputs.count];
 	for (NSUInteger index = 0; index < node.outputs.count; index++) {
 		MADQLBoundOutput *output = node.outputs[index];
@@ -8858,8 +8840,6 @@ static int MADQLCastTargetCodeForValueKind(MADQueryValueKind kind) {
 				kind = runtimeKind;
 				scale = runtimeScale;
 			}
-			output.kind = kind;
-			output.scale = scale;
 		}
 		[columns addObject: [[MADQueryColumn alloc] initWithKey: output.key
 														   name: output.name.length > 0 ? output.name : output.key

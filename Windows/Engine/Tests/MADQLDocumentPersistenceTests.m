@@ -3104,6 +3104,251 @@ static void madqpTestStage3DDocumentRoundTrips(void) {
 	MADQPRemoveURL(root);
 }
 
+static void MADQPImmutableSnapshotExpression(NSMutableString *out, MADQLExpression * _Nullable expression) {
+	if (expression == nil) {
+		[out appendString: @"e=nil;"];
+		return;
+	}
+	[out appendFormat: @"e@%p:%ld:%ld:%ld:%@:%@:%@:%@:%ld:%@:%@;",
+	 (__bridge const void *)expression, (long)expression.kind, (long)expression.operation,
+	 (long)expression.referenceBindingKind, expression.boundInputAlias ?: @"-",
+	 expression.boundFieldName ?: @"-", expression.boundOutputKey ?: @"-",
+	 expression.boundOwnerNodeID ?: @"-", (long)expression.literalKind,
+	 expression.literalText ?: @"-", expression.name.displayText ?: @"-"];
+	MADQPImmutableSnapshotExpression(out, expression.operand);
+	MADQPImmutableSnapshotExpression(out, expression.left);
+	MADQPImmutableSnapshotExpression(out, expression.right);
+	MADQPImmutableSnapshotExpression(out, expression.elseExpression);
+	for (MADQLExpression *argument in expression.arguments ?: @[]) {
+		MADQPImmutableSnapshotExpression(out, argument);
+	}
+}
+
+static NSString *MADQPImmutableBoundSnapshot(MADQLBoundStatement *bound) {
+	NSMutableString *out = [NSMutableString string];
+	[out appendFormat: @"root=%@;stmt@%p;catalog=%d;colsDict@%p;nodesDict@%p;canonical=%@;",
+	 bound.rootNodeID, (__bridge const void *)bound.statement, bound.catalogChecked ? 1 : 0,
+	 (__bridge const void *)bound.columnsByNodeID, (__bridge const void *)bound.nodesByID,
+	 MADQLCanonicalTextForBoundStatement(bound)];
+	if (bound.statement.rootQuery != nil) {
+		[out appendFormat: @"rootQuery@%p:%@;", (__bridge const void *)bound.statement.rootQuery,
+		 bound.statement.rootQuery.nodeID ?: @"-"];
+	}
+	[out appendFormat: @"ordered=%lu;", (unsigned long)bound.orderedNodes.count];
+	for (MADQLBoundNode *node in bound.orderedNodes) {
+		[out appendFormat: @"node@%p:%@:%@:%ld:%d:%d:%d:query@%p:%@:exists=%d;",
+		 (__bridge const void *)node, node.nodeID, node.name, (long)node.kind,
+		 node.isSynthetic ? 1 : 0, node.isRoot ? 1 : 0, node.reachable ? 1 : 0,
+		 (__bridge const void *)node.query, node.query.nodeID ?: @"-",
+		 bound.nodesByID[node.nodeID] == node ? 1 : 0];
+		[out appendFormat: @"set=%ld:%@:%@;deps=%@;inputsArr@%p;",
+		 (long)node.setOperation, node.setLeftNodeID ?: @"-", node.setRightNodeID ?: @"-",
+		 node.dependencies, (__bridge const void *)node.inputs];
+		for (MADQLBoundInput *input in node.inputs) {
+			[out appendFormat: @"in@%p:%@:%d:%@;rel@%p:%ld:%@;",
+			 (__bridge const void *)input, input.alias, input.isDerived ? 1 : 0,
+			 input.upstreamNodeID ?: @"-", (__bridge const void *)input.relation,
+			 (long)input.relation.kind, input.relation.effectiveAlias ?: @"-"];
+			if (input.upstreamOutputsByKey != nil) {
+				[out appendFormat: @"upKeys=%@;", [input.upstreamOutputsByKey.allKeys sortedArrayUsingSelector: @selector(compare:)]];
+				for (NSString *key in input.upstreamOutputsByKey) {
+					MADQLBoundOutput *upstream = input.upstreamOutputsByKey[key];
+					[out appendFormat: @"up=%@:@%p:%@;", key, (__bridge const void *)upstream, upstream.identifier];
+				}
+			}
+		}
+		[out appendFormat: @"outputsArr@%p;", (__bridge const void *)node.outputs];
+		for (MADQLBoundOutput *output in node.outputs) {
+			[out appendFormat: @"out@%p:%@:%@:%@:%lu:%ld:%d:%d:%d:%d:%d:%d:%@:%@:%@:%d:lin=%@:expr@%p;",
+			 (__bridge const void *)output, output.identifier, output.key, output.name,
+			 (unsigned long)output.ordinal, (long)output.kind, (int)output.scale,
+			 output.nullable ? 1 : 0, output.offsetAware ? 1 : 0, output.nullLiteral ? 1 : 0,
+			 output.isSimpleField ? 1 : 0, output.isPrivate ? 1 : 0,
+			 output.sourceAlias ?: @"-", output.sourceField ?: @"-",
+			 output.sourceFieldName ?: @"-", output.isPrivate ? 1 : 0,
+			 output.lineage, (__bridge const void *)output.expression];
+			MADQPImmutableSnapshotExpression(out, output.expression);
+		}
+		[out appendFormat: @"orderArr@%p;", (__bridge const void *)node.orderKeys];
+		for (MADQLBoundOrderKey *key in node.orderKeys) {
+			[out appendFormat: @"key@%p:%ld:%@:%@:%@:%@:%ld:%ld:%ld:%d:src@%p:%@:%ld;",
+			 (__bridge const void *)key, (long)key.referenceBindingKind,
+			 key.inputAlias ?: @"-", key.fieldName ?: @"-", key.outputKey ?: @"-",
+			 key.ownerNodeID ?: @"-", (long)key.direction, (long)key.nullsPlacement,
+			 (long)key.kind, (int)key.scale, (__bridge const void *)key.sourceKey,
+			 key.sourceKey.name.displayText ?: @"-", (long)key.sourceKey.direction];
+		}
+		[out appendFormat: @"colsArr@%p;", (__bridge const void *)bound.columnsByNodeID[node.nodeID]];
+		for (MADQueryColumn *column in bound.columnsByNodeID[node.nodeID] ?: @[]) {
+			[out appendFormat: @"c@%p:%@:%@:%ld:%d;", (__bridge const void *)column,
+			 column.key, column.name, (long)column.kind, (int)column.scale];
+		}
+	}
+	return out;
+}
+
+static void madqpTestRepeatedAuthoringPreservesImmutableBoundStatement(void) {
+	NSURL *root = MADQPNewRootDirectory();
+	@autoreleasepool {
+		MADQPFixture *fixture = [MADQPFixture standardFixtureInRoot: root];
+		NSError *error = nil;
+		NSString *programText = MADQPStandardProgramText();
+		MADQLStatementParseResult *structure = MADQLParseStatement(programText);
+		MADQLStatementParseResult *bindingParse = MADQLParseStatement(programText);
+		MADQP_CHECK(structure.succeeded && structure.statement != nil, "the repeated-authoring structure parses");
+		MADQP_CHECK(bindingParse.succeeded && bindingParse.statement != nil, "the repeated-authoring binding tree parses");
+		if (!structure.succeeded || !bindingParse.succeeded) { MADQPRemoveURL(root); return; }
+		MADQPSourceCatalog *catalog = [MADQPSourceCatalog catalogForSchemas: fixture.schemas];
+		MADQLBoundStatement *bound = [MADQLBinder bindStatement: bindingParse.statement
+													   bindings: fixture.descriptors
+														catalog: catalog];
+		MADQP_CHECK(bound.succeeded, "the repeated-authoring program binds");
+		if (!bound.succeeded) { MADQPRemoveURL(root); return; }
+		NSString *snapshotBefore = MADQPImmutableBoundSnapshot(bound);
+
+		// Authoring twice with the same caller-owned bound statement leaves it unchanged
+		// and produces equivalent validated revision-5 documents.
+		NSURL *firstURL = [root URLByAppendingPathComponent: @"repeat-authoring-1.mad" isDirectory: NO];
+		NSURL *secondURL = [root URLByAppendingPathComponent: @"repeat-authoring-2.mad" isDirectory: NO];
+		MADHeadlessDocument *first = [MADQLDocumentAuthoring createDocumentAtURL: firstURL
+																		 program: structure.statement
+																  boundStatement: bound
+																	  descriptors: fixture.descriptors
+																		  schemas: fixture.schemas
+																			error: &error];
+		MADQP_CHECK(first != nil, "the first repeated authoring create succeeds");
+		error = nil;
+		MADHeadlessDocument *second = [MADQLDocumentAuthoring createDocumentAtURL: secondURL
+																		  program: structure.statement
+																   boundStatement: bound
+																	   descriptors: fixture.descriptors
+																		   schemas: fixture.schemas
+																			 error: &error];
+		MADQP_CHECK(second != nil, "the second repeated authoring create succeeds");
+		MADQP_EQ_ID(MADQPImmutableBoundSnapshot(bound), snapshotBefore,
+					"repeated document authoring leaves the caller's bound statement unchanged");
+
+		MADQLDocumentStoredProgram *firstProgram = nil;
+		MADQLDocumentStoredProgram *secondProgram = nil;
+		if (first != nil) {
+			MADHeadlessDocument *reopened = [MADHeadlessDocument documentWithContentsOfURL: firstURL error: &error];
+			MADQP_CHECK(reopened != nil, "the first authored document reopens");
+			error = nil;
+			firstProgram = reopened != nil
+				? [MADQLDocumentPersistence readProgramFromStore: reopened.storeContext.store error: &error] : nil;
+			MADQP_CHECK(firstProgram != nil, "the first authored definition validates");
+		}
+		if (second != nil) {
+			MADHeadlessDocument *reopened = [MADHeadlessDocument documentWithContentsOfURL: secondURL error: &error];
+			MADQP_CHECK(reopened != nil, "the second authored document reopens");
+			error = nil;
+			secondProgram = reopened != nil
+				? [MADQLDocumentPersistence readProgramFromStore: reopened.storeContext.store error: &error] : nil;
+			MADQP_CHECK(secondProgram != nil, "the second authored definition validates");
+		}
+		if (firstProgram != nil && secondProgram != nil) {
+			MADQP_EQ_ID(firstProgram.canonicalText, secondProgram.canonicalText,
+						"repeated authoring emits the same canonical text");
+			MADQP_EQ_ID(firstProgram.definitionDigest, secondProgram.definitionDigest,
+						"repeated authoring produces the same definition digest");
+			MADQP_EQ_ID(firstProgram.queryIDByNodeID, secondProgram.queryIDByNodeID,
+						"repeated authoring assigns the same query identities");
+			MADQP_EQ_ID(firstProgram.fieldIDByOutputIdentifier, secondProgram.fieldIDByOutputIdentifier,
+						"repeated authoring assigns the same field identities");
+		}
+		MADQP_EQ_ID(MADQPImmutableBoundSnapshot(bound), snapshotBefore,
+					"reopening authored documents leaves the caller's bound statement unchanged");
+
+		// Stable-ID adoption during repeated apply keeps stored node and field identities
+		// for canonical text whose redundant parentheses were omitted.
+		NSURL *parenURL = [root URLByAppendingPathComponent: @"repeat-paren.mad" isDirectory: NO];
+		error = nil;
+		NSString *parenProgram =
+			@"(SELECT o.OrderId AS id, o.OrderCode AS code FROM alpha.Orders AS o WHERE o.OrderId <= 3 "
+			@"UNION SELECT o.OrderId AS id, o.OrderCode AS code FROM alpha.Orders AS o WHERE o.OrderId >= 5) ORDER BY id ASC;";
+		MADHeadlessDocument *parenDoc = MADQPCreateDocument(parenURL, parenProgram, fixture, &error);
+		MADQP_CHECK(parenDoc != nil, "the repeated-apply compound document was created");
+		if (parenDoc != nil) {
+			NSData *parenBytes = [NSData dataWithContentsOfURL: parenURL options: 0 error: NULL];
+			MADHeadlessDocument *openedParen = [MADHeadlessDocument documentWithContentsOfURL: parenURL error: &error];
+			MADQP_CHECK(openedParen != nil, "the compound document opens for repeated apply");
+			error = nil;
+			MADQLDocumentStoredProgram *beforeParen = openedParen != nil
+				? [MADQLDocumentPersistence readProgramFromStore: openedParen.storeContext.store error: &error] : nil;
+			MADQP_CHECK(beforeParen != nil, "the stored compound definition validates before apply");
+			if (openedParen != nil && beforeParen != nil) {
+				MADQLStatementParseResult *reparse = MADQLParseStatement(beforeParen.canonicalText);
+				MADQP_CHECK(reparse.succeeded, "the compound canonical text reparses for repeated apply");
+				if (reparse.succeeded) {
+					NSURL *appliedURL1 = [root URLByAppendingPathComponent: @"repeat-paren-applied1.mad" isDirectory: NO];
+					NSURL *appliedURL2 = [root URLByAppendingPathComponent: @"repeat-paren-applied2.mad" isDirectory: NO];
+					error = nil;
+					BOOL applied1 = [MADQLDocumentAuthoring applyProgram: reparse.statement
+															  toDocument: openedParen
+																  outURL: appliedURL1
+																 ifMatch: nil
+																   error: &error];
+					MADQP_CHECK(applied1, "the first repeated apply succeeds");
+					error = nil;
+					BOOL applied2 = [MADQLDocumentAuthoring applyProgram: reparse.statement
+															  toDocument: openedParen
+																  outURL: appliedURL2
+																 ifMatch: nil
+																   error: &error];
+					MADQP_CHECK(applied2, "the second repeated apply succeeds");
+					MADQP_EQ_ID([NSData dataWithContentsOfURL: parenURL options: 0 error: NULL], parenBytes,
+								"repeated apply leaves the source document bytes unchanged");
+					MADQLDocumentStoredProgram *after1 = nil;
+					MADQLDocumentStoredProgram *after2 = nil;
+					if (applied1) {
+						MADHeadlessDocument *document1 = [MADHeadlessDocument documentWithContentsOfURL: appliedURL1 error: &error];
+						MADQP_CHECK(document1 != nil, "the first applied document reopens");
+						error = nil;
+						after1 = document1 != nil
+							? [MADQLDocumentPersistence readProgramFromStore: document1.storeContext.store error: &error] : nil;
+						MADQP_CHECK(after1 != nil, "the first applied definition validates");
+					}
+					if (applied2) {
+						MADHeadlessDocument *document2 = [MADHeadlessDocument documentWithContentsOfURL: appliedURL2 error: &error];
+						MADQP_CHECK(document2 != nil, "the second applied document reopens");
+						error = nil;
+						after2 = document2 != nil
+							? [MADQLDocumentPersistence readProgramFromStore: document2.storeContext.store error: &error] : nil;
+						MADQP_CHECK(after2 != nil, "the second applied definition validates");
+					}
+					if (after1 != nil && after2 != nil) {
+						for (MADQLDocumentStoredProgram *after in @[ after1, after2 ]) {
+							MADQP_EQ_ID(after.queryIDByNodeID, beforeParen.queryIDByNodeID,
+										"repeated apply preserves stored query node IDs");
+							MADQP_EQ_ID(after.fieldIDByOutputIdentifier, beforeParen.fieldIDByOutputIdentifier,
+										"repeated apply preserves stored output field identities");
+							MADQP_EQ_ID(after.canonicalText, beforeParen.canonicalText,
+										"repeated apply preserves canonical text");
+							MADQP_EQ_ID(after.definitionDigest, beforeParen.definitionDigest,
+										"repeated apply preserves the definition digest");
+						}
+					}
+					if (applied1) {
+						MADQPStage3DRefreshAndExpect(appliedURL1, @"repeat-paren-1",
+							(@[ @"id", @"code" ]),
+							(@[ @"1|A-100", @"2|A-200", @"3|A-300", @"5|A-200" ]),
+							"the first repeatedly applied compound refreshes");
+					}
+					if (applied2) {
+						MADQPStage3DRefreshAndExpect(appliedURL2, @"repeat-paren-2",
+							(@[ @"id", @"code" ]),
+							(@[ @"1|A-100", @"2|A-200", @"3|A-300", @"5|A-200" ]),
+							"the second repeatedly applied compound refreshes");
+					}
+				}
+			}
+		}
+		MADQP_EQ_ID(MADQPImmutableBoundSnapshot(bound), snapshotBefore,
+					"repeated authoring and apply leave the original bound statement unchanged");
+	}
+	MADQPRemoveURL(root);
+}
+
 #pragma mark - Tests
 
 #if __APPLE__
@@ -3160,6 +3405,10 @@ static void madqpTestStage3DDocumentRoundTrips(void) {
 	madqpTestStage3DDocumentRoundTrips();
 }
 
+- (void)testRepeatedAuthoringPreservesImmutableBoundStatement {
+	madqpTestRepeatedAuthoringPreservesImmutableBoundStatement();
+}
+
 @end
 #else
 MAD_TEST_MAIN("MADQLDocumentPersistenceTests",
@@ -3174,5 +3423,6 @@ MAD_TEST_MAIN("MADQLDocumentPersistenceTests",
 	MAD_TEST(madqpTestLayoutOnlySavePreservesRevisionFiveExtension),
 	MAD_TEST(madqpTestParameterPersistenceAndCredentialHygiene),
 	MAD_TEST(madqpTestRefreshPublicationAndParameterFailures),
-	MAD_TEST(madqpTestStage3DDocumentRoundTrips));
+	MAD_TEST(madqpTestStage3DDocumentRoundTrips),
+	MAD_TEST(madqpTestRepeatedAuthoringPreservesImmutableBoundStatement));
 #endif
