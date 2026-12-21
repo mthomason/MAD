@@ -39,13 +39,14 @@ and `TODO.md` is never edited by agents.
 - The portable `.mad` container/store, shared Objective-C/C engine, drivers, exporters,
   `mad` CLI and all four platform surfaces exist; 0.8.0 shipped composition reports and
   the version manifest governs intended releases.
-- Integrated master at this date (`0868ba04f`) includes the Stage 3E.3B.1 exact
+- Integrated master at this date (`9cab00657`) includes the Stage 3E.3B.1 exact
   aggregate corrections (exact decimal AVG/SUM and scale-six rounding across Apple and
   GNUstep), the Stage 3E.3B.2 measured rendering improvements (prepared element
   definitions scoped by revision, page-index builder snapshots, UTF-16 export run
   appending and Viewer navigation/lifecycle tests), the continuity package merged by
   PR #131, PR #132 exact signed row-id/type/rendering corrections, PR #134 cleanup
-  reliability and PR #133 derived layout cache. Live-provider suites remain
+  reliability, PR #133 derived layout cache and PR #136 fail-closed canonical binding
+  (`BUG-067` fixed and moved to `BUGS_FIXED.md`). Live-provider suites remain
   conditional on available test servers.
 - Verified result publication, pinned/offline reads, private operation scratch and
   shared-engine contracts are in force across UIKit, AppKit, WPF/serve and the headless
@@ -60,20 +61,14 @@ and `TODO.md` is never edited by agents.
 
 ### Candidates
 
-- **Stage 3E.3B.4 binding candidate (`fix/3e3b4-bug067`).** Implements the
-  fail-closed canonical binding contract (`BUG-067`, `docs/project/design/MAD_CLEANUP_RELIABILITY.md`):
-  malformed datatype/value pairs refuse before binding in Debug and Release with a
-  payload-free error, decoded archives revalidate, placeholder counts are checked and
-  reused failed bulk statements clear bindings; valid values and genuine SQL NULL are
-  preserved. CLI SQLite header alignment, timeout-test readiness and binding
-  characterization merged in PR #134 at master `0868ba04f`; this candidate is pending
-  review/merge.
 - **Stage 3E.3B.4 visible-page scheduler candidate (`perf/3e3b4-visible-page-scheduler`).**
   Bounded UIKit Viewer visible-page aggregate scheduling with shared-engine ownership,
   pending accessibility, stale delivery rejection, visible-page key protection,
   shared-exporter live-layout preservation (`BUG-068`) and synchronous
   headless/print/export fallback (`docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`),
   verified by live Release simulator ledger acceptance and full Apple MAD tests;
+  `BUG-068` remains open pending the merge of PR #135; `BUG-069` remains open with the
+  approved immutable bound-statement direction for a separate production assignment;
   `DEBT-015` records the measured serial-worker head-of-line blocking and obsolete
   worker computation; pending review/merge.
 
@@ -114,8 +109,6 @@ Michael retains architecture and merge authority. Decisions that block or reshap
 candidates:
 
 - SQLite vendor/linkage/flag changes, if the ownership evidence justifies them.
-- Review and merge the Stage 3E.3B.4 fail-closed canonical binding candidate (PR #136,
-  `BUG-067`, `docs/project/design/MAD_CLEANUP_RELIABILITY.md`).
 - DESIGN-008 temporal/type fidelity contract; DESIGN-003 financial decimal mappings;
   DESIGN-011 group hierarchy/detail ordering; DESIGN-010 UIKit result trust boundary;
   DESIGN-012 aggregate authoring surface.

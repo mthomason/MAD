@@ -5,12 +5,12 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-20. **Integrated master at this date:** `0868ba04f`
+**Snapshot date:** 2026-12-20. **Integrated master at this date:** `9cab00657`
 (Stage 3E.3B.1 exact aggregate corrections, Stage 3E.3B.2 measured rendering
 improvements, continuity orientation, PR #132 row-id/type/rendering corrections,
-PR #134 cleanup reliability and PR #133 derived layout cache merged). The Stage
-3E.3B.4 correction candidates remain unmerged until their pull requests are reviewed
-and merged.
+PR #134 cleanup reliability, PR #133 derived layout cache and PR #136 fail-closed
+canonical binding merged). The Stage 3E.3B.4 visible-page scheduler candidate
+remains unmerged until PR #135 is reviewed and merged.
 
 ## Merged facts
 
@@ -32,11 +32,17 @@ and merged.
   PR #132 at master `66e75c637`: exact signed 64-bit row ids in `MADDataTableFast`
   reads (BUG-064, moved to `BUGS_FIXED.md`), render-scoped prepared field metadata and
   direct scaled-decimal presentation with cached format properties.
-- **Cleanup reliability.** PR #134 merged at master `b04ccd3aa`: CLI SQLite header
-  alignment with bundled 3.53.3, removal of stale `libsqlite3.tbd` references,
-  deterministic MADQL timeout-test readiness with independent preparation-deadline
-  coverage, and the BUG-067 malformed-binding characterization. The production
-  fail-closed binding correction is the unmerged candidate below.
+- **Cleanup reliability and canonical binding.** PR #134 merged at master
+  `b04ccd3aa`: CLI SQLite header alignment with bundled 3.53.3, removal of stale
+  `libsqlite3.tbd` references, deterministic MADQL timeout-test readiness with
+  independent preparation-deadline coverage, and the BUG-067 malformed-binding
+  characterization. PR #136 merged at master `9cab00657` (fix commit `e199b961d`):
+  malformed datatype/value pairings are refused in Debug and Release with a
+  payload-free `MADDatabaseDataBindingErrorMalformedValuePairing` (code 9) before
+  any SQLite bind call, decoded binding archives are revalidated, binary placeholder
+  counts are checked and failed bulk statements clear bindings; legitimate values
+  and genuine SQL NULL remain unchanged. BUG-067 is fixed and moved to
+  `BUGS_FIXED.md` (`docs/project/design/MAD_CLEANUP_RELIABILITY.md`).
 - **Platforms.** UIKit Designer/Viewer, AppKit Designer/Viewer, WPF Designer/Viewer
   through the shared engine and `serve`, and the Linux/Windows headless engine and CLI
   share the engine contracts. Platform-specific UI remains in each app target.
@@ -57,15 +63,6 @@ and merged.
 
 ## Candidates for upcoming work
 
-- **Fail-closed canonical binding contract (Stage 3E.3B.4 correction candidate).**
-  `fix/3e3b4-bug067` implements BUG-067: malformed datatype/value pairings are
-  refused in Debug and Release with a payload-free `MADDatabaseDataBindingErrorMalformedValuePairing`
-  (code 9) before any SQLite bind call, decoded binding archives are revalidated,
-  binary placeholder counts are checked and failed bulk statements clear bindings;
-  legitimate values and genuine SQL NULL remain unchanged. Merged cleanup PR #134 at
-  master `0868ba04f` supplied the CLI SQLite header alignment, timeout-test readiness
-  and binding characterization (`docs/project/design/MAD_CLEANUP_RELIABILITY.md`); this
-  candidate is pending review/merge.
 - **Visible-page aggregate scheduler (Stage 3E.3B.4 candidate).**
   `perf/3e3b4-visible-page-scheduler` adds a bounded visible-page scheduler for the
   UIKit Viewer over shared engine seams: one active operation per session (one global
@@ -76,10 +73,13 @@ and merged.
   (`BUG-068`), and synchronous unchanged headless/print/export paths; see
   `docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`. Live Release simulator
   acceptance on the 331,603-row ledger and full Apple MAD tests passed on the
-  corrected branch. `BUG-068` remains open and `DEBT-015` records the measured
-  serial-worker head-of-line blocking and obsolete worker computation; the MADQL
-  temporary-workspace tests use per-process/per-thread workspace ownership
-  observation on Apple, Linux and Windows. Not yet merged.
+  corrected branch. `BUG-068` remains open pending the merge of PR #135; `BUG-069`
+  (concurrent shared MADQL bound-statement runtime metadata, with the approved
+  immutable bound-statement direction for a separate production assignment) remains
+  open; `DEBT-015` records the measured serial-worker head-of-line blocking and
+  obsolete worker computation; the MADQL temporary-workspace tests use
+  per-process/per-thread workspace ownership observation on Apple, Linux and
+  Windows. Not yet merged.
 
 These are evidenced candidates, not authorization to start them:
 
@@ -107,8 +107,6 @@ These are evidenced candidates, not authorization to start them:
 ## Owner decisions needed
 
 - SQLite linkage and build-flag changes, if ownership evidence supports them.
-- Review and merge the Stage 3E.3B.4 fail-closed canonical binding candidate (PR #136,
-  `BUG-067`, `docs/project/design/MAD_CLEANUP_RELIABILITY.md`).
 - Field interpretation and temporal representation (DESIGN-008), group hierarchy and
   detail ordering (DESIGN-011), formula evaluation (DESIGN-004, DESIGN-007), generated
   layout overflow (DESIGN-005), selected-result grid (DESIGN-006), arrangement

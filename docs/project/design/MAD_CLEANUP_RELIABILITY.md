@@ -63,7 +63,7 @@ production deadline. Both tests passed repeated runs under CPU load (six
 completed iterations, two tests each, zero failures) and in the full Apple
 Debug suite; Linux and Windows ports carry the same changes.
 
-## Fail-closed canonical binding contract (BUG-067 implemented on `fix/3e3b4-bug067`)
+## Fail-closed canonical binding contract (BUG-067 fixed and merged in PR #136)
 
 `MADDatabaseDataBinding` constructors already validate canonical values and set
 `error`; `MADDatabaseSqlite3 -bindStatement:withBindings:` refuses a binding
