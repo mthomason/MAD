@@ -161,7 +161,7 @@ that surface.
 |---|---|---|---|---|---|---|---|
 | UI-001 | Create a standard report from a live source connection | I | I | I | P | V | V |
 | UI-002 | Create an empty or connectionless document (composition root/workspace) | I | I | I | M | I | V |
-| UI-003 | Open an existing document (standard, composition, MADQL-created) | V | V | V | V | V | V |
+| UI-003 | Open an existing portable document container and standard report | V | V | V | V | V | V |
 | UI-004 | Explicit Save and Save As | I | I | I | P | V | V |
 | UI-005 | Automatic-save preference | — | — | — | M | V | V |
 | UI-006 | Recovery checkpoints and abandoned-session recovery | I | — | I | M | V | V |
@@ -249,11 +249,19 @@ Authoring surfaces.
 | UI-025 | SQL statement entry (parse, validate, apply) | I | I | I | I | V | V |
 | UI-026 | Query inspection and document validation | I | V | V | I | I | I |
 | UI-027 | Typed declared parameters: declaration, entry and verification | I | V | V | M | M | M |
-| UI-028 | Standalone MADQL authoring (run, check, plan) | I | V | — | M | M | M |
-| UI-029 | MADQL document round trip (save, emit, apply) | I | V | — | M | M | M |
-| UI-030 | Open, refresh and edit revision-5 MADQL documents in native apps | I | V | V | U | P | U |
+| UI-028 | Standalone MADQL authoring (run, check, plan) | I | V | M | M | M | M |
+| UI-029 | MADQL document round trip (save, emit, apply) | I | V | M | M | M | M |
+| UI-030 | Open and refresh revision-5 MADQL documents in native apps | I | V | V | I | V | I |
+| UI-113 | Edit a revision-5 MADQL document's layout/query in native designers | I | V | I | U | U | U |
 | UI-031 | Query canvas arrangement and position persistence | I | — | — | P | P | P |
 | UI-032 | Schema capture, comparison and reviewed source migration | I | V | — | M | M | M |
+
+UI-003 opens the portable container and loads a standard report; composition
+container opening is recorded in UI-040 and revision-5 MADQL opening/refresh in
+UI-030. UI-030 is split from UI-113: open/refresh of a revision-5 MADQL document
+is implemented (macOS smoke-verified; iOS/Windows source-confirmed only), while
+native editing of such a document's layout/query is unverified. UI-028/UI-029
+have no `serve` method (serve handles documents, not MADQL program text).
 
 Notes: UI-021: Windows `QueryViewModelTests` exercises view-model field
 connection; link-type/swap/delete are covered at the engine-service level
@@ -272,7 +280,7 @@ is disabled for a composed root or composing node by design (documented in
 Mac `validateSQLAction:`/`compileAndApplySQL:`, Windows `ValidateSqlAsync`/
 `CompileAndApplySqlAsync`, iOS `MADViewControllerSQL` validate/apply; the CLI has
 no SQL-text command (it has `madql check/plan/run`). UI-026 CLI: `describe`,
-`query`, `validate`. UI-027 is detailed below. UI-028/UI-029/UI-030 detailed
+`query`, `validate`. UI-027 is detailed below. UI-028/UI-029/UI-030/UI-113 detailed
 below. UI-031: macOS and Windows keep card positions in view-session memory;
 iOS archives center positions and scroll/zoom in a local per-device cache keyed
 by filename hash (`DESIGN-009`). UI-032: `sources capture/compare/check/apply`;
@@ -301,7 +309,7 @@ no native UI.
 - **Capability:** Declaring, entering, validating and reviewing typed parameter values that drive refresh and offline reads.
 - **User-facing purpose:** Run a parameterized report (for example `minimum = 1000`) with a chosen value, verify the result belongs to that value, and be refused on a mismatch rather than silently reusing another value's result.
 - **Underlying engine support:** `MADQLParameterDeclaration` and receipt version 2 (declaration digest and keyed value fingerprint) bind typed values (integer, decimal, text, boolean, date/time/timestamp/timestamptz) to a publication; values are validated before credentials/connections/publication and are never stored in `.mad`, caches, receipts or logs.
-- **Platform coverage:** Engine `I`; CLI `V` (`mad run/check/plan/refresh/export` with `--param NAME=JSON`/`--params FILE`; parameterized receipt tests; `serve-parameter-identity.py`); serve `I` (`open`/`refresh`/`node-result`/`export` parameter values; mismatch refusal). iOS Designer/Viewer `M`; macOS Designer/Viewer `M` (the engine-facing `MADMacDocument.parameterValues` property and verification plumbing exist, but no UI or caller sets values); Windows Designer/Viewer `M` (`EngineService` has no parameter option on refresh/export calls and the UI offers none).
+- **Platform coverage:** Engine `I`; CLI `V` (`mad run/check/plan/refresh/export` with `--param NAME=JSON`/`--params FILE`; parameterized receipt tests; `serve-parameter-identity.py`); serve `V` (`open`/`refresh`/`node-result`/`export` parameter values; mismatch refusal; `serve-parameter-identity.py`). iOS Designer/Viewer `M`; macOS Designer/Viewer `M` (the engine-facing `MADMacDocument.parameterValues` property and verification plumbing exist, but no UI or caller sets values); Windows Designer/Viewer `M` (`EngineService` has no parameter option on refresh/export calls and the UI offers none).
 - **User-accessible interface (existing entry points):** CLI `--param`/`--params`; serve `open`/`refresh`/`export` parameter JSON; no native control, prompt or editor.
 - **Persistence and round-trip support:** Declarations persist in revision-5 MADQL documents; values never persist by design. Native apps can open the document but cannot supply values.
 - **Existing behavioral verification:** CLI MADQL parameter tests and `CLI/Tests/serve-parameter-identity.py`; macOS smoke correction parameterized reopen/refusal exercises engine verification; no UI test.
@@ -317,7 +325,7 @@ no native UI.
 - **Capability:** Writing, checking, planning and executing standalone MADQL programs against declared sources and typed parameters.
 - **User-facing purpose:** Define a report query in the portable MADQL language and run it with a chosen source binding.
 - **Underlying engine support:** `MADQL` parser/planner/executor, source descriptors, typed parameter declarations and `MADQLDocumentProvider`; parameters are validated before credentials/connections and never persisted.
-- **Platform coverage:** Engine `I`; CLI `V` (`mad run|check|plan`, aliases `madql run|check|plan`, `--bindings`, `--param/--params`, `--format`, `--out`, `--json`; documented in `docs/developers/cli.md` §3.2 and tested by `CLI/Tests/run-madql-select-tests.sh` and related scripts); serve `M` (no method accepts MADQL program text); iOS/macOS/Windows Designer `M` (no MADQL editor). `serve` serves documents, not program text.
+- **Platform coverage:** Engine `I`; CLI `V` (`mad run|check|plan`, aliases `madql run|check|plan`, `--bindings`, `--param/--params`, `--format`, `--out`, `--json`; documented in `docs/developers/cli.md` §3.2 and tested by `CLI/Tests/run-madql-select-tests.sh` and related scripts); serve `M` (no method accepts MADQL program text; matrix matches); iOS/macOS/Windows Designer `M` (no MADQL editor). `serve` serves documents, not program text.
 - **User-accessible interface:** CLI commands and `mad demo`; no native surface.
 - **Persistence and round-trip support:** Programs are files or stdin; `madql save` persists a checked program to a document (UI-029).
 - **Existing behavioral verification:** `run-madql-select-tests.sh`, `run-madql-document-tests.sh`, `run-madql-stage3d*.py`, `run-modern-payroll-tests.py`, latest test runs across Apple/Linux/Windows recorded for PR #137/#138.
@@ -344,31 +352,47 @@ no native UI.
 - **Proposed acceptance evidence:** Existing CLI suites; native round-trip tests only if a native MADQL authoring surface is approved.
 - **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit).
 
-#### UI-030 — Native handling of revision-5 MADQL documents is partial and partly unverified
+#### UI-030 — Native apps can open and refresh revision-5 MADQL documents; classic composition refresh is separate
 
-- **Capability:** Opening, refreshing, viewing and editing a document created from a modern MADQL program in the native applications.
-- **User-facing purpose:** Saved modern reports remain viewable and refreshable on iOS, macOS and Windows.
-- **Underlying engine support:** `MADQLDocumentRefresh` executes the stored definition and publishes through the shared result contract; layout sections and generated table layouts are persisted in the document store; `serve` open/refresh/export operate on the document.
-- **Platform coverage:** Engine `I`; CLI `V`; serve `I` (open/refresh/export/write on revision-5 documents); macOS `P` (refresh path branches on `store.isMADQLStore`: `MADMacDocument.m:2563-2564` calls `refreshMADQLDataWithDocument:` at `:2374-2460`; smoke correction MADQL refresh and parameterized verification cover refresh/offline verification; layout editing UI for a MADQL store is not separately verified); iOS `P`/`U` (same branch in `MADOperationRefreshReload.m:177-178, 266-370`; renders `rootQuery` layout; no dedicated simulator test for a revision-5 document's open/refresh/Designer edit; `MADDesignerUnitTests` do not reference `isMADQLStore`); Windows `U` (refresh/export through serve/shared engine; Designer/Query round-trip of a revision-5 document's layout and bindings unverified; `EngineService` has no MADQL-specific UI).
-- **User-accessible interface:** Native Open/Refresh/Viewer; CLI `run`/`result`/`export`/`inspect`; serve methods.
-- **Persistence and round-trip support:** Revision-5 store and container capabilities; native save preserves the store and archive (archive manager records `madql`). Native authoring edits to a MADQL document's legacy Rptq projection and their effect on the stored MADQL definition require investigation.
-- **Existing behavioral verification:** CLI MADQL document suites; macOS smoke correction MADQL refresh/parameterized reopen; Windows `MADQLTests` cover the engine but not the WPF document workflow.
-- **Missing user workflows:** Verified native edit/save round-trip of a revision-5 document's layout and query definition; native parameter entry (UI-027); MADQL text authoring (UI-028/029).
-- **Remaining limitations:** A native designer edit on a MADQL store may not map to the persisted MADQL structural definition; this must be established before claiming parity.
-- **Related defects and design decisions:** `docs/project/design/MADQL_PERSISTENCE.md`, `MADQL_IMPLEMENTATION_MAP.md`; `DESIGN-008`; `MAD_CLEANUP_RELIABILITY.md` (CANONICAL binding).
-- **Source and test references:** `MADDesigner/Source/MADOperationRefreshReload.m:177-370`; `Mac/Source/MADMacDocument.m:2374-2460, 2563-2564`; `MAD/Source/MADHeadlessDocument.m:390`; `MAD/Source/MADocument.m:1200`; `MAD/Source/MADQL/MADQLDocumentPersistence.m`; `Windows/App/Mad.Designer.Windows/Engine/EngineService.cs`.
-- **Proposed acceptance evidence:** Fixture revision-5 MADQL documents opened, refreshed, layout-edited, saved and re-emitted identically (or explicitly refused) on iOS simulator, macOS and Windows; document the supported native editing surface first.
-- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit).
+- **Capability:** Opening and refreshing a document saved from a modern MADQL program in the native applications (distinct from native MADQL authoring and from classic composition refresh, UI-052).
+- **User-facing purpose:** A modern MADQL-defined report stays portable: it can be opened, refreshed from its declared sources and viewed on iOS, macOS and Windows without re-authoring it.
+- **Underlying engine support:** `MADQLDocumentPersistence` reads the stored program; `MADQLDocumentRefresh` executes it and publishes through the shared result contract; `mad serve` refresh/export handlers branch to `MADQLDocumentRefresh` for MADQL stores (`MADCLIServe.m:1526, 1711, 1856`).
+- **Platform coverage:** Engine `I`; CLI `V` (refresh/result/export on revision-5 documents; CLI MADQL suites); serve `V` (open/refresh/export via the shared engine; parameterized revision-5 serve tests); macOS Designer `V` (smoke correction `external-madql` performs a successful document refresh on a MADQL document and then verifies refusal after external definition replacement, exercising `MADMacDocument -refreshMADQLDataWithDocument:`; no layout-authoring test); iOS Designer `I` (`MADOperationRefreshReload.m:177-178, 266-370` enters `executeMADQL` for `store.isMADQLStore`, resolves source descriptors/credentials and calls `MADQLDocumentRefresh`; no simulator test exercises this path); Windows Designer `I` (WPF refresh goes through `serve`, which supports MADQL stores via the shared engine; no Windows runtime test of a revision-5 document through WPF).
+- **User-accessible interface:** Native Open and Refresh/Viewer; CLI `run`/`refresh`/`result`/`export`; serve `open`/`refresh`/`export`.
+- **Persistence and round-trip support:** Revision-5 store and container capabilities; native save preserves the store archive (archive manager records `madql`). Native *editing* of a revision-5 document is classified separately in UI-113.
+- **Existing behavioral verification:** CLI MADQL document/refresh/export suites (`run-madql-document-tests.sh`, `run-madql-stage3d*.py`, `run-data-integrity-3e3b-tests.py`); macOS smoke correction `external-madql` (initial refresh and external-replacement refusal) and parameterized reopen checks; Windows `MADQLTests` cover the engine, not the WPF document workflow; no iOS simulator test.
+- **Missing user workflows:** Native typed-parameter entry for parameterized documents (UI-027); native MADQL authoring/emit/apply (UI-028/UI-029); verified native layout/query editing (UI-113).
+- **Remaining limitations:** iOS `I` is source-confirmed with no runtime test; Windows `I` relies on the shared serve path with no WPF test; classic composition refresh is not this capability (UI-052 Missing on iOS).
+- **Related defects and design decisions:** `docs/project/design/MADQL_PERSISTENCE.md`, `MADQL_IMPLEMENTATION_MAP.md`; `DESIGN-008`; `MAD_CLEANUP_RELIABILITY.md`.
+- **Source and test references:** `MADDesigner/Source/MADOperationRefreshReload.m:177-370`; `Mac/Source/MADMacDocument.m:2374-2460, 2563-2564`; `Mac/Tests/MADMacSmokeTest.m` correction `external-madql` and parameterized checks; `CLI/Source/MADCLIServe.m:1526, 1711, 1856`; `CLI/Source/Commands/MADCLIReportCommands.m` (`isMADQLStore` refresh branch); `MAD/Source/MADHeadlessDocument.m:390`, `MAD/Source/MADocument.m:1200`.
+- **Proposed acceptance evidence:** Fixture revision-5 MADQL documents opened and refreshed on iOS simulator and Windows WPF (or documented limitation), including a source failure and a parameterized refusal; keep the existing CLI/macOS evidence.
+- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit; corrected during R1.0G review).
+
+#### UI-113 — Native editing of a revision-5 MADQL document is unverified
+
+- **Capability:** Editing a revision-5 MADQL document's layout or query definition in the native designers and saving/emitting a faithful result.
+- **User-facing purpose:** A user who opens a modern MADQL-saved document in a designer expects layout or query edits to persist and re-emit without corrupting the stored MADQL definition.
+- **Underlying engine support:** Revision-5 store persists the MADQL structural definition, canonical text/digest and stable query/field bridge rows alongside layout sections; `MADQLDocumentPersistence`/authoring expose canonical emit and apply for CLI; `serve` layout and query-model mutations edit the shared store.
+- **Platform coverage:** Engine `I`; CLI `V` (`madql apply`/`emit`/`layout apply`/`layout check` suites verify lossless or refusal); serve `I` (query-scoped layout/query-model mutations reach the store; no MADQL round-trip test through serve); iOS Designer `U`; macOS Designer `U`; Windows Designer `U` (no test re-emits a revision-5 document after a native Designer/Query edit; the native designers edit the legacy Rptq projection, so how those edits map to the stored MADQL definition is unestablished).
+- **User-accessible interface:** Native Open/Save and Designer/Query workspaces on a revision-5 document; CLI authoring commands.
+- **Persistence and round-trip support:** Native save preserves the store archive for untouched content; whether layout/query edits keep canonical MADQL text, digest and binding rows coherent is unverified.
+- **Existing behavioral verification:** CLI `run-madql-document-tests.sh`, `run-madql-apply-formula-tests.py`, `run-authoring-tests.sh`; `Linux/Tests/MADQLDocumentPersistenceTests.m`; no native UI round-trip test.
+- **Missing user workflows/proof:** A documented supported native editing surface for revision-5 documents (or explicit refusal), with fixture tests re-emitting canonical MADQL after a native layout/query edit.
+- **Remaining limitations:** Previously bundled into UI-030; split because open/refresh is implemented while native editing is unverified.
+- **Related defects and design decisions:** `docs/project/design/MADQL_PERSISTENCE.md`, `MADQL_IMPLEMENTATION_MAP.md`; `DESIGN-008`, `DESIGN-011`; `DESIGN-014`/`DESIGN-015`.
+- **Source and test references:** `MAD/Source/MADQL/MADQLDocumentPersistence.m`; `MAD/Source/MADQL/MADQLDocumentAuthoring.m`; `MADDesigner/Source/MADDesignerViewController.m` / `MADQueryViewController.m` (legacy Rptq editing); `Mac/Source/MADMacDesignerViewController.m`; `Windows/App/Mad.Designer.Windows/ViewModels/{DesignerViewModel,QueryViewModel}.cs`.
+- **Proposed acceptance evidence:** Revision-5 fixture edited in each native designer (layout and query), saved, re-emitted via `mad madql emit` and compared (or explicitly refused before save); no runtime investigation performed in R1.0G.
+- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit; split during R1.0G review).
 
 #### UI-031 — Query canvas layout is session-local on desktop and device-local on iOS
 
 - **Capability:** Deterministic arrangement and persistence of query-table cards.
 - **User-facing purpose:** Keep a query graph readable and stable across reopen, without overlapping cards or losing manual placement.
 - **Underlying engine support:** None persists positions; query tables are semantic rows without canvas geometry.
-- **Platform coverage:** iOS `P` (centers plus scroll offset/zoom archived in a filename-keyed local cache, not in `.mad`; viewport-dependent insert and missing-definition `(0,0)` reproduce overlaps — see `DESIGN-009`). macOS `P` (session-only `cachedFramesByTableID`; Arrange preserves resized widths with fixed strides causing overlap). Windows `P` (session-only `_positions`, stale positions after remove/add). CLI/serve `—` (no canvas).
+- **Platform coverage:** Engine `I` (no position storage; query tables are semantic rows without canvas geometry). iOS `P` (centers plus scroll offset/zoom archived in a filename-keyed local cache, not in `.mad`; viewport-dependent insert and missing-definition `(0,0)` reproduce overlaps — see `DESIGN-009`). macOS `P` (session-only `cachedFramesByTableID`; Arrange preserves resized widths with fixed strides causing overlap). Windows `P` (session-only `_positions`, stale positions after remove/add). CLI/serve `—` (no canvas).
 - **User-accessible interface:** macOS Query > Arrange Tables; Windows Arrange Tables command; iOS query visualization auto-layout/cache.
 - **Persistence and round-trip support:** Positions are not stored in the portable document on any platform.
-- **Existing behavioral verification:** UX.2B deterministic overlap calculations (private evidence referenced by `BUG-033`/`DESIGN-013`? see `DESIGN-009`); `QueryCanvasTests`, `QueryViewModelTests` (Windows zoom/clamp), iOS `MADQueryVisualizationCacheManager`.
+- **Existing behavioral verification:** UX.2B deterministic overlap calculations (private evidence summarized in `DESIGN-009`; see also `BUG-033`); `QueryCanvasTests`, `QueryViewModelTests` (Windows zoom/clamp), iOS `MADQueryVisualizationCacheManager`.
 - **Missing user workflows:** Portable/session-independent arrangement; deterministic non-overlapping placement for new/resized cards.
 - **Remaining limitations:** Overlap is possible after Remove/Add, resize+Arrange, or iOS insert with different viewport sizes.
 - **Related defects and design decisions:** `DESIGN-009` (pending owner decision), `BUG-033`.
@@ -391,7 +415,7 @@ Authoring/management surfaces (the Viewer table below covers viewing):
 
 | ID | Capability | Engine | CLI | serve | iOS Designer | macOS Designer | Windows Designer |
 |---|---|---|---|---|---|---|---|
-| UI-040 | Open an existing composition and see its nodes | V | V | V | U | V | V |
+| UI-040 | Open an existing composition container | V | V | V | U | V | V |
 | UI-041 | Create a composition (new, from existing reports) | I | I | I | M | V | V |
 | UI-042 | Convert an ordinary report to a composition | I | — | I | M | V | V |
 | UI-043 | Import reports as child nodes | I | I | I | M | V | V |
@@ -400,14 +424,15 @@ Authoring/management surfaces (the Viewer table below covers viewing):
 | UI-046 | Select and navigate nodes in the workspace | I | P | I | M | V | V |
 | UI-047 | Create relationships (joins) between nodes | I | P | I | M | V | V |
 | UI-048 | Edit relationships (join type, swap, delete) | I | — | I | M | V | V |
-| UI-049 | Select the root report as the default target | I | I | I | U | V | V |
-| UI-050 | Edit component queries (visual; SQL restriction) | I | P | I | M | V | V |
+| UI-049 | Select and present the composition root as the default target | I | I | I | U | V | V |
+| UI-050 | Edit component queries (visual; SQL restriction) | I | P | P | M | P | P |
 | UI-051 | Edit component report layouts | I | P | I | M | V | V |
-| UI-052 | Refresh component and root results | I | I | I | M | V | V |
+| UI-052 | Refresh the whole composition graph (root and all components) | I | I | I | M | V | V |
+| UI-112 | Refresh an individual composition component independently | X | X | X | M | X | X |
 | UI-053 | View, print and export per node | I | I | I | M | V | V |
 | UI-054 | Save and reopen compositions with per-node layouts | I | V | I | U | V | V |
-| UI-055 | Preserve unsupported content across composition edit/save | I | — | — | U | U | U |
-| UI-056 | Cross-platform composition editing parity | — | — | — | M | V | V |
+| UI-055 | Preserve unsupported content across composition edit/save | P | P | P | P | P | P |
+| UI-056 | Cross-platform composition editing parity (demonstrated common workflows) | — | — | — | M | P | P |
 
 Samples and fixtures: `Samples/Reports/Chinook-Composition.mad` and
 `Samples/Reports/Composition-MySQL-PostgreSQL-SQLServer.mad` (with the
@@ -416,49 +441,88 @@ demonstrate desktop composition workflows; they do not establish iOS capability.
 The Windows test project carries `Fixtures/invoices.sqlite` and
 `Fixtures/payments.sqlite` for its self-contained composition acceptance tests.
 
-Notes: UI-040 iOS `U`: the composition document opens through the shared archive
-model, and `MADocument` renders `model.rootQuery ?: defaultQuery`; however the
-iOS Query workspace has no query selector, the classic composed refresh
-(`MADOperationRefreshComposed`) is called only from `MADMacDocument`, and iOS's
-own refresh code takes the composed path only for MADQL stores
-(`store.isMADQLStore`). The exact iOS presentation and any refresh outcome for a
-classic composition need simulator verification (detailed in UI-040 below).
-UI-044 CLI `P`: `mad compose init/check/build` imports and joins saved documents
-offline with candidate join keys and outputs, but there is no CLI command to add
-a new source connection or one upstream table interactively (those operations are
-`serve` methods and native UI). UI-045: no `remove-query`/delete-node command or
-serve method exists; detaching an upstream table from the parent removes the
-relationship/reference (Mac/Windows Remove Table), but the child query itself is
-not deleted. UI-047 CLI `P`: joined roots are built by compose manifests or MADQL
-composition, not interactive link editing. UI-051 CLI `P`: `mad layout
-emit/check/apply` addresses a node via `--query`/`--root`; no interactive layout
-authoring. UI-052: refresh is whole-document on every surface (`mad refresh`
-rejects `--rows` on a composed document: "`--rows` applies to a standard report;
-a composed document refreshes its whole graph"); the selected node's result is
-displayed afterwards. UI-053: `json-report` is root-only; node-scoped formats are
-`json`, `csv`, `text`, `html`, `html-flow` and `pdf`; macOS/Windows hide
-`json-report` for a source and `serve` refuses it. UI-054 iOS `U`: opening is
-unverified (UI-040); there is no iOS composition authoring to round-trip.
-UI-055 `U`: preservation of unsupported/unknown content during import/save is
-not established by tests.
+Notes: UI-040 is narrowed to opening the composition container; the related
+behaviors are classified separately and consistently in the detailed UI-040 table
+(container open, root presentation, classic composed refresh, MADQL-created report
+refresh, component selection, per-component refresh, composition graph editing and
+revision-5 MADQL document editing). iOS container open is `U` (shared archive path,
+no composition test); calling classic composed refresh on iOS is `M` (the composed
+refresh operation is not invoked by the iOS refresh path); the MADQL-store refresh
+path is implemented on iOS (UI-030 `I`). UI-044 CLI `P`: `mad compose
+init/check/build` imports and joins saved documents offline with candidate join keys
+and outputs, but there is no CLI command to add a new source connection or one
+upstream table interactively (those operations are `serve` methods and native UI).
+UI-045: no `remove-query`/delete-node command or serve method exists; detaching an
+upstream table from the parent removes the relationship/reference (Mac/Windows
+Remove Table), but the child query itself is not deleted. UI-047 CLI `P`: joined
+roots are built by compose manifests or MADQL composition, not interactive link
+editing. UI-050 `P` on macOS/Windows/CLI/serve: visual component-query editing and
+view-model/layout mutations work, while SQL text entry for a composed root or
+composing node is intentionally refused; iOS has no component query editor (`M`).
+UI-051 CLI `P`: `mad layout emit/check/apply` addresses a node via
+`--query`/`--root`; no interactive layout authoring. UI-052: refresh is the whole
+graph on every surface (`mad refresh` rejects `--rows` on a composed document:
+"`--rows` applies to a standard report; a composed document refreshes its whole
+graph"); the selected node's result is displayed afterwards. UI-112 `X`
+(Intentional): per-component independent refresh is not offered by the documented
+whole-graph design (`MAD_COMPOSITION_NODE_VIEW.md` §3.4, "`refresh` stays
+whole-document"; `MAD_COMPOSITION_SPEC.md` §3 topologically refreshes every
+node). UI-112 iOS `M`: classic composed refresh itself is absent on iOS (UI-052). UI-053: `json-report` is root-only;
+node-scoped formats are `json`, `csv`, `text`, `html`, `html-flow` and `pdf`;
+macOS/Windows hide `json-report` for a source and `serve` refuses it. UI-054 iOS
+`U`: opening is unverified (UI-040); there is no iOS composition authoring to
+round-trip. UI-055 `P` on all six surfaces: newer store revisions and unknown
+required capabilities are refused with the previous document preserved (verified),
+and known content round-trips in tests, but no preservation test exists for
+unsupported content within a supported revision and import copies only a fixed
+known entity set; known-content round trips alone do not establish
+unsupported-content preservation. UI-056 `P` for macOS/Windows: only the
+specifically demonstrated common desktop workflows are verified; node removal
+(UI-045), unsupported-content preservation (UI-055), per-node json-report (UI-053)
+and native revision-5 editing (UI-113) remain partial or unverified, so this row
+does not establish complete desktop composition parity.
 
 ### Detailed entries for composition gaps
 
-#### UI-040 — iOS/iPadOS cannot author compositions and its composition viewing/refresh behaviour is unverified
+#### UI-040 — Opening a composition container works on desktop and is unverified on iOS; other composition behaviors have distinct classifications
 
-- **Capability:** Opening, selecting, editing, refreshing and viewing composition reports on iOS/iPadOS; creation, conversion and import.
-- **User-facing purpose:** Let a user build a report from other saved reports on iPad/iPhone, and open and use a composition authored on desktop, selecting its Result or a source.
-- **Underlying engine support:** Composed refresh (`MADOperationRefreshComposed`), per-node materialized tables, store revision 4 per-node layouts (`hasLayoutSections`/`ownerQuery`), layout/describe/refresh/export/result selection by node, `serve` node-scoped methods and CLI node selection.
-- **Platform coverage:** iOS Designer/Viewer `M` for all authoring and node navigation: `MADDesigner/Source` contains no composition references (`rootQuery`, `nodeResults`, `isComposing`, `composed`, `MADOperationRefreshComposed`, `LayoutModel`, query selector); the driver/new-document flow cannot create a composition; the View contains only the root query's layout. Opening a classic composition is `U` for presentation/refresh: `MADocument` uses `model.rootQuery ?: defaultQuery` for rendering, but `MADOperationRefreshReload` branches to composed refresh only when `store.isMADQLStore` (MADQL documents), and `MADOperationRefreshComposed` has a single caller in `Mac/Source/MADMacDocument.m:2576`. macOS Designer `V` (Report picker in the toolbar drives all three workspaces; New Composition picks .mad files; Convert to Composition; Import Report; Add Source Query; Create Root Query; Outputs; composed refresh; per-node layouts; layout-less source row grid; per-source credential prompts; smoke suites "Authored composed report from scratch", "Converted a standard report", "Created a composition by importing two standard reports", "Per-node reports", "Composed document refreshed", "unavailable source reported by name"). Windows Designer `V` (`CompositionAcceptanceTests` create/author/save/reopen/refresh/view/export, convert, import child, import two reports/join/outputs; `CompositionNodeReportsTests` leaf layout/html, layout-less row grid, standard report, json-report root-only; `CompositionPaneTests`, `CompositionSelectionTests`, `CompositionGraphTests`). CLI `I` (`compose init/check/build`, `inspect/describe/query`, node selection on `result`/`export`, composed `refresh`); serve `I` (`add-root`, `add-source`, `add-upstream`, `import-child`, `convert`, `set-root-outputs`, `query-model` with `isComposing`, query-scoped `layout-model`/`describe`/`export`, `node-result`, `refresh` with `sourceCredentials`).
-- **User-accessible interface (existing entry points):** macOS: File > New… (Composition Report), New Composition…, Convert to Composition…; Query workspace Add menu (Add Source Query…, Import Report…, Create Root Query, Add Table to Query), Query actions (Outputs, Filters, Groupings, Rename), connection button per source; toolbar Report picker; per-node Designer/Viewer. Windows: File > New Composition, Convert to Composition, Import; Query workspace Component picker/Composition pane; Sources list double-click adds upstream; Designer/Viewer follow selection.
-- **Persistence and round-trip support:** Store revision 4 attaches layout sections to queries (`ownerQuery`); import carries the source's layout; macOS/Windows save/reopen preserve per-node layouts and receipts (smoke "reopened composition … save preserves node receipt generations").
-- **Existing behavioral verification:** Listed macOS smoke suites and Windows tests. iOS: `MADOrdinaryReportTests` cover single-document verification; no composition test or UI automation in `MADDesigner/Targets/MADDesignerUnitTests` or `MADDesignerUITests`.
-- **Missing user workflows on iOS:** Any composition authoring (create, convert, import, add source/root, link editing, outputs); node picker/selection and per-node Designer/Viewer; verified viewing/refresh of a classic composition; per-source credentials UI for a composition.
-- **Remaining limitations:** `docs/project/design/MAD_COMPOSITION_UX.md` §10 and `MAD_COMPOSITION_NODE_VIEW.md` state "The iOS app does not author compositions yet." Desktop node removal is also partial (UI-045), and per-node `json-report` is unavailable by contract (UI-053).
-- **Related defects and design decisions:** `docs/project/design/MAD_COMPOSITION_SPEC.md` §0/§8 (node-as-report decision), `MAD_COMPOSITION_NODE_VIEW.md` §3.6 (macOS/iOS follow-up: layout ownership, node selection in all workspaces, per-node Designer/Viewer), `MAD_COMPOSITION_UX.md` §11 ("The iOS follow-up remains"); `DEBT-008` (Windows aggregate inspector); `DESIGN-012`.
-- **Source and test references:** `MADDesigner/Source/MADOperationRefreshReload.m:177-178, 266-370`; `MAD/Source/MADocument.m:347, 2055` (`rootQuery ?: defaultQuery` rendering/grouping); `MAD/Source/MADOperationRefresh.m:528-529, 940+`; `Mac/Source/MADMacWindowController.m:200-267`; `Mac/Source/MADMacAppDelegate.m:195-225, 311-315, 559-645`; `Mac/Source/MADMacQueryViewController.m:1296-1440, 1959-2095, 2153-2300, 2886-3035`; `Windows/App/Mad.Designer.Windows/MainWindow.xaml.cs:170-205`; `Windows/App/Mad.Designer.Windows/ViewModels/CompositionViewModel.cs`; `Windows/App/Mad.Designer.Windows.Tests/CompositionAcceptanceTests.cs`; `Windows/App/Mad.Designer.Windows.Tests/CompositionNodeReportsTests.cs`; `Mac/Tests/MADMacSmokeTest.m` (composition and per-node suites); `Samples/Reports/Chinook-Composition.mad`, `Samples/Reports/Composition-MySQL-PostgreSQL-SQLServer.mad`, `Samples/Screenshots/composition-*.png` (desktop sample workflows); `Windows/App/Mad.Designer.Windows.Tests/Fixtures/{invoices,payments}.sqlite`; `CLI/Source/MADCLIServe.m` (query-scoped methods and `node-result`); `CLI/Source/Commands/MADCLICompositionCommands.m`.
-- **Proposed acceptance evidence:** Existing desktop tests already pin the desktop workflows. For iOS: a simulator suite that opens a desktop-authored composition, selects Result and each source (demonstrating whether a picker exists or adding one), refreshes the document and renders the selected node; authoring acceptance requires owner scope approval for the iOS follow-up.
-- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit).
+- **Capability:** Opening an existing composition container on each surface (other composition behaviors are classified separately below and in their own rows).
+- **User-facing purpose:** A saved composition opens through its portable container so its root and component reports can be read and edited.
+- **Underlying engine support:** Shared archive/container and store open (`MADArchiveManager`, `MADDocumentStore`, requirements/capability validation); `MADHeadlessDocument` opens headlessly; composed execution and per-node layouts exist in the engine.
+- **Platform coverage:** Engine `V` (archive/store open and requirements/capability refusal tests); CLI `V` (inspect/describe/query/result open); serve `V` (`open` and session use; protocol tests); iOS Designer `U` (the shared archive/document model opens portable containers and has no composition-specific rejection, but `MADDesigner/Source` has no composition references and no simulator test confirms opening/displaying a composition); macOS Designer `V` (smoke open composed fixtures and per-node reports); Windows Designer `V` (`CompositionAcceptanceTests` open/reopen; `CompositionNodeReportsTests`).
+- **Composition behavior distinctions (statuses agree with the matrix rows):**
+
+  | Behavior | iOS | macOS | Windows | Record |
+  |---|---|---|---|---|
+  | Open the document container | U | V | V | UI-040 |
+  | Present the correct composition root layout/result | U | V | V | UI-049, UI-040 |
+  | Refresh a classic composition (composed graph) | M | V | V | UI-052 |
+  | Refresh a MADQL-created multi-source report | I | V | I | UI-030 |
+  | Select an individual component | M | V | V | UI-046 |
+  | Refresh an individual component only | M | X | X | UI-112 |
+  | Edit the composition graph (create, convert, import, nodes, joins, outputs, component queries/layouts) | M | P/V per row | P/V per row | UI-041–UI-051, UI-056 |
+  | Edit a revision-5 MADQL document's layout/query | U | U | U | UI-113 |
+
+  Evidence for the iOS distinctions: layout/section/group/sort helpers in
+  `RptqDocument+Extras.m` and `MADocument.m` choose
+  `rootQuery ?: defaultDatabase.defaultQuery`, while `MADocument.mainQuery`
+  (`MADocument.m:1975-1997`) and the classic refresh initialize path
+  (`MADOperationRefreshInitialize.m:117-118`) take `defaultDatabase.defaultQuery`
+  (`hasQueries.anyObject`). `MADOperationRefreshReload -execute` branches to
+  composed execution only when `store.isMADQLStore` (`:177-178`, `executeMADQL`
+  `:266-370`); `MADOperationRefreshComposed` has a single caller in
+  `Mac/Source/MADMacDocument.m:2576`. iOS has no node picker or composition
+  authoring view. No simulator or unit test exercises composition opening, root
+  presentation or refresh on iOS.
+- **User-accessible interface (existing desktop entry points):** macOS: File > New… (Composition Report), New Composition…, Convert to Composition…; Query workspace Add menu (Add Source Query…, Import Report…, Create Root Query, Add Table to Query), Query actions (Outputs, Filters, Groupings, Rename), per-source connection button; toolbar Report picker; per-node Designer/Viewer. Windows: File > New Composition, Convert to Composition, Import; Composition pane and Component picker; Sources list double-click adds upstream; Designer/Viewer follow selection.
+- **Persistence and round-trip support:** Store revision 4 attaches layout sections to queries; desktop save/reopen preserve per-node layouts and receipts; iOS persistence of untouched content follows the shared archive, but opening/editing a composition on iOS is not verified.
+- **Existing behavioral verification:** macOS smoke composition/per-node suites; Windows `CompositionAcceptanceTests`, `CompositionNodeReportsTests`, `CompositionPaneTests`, `CompositionSelectionTests`, `CompositionGraphTests`; Linux `MADArchiveManagerTests` requirement/capability refusals; no iOS composition test.
+- **Missing user workflows on iOS:** Composition authoring (create, convert, import, add source/root, link editing, outputs); node selection and per-node Designer/Viewer; verified classic composition refresh; per-source credentials UI for a composition.
+- **Remaining limitations:** `MAD_COMPOSITION_UX.md` §10 and `MAD_COMPOSITION_NODE_VIEW.md` state "The iOS app does not author compositions yet." Desktop node removal is Partial (UI-045), unsupported-content preservation is Partial/refusal-only (UI-055), and cross-platform parity is Partial (UI-056).
+- **Related defects and design decisions:** `MAD_COMPOSITION_SPEC.md` §0/§8, `MAD_COMPOSITION_NODE_VIEW.md` §3.4/§3.6, `MAD_COMPOSITION_UX.md` §10–11; `DEBT-008`; `DESIGN-012`.
+- **Source and test references:** `MADDesigner/Source/MADOperationRefreshReload.m:177-178, 266-370`; `MAD/Source/MADOperationRefreshInitialize.m:117-118`; `MAD/Source/MADocument.m:347, 1975-1997, 2055`; `MAD/Source/rptq/RptqDocument+Extras.m:238-368`; `MAD/Source/rptq/RptqDatabase+Extras.m:88`; `MAD/Source/MADOperationRefresh.m:528-529, 940+`; `Mac/Source/MADMacDocument.m:2374-2460, 2563-2576`; `Mac/Source/MADMacWindowController.m:200-267`; `Mac/Source/MADMacAppDelegate.m:195-225, 311-315, 559-645`; `Mac/Source/MADMacQueryViewController.m:1296-1440, 1959-2095, 2153-2300, 2886-3035`; `Windows/App/Mad.Designer.Windows/MainWindow.xaml.cs:170-205`; `CompositionViewModel.cs`; tests listed; `Samples/Reports/Chinook-Composition.mad`, `Samples/Reports/Composition-MySQL-PostgreSQL-SQLServer.mad`, `Samples/Screenshots/composition-*.png`; `Windows/App/Mad.Designer.Windows.Tests/Fixtures/{invoices,payments}.sqlite`.
+- **Proposed acceptance evidence:** Desktop tests already pin desktop composition workflows. For iOS: a simulator test that opens a desktop-authored composition, records which root/layout/result is presented, attempts refresh and documents or corrects the outcome; do not claim classic composed refresh without wiring and test. Authoring requires separate scope approval.
+- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit; split during R1.0G review).
 
 #### UI-045 — Removing a composition node is not supported as a dedicated operation
 
@@ -476,21 +540,21 @@ not established by tests.
 - **Proposed acceptance evidence:** If approved: an undoable node deletion that removes/rejects references, preserves other node layouts/results, and is exposed consistently across macOS, Windows, `serve`/CLI; tests for a parent with a shared child.
 - **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit).
 
-#### UI-050 — SQL text entry is disabled for a composed root and composing nodes (documented restriction)
+#### UI-050 — Editing component queries: SQL text entry is intentionally disabled for a composed root and composing nodes
 
-- **Capability:** Editing a composed query through the SQL statement editor.
-- **User-facing purpose:** Power users may expect the SQL editor to work for any query node.
-- **Underlying engine support:** A composing node compiles as an ordinary query over attached upstream SQLite tables; `validate-sql`/`apply-sql` (serve) reject a composing node with "SQL editing is not supported for a composed node."; `madql` composition uses MADQL text instead.
-- **Platform coverage:** macOS `X`/`P` (SQL segment disabled with explanatory tooltip when editing a composed root or composing node; leaf nodes allow SQL). Windows `X`/`P` (same serve refusal; `CompositionAcceptanceTests.SqlEntry_ActsOnTheSelectedQueryAndRejectsTheRoot` pins it). iOS `P` (SQL view targets `mainQuery` only; compositions are not authored on iOS). CLI `X` (composition via `compose`/MADQL, not SQL entry).
-- **User-accessible interface:** Query workspace Designer/SQL segmented control (macOS/Windows); iOS SQL view.
-- **Persistence and round-trip support:** Leaf SQL entry compiles to typed Rptq rows; composed SQL refusal occurs before mutation.
-- **Existing behavioral verification:** Windows `CompositionAcceptanceTests.SqlEntry_ActsOnTheSelectedQueryAndRejectsTheRoot`; macOS smoke "SQL-compiled" and "Visual Query Designer" checks; `MADOperationValidateSQLTests`, `run-authoring-tests.sh`.
-- **Missing user workflows:** None by decision; deliberately excluded because a composing node is assembled from child references and outputs.
+- **Capability:** Editing a composed query's component query definitions, including the SQL statement editor restriction.
+- **User-facing purpose:** Compose a query node from child reports and understand why the SQL editor is unavailable for a composed node.
+- **Underlying engine support:** A composing node compiles as an ordinary query over attached upstream SQLite tables; `validate-sql`/`apply-sql` reject a composing node with "SQL editing is not supported for a composed node."; visual/query-model and layout editing operate on composed nodes.
+- **Platform coverage:** Engine `I`; CLI `P` (compose manifests/MADQL instead of interactive query editing; layout model node-scoped); serve `P` (query-model/layout/describe/edit methods work for composed nodes; validate-sql/apply-sql refuse composed nodes); iOS Designer `M` (no component selection or component query editor; the SQL view targets the single main query and compositions are not authored on iOS); macOS Designer `P` (visual component-query editing works and is smoke-tested; SQL segment disabled with explanatory tooltip when editing a composed root or composing node; leaf nodes allow SQL); Windows Designer `P` (same serve refusal; `CompositionAcceptanceTests.SqlEntry_ActsOnTheSelectedQueryAndRejectsTheRoot`; component query editing via view-model/serve).
+- **User-accessible interface:** Query workspace Designer/SQL segmented control (macOS/Windows); CLI `compose`/MADQL; serve query-model/layout methods.
+- **Persistence and round-trip support:** Visual component edits persist in the store; leaf SQL entry compiles to typed Rptq rows; composed SQL refusal occurs before mutation.
+- **Existing behavioral verification:** Windows `CompositionAcceptanceTests.SqlEntry_ActsOnTheSelectedQueryAndRejectsTheRoot`; macOS smoke "SQL-compiled" and composition authoring checks; `MADOperationValidateSQLTests`, `run-authoring-tests.sh`.
+- **Missing user workflows:** No component query editing on iOS (UI-040); composed-root SQL editing excluded by contract.
 - **Remaining limitations:** Leaf queries with upstream tables are treated as composing and also refuse SQL entry; error messaging must continue to explain the reason.
-- **Related defects and design decisions:** `docs/developers/sql-entry.md` (§ query-scope decisions), `MAD_COMPOSITION_NODE_VIEW.md` §3.4b, `MAD_COMPOSITION_SPEC.md`.
+- **Related defects and design decisions:** `docs/developers/sql-entry.md`, `MAD_COMPOSITION_NODE_VIEW.md` §3.4b, `MAD_COMPOSITION_SPEC.md`.
 - **Source and test references:** `Mac/Source/MADMacQueryViewController.m:1628-1630, 1834-1870`; `CLI/Source/MADCLIServe.m` (`validate-sql`/`apply-sql` refusal); `Windows/App/Mad.Designer.Windows.Tests/CompositionAcceptanceTests.cs:326`.
 - **Proposed acceptance evidence:** Keep the existing refusal tests and explanatory UI text; revisit only if the composition contract changes.
-- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit).
+- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit; reconciled during R1.0G review).
 
 #### UI-053 — Per-node export and printing parity (node-scoped formats; root-only json-report)
 
@@ -508,23 +572,53 @@ not established by tests.
 - **Proposed acceptance evidence:** Keep tests per surface; add `json-report` for non-root only under an explicit contract change (with exact values and refusal tests updated).
 - **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit).
 
-#### UI-055 — Preservation of unsupported content across composition editing is unverified
+#### UI-055 — Preservation of unsupported content across composition editing is refusal-based and otherwise unverified
 
-- **Capability:** Preserve content the current build does not understand (elements, fields, layout kinds, future store features) when opening, editing and saving a composition.
+- **Capability:** Preserve content the current build does not understand (elements, fields, layout kinds, future store features) when opening, editing, importing and saving a composition.
 - **User-facing purpose:** Editing a composition in one app must never silently drop content authored elsewhere or by a newer build.
-- **Underlying engine support:** The portable store retains rows it knows; compatibility capability tokens guard features (for example `barcode-canonical-payload`, `field-image-png`); ordinary open/save round-trips the store archive unchanged for untouched objects.
-- **Platform coverage:** iOS/macOS/Windows `U`; CLI `I` (writes a round-trip copy; authoring refuses unsupported shapes rather than approximating); `serve` `I` (writes through the same store).
-- **User-accessible interface:** Native Open/Save and import-child/conversion flows; CLI `write` and authoring commands.
-- **Persistence and round-trip support:** Known objects round-trip through save/reopen tests; unknown future elements/relationships in a composition have no explicit preservation test.
-- **Existing behavioral verification:** macOS smoke save identity and composition save/reopen; Windows `CompositionAcceptanceTests`; CLI authoring refusal tests. No test injects an unsupported element/field into a composition and saves.
-- **Missing user workflows:** An explicit capability-aware refusal when an older reader cannot preserve an imported child's content during conversion/import.
-- **Remaining limitations:** Import and conversion rebuild query/layout rows; risk of dropping unrecognized parts is unstudied.
-- **Related defects and design decisions:** `docs/project/design/MAD_STORE_MIGRATION.md` (store revisions and refusal), `MAD_COMPOSITION_SPEC.md` §0; `DESIGN-014`/`DESIGN-015` (compatibility baseline and integrity directions).
-- **Source and test references:** `MAD/Source/rptq/store/RptqStoreContext.m` (`importQueryGraphFromContext:`); `MAD/Source/MADConstants.*` (capability tokens); `MAD/Source/rptq/store/MADStoreSchema.m` (revision 4/6 feature fields); `CLI/Tests/run-authoring-tests.sh`.
-- **Proposed acceptance evidence:** A fixture composition containing a feature-flagged element/field opened, edited elsewhere, saved and compared for preservation or explicit refusal; cross-version refusal test for a newer store revision.
-- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit).
+- **Underlying engine support:** A store written by a newer build is refused before opening (`MADStore.m:109-123`). Documents declaring unknown, missing or malformed required capabilities are refused by the archive requirements check before modifying anything, preserving the previous document (`MADArchiveManager.m:44-51, 263-308, 799-817`); known content round-trips through store/archive save/reopen tests. Composition import copies a fixed set of known entity classes (`MADStoreImportQueryGraphEntities`, `RptqStoreContext.m:590-620, 702+`) and deliberately drops edges outside the query graph; there is no preservation test for unknown content within a supported revision.
+- **Platform coverage:** Engine `P`; CLI `P` (`write` opens through the engine and round-trips known content; authoring commands refuse unrepresentable shapes rather than preserving them); serve `P` (same shared open/write path; no unsupported-content preservation test); iOS Designer `P`, macOS Designer `P`, Windows Designer `P` (open/save/import share the same engine refusal protections; no surface has a test injecting unsupported content and asserting preservation).
+- **User-accessible interface:** Native Open/Save/import-child/conversion flows; CLI `write` and authoring commands; serve `open`/`write`.
+- **Persistence and round-trip support:** Verified: newer store revision refusal; unknown/missing/malformed requirements refusal with previous-document preservation (`Linux/Tests/MADArchiveManagerTests.m:874-954`); known-content store/archive round trips; desktop save/reopen. Not verified: preservation of unknown content that *opens* (unknown entities/attributes in a supported revision, unhandled layout kinds during import/conversion); import copies only the known entity list.
+- **Existing behavioral verification:** `MADArchiveManagerTests` requirements/capability refusal and previous-document preservation; `MADStoreMigrationTests`, `RptqStoreContextTests` known-content round trips; macOS smoke save identity/composition save/reopen; Windows `CompositionAcceptanceTests`; CLI authoring refusal tests. No test injects unsupported content into a composition.
+- **Missing user workflows/proof:** A refusal or preservation fixture for unsupported content that a supported reader can open; defined behavior when importing/converting a child containing unrecognized entities; no claim of full preservation based on known-content round trips.
+- **Remaining limitations:** `P` means refusal-based protection for newer store revisions and declared required capabilities plus known-content round-trip only; it is not a guarantee for other unsupported content.
+- **Related defects and design decisions:** `docs/project/design/MAD_STORE_MIGRATION.md` (store revision refusal), `MAD_FORMAT.md`, `MAD_COMPOSITION_SPEC.md` §0; `DESIGN-014`/`DESIGN-015`.
+- **Source and test references:** `MAD/Source/rptq/store/MADStore.m:109-123`; `MAD/Source/MADArchiveManager.m:44-51, 263-308, 799-817`; `MAD/Source/rptq/store/RptqStoreContext.m:590-620, 702+`; `Linux/Tests/MADArchiveManagerTests.m:874-954`; `Linux/Tests/RptqStoreContextTests.m`; `CLI/Source/Commands/MADCLIReportCommands.m` (`MADCLIWriteCommand`); `CLI/Tests/run-authoring-tests.sh`.
+- **Proposed acceptance evidence:** Fixtures for: (a) newer store revision refused without modifying the file; (b) unknown required capability refused with previous document preserved; (c) unknown entity/attribute within a supported revision either preserved through open/save or explicitly refused before modification; (d) import/conversion of a child with unrecognized content defined and tested.
+- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit; reconciled during R1.0G review).
 
----
+#### UI-056 — Cross-platform composition editing parity is partial (demonstrated common workflows only)
+
+- **Capability:** Parity of composition editing across platforms, including complete node lifecycle and preservation of unsupported content.
+- **User-facing purpose:** A user expects the same composition editing workflows on each platform and no loss of content authored elsewhere.
+- **Underlying engine support:** Shared store revision 4 layouts, compose/import/convert primitives and query-scoped serve methods.
+- **Platform coverage:** macOS Designer `P`, Windows Designer `P` — demonstrated common workflows are verified: create composition, convert standard report, import child/children, add source/upstream table, create and edit joins, edit outputs, edit component layouts, refresh, view/print/export per node, save/reopen (macOS smoke composition/per-node suites; Windows `CompositionAcceptanceTests`, `CompositionNodeReportsTests`, `CompositionPaneTests`, `CompositionSelectionTests`, `CompositionGraphTests`). Not established: complete node removal (UI-045 Partial: detach upstream table only), preservation of unsupported content (UI-055 Partial/refusal-only, no preservation fixture), per-node `json-report` (UI-053 root-only contract), native revision-5 MADQL editing (UI-113 Unverified). iOS Designer `M` (no composition editing UI; UI-040). CLI `—`, serve `—` (not editing surfaces for this parity claim; CLI/serve capabilities are recorded in their own rows), Engine `—`.
+- **User-accessible interface:** macOS/Windows designers as listed in UI-040–UI-054.
+- **Persistence and round-trip support:** Known-content save/reopen verified on desktop; unsupported-content preservation unverified/refusal-only (UI-055).
+- **Existing behavioral verification:** Listed macOS smoke and Windows acceptance tests cover the common workflows above; no test asserts full parity including node deletion or unknown-content preservation.
+- **Missing user workflows:** iOS composition editing; delete-node operation; preservation proof for unsupported content; native revision-5 MADQL editing.
+- **Remaining limitations:** Do not interpret this row as complete desktop composition parity beyond the listed demonstrated workflows.
+- **Related defects and design decisions:** `MAD_COMPOSITION_SPEC.md` §0; `MAD_COMPOSITION_NODE_VIEW.md`; `DESIGN-009`, `DESIGN-012`; UI-045, UI-053, UI-055, UI-113.
+- **Source and test references:** `Mac/Tests/MADMacSmokeTest.m`; `Windows/App/Mad.Designer.Windows.Tests/CompositionAcceptanceTests.cs`, `CompositionNodeReportsTests.cs`, `CompositionPaneTests.cs`, `CompositionSelectionTests.cs`, `CompositionGraphTests.cs`; `Mac/Source/MADMacQueryViewController.m`; `Windows/App/Mad.Designer.Windows/ViewModels/CompositionViewModel.cs`.
+- **Proposed acceptance evidence:** If full parity is desired: delete-node workflow, unsupported-content preservation fixture, and parity tests across macOS and Windows for each listed gap; current classification stays Partial until evidence exists.
+- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit; narrowed during R1.0G review).
+
+#### UI-112 — Refreshing an individual composition component independently is intentionally not offered
+
+- **Capability:** Refresh one selected child/component without refreshing the whole composition graph.
+- **User-facing purpose:** A user may wish to refresh only one source.
+- **Underlying engine support:** Composition execution materializes every reachable node in topological order because the root depends on all children; a failed node fails the refresh; `mad refresh` rejects `--rows` on a composed document ("a composed document refreshes its whole graph"); `serve refresh` is whole-document.
+- **Platform coverage:** Engine `X`, CLI `X`, serve `X`, macOS Designer `X`, Windows Designer `X` — status code X (Intentional) for the design decision documented in `MAD_COMPOSITION_NODE_VIEW.md` §3.4 ("refresh may stay whole-document"; "`refresh` stays whole-document") and `MAD_COMPOSITION_SPEC.md` §3 (topological whole-graph walk); `mad refresh` refuses `--rows` on a composed document, so even a limited refresh is not a per-component refresh. iOS Designer `M`: classic composed refresh itself is absent on iOS (UI-052), so per-component refresh is Missing rather than intentionally excluded there. CLI `refresh DOC [NODE]` selects which node's result is reported but still refreshes the whole graph.
+- **User-accessible interface:** None for a single component; the whole document refreshes and the selected node's result is displayed afterwards (UI-046/UI-053).
+- **Persistence and round-trip support:** A whole-graph refresh publishes root and node generations together; partial publication is refused or rolled back.
+- **Existing behavioral verification:** macOS smoke composed refresh suites and Windows `CompositionAcceptanceTests` exercise whole-document refresh; no per-component refresh exists to test.
+- **Missing user workflows:** None by decision; reconsider only with an owner-approved change to the composition refresh contract (a failed node currently fails the refresh and leaves the previous complete results intact).
+- **Remaining limitations:** A single slow or failing source blocks the whole refresh; this is a documented trade-off of the whole-graph contract.
+- **Related defects and design decisions:** `docs/project/design/MAD_COMPOSITION_NODE_VIEW.md` §3.4; `MAD_COMPOSITION_SPEC.md` §3; UI-052.
+- **Source and test references:** `CLI/Source/Commands/MADCLIReportCommands.m` (`--rows` composed-document refusal); `CLI/Source/MADCLIServe.m` (`refresh`); `MAD/Source/MADOperationRefresh.m` (topological walk); `Mac/Source/MADMacViewerViewController.m`; `Windows/App/Mad.Designer.Windows/ViewModels/ViewerViewModel.cs`.
+- **Proposed acceptance evidence:** If the contract ever changes: a per-component refresh that neither publishes partial root state nor invalidates unrelated node results, with failure/destination tests; current tests should keep asserting whole-graph behaviour.
+- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit; split during R1.0G review).
 
 ## 5.4 Capability matrix — Report design
 
@@ -604,16 +698,17 @@ grid/snap/rulers/zoom; iOS pinch zoom/scroll only.
 
 ### Detailed entries for report design gaps
 
+
 #### UI-064 — Field-backed PNG image authoring is available only in the macOS designer
 
 - **Capability:** Bind an image element to a binary query field and render its PNG bytes (`presentation = FieldPNG`).
 - **User-facing purpose:** Show a database-stored photo/logo per row with explicit binding, bounded admission checks and clear refusal for bad data.
 - **Underlying engine support:** `MADDocumentObjectDataReferenceImage` + `MADImageResource` field PNG presentation; capability `field-image-png`; refusal errors for missing binding/read failure/wrong type/zero-length/corrupt/over-ceiling data; admission ceilings 8 MiB encoded / 16 MiB planned pixel buffers. CLI layout model authoring exposes `kind: data-field, showAs: image-png`.
-- **Platform coverage:** macOS Designer `I` (inspector Choose Image… → field presentation or Data Field → Show as → Image (PNG); `addFieldImage:`; presentation change/undo; smoke and framework tests); Windows Designer `M` (model and `EngineService` carry `Presentation`/`Field` for image content, but `DesignerView.xaml` exposes only a "Choose Image" button for static bytes; `ElementDefinitionIntegrityTests.FieldImage_DuplicateAndUndoPreservePresentationAndField` covers duplicate/undo through the view-model API, not authoring controls); iOS Designer `M` (no field-image references in `MADDesigner/Source`; element picker only offers a photo-library static image); CLI `P` (layout emit/check/apply accepts field image; `layout kinds` describes capabilities).
+- **Platform coverage:** macOS Designer `I` (inspector Choose Image… → field presentation or Data Field → Show as → Image (PNG); `addFieldImage:`; presentation change/undo; smoke and framework tests); Windows Designer `M` (model and `EngineService` carry `Presentation`/`Field` for image content, but `DesignerView.xaml` exposes only a "Choose Image" button for static bytes; `ElementDefinitionIntegrityTests.FieldImage_DuplicateAndUndoPreservePresentationAndField` covers duplicate/undo through the view-model API, not authoring controls); iOS Designer `M` (no field-image references in `MADDesigner/Source`; element picker only offers a photo-library static image); CLI `I` (layout emit/check/apply accepts `data-field` with `showAs: image-png`; `layout kinds` describes capabilities; `MADCLILayoutInterchange.m:368, 761-768, 1105-1110`).
 - **User-accessible interface:** macOS Designer inspector; CLI `layout` model; serve `set-element-content` accepts presentation/field (Windows engine path ready).
 - **Persistence and round-trip support:** macOS verifies undo/duplicate presentation and binding; Windows view-model preserves it on duplicate/undo; document capability token refuses old readers safely.
-- **Existing behavioral verification:** Framework `MADDocumentObjectDataReferenceImageTests`, field-admission boundary tests; macOS smoke insert/design checks; Windows `ElementDefinitionIntegrityTests`; no Windows/iOS UI authoring test exists.
-- **Missing user workflows:** Creating or editing a field-backed PNG image in the Windows and iOS designers; choosing the field and validating binary type in those UIs; showing the image rendering in the Windows preview (HTML export of field images? Rendered HTML/JSON-report carry text/image lines; Windows preview is HTML, verify field image fidelity).
+- **Existing behavioral verification:** Framework `MADDocumentObjectDataReferenceImageTests`, field-admission boundary tests; CLI layout authoring tests (`run-authoring-tests.sh`, `layout kinds`); Windows `ElementDefinitionIntegrityTests` duplicate/undo via view-model; macOS designer source confirms binding but no dedicated macOS field-image UI test was reviewed; no Windows/iOS UI authoring test exists.
+- **Missing user workflows:** Creating or editing a field-backed PNG image in the Windows and iOS designers; choosing the field and validating binary type in those UIs; showing the image rendering in the Windows preview (the Windows preview is HTML; field-image fidelity through that preview is not verified).
 - **Remaining limitations:** Static images keep their existing oversized bypass; total process memory is not capped (`DEBT-003`/`DEBT-005`). Headless HTML on Linux/Windows places an empty box for images (`docs/developers/cli.md` §3.7).
 - **Related defects and design decisions:** `DESIGN-002` (resolved BLOB interpretation boundary); `DEBT-002`–`DEBT-005`; `docs/project/design/MAD_ELEMENTS_AND_EXTENSIONS.md` (Stage 3E.2B).
 - **Source and test references:** `Mac/Source/MADMacDesignerViewController.m:2056-2077, 2608-2760`; `Windows/App/Mad.Designer.Windows/Views/DesignerView.xaml:364-380`; `Windows/App/Mad.Designer.Windows/Models/LayoutModel.cs:252`; `Windows/App/Mad.Designer.Windows/Engine/EngineService.cs:367`; `Windows/App/Mad.Designer.Windows.Tests/ElementDefinitionIntegrityTests.cs:20-72`; `MAD/Source/MADPrintPageElement.m`; `MAD/Source/MADImageResource.m`.
@@ -705,7 +800,7 @@ grid/snap/rulers/zoom; iOS pinch zoom/scroll only.
 - **Capability:** Generating a report layout from query outputs and validating it against printable bounds.
 - **User-facing purpose:** Start a table layout quickly and catch columns that will clip on the page before printing.
 - **Underlying engine support:** `mad layout init --style table` generates a table model from output keys; `layout check/apply/verify` validate/apply/walk; `layout verify` reports out-of-page or empty elements; the renderer does not clamp horizontally. The confirmed 11-column reproduction (`BUG-005`) overflows a 612 pt page by 53–54 pt and the PDF clips while CSV stays complete.
-- **Platform coverage:** Engine `P`; CLI `I` (V for authoring tests: `run-authoring-tests.sh`); serve `—` (no layout generator method); iOS/macOS/Windows Designer `M` (no generated-layout command; designers place elements manually).
+- **Platform coverage:** Engine `P`; CLI `I` (`layout init/verify/check/apply`; `run-authoring-tests.sh` covers authoring); serve `—` (no layout generator method); iOS/macOS/Windows Designer `M` (no generated-layout command; designers place elements manually).
 - **User-accessible interface:** CLI `layout init/emit/check/apply/verify/preview/kinds`; native canvas/manual placement only.
 - **Persistence and round-trip support:** Layout model v1/v2 interchange; `layout apply` writes a new document; user-authored frames must never be silently repaired.
 - **Existing behavioral verification:** `BUG-005` measured reproduction; `run-authoring-tests.sh`; `layout verify` diagnostics.
@@ -766,11 +861,13 @@ table rather than marked as gaps.
 | UI-096 | Export PDF | I | V | V | I | V | V |
 | UI-097 | Export HTML and HTML-flow | I | V | V | M | V | V |
 | UI-098 | Export CSV | I | V | V | M | V | V |
-| UI-099 | Export JSON (legacy `mad.report/1` and exact `mad.report/2`) | I | V | V | M | V | V |
-| UI-100 | Export JSON-report | I | V | V | M | V | V |
+| UI-099 | Export standard JSON (`mad.report/1`) | I | V | V | M | V | P |
+| UI-110 | Export exact-value JSON (`mad.report/2`) | I | V | V | M | M | P |
+| UI-100 | Export standard JSON-report (`mad.report/1` with rendered report) | I | V | V | M | V | P |
+| UI-111 | Export exact-value JSON-report (`mad.report/2` with rendered report) | I | V | V | M | M | P |
 | UI-101 | Export text | I | V | V | M | V | V |
 | UI-102 | Cached/offline result reads | V | V | V | V | V | V |
-| UI-103 | Refresh progress and in-flight cancellation | I | V | M | P | P | P |
+| UI-103 | Refresh progress and in-flight cancellation | V | V | M | P | P | P |
 | UI-104 | Publication and verification-state presentation | I | P | P | V | V | P |
 | UI-105 | Error presentation and recovery actions | I | V | V | V | V | V |
 | UI-106 | Selected-result data grid | I | V | V | P | P | P |
@@ -790,7 +887,7 @@ preview activity, print failure surfaced through the status/alert tests
 reviewed; macOS `V` (PDFView print, refuses without layout pages; smoke viewer
 checks); Windows `P` (print is the WebView2 HTML preview through the browser
 print dialog — `ViewerView.xaml.cs:150-158`; `ViewerViewModelTests Print_*`).
-UI-096–101 detailed notes below. UI-102 detailed cross-reference: offline
+UI-096–101 and UI-110/UI-111 detailed notes below: JSON and JSON-report each have a standard (`mad.report/1`) row and an exact-value (`mad.report/2`) row; the exporter supports exact via `supportsExactValues` (JSONReport inherits), CLI opts in with `--exact`, serve with boolean `exact`, macOS passes `MADReportExportOptionsNone` so its `json`/`json-report` exports are standard only, and Windows Viewer exports `json`/`json-report` through `EngineService.ResolveExactAsync(exact omitted)`, which auto-selects exact when the engine advertises `exact-values` (no UI selection or opt-out); see UI-099, UI-100, UI-110 and UI-111. UI-103 Engine `V` (engine cancellation behavior is tested through the engine and platform suites); CLI `V`; serve lacks a cancel method. UI-102 detailed cross-reference: offline
 behaviour is verified by iOS `MADOrdinaryReportTests` (verified offline reopen),
 macOS smoke reviewed-result/export suites, CLI tests, and R1.0 T-01 (no
 provider contact on cached reads); R1.0 also demonstrated silent incorrect
@@ -806,21 +903,21 @@ paper status; Windows Viewer paper combo and status.
 
 ### Detailed entries for viewing and output gaps
 
-#### UI-097 — iOS export is limited to PDF through the share sheet
+#### UI-097 — iOS export is limited to PDF through the share sheet; native JSON/JSON-report exact selection differs
 
-- **Capability:** Exporting the reviewed result in the registered formats (HTML, HTML-flow, CSV, JSON legacy/exact, JSON-report, text, PDF).
+- **Capability:** Exporting the reviewed result in the registered formats (HTML, HTML-flow, CSV, standard/exact JSON, standard/exact JSON-report, text, PDF).
 - **User-facing purpose:** Get report data or a rendered artifact in the format needed for downstream use from any platform.
-- **Underlying engine support:** `MADReportExporterRegistry` registers `csv`, `json`, `json-report`, `text`, `html`, `html-flow`, `pdf` (Apple Core Graphics; Cairo+FreeType headless). Exact values (`mad.report/2`) are opt-in through `MADReportExportOptionsExactValues`.
-- **Platform coverage:** Engine `I`; CLI `V` (all seven formats; `--exact` for json/json-report; `--deterministic`; `--generation`; `--max-age-seconds`; `--no-clobber`; `--report-locale/--labels/--time-zone`); serve `V` (`export` formats; exact negotiation; node scoping); iOS Viewer `M` except PDF `I` (`MADViewerController+PrintingAndExport.m` presents a `UIActivityViewController` with one PDF item provider `MADActivityItemProviderPdf` plus a Print Preview activity; no format selector or other exporter); macOS Viewer `V` (format popup built from `MADReportExporterRegistry registeredExporterClasses`, preferred order PDF, HTML, HTML-flow, CSV, JSON, JSON-report, text; `json-report` hidden for sources; reviewed-export identity gate; exact values are CLI-only); Windows Viewer `V` (same seven formats; `ViewerAcceptanceTests Export_WritesEveryFormat_WithItsExtension`, `PdfExport_*`, `CsvExport_IsByteIdenticalToTheOneShotCli`, format/selected-node/generation captured at start; exact values not exposed in the UI).
+- **Underlying engine support:** `MADReportExporterRegistry` registers `csv`, `json`, `json-report`, `text`, `html`, `html-flow`, `pdf` (Apple Core Graphics; Cairo+FreeType headless). JSON (`MADReportExporterJSON`) declares `supportsExactValues` and writes `mad.report/2` only when `MADReportExportOptionsExactValues` is set; without it the legacy `mad.report/1` bytes are unchanged. `MADReportExporterJSONReport` subclasses the JSON exporter and inherits exact support; it remains root-only.
+- **Platform coverage:** Engine `I`; CLI `V` (all seven formats; `--exact` opt-in for `json` and `json-report`; `--deterministic`; `--generation`; `--max-age-seconds`; `--no-clobber`; `--report-locale/--labels/--time-zone`); serve `V` (`export` formats; optional boolean `exact` gated by `supportsExactValues`; engine advertises `exact-values`; node scoping); iOS Viewer `M` except PDF `I` (`MADViewerController+PrintingAndExport.m` presents a `UIActivityViewController` with one PDF item provider `MADActivityItemProviderPdf` plus a Print Preview activity; no format selector or other exporter); macOS Viewer `V` (format popup built from `MADReportExporterRegistry registeredExporterClasses`, preferred order PDF, HTML, HTML-flow, CSV, JSON, JSON-report, text; `json-report` hidden for sources; reviewed-export identity gate; `exportQuery:` passes `MADReportExportOptionsNone`, so `json`/`json-report` are standard `mad.report/1` only and there is no exact-value option); Windows Viewer `V` (same seven formats; `ViewerAcceptanceTests Export_WritesEveryFormat_WithItsExtension`, `PdfExport_*`, `CsvExport_IsByteIdenticalToTheOneShotCli`, format/selected-node/generation captured at start; `json`/`json-report` go through `EngineService.ExportAsync` with `exact` omitted, whose `ResolveExactAsync` auto-requests `exact` when the running engine advertises `exact-values` and validates `mad.report/2` output, falling back to legacy only for older engines without the capability; no user-facing exact/legacy selector or opt-out in the Viewer, though the service API supports explicit `exact:false`).
 - **User-accessible interface:** iOS share sheet/print preview (PDF only); macOS Export… save panel with format popup; Windows Viewer Export save dialog with format selector; CLI `export`; serve `export`.
 - **Persistence and round-trip support:** Exports are derived artifacts; destination preserved on pre-commit failure (reviewed exports refuse changes during the panel; Windows stages beside target; CLI stages `.part`).
-- **Existing behavioral verification:** macOS smoke reviewed-export identity and "Exported London.mad as … (bytes)" across formats; Windows `ViewerAcceptanceTests` all formats + CSV byte-identity with CLI; CLI export tests (`run-cli-tests.sh`, signal/export interrupt tests); R1.0 D-01 baseline verified all CLI/serve formats.
-- **Missing user workflows:** HTML, HTML-flow, CSV, JSON, JSON-report and text export from iOS; exact-value export in native apps (no UI option; only CLI `--exact` and serve `exact`); deterministic/no-clobber/generation/max-age options in native exports.
-- **Remaining limitations:** iOS exports only a rendered PDF (still subject to the verified-result refusal before print/export). Headless HTML omits colors and images on Linux/Windows; JSON report exact contract is additive.
-- **Related defects and design decisions:** `docs/project/design/MAD_UX3_ORDINARY_REPORT_EXECUTION.md`; `BUG-076` (HTML incomplete success, R1.0 intake); other R1.0 findings in `BUGS.md`; `DESIGN-014` (verification boundary before export); `DEBT-002` (HTML base64 per placement).
-- **Source and test references:** `MADDesigner/Source/MADViewerController+PrintingAndExport.m:98-178`; `MAD/Source/MADReportExporterRegistry.m`; `MAD/Source/MADReportExporter*.m`; `Mac/Source/MADMacViewerViewController.m:2142-2228`; `Windows/App/Mad.Designer.Windows/ViewModels/ViewerViewModel.cs:25-70, 496-610`; `Windows/App/Mad.Designer.Windows.Tests/ViewerAcceptanceTests.cs`; `CLI/Source/Commands/MADCLIReportCommands.m` (`exportOptions`); `CLI/Source/MADCLIServe.m` (`export`, exact flag); `CLI/Tests/run-cli-tests.sh`.
-- **Proposed acceptance evidence:** If approved: an iOS export sheet presenting the registered formats with the same verified-identity gate, destination preservation and format bytes matching the CLI for the same generation, plus UI tests.
-- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit).
+- **Existing behavioral verification:** macOS smoke reviewed-export identity and "Exported London.mad as … (bytes)" across all formats with options None; Windows `ViewerAcceptanceTests` all formats + CSV byte-identity with CLI, `SmokeTests` exact/legacy byte pins selected by engine capability (`LondonExactPins`/`LondonLegacyPins`), `ExactEngineTests` exact negotiation/default/opt-out/refusal; CLI export tests incl. exact JSON/JSON-report (`run-data-integrity-3e3b-tests.py:958-960`), `run-cli-tests.sh`, signal/export interrupt tests; R1.0 D-01 baseline verified all CLI/serve formats.
+- **Missing user workflows:** HTML, HTML-flow, CSV, JSON, JSON-report and text export from iOS; a user-facing exact-value/legacy format choice on macOS and Windows (macOS has only standard; Windows implicitly defaults JSON/JSON-report to exact when supported); deterministic/no-clobber/generation/max-age options in native exports.
+- **Remaining limitations:** iOS exports only a rendered PDF (subject to the verified-result refusal before print/export). Headless HTML omits colors and images on Linux/Windows; the exact contract is additive and `mad.report/1` remains unchanged without exact. See UI-099, UI-100, UI-110 and UI-111 for the split transport rows.
+- **Related defects and design decisions:** `docs/project/design/MAD_UX3_ORDINARY_REPORT_EXECUTION.md`; `BUG-076` (HTML incomplete success, R1.0 intake); other R1.0 findings in `BUGS.md`; `DESIGN-014` (verification boundary before export); `DEBT-002` (HTML base64 per placement); `DESIGN-008` (exact type contract).
+- **Source and test references:** `MADDesigner/Source/MADViewerController+PrintingAndExport.m:98-178`; `MAD/Source/MADReportExporterRegistry.m`; `MAD/Source/MADReportExporter*.m`; `Mac/Source/MADMacViewerViewController.m:1971-2005, 2142-2228`; `Windows/App/Mad.Designer.Windows/ViewModels/ViewerViewModel.cs:25-70, 496-610`; `Windows/App/Mad.Designer.Windows/Engine/EngineService.cs:545-681`; `Windows/App/Mad.Designer.Windows.Tests/ViewerAcceptanceTests.cs`, `SmokeTests.cs:33-62`, `ExactEngineTests.cs`; `CLI/Source/Commands/MADCLIReportCommands.m` (`exportOptions`); `CLI/Source/MADCLIServe.m` (`export`, exact flag); `CLI/Tests/run-cli-tests.sh`, `run-data-integrity-3e3b-tests.py`.
+- **Proposed acceptance evidence:** If approved: an iOS export sheet presenting the registered formats with the same verified-identity gate, destination preservation and format bytes matching the CLI for the same generation, plus UI tests; a native exact/legacy selector documented consistently on macOS and Windows.
+- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit; corrected during R1.0G review).
 
 #### UI-103 — In-flight refresh cancellation lacks a user-facing control on every native platform
 
@@ -870,6 +967,38 @@ paper status; Windows Viewer paper combo and status.
 - **Proposed acceptance evidence:** Owner-approved bounded result-view contract with generation identity, paging/memory measurements on a large fixture, and platform tests showing identical row slices and refusal/key behavior on stale or invalid results.
 - **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 source audit).
 
+#### UI-110 — Exact-value JSON export (`mad.report/2`): exporter and CLI/serve support; implicit on Windows JSON, absent on macOS/iOS
+
+- **Capability:** Exporting JSON in the additive exact typed contract `mad.report/2` (typed column encodings, canonical decimal strings, safe/unsafe integer handling, base64 binary).
+- **User-facing purpose:** Exchange JSON without losing decimal digits, large integers or binary/NULL distinctions.
+- **Underlying engine support:** `MADReportExporterJSON +supportsExactValues` honours `MADReportExportOptionsExactValues`; without the option it emits legacy `mad.report/1` bytes unchanged; unsupported formats refuse exact requests.
+- **Platform coverage:** Engine `I` (exporter support; tests); CLI `V` (`mad export --format json --exact`; exact refused for formats without support; `run-data-integrity-3e3b-tests.py`); serve `V` (`export` accepts optional boolean `exact`; `exact:true` requires `supportsExactValues`; engine-info advertises `exact-values`); iOS Viewer `M` (no JSON export at all, UI-097); macOS Viewer `M` for exact-value *selection* (export popup offers `json`, but `MADMacViewerViewController exportQuery:...` passes `MADReportExportOptionsNone`, so no exact-value path or option exists; standard JSON export is UI-099); Windows Viewer `P` (format `json` is offered; `ViewerViewModel.ExportAsync` calls `EngineService.ExportAsync` with `exact` omitted, and `ResolveExactAsync` auto-requests exact when the running engine advertises `exact-values`, validating the `mad.report/2` output; there is no user-facing exact/legacy selector or opt-out in the Viewer — `exact:false` is reachable only through the service API and is tested in `ExactEngineTests`; older engines without the capability fall back to legacy `mad.report/1`).
+- **User-accessible interface:** CLI `--exact`; serve `exact` parameter; Windows JSON export (implicit when engine advertises `exact-values`); no macOS/iOS exact selection.
+- **Persistence and round-trip support:** Export is a derived artifact; exact schema is additive and legacy bytes remain unchanged when exact is not requested.
+- **Existing behavioral verification:** CLI `run-data-integrity-3e3b-tests.py` exact JSON checks; Windows `SmokeTests` pins exact vs legacy bytes by engine capability (`LondonExactPins`/`LondonLegacyPins`), `ExactEngineTests` negotiates capability, explicit true/false, refusals and validates exact files; framework exporter tests (`MADReportExporterTests` supportsExactValues/exact matrix); macOS smoke exports `json` only via `MADReportExportOptionsNone` (standard path).
+- **Missing user workflows:** A visible exact-value/legacy choice in macOS and Windows exports; exact-value JSON export on iOS (as part of any non-PDF export work, UI-097); documenting the Windows implicit default in user-facing export help.
+- **Remaining limitations:** Windows JSON export output changes from `mad.report/1` to `mad.report/2` based on engine capability without a UI opt-out; macOS exports only standard JSON; exact-value encoding is bound to the pending `DESIGN-008` type contract for future canonical changes.
+- **Related defects and design decisions:** `DESIGN-008`; `docs/project/design/STAGE3E3B_DATA_INTEGRITY.md`; `docs/developers/cli.md` §3.7; UI-097, UI-099, UI-100, UI-111.
+- **Source and test references:** `MAD/Source/MADReportExporterJSON.m:150, 164-187, 216`; `CLI/Source/Commands/MADCLIReportCommands.m:3560-3568, 3738`; `CLI/Source/MADCLIServe.m:2161-2185, 2410-2420, 2661`; `CLI/Source/MADCLI.m:69`; `Mac/Source/MADMacViewerViewController.m:1971-2005`; `Windows/App/Mad.Designer.Windows/Engine/EngineService.cs:545-634, 629-681`; `Windows/App/Mad.Designer.Windows/ViewModels/ViewerViewModel.cs:566-586`; `Windows/App/Mad.Designer.Windows.Tests/SmokeTests.cs:33-42, 56-62`; `ExactEngineTests.cs:94-240`; `CLI/Tests/run-data-integrity-3e3b-tests.py`.
+- **Proposed acceptance evidence:** Native export UI exposing standard vs exact selection consistently on macOS/Windows (or an explicit documented default), with destination preservation and bytes matching CLI `--format json [--exact]`; keep smoke/exact service tests.
+- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 targeted source inspection during R1.0G review corrections).
+
+#### UI-111 — Exact-value JSON-report export (`mad.report/2` with rendered report): exporter and CLI/serve support; implicit on Windows, absent on macOS/iOS
+
+- **Capability:** Exporting JSON-report with exact typed JSON data (`mad.report/2`) plus the rendered report structure.
+- **User-facing purpose:** Exchange the rendered report structure together with exact typed values.
+- **Underlying engine support:** `MADReportExporterJSONReport` subclasses `MADReportExporterJSON` and inherits exact-value support; it remains root-only (non-root export refused); `MADReportExportOptionsExactValues` yields `mad.report/2` data half while retaining rendered pages.
+- **Platform coverage:** Engine `I`; CLI `V` (`mad export --format json-report --exact`; `run-data-integrity-3e3b-tests.py` checks `mad.report/2` data half with rendered pages present); serve `V` (exporter supports exact; root only; exact parameter rules as UI-110); iOS Viewer `M` (no JSON-report export); macOS Viewer `M` for exact selection (export popup offers `json-report` for root; `MADReportExportOptionsNone` yields standard `mad.report/1`; no exact option; standard JSON-report export is UI-100); Windows Viewer `P` (`json-report` offered for root only; `EngineService.ExportAsync` auto-requests exact for `json-report` when engine advertises `exact-values`, matching `SmokeTests` exact pins; no UI selection/opt-out; service API `exact:false` tested; older engines yield standard `mad.report/1`).
+- **User-accessible interface:** CLI `--exact`; serve `exact`; Windows implicit exact JSON-report export; no macOS/iOS exact selection.
+- **Persistence and round-trip support:** Export artifact; standard `mad.report/1` unchanged without exact.
+- **Existing behavioral verification:** CLI `run-data-integrity-3e3b-tests.py:958-960`; `MADReportExporterTests` subclass/exact support; Windows `SmokeTests` exact pins for `json-report`; `ExactEngineTests`; `ViewerAcceptanceTests` formats; macOS smoke exports `json-report` with options None and verifies root-only offering.
+- **Missing user workflows:** Exact/legacy selection in native UI; exact JSON-report export on iOS; node-scoped json-report remains unavailable by contract (root only).
+- **Remaining limitations:** Same implicit-default and type-contract qualifications as UI-110; root-only refusal for non-root nodes.
+- **Related defects and design decisions:** `DESIGN-008`; `docs/project/design/STAGE3E3B_DATA_INTEGRITY.md`; UI-100, UI-110.
+- **Source and test references:** `MAD/Source/MADReportExporterJSONReport.h/.m` (subclass and exports); `MAD/Source/MADReportExporterJSON.m`; `CLI/Source/Commands/MADCLIReportCommands.m`; `CLI/Tests/run-data-integrity-3e3b-tests.py`; `Windows/App/Mad.Designer.Windows/Engine/EngineService.cs`; `Windows/App/Mad.Designer.Windows.Tests/SmokeTests.cs`, `ExactEngineTests.cs`; `Mac/Source/MADMacViewerViewController.m`.
+- **Proposed acceptance evidence:** Same native selection/bytes parity as UI-110 with json-report root-only enforcement and rendered-page integrity.
+- **Last reviewed:** `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (2026-12-21 targeted source inspection during R1.0G review corrections).
+
 ---
 
 ## 5.6 Capability matrix — Automation, `serve`, and headless surfaces
@@ -913,7 +1042,9 @@ its new status and a "resolved" pointer under the domain table.
 ## Provenance and limitations
 
 - **Audit:** Stage R1.0G initial capability inventory, 2026-12-21, source
-  revision `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38`.
+  revision `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38`; review corrections
+  (classification reconciliation) 2026-12-21 after independent review of
+  PR #139 at `cbbbf92bdd57d36b6bdd4273b73fc2679a933dc1`.
 - **Method:** source inspection of the shared engine, CLI registry, `serve`
   dispatch table, exporter registry, native application sources, menus,
   view-models/controllers and the existing test inventories; cross-checked with
@@ -923,14 +1054,22 @@ its new status and a "resolved" pointer under the domain table.
   this assignment; no simulator/build/test suite was rerun for this register.
   `V` entries therefore rest on existing repository tests/recorded evidence, not
   on new execution. Entries marked `U` name the specific investigation needed.
-- **ID range:** UI-001 through UI-109 (plus detailed entries with the same IDs,
-  including UI-040, UI-045, UI-050, UI-053, UI-055, UI-064, UI-066, UI-068,
+- **ID range:** UI-001 through UI-113 (plus detailed entries with the same IDs:
+  UI-004, UI-007, UI-010, UI-024, UI-027, UI-028, UI-029, UI-030, UI-031,
+  UI-040, UI-045, UI-050, UI-053, UI-055, UI-056, UI-064, UI-066, UI-068,
   UI-069, UI-070, UI-071, UI-075, UI-076, UI-077, UI-097, UI-103, UI-104,
-  UI-106). The next free number is UI-110; verify with the collision check above.
+  UI-106, UI-110, UI-111, UI-112, UI-113; 32 detailed entries). The next free
+  number is UI-114; verify with the collision check above. New IDs allocated
+  during the R1.0G review corrections: UI-110 (exact-value JSON),
+  UI-111 (exact-value JSON-report), UI-112 (per-component refresh,
+  intentional), UI-113 (native revision-5 MADQL editing); UI-056 gained a
+  detailed entry.
 - **Known limits of this inventory:** iOS runtime behaviour for compositions and
   revision-5 MADQL documents; Windows/iOS field-image handling; preservation of
-  unsupported content; exact native export fidelity for field images; and live
-  provider flows on iOS/Windows are explicitly `U` or `I` rather than `V`.
+  unsupported content (refusal-based only); native exact/legacy export selection
+  (macOS standard only; Windows implicit exact when supported); exact native
+  export fidelity for field images; and live provider flows on iOS/Windows are
+  explicitly `U`, `I` or `P` rather than `V`.
 
 ### Proposed validation extensions (not implemented; require approval)
 

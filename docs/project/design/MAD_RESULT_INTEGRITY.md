@@ -186,33 +186,51 @@ tracked as DESIGN-016.
 
 ## 5. R1.0 finding traceability
 
-Every material R1.0 silent incorrect-success finding maps to a maintained record.
-Multiple experiments that share an underlying cause map to the same record
-(BUG-073 covers all missing row-content verification classes, including the
-post-pin and composition-root/node cases).
+This table is a traceability map, not a reclassification: every experiment's
+outcome class is the one recorded in the original R1.0 assessment
+(`MAD-R1.0-Result-Integrity-Assessment.md`, private evidence). Experiments that
+share an underlying cause map to the same maintained record, but experiments
+with different outcomes are listed separately so the record never blurs:
 
-| R1.0 experiments | Finding summary | Primary record |
-|---|---|---|
-| C2-01…C2-12, C2-P, C5-01, C5-02, C6-03b, D-02…D-05, D-11, D-12, L-02, W-02 | Same-count row-content changes, swaps, offsetting changes, row deletion/insertion, NULL/empty changes, late-row change (C2-12 preserves row count and changes the grand total 5284.41→5284.51; the R1.0 summary's "total unchanged" annotation is superseded by this correct reading), parameterized v2 gap, composition root/node mutation and post-pin reviewed-generation mutation are returned/exported with exit 0; no content binding exists. | **BUG-073** (Confirmed); DESIGN-014; R1.0C/D/E |
-| C2-06, C2-07, C3-07, C4-02a/b/c, D-03, D-04, D-09 | Recorded row count is never compared with the observed SQLite count; a failed recount falls back to the recorded count; deleted/inserted rows, incomplete DBs and receipt/map count disagreements are silently accepted (C4-02a mismatch is refused). | **BUG-074** (Confirmed); R1.0A |
-| C3-03, D-05, L-04, W-04 | Truncated/corrupt `.maddb` produces 12 all-NULL rows with exit 0 on every data surface; SQLite `quick_check` reports malformed/rowid-out-of-order. | **BUG-075** (Confirmed); R1.0A |
-| C3-04, C3-05, D-06, D-07 | HTML rendered export exits 0 with an incomplete 1-page/7-line document when row reads fail or the table is missing (healthy 79 lines/15,210 bytes); data surfaces refuse with `E_OUTPUT`. | **BUG-076** (Confirmed); R1.0B |
-| C3-04, C3-05, C3-06, D-06, D-07, D-08, W-05 | `inspect` and `result --summary` report `available:true, rowCount:12` when the row DB is structurally damaged, the table is dropped or a column is missing. | **BUG-077** (Confirmed); R1.0B |
-| C4-03b, C4-03c | Consistent wrong column-kind metadata is accepted: receipt+map declare Integer while cells are TEXT decimals; CSV loses scale (`1250` vs `1250.00`); map scale changes are unvalidated. | **BUG-078** (Confirmed); R1.0B; DESIGN-008 |
-| C4-04c, C4-04d, D-10 | Stripping modern receipt/marker/retained map/telemetry leaves stable map + `.maddb` accepted through the legacy compatibility path with no unverified label; a same-count mutation then returns silently (`1251.00`). | **BUG-079** (Confirmed); R1.0C/D |
-| C5-05 | Healthy derived layout cache is reused against damaged authoritative rows; rendered export shows corrupted values and shifted totals. | **BUG-080** (Confirmed); DESIGN-014; R1.0D |
-| C5-03 | Missing contributing node row file refuses the root read too (current receipt validates every node). | DESIGN-014 (invariant semantics decision); no new defect |
-| C4-04a, C4-04b, C4-05a/b, C4-06, C4-01, C4-02a, C4-03a, C3-01, C3-02 | Missing/renamed/malformed receipt and maps, zero-length rows, receipt/map count mismatch and receipt-only type mismatch are correctly refused with `E_GENERATION`; no legacy fallback. | Verified control; no defect |
-| C4-07 | Constructed genuine legacy zero-row cache is accepted as supported legacy behavior (no unverified label). | Verified control; DESIGN-014 (legacy labelling policy) |
-| C5-04a/b, C5-06 | Damaged or deleted derived `.madac` caches are detected and rebuilt once from pinned rows with identical page structure; missing `.maddb` refuses (`E_GENERATION`). | Verified control; `MAD_LAYOUT_CACHE.md`, DESIGN-013 |
-| C6-01, C6-02, C6-03a | Generation ownership, pinning, pruning, reviewed selection and explicit refusal without substitution behave as documented; destination sentinels preserved. | Verified control; no defect |
-| C1-01, C1-04, C1-05, C1-06, D-01, F-01, F-02, T-01 | Healthy controls, offline reads, zero-row publication, repeat generations, source stability and no provider contact on cached reads behave correctly. | Verified control; evidence for DESIGN-014 |
-| E-01…E-06 | Injected publication failures, rollback, interrupted writer/serve/export process termination leave prior publications/destinations intact and are reclaimed; **process-termination tests only** (no power-loss/crash/ENOSPC/Windows-handle coverage). | **DEBT-016**; no defect in tested bounds |
-| D-08 | Missing column is refused by all row-consuming surfaces including HTML; metadata remains misleadingly available (`BUG-077`). | BUG-077 |
-| Research D surface matrix (68 silent successes) | Surface-by-surface distribution of the classes above; HTML is the only rendered exporter that succeeds on structural failure. | BUG-073…BUG-080 (mapped by class above) |
-| Research E/F stability and measurement data | Byte stability across legitimate reads, deterministic identical refresh row bytes, prototype verification costs at small/medium/large sizes. | DESIGN-014 (verification timing/performance pending); private R1.0 evidence |
-| U1 (summary `Number` vs `describe`/receipt `Decimal` naming) | Metadata naming inconsistency observed on B1. | DESIGN-008 / DESIGN-014 evidence; no new defect |
-| Linux L-01, L-03, L-05…L-07 and Windows W-01, W-03, W-05…W-08 | Platform confirmation maps to the same classes as macOS above (build/identity details recorded in the private assessment). | Mapped via classes above |
+- **Silent incorrect success** — exit 0 and the requested output differs from
+  the independent reference or is incomplete (data could be wrong).
+- **Inconsistent metadata** — recorded metadata contradicts other evidence
+  (receipt/map/files) while returned rows match the reference; no row-content
+  error was observed for that experiment.
+- **Explicit legacy / unverified path** — the documented compatibility path
+  returned healthy rows but did not label the result as unverified, or a
+  genuine legacy cache was accepted as documented.
+- **Detected and refused / recovered** — a structured error was returned
+  without substitution, or a damaged derived cache was rebuilt from pinned rows.
+- **Correct control** — matched the reference and the documented contract.
+
+C2-12 preserves the row count and changes the grand total 5284.41→5284.51; the
+R1.0 summary's "total unchanged" annotation is superseded by this correct
+reading (the assessment's per-case table records the total as 5284.51).
+
+| Outcome class | R1.0 experiments | Observed behavior and finding | Primary record |
+|---|---|---|---|
+| Silent incorrect success — row content not bound | C2-01…C2-05, C2-08…C2-12, C2-P, C5-01, C5-02, C6-03b, D-02, D-11, D-12, L-02, W-02 | Same-count row edits, swaps, offsetting changes, row replacement, group-membership change, NULL/empty change, late-row change (C2-12: row count preserved, grand total 5284.41→5284.51), parameterized v2 gap (C2-P), root/node row mutation (C5-01/C5-02) and post-pin reviewed-generation mutation (C6-03b) are returned/exported with exit 0. D-02/D-11/D-12 are the Research D surface confirmations of C2-01/C2-12/C2-09; L-02/W-02 are Linux/Windows confirmations of the same-count change. No content binding exists. | **BUG-073** (Confirmed); DESIGN-014; R1.0C/D/E |
+| Silent incorrect success — row count not enforced | C2-06, C2-07, C3-07, D-03, D-04 | Deleted row (C2-06/D-03), inserted row (C2-07/D-04) and valid-but-incomplete database with the same schema (C3-07) are accepted with exit 0 after a recount silently replaces the receipt's recorded count (11/13/6) with no disagreement reported. | **BUG-074** (Confirmed); R1.0A |
+| Inconsistent metadata — recorded count wrong in both receipt and map, rows correct | C4-02b, C4-02c, D-09 | Receipt and map agree on a row count of 11 (C4-02b/D-09) or 13 (C4-02c) while the file holds 12 rows; exit 0, recount yields 12, summary/inspect report 12; the metadata disagreement is silently ignored and the rows match the reference. Same count-validation gap as BUG-074, but classified **INCONSISTENT_METADATA**, not silent incorrect data. | **BUG-074** (Confirmed); R1.0A |
+| Silent incorrect success — SQLite row errors become NULL | C3-03, D-05, L-04, W-04 | Truncated `.maddb` returns 12 all-NULL rows with exit 0 on every data surface (macOS C3-03/D-05, Linux L-04, Windows W-04); SQLite `quick_check` reports malformed/rowid-out-of-order on the same file. | **BUG-075** (Confirmed); R1.0A |
+| Silent incorrect success on one surface (HTML); other data surfaces correctly refused | C3-04, C3-05, D-06, D-07 | With corrupted bytes or the result table dropped, `result`, CSV/JSON/json-report exports and `serve` refuse with `E_OUTPUT` (correct), but `mad export --cached --format html` exits 0 with an incomplete 1-page/7-line document (healthy 79 lines/15,210 bytes). The silent outcome is confined to the HTML rendered surface. | **BUG-076** (Confirmed); R1.0B |
+| Inconsistent / misleading metadata | C3-04, C3-05, C3-06, D-06, D-07, D-08, L-05, W-05 | `inspect` and `result --summary` report `available:true, rowCount:12` when the row database is structurally damaged, the table is dropped or a column is missing, while row access refuses (`E_OUTPUT`) or, for HTML on C3-04/C3-05/D-06/D-07, succeeds incompletely (BUG-076). D-08 (missing column) and W-05/L-05 are refused by row-consuming surfaces; the misleading metadata is the defect. | **BUG-077** (Confirmed); R1.0B |
+| Silent incorrect success — wrong column kind changes CSV representation | C4-03b | Receipt and map both declare the amount column Integer/number while cells are TEXT decimals; exit 0; `result --json` and exact JSON still render `1250.00`, but CSV export emits `1250` (scale lost) with no diagnostic. | **BUG-078** (Confirmed); R1.0B; DESIGN-008 |
+| Inconsistent metadata — map scale unvalidated; no observed output change | C4-03c | Changing only the map `dataPercision` 2→0 passes validation (the receipt records no scale); B1 surfaces are unchanged because the document schema scale dominates; map metadata is unvalidated. Same validation gap as BUG-078, classified **INCONSISTENT_METADATA** with no observed output change. | **BUG-078** (Confirmed); R1.0B; DESIGN-008 |
+| Explicit legacy / unverified path (healthy rows, unlabeled) | C4-04c | Deleting receipt, committed marker, retained map and telemetry leaves only stable map + `.maddb`; exit 0 returns healthy rows through the documented legacy compatibility path with no unverified label in result/summary JSON. Assessment class EXPLICIT_LEGACY_OR_UNVERIFIED; no incorrect data observed. | **BUG-079** (Confirmed); DESIGN-014; R1.0C/D |
+| Silent incorrect success — stripped modern publication returns mutated value | C4-04d, D-10 | The same strip plus row 1001 amount `1250`→`1251` returns `1251.00` with exit 0; summary/inspect report 12; no unverified label. | **BUG-079** (Confirmed); R1.0C/D |
+| Silent incorrect success — derived layout reuse | C5-05 | Healthy derived layout cache is reused against damaged authoritative rows; rendered json-report export shows corrupted values and shifted totals for the verified generation. | **BUG-080** (Confirmed); DESIGN-014; R1.0D |
+| Inconsistent metadata naming (no new defect) | U1 | Summary reports `Number` while `describe`/receipt report `Decimal` on the healthy baseline. | DESIGN-008 / DESIGN-014 evidence; no new defect |
+| Correct refusal under current semantics; decision pending | C5-03 | Missing contributing node row file refuses the root read too (the current receipt validates every node). | DESIGN-014 (invariant semantics decision); no new defect |
+| Explicit legacy path — documented supported behavior | C4-07 | Genuine legacy zero-row cache (stable map rowCounter 0 + zero-length row file, no modern metadata) is accepted with exit 0 and no unverified label. | DESIGN-014 (legacy labelling policy); verified control |
+| Correctly refused controls | C3-01, C3-02, C4-01, C4-02a, C4-03a, C4-04a, C4-04b, C4-05a, C4-05b, C4-06, C5-06b, C6-03a, L-03, L-06, W-03, W-06 | Missing/zero-length row database, missing/malformed/renamed receipt-and-map, receipt-only row-count mismatch (C4-02a: exit 4 `E_GENERATION` "row count does not match its column map", no fallback), receipt-only type mismatch (C4-03a), missing modern receipt/marker/retained map, pinned-generation removal, and missing `.maddb` during render are refused with `E_GENERATION`; no legacy fallback or substitution; destination sentinels preserved. C4-02a is a verified control, not a BUG-074 failure. | Verified controls; no defect |
+| Detected and recovered controls | C5-04a, C5-04b, C5-06a | Damaged or deleted derived `.madac` caches are detected and rebuilt once from pinned rows with identical page structure; authoritative files unchanged. | Verified controls; `MAD_LAYOUT_CACHE.md`, DESIGN-013 |
+| Correct controls — generation ownership and pinning | C6-01, C6-02 | Generation ownership, retained/pruned selection, pinning, reviewed selection and explicit refusal without substitution behave as documented; sentinels preserved. | Verified controls; no defect |
+| Correct controls — healthy, offline, stable publication | C1-01, C1-04, C1-05, C1-06, D-01, F-01, F-02, T-01, L-01, L-07, W-01, W-07 | Healthy baseline, zero-row publication, repeat-generation byte identity, legitimate source change, byte-stable reads with no SQLite sidecars, lock/pin markers, and zero provider contact on cached reads behave as documented. | Verified controls; evidence for DESIGN-014 |
+| Detected and recovered — injected failures and process termination (tested bounds only) | E-01…E-06 | Injected refresh/receipt/retained-map failures, rollback, and interrupted/failed writer/serve/export processes leave prior publications and destinations intact and are reclaimed; **process-termination tests only** (no power-loss/crash/ENOSPC/Windows-handle coverage). | **DEBT-016**; no defect in tested bounds |
+| Performance and measurement data | W-08; E/F prototype measurements | Byte stability, deterministic refresh row bytes and prototype verification costs at small/medium/large sizes. | DESIGN-014 (verification timing/performance pending); private R1.0 evidence |
+| Research D surface matrix (68 silent successes) and platform confirmations | D-01…D-12; L-01…L-07; W-01…W-08 | Surface-by-surface distribution of the classes above: silent incorrect success on data surfaces, HTML-only success on structural failures (D-06/D-07), inconsistent metadata (D-09), explicit legacy (C4-04), and correct refusals (D-08). Linux and Windows confirm the same classes: L-02/W-02 (content), L-04/W-04 (NULL rows), L-05/W-05 (metadata misleading; row access refused), L-03/W-03 and L-06/W-06 (correct refusals), L-01/W-01 and L-07/W-07 (controls), W-08 (performance). HTML was the only rendered exporter that succeeded on structural failure. | BUG-073…BUG-080 (mapped by class above) |
 
 Additional debt records:
 
