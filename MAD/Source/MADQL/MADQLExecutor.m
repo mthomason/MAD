@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3466,10 +3467,13 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	NSMutableDictionary<NSString *, MADQLResolvedParameter *> *_parametersByFold;
 	BOOL _redactParameterValues;
 	BOOL _forceLiteralSourceParameters;
-	// Set once in the execution entry before the interrupt monitor thread starts,
-	// and read only while the query runs; the thread start orders the value for
-	// the monitor thread.
-	volatile NSTimeInterval _deadline;
+	// Production deadline: stored once in the execution entry before the
+	// interrupt monitor threads start.  The test-only readiness seam
+	// -testingArmTimeoutWithDuration: re-arms it while those monitor threads
+	// poll operationWasCancelled, so access is atomic.  Relaxed ordering is
+	// sufficient: the deadline is an independent scalar that publishes no other
+	// state, and atomicity plus modification order prevents torn reads.
+	_Atomic NSTimeInterval _deadline;
 	NSUInteger _localTableCounter;
 	NSUInteger _maximumRows;
 	unsigned long long _maximumBytes;
@@ -3531,7 +3535,7 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 - (void)testingArmTimeoutWithDuration:(NSTimeInterval)duration {
 	_maximumTimeout = duration;
 	NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + duration;
-	_deadline = deadline;
+	atomic_store_explicit(&_deadline, deadline, memory_order_relaxed);
 }
 
 - (unsigned long long)testingPeakWorkspaceBytes {
@@ -3570,7 +3574,7 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	_redactParameterValues = NO;
 	_forceLiteralSourceParameters = NO;
 	_localTableCounter = 0;
-	_deadline = 0;
+	atomic_store_explicit(&_deadline, 0, memory_order_relaxed);
 }
 
 - (MADQLBoundStatement *)checkWithCatalog:(id<MADQLSourceCatalog>)catalog {
@@ -3923,12 +3927,14 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 
 - (BOOL)operationWasCancelled {
 	if (_options.cancelled) return YES;
-	if (_deadline > 0 && [NSDate timeIntervalSinceReferenceDate] > _deadline) return YES;
+	NSTimeInterval deadline = atomic_load_explicit(&_deadline, memory_order_relaxed);
+	if (deadline > 0 && [NSDate timeIntervalSinceReferenceDate] > deadline) return YES;
 	return NO;
 }
 
 - (NSError *)cancellationError {
-	BOOL timedOut = _deadline > 0 && [NSDate timeIntervalSinceReferenceDate] > _deadline && !_options.cancelled;
+	NSTimeInterval deadline = atomic_load_explicit(&_deadline, memory_order_relaxed);
+	BOOL timedOut = deadline > 0 && [NSDate timeIntervalSinceReferenceDate] > deadline && !_options.cancelled;
 	return MADQLMakeError(timedOut ? MADQLErrorTimeout : MADQLErrorCancelled,
 						  timedOut ? @"E_TIMEOUT" : @"E_CANCELLED",
 						  timedOut ? @"The operation exceeded its time limit." : @"The operation was cancelled.",
@@ -4243,7 +4249,8 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	_maximumBytes = [self effectiveMaximumBytes];
 	_maximumTemporaryBytes = [self effectiveMaximumTemporaryBytes];
 	_maximumTimeout = [self effectiveTimeout];
-	_deadline = [NSDate timeIntervalSinceReferenceDate] + _maximumTimeout;
+	atomic_store_explicit(&_deadline, [NSDate timeIntervalSinceReferenceDate] + _maximumTimeout,
+						  memory_order_relaxed);
 	if (_options.cancelled) {
 		if (error) *error = [self cancellationError];
 		return nil;

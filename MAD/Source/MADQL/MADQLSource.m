@@ -9,6 +9,8 @@
 #import "MADQLError.h"
 #import "MADQLProgram.h"
 
+#include <stdatomic.h>
+
 #import <Foundation/NSData.h>
 #import <MADFoundation/MADSHA256.h>
 
@@ -265,11 +267,19 @@
 #pragma mark - Options
 
 @implementation MADQLExecutionOptions {
-	volatile int32_t _cancelled;
+	// Cooperative cancellation is a single monotonic 0 -> 1 latch shared by the
+	// requesting thread (API caller or CLI SIGINT dispatch handler), execution
+	// threads and the SQLite interrupt monitors.  Only 1 is ever stored, so
+	// concurrent or repeated -cancel calls need no compare-exchange.  Release
+	// on the store and acquire on the load order the cancelling thread's work
+	// before any observer's cancellation decision; the latch itself publishes
+	// no other executor state.
+	_Atomic int32_t _cancelled;
 }
 
 - (instancetype)init {
 	if (self = [super init]) {
+		atomic_init(&_cancelled, 0);
 		_maximumRows = 1000000;				// starting ceiling; tune per deployment
 		_maximumBytes = 128ull * 1024 * 1024;
 		_maximumTemporaryBytes = 512ull * 1024 * 1024;
@@ -278,7 +288,7 @@
 	return self;
 }
 
-- (void)cancel { _cancelled = 1; }
-- (BOOL)cancelled { return _cancelled != 0; }
+- (void)cancel { atomic_store_explicit(&_cancelled, 1, memory_order_release); }
+- (BOOL)cancelled { return atomic_load_explicit(&_cancelled, memory_order_acquire) != 0; }
 
 @end

@@ -325,33 +325,266 @@ static MADQLTestOperationGate *MADQLTestActiveOperationGate = nil;
 
 @end
 
-@interface MADQLTestProbeCanceller : NSObject
+@interface MADQLTestProbeCanceller : NSObject {
+	NSCondition *_condition;
+	BOOL _observedOperation;
+	NSTimeInterval _cancelRequestedAt;
+	BOOL _completed;
+}
 @property (nonatomic, strong) MADQLExecutionOptions *options;
-@property (nonatomic) BOOL observedOperation;
-@property (nonatomic) NSTimeInterval cancelRequestedAt;
-@property (nonatomic) BOOL completed;
+- (BOOL)waitUntilCompletedWithTimeout:(NSTimeInterval)timeout;
+- (BOOL)observedOperation;
+- (NSTimeInterval)cancelRequestedAt;
+- (BOOL)completed;
 - (void)run:(id)__unused unused;
 @end
 
 @implementation MADQLTestProbeCanceller
 
-- (void)run:(id)__unused unused {
-	NSCondition *condition = MADQLTestProbeCondition;
-	if (condition == nil) return;
-	[condition lock];
-	NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: 10.0];
-	while (!MADQLTestProbeEntered) {
-		if (![condition waitUntilDate: limit]) break;
+- (instancetype)init {
+	if (self = [super init]) {
+		_condition = [[NSCondition alloc] init];
 	}
-	BOOL entered = MADQLTestProbeEntered;
-	[condition unlock];
-	self.observedOperation = entered;
-	if (!entered) return;
-	self.cancelRequestedAt = MADQLTestMonotonicTime();
-	[self.options cancel];
-	[NSThread sleepForTimeInterval: 0.03];
-	MADQLTestProbeRelease();
-	self.completed = YES;
+	return self;
+}
+
+- (void)run:(id)__unused unused {
+	BOOL entered = NO;
+	NSTimeInterval requestedAt = 0;
+	NSCondition *condition = MADQLTestProbeCondition;
+	if (condition != nil) {
+		[condition lock];
+		NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: 10.0];
+		while (!MADQLTestProbeEntered) {
+			if (![condition waitUntilDate: limit]) break;
+		}
+		entered = MADQLTestProbeEntered;
+		[condition unlock];
+	}
+	if (entered) {
+		requestedAt = MADQLTestMonotonicTime();
+		[self.options cancel];
+		// Leave time for the monitor thread to set SQLite's interrupt flag while
+		// the test SQLite function is still executing inside sqlite3_step.
+		[NSThread sleepForTimeInterval: 0.03];
+		MADQLTestProbeRelease();
+	}
+	// Publish all result state before signaling completion under the same lock.
+	[_condition lock];
+	_observedOperation = entered;
+	_cancelRequestedAt = requestedAt;
+	_completed = YES;
+	[_condition broadcast];
+	[_condition unlock];
+}
+
+- (BOOL)waitUntilCompletedWithTimeout:(NSTimeInterval)timeout {
+	[_condition lock];
+	NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: timeout];
+	while (!_completed) {
+		if (![_condition waitUntilDate: limit]) break;
+	}
+	BOOL completed = _completed;
+	[_condition unlock];
+	return completed;
+}
+
+- (BOOL)observedOperation {
+	[_condition lock];
+	BOOL observed = _observedOperation;
+	[_condition unlock];
+	return observed;
+}
+
+- (NSTimeInterval)cancelRequestedAt {
+	[_condition lock];
+	NSTimeInterval requestedAt = _cancelRequestedAt;
+	[_condition unlock];
+	return requestedAt;
+}
+
+- (BOOL)completed {
+	[_condition lock];
+	BOOL completed = _completed;
+	[_condition unlock];
+	return completed;
+}
+
+@end
+
+#pragma mark - BUG-070 / BUG-072 synchronization helpers
+
+/// Coordinates concurrent cancellation observers and requesters behind one
+/// NSCondition.  Readers verify that cancellation is observed monotonically and
+/// never leaks to an independent control options object; requesters call
+/// -cancel repeatedly from several threads.
+@interface MADQL070CancellationWave : NSObject {
+	NSCondition *_condition;
+	NSUInteger _readerCount;
+	NSUInteger _cancellerCount;
+	NSUInteger _readyCount;
+	NSUInteger _finishedCount;
+	NSUInteger _cancellationRequests;
+	BOOL _released;
+	BOOL _allReadersSawCancelled;
+	BOOL _allReadersMonotonic;
+	BOOL _anyReaderTimedOut;
+}
+@property (nonatomic, strong) MADQLExecutionOptions *options;
+@property (nonatomic, strong) MADQLExecutionOptions *controlOptions;
+- (instancetype)initWithOptions:(MADQLExecutionOptions *)options
+				 controlOptions:(MADQLExecutionOptions *)controlOptions
+					readerCount:(NSUInteger)readerCount
+				 cancellerCount:(NSUInteger)cancellerCount;
+- (void)runReader:(id)__unused unused;
+- (void)runCanceller:(id)__unused unused;
+- (BOOL)waitUntilReadyWithTimeout:(NSTimeInterval)timeout;
+- (void)releaseAll;
+- (BOOL)waitUntilFinishedWithTimeout:(NSTimeInterval)timeout;
+- (BOOL)allReadersSawCancelled;
+- (BOOL)allReadersMonotonic;
+- (BOOL)anyReaderTimedOut;
+- (NSUInteger)cancellationRequests;
+@end
+
+@implementation MADQL070CancellationWave
+
+- (instancetype)initWithOptions:(MADQLExecutionOptions *)options
+				 controlOptions:(MADQLExecutionOptions *)controlOptions
+					readerCount:(NSUInteger)readerCount
+				 cancellerCount:(NSUInteger)cancellerCount {
+	if (self = [super init]) {
+		_condition = [[NSCondition alloc] init];
+		self.options = options;
+		self.controlOptions = controlOptions;
+		_readerCount = readerCount;
+		_cancellerCount = cancellerCount;
+		_allReadersSawCancelled = YES;
+		_allReadersMonotonic = YES;
+	}
+	return self;
+}
+
+- (void)runReader:(id)__unused unused {
+	[_condition lock];
+	_readyCount += 1;
+	[_condition broadcast];
+	NSDate *readyLimit = [NSDate dateWithTimeIntervalSinceNow: 10.0];
+	while (!_released) {
+		if (![_condition waitUntilDate: readyLimit]) break;
+	}
+	BOOL released = _released;
+	[_condition unlock];
+	BOOL sawCancelled = NO;
+	BOOL monotonic = YES;
+	BOOL timedOut = NO;
+	if (released) {
+		NSTimeInterval limit = MADQLTestMonotonicTime() + 5.0;
+		for (;;) {
+			BOOL cancelled = [self.options cancelled];
+			BOOL controlCancelled = [self.controlOptions cancelled];
+			if (controlCancelled) monotonic = NO;
+			if (cancelled) {
+				sawCancelled = YES;
+				if (![self.options cancelled]) monotonic = NO;
+				if ([self.controlOptions cancelled]) monotonic = NO;
+				break;
+			}
+			if (MADQLTestMonotonicTime() >= limit) {
+				timedOut = YES;
+				break;
+			}
+			[NSThread sleepForTimeInterval: 0.0001];
+		}
+	}
+	[_condition lock];
+	if (!sawCancelled) _allReadersSawCancelled = NO;
+	if (!monotonic) _allReadersMonotonic = NO;
+	if (timedOut) _anyReaderTimedOut = YES;
+	_finishedCount += 1;
+	[_condition broadcast];
+	[_condition unlock];
+}
+
+- (void)runCanceller:(id)__unused unused {
+	[_condition lock];
+	_readyCount += 1;
+	[_condition broadcast];
+	NSDate *readyLimit = [NSDate dateWithTimeIntervalSinceNow: 10.0];
+	while (!_released) {
+		if (![_condition waitUntilDate: readyLimit]) break;
+	}
+	BOOL released = _released;
+	[_condition unlock];
+	NSUInteger requests = 0;
+	if (released) {
+		for (NSUInteger i = 0; i < 100; i++) {
+			[self.options cancel];
+			requests += 1;
+		}
+	}
+	[_condition lock];
+	_cancellationRequests += requests;
+	_finishedCount += 1;
+	[_condition broadcast];
+	[_condition unlock];
+}
+
+- (BOOL)waitUntilReadyWithTimeout:(NSTimeInterval)timeout {
+	[_condition lock];
+	NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: timeout];
+	while (_readyCount < _readerCount + _cancellerCount) {
+		if (![_condition waitUntilDate: limit]) break;
+	}
+	BOOL ready = (_readyCount >= _readerCount + _cancellerCount);
+	[_condition unlock];
+	return ready;
+}
+
+- (void)releaseAll {
+	[_condition lock];
+	_released = YES;
+	[_condition broadcast];
+	[_condition unlock];
+}
+
+- (BOOL)waitUntilFinishedWithTimeout:(NSTimeInterval)timeout {
+	[_condition lock];
+	NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: timeout];
+	while (_finishedCount < _readerCount + _cancellerCount) {
+		if (![_condition waitUntilDate: limit]) break;
+	}
+	BOOL finished = (_finishedCount >= _readerCount + _cancellerCount);
+	[_condition unlock];
+	return finished;
+}
+
+- (BOOL)allReadersSawCancelled {
+	[_condition lock];
+	BOOL value = _allReadersSawCancelled;
+	[_condition unlock];
+	return value;
+}
+
+- (BOOL)allReadersMonotonic {
+	[_condition lock];
+	BOOL value = _allReadersMonotonic;
+	[_condition unlock];
+	return value;
+}
+
+- (BOOL)anyReaderTimedOut {
+	[_condition lock];
+	BOOL value = _anyReaderTimedOut;
+	[_condition unlock];
+	return value;
+}
+
+- (NSUInteger)cancellationRequests {
+	[_condition lock];
+	NSUInteger value = _cancellationRequests;
+	[_condition unlock];
+	return value;
 }
 
 @end
@@ -3296,6 +3529,421 @@ static NSArray<NSString *> *MADQL069RunConcurrentChecks(void) {
 	return failures;
 }
 
+#pragma mark - BUG-070 / BUG-072 checks
+
+static void MADQL070RecordFailure(NSMutableArray<NSString *> *failures, NSString *message) {
+	if (message != nil) [failures addObject: message];
+}
+
+static void MADQL070Check(BOOL condition, NSString *message, NSMutableArray<NSString *> *failures) {
+	if (!condition) MADQL070RecordFailure(failures, message);
+}
+
+static void MADQL070CheckError(NSError *error, NSInteger code, NSString *diagnostic,
+							   NSString *label, NSMutableArray<NSString *> *failures) {
+	if (error == nil) {
+		MADQL070RecordFailure(failures, [NSString stringWithFormat: @"%@: missing error", label]);
+		return;
+	}
+	if (![error.domain isEqualToString: MADQLErrorDomain]) {
+		MADQL070RecordFailure(failures, [NSString stringWithFormat: @"%@: domain=%@", label, error.domain]);
+	}
+	if (error.code != code) {
+		MADQL070RecordFailure(failures, [NSString stringWithFormat: @"%@: code=%ld expected=%ld", label,
+										  (long)error.code, (long)code]);
+	}
+	NSString *actualDiagnostic = error.userInfo[MADQLDiagnosticCodeErrorKey];
+	if (![actualDiagnostic isEqualToString: diagnostic]) {
+		MADQL070RecordFailure(failures, [NSString stringWithFormat: @"%@: diagnostic=%@ expected=%@", label,
+										  actualDiagnostic ?: @"(none)", diagnostic]);
+	}
+}
+
+static void MADQL070CheckNoWorkspaceLeak(NSSet<NSString *> *before, NSSet<NSString *> *after,
+										 NSString *label, NSMutableArray<NSString *> *failures) {
+	for (NSString *name in MADQLNewTemporaryEntryNames(before, after)) {
+		if ([name hasPrefix: @"mad-run-"]) {
+			MADQL070RecordFailure(failures, [NSString stringWithFormat: @"%@: leaked workspace %@", label, name]);
+		}
+	}
+}
+
+/// Runs one executor on a background thread and publishes its result, error
+/// and workspace-cleanup observation under a condition before signaling
+/// completion.
+@interface MADQL070ExecutionWorker : NSObject {
+	NSCondition *_condition;
+	MADQueryResult *_result;
+	NSError *_error;
+	NSUInteger _workspacePathCount;
+	BOOL _workspaceClean;
+	BOOL _finished;
+}
+@property (nonatomic, strong) MADQLExecutor *executor;
+- (void)run:(id)__unused unused;
+- (BOOL)waitUntilFinishedWithTimeout:(NSTimeInterval)timeout;
+- (MADQueryResult *)finishedResult;
+- (NSError *)finishedError;
+- (NSUInteger)workspacePathCount;
+- (BOOL)workspaceClean;
+@end
+
+@implementation MADQL070ExecutionWorker
+
+- (instancetype)init {
+	if (self = [super init]) {
+		_condition = [[NSCondition alloc] init];
+	}
+	return self;
+}
+
+- (void)run:(id)__unused unused {
+	MADQueryResult *result = nil;
+	NSError *error = nil;
+	NSUInteger pathCount = 0;
+	BOOL clean = YES;
+	@autoreleasepool {
+		NSUInteger mark = [MADQLTestWorkspaceObserver mark];
+		result = [self.executor executeWithError: &error];
+		NSArray<NSString *> *paths = [MADQLTestWorkspaceObserver createdPathsSinceMark: mark];
+		pathCount = paths.count;
+		clean = MADQLWorkspacePathsAllRemoved(paths, NULL);
+#if !__has_feature(objc_arc)
+		// Keep the results alive past the worker's autorelease pool in MRC.
+		[result retain];
+		[error retain];
+#endif
+	}
+	[_condition lock];
+	_result = result;
+	_error = error;
+	_workspacePathCount = pathCount;
+	_workspaceClean = clean;
+	_finished = YES;
+	[_condition broadcast];
+	[_condition unlock];
+}
+
+- (BOOL)waitUntilFinishedWithTimeout:(NSTimeInterval)timeout {
+	[_condition lock];
+	NSDate *limit = [NSDate dateWithTimeIntervalSinceNow: timeout];
+	while (!_finished) {
+		if (![_condition waitUntilDate: limit]) break;
+	}
+	BOOL finished = _finished;
+	[_condition unlock];
+	return finished;
+}
+
+- (MADQueryResult *)finishedResult {
+	[_condition lock];
+	MADQueryResult *result = _result;
+#if !__has_feature(objc_arc)
+	result = [[result retain] autorelease];
+#endif
+	[_condition unlock];
+	return result;
+}
+
+- (NSError *)finishedError {
+	[_condition lock];
+	NSError *error = _error;
+#if !__has_feature(objc_arc)
+	error = [[error retain] autorelease];
+#endif
+	[_condition unlock];
+	return error;
+}
+
+- (NSUInteger)workspacePathCount {
+	[_condition lock];
+	NSUInteger count = _workspacePathCount;
+	[_condition unlock];
+	return count;
+}
+
+- (BOOL)workspaceClean {
+	[_condition lock];
+	BOOL clean = _workspaceClean;
+	[_condition unlock];
+	return clean;
+}
+
+@end
+
+static NSArray<NSString *> *MADQL070RunProbeCompletionChecks(void) {
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	MADQLTestProbeCanceller *idle = [[MADQLTestProbeCanceller alloc] init];
+	idle.options = options;
+	MADQL070Check(!idle.completed, @"an unstarted probe canceller is not completed", failures);
+	MADQL070Check(!idle.observedOperation, @"an unstarted probe canceller observed no operation", failures);
+	MADQL070Check(idle.cancelRequestedAt == 0, @"an unstarted probe canceller has no cancellation timestamp", failures);
+	MADQL070Check(![idle waitUntilCompletedWithTimeout: 0.1],
+				  @"the bounded probe completion wait does not fabricate completion", failures);
+	MADQL070Check(!idle.completed, @"the probe canceller remains incomplete after a bounded wait timeout", failures);
+	MADQL070Check(!options.cancelled, @"an incomplete probe canceller did not cancel its options", failures);
+	return failures;
+}
+
+static NSArray<NSString *> *MADQL070RunOptionsSynchronizationChecks(void) {
+	[MADQLTestWorkspaceObserver install];
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	MADQLExecutionOptions *options = [[MADQLExecutionOptions alloc] init];
+	MADQLExecutionOptions *other = [[MADQLExecutionOptions alloc] init];
+
+	MADQL070Check(!options.cancelled, @"execution options start uncancelled", failures);
+	MADQL070Check(!other.cancelled, @"an independent options instance starts uncancelled", failures);
+	[options cancel];
+	MADQL070Check(options.cancelled, @"cancel transitions the options instance to cancelled", failures);
+	for (NSUInteger i = 0; i < 100; i++) [options cancel];
+	MADQL070Check(options.cancelled, @"repeated cancellation stays cancelled", failures);
+	MADQL070Check(!other.cancelled, @"cancelling one options instance leaves another uncancelled", failures);
+
+	// Multiple independent readers and concurrent cancellation requesters all
+	// meet at a start barrier so reads and writes genuinely overlap.
+	const NSUInteger readerCount = 4;
+	const NSUInteger cancellerCount = 4;
+	MADQLExecutionOptions *waveOptions = [[MADQLExecutionOptions alloc] init];
+	MADQLExecutionOptions *controlOptions = [[MADQLExecutionOptions alloc] init];
+	MADQL070CancellationWave *wave = [[MADQL070CancellationWave alloc] initWithOptions: waveOptions
+																		controlOptions: controlOptions
+																		   readerCount: readerCount
+																		cancellerCount: cancellerCount];
+	for (NSUInteger i = 0; i < readerCount; i++) {
+		[NSThread detachNewThreadSelector: @selector(runReader:) toTarget: wave withObject: nil];
+	}
+	for (NSUInteger i = 0; i < cancellerCount; i++) {
+		[NSThread detachNewThreadSelector: @selector(runCanceller:) toTarget: wave withObject: nil];
+	}
+	if (![wave waitUntilReadyWithTimeout: 10.0]) {
+		MADQL070RecordFailure(failures, @"cancellation wave threads did not reach the start barrier");
+	}
+	[wave releaseAll];
+	if (![wave waitUntilFinishedWithTimeout: 15.0]) {
+		MADQL070RecordFailure(failures, @"cancellation wave threads did not complete");
+	}
+	MADQL070Check([wave allReadersSawCancelled], @"every independent reader observed cancellation from another thread", failures);
+	MADQL070Check([wave allReadersMonotonic], @"cancellation stayed monotonic and did not leak to the control options", failures);
+	MADQL070Check(![wave anyReaderTimedOut], @"no cancellation reader timed out", failures);
+	MADQL070Check([wave cancellationRequests] == cancellerCount * 100,
+				  @"all concurrent cancellation requests were issued", failures);
+	MADQL070Check(waveOptions.cancelled, @"the wave options instance is cancelled", failures);
+	MADQL070Check(!controlOptions.cancelled, @"the control options instance stayed uncancelled", failures);
+
+	// Observers that start after a cancellation request observe the cancelled
+	// state without further action from the requester.
+	MADQLExecutionOptions *presetOptions = [[MADQLExecutionOptions alloc] init];
+	[presetOptions cancel];
+	MADQL070CancellationWave *presetWave = [[MADQL070CancellationWave alloc] initWithOptions: presetOptions
+																			  controlOptions: other
+																				 readerCount: readerCount
+																			  cancellerCount: 0];
+	for (NSUInteger i = 0; i < readerCount; i++) {
+		[NSThread detachNewThreadSelector: @selector(runReader:) toTarget: presetWave withObject: nil];
+	}
+	if (![presetWave waitUntilReadyWithTimeout: 10.0]) {
+		MADQL070RecordFailure(failures, @"preset cancellation readers did not reach the start barrier");
+	}
+	[presetWave releaseAll];
+	if (![presetWave waitUntilFinishedWithTimeout: 15.0]) {
+		MADQL070RecordFailure(failures, @"preset cancellation readers did not complete");
+	}
+	MADQL070Check([presetWave allReadersSawCancelled],
+				  @"every reader observed a cancellation requested before observation", failures);
+	MADQL070Check([presetWave allReadersMonotonic], @"preset cancellation stayed monotonic and independent", failures);
+	MADQL070Check(![presetWave anyReaderTimedOut], @"no preset cancellation reader timed out", failures);
+	MADQL070Check(!other.cancelled, @"the independent control options instance stayed uncancelled", failures);
+
+	// Cancel before execution: return the cancellation error before connecting
+	// and leave no workspace behind.
+	NSDictionary<NSString *, NSURL *> *urls = MADQLBigFixture(20, @"bug070-pre-cancel.sqlite3");
+	MADQLExecutionOptions *preCancelOptions = [[MADQLExecutionOptions alloc] init];
+	[preCancelOptions cancel];
+	MADQLTestProvider *preCancelProvider = [[MADQLTestProvider alloc] init];
+	preCancelProvider.urls = urls;
+	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	NSError *preCancelError = nil;
+	MADQueryResult *preCancelResult = MADQLExecuteProgramText(
+		@"SELECT a.id AS id FROM big.Big AS a ORDER BY a.id ASC;",
+		urls, preCancelProvider, preCancelOptions, &preCancelError);
+	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
+	MADQL070Check(preCancelResult == nil, @"cancellation before execution returns no result", failures);
+	MADQL070CheckError(preCancelError, MADQLErrorCancelled, @"E_CANCELLED", @"pre-execution cancellation", failures);
+	MADQL070Check(preCancelProvider.connectionCalls == 0, @"a pre-cancelled execution does not connect to sources", failures);
+	MADQL070CheckNoWorkspaceLeak(before, after, @"pre-execution cancellation", failures);
+	return failures;
+}
+
+static NSArray<NSString *> *MADQL070RunConcurrentIsolationChecks(void) {
+	[MADQLTestWorkspaceObserver install];
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	NSString *blockingQuery =
+		@"SELECT COUNT(*) AS Total FROM "
+		@"(SELECT id FROM big.Big) AS a "
+		@"INNER JOIN (SELECT id FROM big.Big) AS b ON a.id <= b.id "
+		@"INNER JOIN (SELECT id FROM big.Big) AS c ON b.id <= c.id;";
+	NSDictionary<NSString *, NSURL *> *urlA = MADQLBigFixture(40, @"bug070-isolation-a.sqlite3");
+	NSDictionary<NSString *, NSURL *> *urlB = MADQLBigFixture(25, @"bug070-isolation-b.sqlite3");
+	MADQLStatementParseResult *parsed = MADQLParseStatement(blockingQuery);
+	if (!parsed.succeeded) {
+		MADQL070RecordFailure(failures, [NSString stringWithFormat: @"shared query parse failed: %@", parsed.diagnostics]);
+		return failures;
+	}
+	MADQLBoundStatement *shared = [MADQLBinder bindStatement: parsed.statement
+													bindings: MADQLBindingsForSources(urlA)
+													 catalog: nil];
+	if (!shared.succeeded) {
+		MADQL070RecordFailure(failures, [NSString stringWithFormat: @"shared query bind failed: %@", shared.diagnostics]);
+		return failures;
+	}
+	NSString *fingerprintBefore = MADQL069BoundFingerprint(shared);
+
+	// Execution A is parked at its local statement readiness hook while
+	// execution B, sharing the same immutable bound statement with independent
+	// options and source fixture, runs to completion on the calling thread.
+	MADQLExecutionOptions *cancelledOptions = [[MADQLExecutionOptions alloc] init];
+	MADQLTestProvider *cancelledProvider = [[MADQLTestProvider alloc] init];
+	cancelledProvider.urls = urlA;
+	MADQLExecutor *cancelledExecutor = [[MADQLExecutor alloc] initWithBoundStatement: shared
+																		   bindings: MADQLBindingsForSources(urlA)
+																		   provider: cancelledProvider
+																			options: cancelledOptions];
+	MADQLTestOperationGate *activeGate = [[MADQLTestOperationGate alloc] init];
+	[cancelledExecutor setTestingLocalSQLWillStepBlock: ^{
+		[activeGate signalStarted];
+		[activeGate waitUntilReleasedWithTimeout: 10.0];
+	}];
+	MADQL070ExecutionWorker *cancelledWorker = [[MADQL070ExecutionWorker alloc] init];
+	cancelledWorker.executor = cancelledExecutor;
+	[NSThread detachNewThreadSelector: @selector(run:) toTarget: cancelledWorker withObject: nil];
+	MADQL070Check([activeGate waitUntilStartedWithTimeout: 10.0],
+				  @"the background execution reached its local statement readiness gate", failures);
+
+	MADQLExecutionOptions *independentOptions = [[MADQLExecutionOptions alloc] init];
+	MADQLTestProvider *independentProvider = [[MADQLTestProvider alloc] init];
+	independentProvider.urls = urlB;
+	MADQLExecutor *independentExecutor = [[MADQLExecutor alloc] initWithBoundStatement: shared
+																			 bindings: MADQLBindingsForSources(urlB)
+																			 provider: independentProvider
+																			  options: independentOptions];
+	NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+	NSError *independentError = nil;
+	MADQueryResult *independentResult = [independentExecutor executeWithError: &independentError];
+	long long independentValue = -1;
+	BOOL independentShape = (independentResult != nil && independentError == nil &&
+							 independentResult.rowCount == 1 && independentResult.columns.count == 1);
+	if (independentShape) independentValue = [independentResult.rows[0][0] longLongValue];
+	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
+	MADQL070Check(independentResult != nil && independentError == nil,
+				  [NSString stringWithFormat: @"the independent execution sharing the bound statement failed: %@",
+				   independentError], failures);
+	MADQL070Check(independentShape && independentValue == 2925,
+				  [NSString stringWithFormat: @"the independent execution returned %lld instead of 2925",
+				   independentValue], failures);
+	MADQL070Check(!independentOptions.cancelled, @"the independent execution options remained uncancelled", failures);
+	MADQL070CheckNoWorkspaceLeak(before, after, @"independent execution", failures);
+
+	// Request cancellation from this thread while the background execution is
+	// active, then let its local statement proceed and wait for completion.
+	[cancelledOptions cancel];
+	[activeGate releaseGate];
+	MADQL070Check([cancelledWorker waitUntilFinishedWithTimeout: 15.0],
+				  @"the cancelled background execution completed", failures);
+	MADQueryResult *cancelledResult = [cancelledWorker finishedResult];
+	NSError *cancelledError = [cancelledWorker finishedError];
+	MADQL070Check(cancelledResult == nil, @"the actively cancelled execution returns no result", failures);
+	MADQL070CheckError(cancelledError, MADQLErrorCancelled, @"E_CANCELLED", @"active cross-thread cancellation", failures);
+	MADQL070Check([cancelledWorker workspacePathCount] > 0,
+				  @"the cancelled execution created a workspace before cancellation", failures);
+	MADQL070Check([cancelledWorker workspaceClean], @"the cancelled execution removed its workspace", failures);
+	MADQL070Check(!independentOptions.cancelled,
+				  @"cancelling one execution did not cancel the independent execution options", failures);
+	MADQL070Check([MADQL069BoundFingerprint(shared) isEqualToString: fingerprintBefore],
+				  @"the shared immutable bound statement was unchanged after independent success and cancellation", failures);
+
+	// Cancellation near normal completion: the request arrives from another
+	// thread through the final local statement readiness hook, and the
+	// execution must report E_CANCELLED with no partial result or workspace.
+	MADQLExecutionOptions *nearOptions = [[MADQLExecutionOptions alloc] init];
+	MADQLTestProvider *nearProvider = [[MADQLTestProvider alloc] init];
+	nearProvider.urls = urlA;
+	MADQLExecutor *nearExecutor = [[MADQLExecutor alloc] initWithBoundStatement: shared
+																	  bindings: MADQLBindingsForSources(urlA)
+																	  provider: nearProvider
+																	   options: nearOptions];
+	MADQLTestOperationGate *nearGate = [[MADQLTestOperationGate alloc] init];
+	MADQLTestCanceller *nearCanceller = [[MADQLTestCanceller alloc] init];
+	nearCanceller.options = nearOptions;
+	nearCanceller.gate = nearGate;
+	[NSThread detachNewThreadSelector: @selector(run:) toTarget: nearCanceller withObject: nil];
+	__block BOOL nearHookRan = NO;
+	[nearExecutor setTestingLocalSQLWillStepBlock: ^{
+		nearHookRan = YES;
+		[nearGate signalStarted];
+		[nearGate waitUntilReleasedWithTimeout: 10.0];
+	}];
+	before = MADQLTemporaryEntryNames();
+	NSError *nearError = nil;
+	MADQueryResult *nearResult = [nearExecutor executeWithError: &nearError];
+	after = MADQLTemporaryEntryNames();
+	MADQL070Check(nearHookRan, @"cancellation near completion reached the local statement readiness hook", failures);
+	MADQL070Check(nearResult == nil, @"cancellation near completion returns no partial result", failures);
+	MADQL070CheckError(nearError, MADQLErrorCancelled, @"E_CANCELLED", @"near-completion cancellation", failures);
+	MADQL070CheckNoWorkspaceLeak(before, after, @"near-completion cancellation", failures);
+
+	// Cancellation versus timeout precedence: when the deadline has expired
+	// and cancellation is also requested, the failure stays E_CANCELLED.
+	MADQLExecutionOptions *precedenceOptions = [[MADQLExecutionOptions alloc] init];
+	precedenceOptions.timeout = 3600.0;
+	MADQLTestProvider *precedenceProvider = [[MADQLTestProvider alloc] init];
+	precedenceProvider.urls = urlA;
+	MADQLExecutor *precedenceExecutor = [[MADQLExecutor alloc] initWithBoundStatement: shared
+																			 bindings: MADQLBindingsForSources(urlA)
+																			 provider: precedenceProvider
+																			  options: precedenceOptions];
+	__block BOOL precedenceHookRan = NO;
+	[precedenceExecutor setTestingLocalSQLWillStepBlock: ^{
+		precedenceHookRan = YES;
+		[precedenceExecutor testingArmTimeoutWithDuration: -1.0];
+		[precedenceOptions cancel];
+	}];
+	before = MADQLTemporaryEntryNames();
+	NSError *precedenceError = nil;
+	MADQueryResult *precedenceResult = [precedenceExecutor executeWithError: &precedenceError];
+	after = MADQLTemporaryEntryNames();
+	MADQL070Check(precedenceHookRan, @"the cancellation/timeout precedence case reached the local step", failures);
+	MADQL070Check(precedenceResult == nil, @"combined cancellation and expired timeout returns no result", failures);
+	MADQL070CheckError(precedenceError, MADQLErrorCancelled, @"E_CANCELLED",
+					   @"cancellation precedence over an expired timeout", failures);
+	MADQL070CheckNoWorkspaceLeak(before, after, @"cancellation/timeout precedence", failures);
+	MADQL070Check([MADQL069BoundFingerprint(shared) isEqualToString: fingerprintBefore],
+				  @"the shared immutable bound statement was unchanged after cancellation and cleanup", failures);
+	return failures;
+}
+
+
+static void testBug070CancellationOptionsSynchronization(void) {
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	[failures addObjectsFromArray: MADQL070RunOptionsSynchronizationChecks()];
+	MAD_PASS(failures.count == 0, "BUG-070 options synchronization failures: %s",
+			 [[failures description] UTF8String] ?: "(none)");
+}
+
+static void testBug070ConcurrentCancellationIsolation(void) {
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	[failures addObjectsFromArray: MADQL070RunConcurrentIsolationChecks()];
+	MAD_PASS(failures.count == 0, "BUG-070 concurrent cancellation isolation failures: %s",
+			 [[failures description] UTF8String] ?: "(none)");
+}
+
+static void testBug072ProbeCancellerSynchronizedCompletion(void) {
+	NSMutableArray<NSString *> *failures = [NSMutableArray array];
+	[failures addObjectsFromArray: MADQL070RunProbeCompletionChecks()];
+	MAD_PASS(failures.count == 0, "BUG-072 probe canceller synchronization failures: %s",
+			 [[failures description] UTF8String] ?: "(none)");
+}
+
 static void testBug069SequentialHeterogeneousReuseAndImmutability(void) {
 	NSMutableArray<NSString *> *failures = [NSMutableArray array];
 	[failures addObjectsFromArray: MADQL069RunSequentialChecks()];
@@ -5105,13 +5753,10 @@ static void testExecutorSourceQueryCancellationDuringSQLiteStep(void) {
 		@"INNER JOIN (SELECT id FROM big.Big) AS c ON b.id <= c.id;",
 		urls, provider, options, &error);
 	NSSet<NSString *> *after = MADQLTemporaryEntryNames();
-	NSTimeInterval waitLimit = MADQLTestMonotonicTime() + 2.0;
-	while (!canceller.completed && MADQLTestMonotonicTime() < waitLimit) {
-		[NSThread sleepForTimeInterval: 0.001];
-	}
+	BOOL probeCompleted = [canceller waitUntilCompletedWithTimeout: 2.0];
 	MAD_PASS(MADQLTestProbeIsEntered(), "the test SQLite function ran inside sqlite3_step");
 	MAD_PASS(canceller.observedOperation, "the cancellation was requested during SQLite execution");
-	MAD_PASS(canceller.completed, "the probe canceller completed");
+	MAD_PASS(probeCompleted && canceller.completed, "the probe canceller completed");
 	MAD_PASS(result == nil, "the cancelled source query returns no result");
 	MAD_PASS(error != nil, "the cancelled source query reports an error");
 	MAD_PASS_EQUAL(error.domain, MADQLErrorDomain, "source cancellation uses MADQLErrorDomain");
@@ -6162,6 +6807,9 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testStage3DParserPrinterAndBinder),
 	MAD_TEST(testStage3DAcceptanceAAndPlanning),
 	MAD_TEST(testStage3DSetOperationsExpressionsAndAggregates),
+	MAD_TEST(testBug070CancellationOptionsSynchronization),
+	MAD_TEST(testBug070ConcurrentCancellationIsolation),
+	MAD_TEST(testBug072ProbeCancellerSynchronizedCompletion),
 	MAD_TEST(testBug069SequentialHeterogeneousReuseAndImmutability),
 	MAD_TEST(testBug069CompoundAndComposedRuntimeResolution),
 	MAD_TEST(testBug069ConcurrentSharedStatementIsolation));
