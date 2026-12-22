@@ -27,6 +27,7 @@ change; follow `.claude/skills/mad-continuity/SKILL.md`.
 * [BUGS_FIXED.md](registers/BUGS_FIXED.md) — the archive of fixed defects.
 * [TECHNICAL_DEBT.md](registers/TECHNICAL_DEBT.md) — maintainability, resource-cost, duplication and test-divergence findings with concrete consequences.
 * [DESIGN_ISSUES.md](registers/DESIGN_ISSUES.md) — unanswered decisions, options, costs and owners; approved decisions link the authoritative design.
+* [UI_COVERAGE.md](registers/UI_COVERAGE.md) — authoritative user-facing capability coverage across engine, CLI, `serve`, native Designer/Viewer surfaces and Linux headless; maintain with `mad-ui-coverage`.
 * [TASKS.md](registers/TASKS.md) — the approved engineering task queue; findings are cross-linked, not copied.
 * [TODO.md](registers/TODO.md) — the author's product wishlist.
 * [ROADMAP.md](registers/ROADMAP.md) — the order the tracks are picked up in.
@@ -40,7 +41,8 @@ change; follow `.claude/skills/mad-continuity/SKILL.md`.
   vision-required features.
 
 Structured register entries use stable `BUG-`, `DEBT-` and `DESIGN-` IDs and follow
-`mad-engineering-review`; run `python3 -I scripts/docs/check_registers.py` after edits.
+`mad-engineering-review`; run `python3 -I scripts/docs/check_registers.py` after edits. `UI_COVERAGE.md`
+records capability coverage rather than defects; maintain it with `mad-ui-coverage`.
 When a debt or design register is split under the archive policy, the optional companion
 files are `TECHNICAL_DEBT_ARCHIVE.md` and `DESIGN_ISSUES_ARCHIVE.md`; the checker
 recognizes and validates either archive when present.
@@ -84,6 +86,9 @@ gitignored local-only scratch; they are not in version control.
 * [MAD_CLEANUP_RELIABILITY.md](design/MAD_CLEANUP_RELIABILITY.md) — SQLite
   header alignment for the CLI, MADQL timeout test readiness and implemented
   fail-closed canonical binding contract (BUG-067).
+* [MAD_RESULT_INTEGRITY.md](design/MAD_RESULT_INTEGRITY.md) — owner-approved
+  result-integrity directions (D1–D4), R1.0 finding traceability and pending
+  verification decisions (DESIGN-014–016).
 
 ## Build
 

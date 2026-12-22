@@ -5,12 +5,13 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-21. **Integrated master at this date:** `74f93529d`
+**Snapshot date:** 2026-12-21. **Integrated master at this date:** `bfa9cbfd3`
 (Stage 3E.3B.1 exact aggregate corrections, Stage 3E.3B.2 measured rendering
 improvements, continuity orientation, PR #132 row-id/type/rendering corrections,
 PR #134 cleanup reliability, PR #133 derived layout cache, PR #136 fail-closed
-canonical binding, PR #135 visible-page aggregate scheduler and PR #137 immutable
-MADQL bound statements merged).
+canonical binding, PR #135 visible-page aggregate scheduler, PR #137 immutable
+MADQL bound statements and PR #138 cooperative cancellation/test
+synchronization merged).
 
 ## Merged facts
 
@@ -53,18 +54,40 @@ MADQL bound statements merged).
   to `BUGS_FIXED.md`; DEBT-015 remains open for the measured serial-worker
   head-of-line blocking and obsolete worker computation
   (`docs/project/design/MAD_VISIBLE_PAGE_SCHEDULER.md`).
-- **MADQL execution isolation and cancellation groundwork.** PR #137 merged at
-  master `74f93529d` (implementation `d5fca42b5`): `MADQLBoundStatement` and its
-  nested bound objects are immutable snapshots; runtime column kinds/scales are
+- **MADQL execution isolation (Stage 3E.3B.5).** PR #137 merged at master
+  `74f93529d` (implementation `d5fca42b5`): `MADQLBoundStatement` and its nested
+  bound objects are immutable snapshots; runtime column kinds/scales are
   execution-local (`_resolvedColumnsByNodeID`); authoring stable-ID adoption clones
   and remaps the bound graph; document persistence maps authoritative bound node
   IDs. Sequential heterogeneous reuse, deep bound-graph immutability,
   compound/composition, shared-statement concurrent execution and authoring
   round-trip coverage merged across Apple/Linux/Windows; `BUG-069` is fixed and
-  moved to `BUGS_FIXED.md`. Its sanitizer review recorded pre-existing `BUG-070`
-  (cooperative cancellation flag data race), `BUG-071` (GNUstep libobjc2
-  `@synchronized` lazy initialization) and `BUG-072` (test deadline/probe
-  synchronization); none is part of PR #137.
+  moved to `BUGS_FIXED.md`.
+- **Cooperative cancellation and test synchronization (Stage 3E.3B.6).** PR #138
+  merged at master `bfa9cbfd39f14e9927e2c0483cac64d9e1b63a38` (implementation
+  `f051d7aaa`, final PR head `e895573df`): `MADQLExecutionOptions` cooperative
+  cancellation is a C11 `stdatomic` release/acquire latch; the executor's
+  production/test deadline is an `_Atomic NSTimeInterval` with relaxed access for
+  the test-only readiness seam; `MADQLTestProbeCanceller` publishes observed and
+  completion state under an `NSCondition` and waits deterministically. TSan
+  eliminated the baseline Groups B, C and D; cross-platform tests cover
+  cancellation, concurrency, precedence, cleanup and probe synchronization.
+  `BUG-070` and `BUG-072` are fixed and moved to `BUGS_FIXED.md`; `BUG-071`
+  remains open as a runtime/toolchain finding.
+- **Reliability governance and R1.0 intake (Stage R1.0G).** The R0 engineering
+  assessment and the R1.0 Authoritative Result Integrity experimental
+  investigation (2026-12-21, assessed at `bfa9cbfd`) are complete; R1.0's
+  confirmed silent incorrect-success findings are recorded as `BUG-073`–`BUG-080`,
+  its coverage limits as `DEBT-016`/`DEBT-017`, and its pending decisions as
+  `DESIGN-014`–`DESIGN-016`. `docs/project/design/MAD_RESULT_INTEGRITY.md`
+  records owner-approved directions D1 (graceful failure on confirmed invalid
+  data), D2 (deferred compatibility baseline), D3 (integrity objective scope,
+  excluding authenticity) and D4 (historical report snapshot proposal) separately
+  from pending decisions. `docs/project/registers/UI_COVERAGE.md` establishes the
+  authoritative user-facing capability inventory across engine, CLI, `serve` and
+  native apps; `mad-ui-coverage`, `mad-engineering-review`, `mad-continuity`,
+  `mad-docs`, `mad-pr-workflow` and `mad-verify` carry the maintenance and
+  evidence rules. No production code changed in R1.0G.
 - **Platforms.** UIKit Designer/Viewer, AppKit Designer/Viewer, WPF Designer/Viewer
   through the shared engine and `serve`, and the Linux/Windows headless engine and CLI
   share the engine contracts. Platform-specific UI remains in each app target.
@@ -85,20 +108,24 @@ MADQL bound statements merged).
 
 ## Candidates for upcoming work
 
-- **Cooperative cancellation and test synchronization (Stage 3E.3B.6 candidate).**
-  `fix/3e3b6-cancellation-synchronization` addresses `BUG-070` and `BUG-072`:
-  `MADQLExecutionOptions` cooperative cancellation becomes a C11 `stdatomic`
-  release/acquire latch; the executor's production/test deadline is an
-  `_Atomic NSTimeInterval` with relaxed access; `MADQLTestProbeCanceller` publishes
-  observed and completion state under an `NSCondition` and waits deterministically
-  instead of polling. Cross-platform regression and concurrency tests cover
-  initially uncancelled and repeated cancellation, concurrent readers/requesters,
-  independent options, cancellation across shared immutable bound statements,
-  near-completion cancellation, cancellation-vs-timeout precedence, workspace
-  cleanup and probe completion synchronization. TSan baseline reports 2 Group B, 3
-  Group C and 1 Group D warnings; the candidate reports none (remaining warnings
-  are pre-existing Groups A/E/F). `BUG-070` and `BUG-072` remain open pending
-  independent review/merge; `BUG-071` remains open as a runtime/toolchain finding.
+- **Result-integrity sequence (intended, not authorization).** R1.0A — SQLite read
+  failures and row-count integrity (`BUG-074`, `BUG-075`); R1.0B — schema
+  validation and complete error propagation (`BUG-076`, `BUG-077`, `BUG-078`);
+  R1.0C — receipt v3 architecture and compatibility specification (`DESIGN-014`,
+  `DESIGN-015`); R1.0D — publication content integrity implementation (`BUG-073`,
+  `BUG-079`, `BUG-080`); R1.0E — pinned verification and durability/performance
+  acceptance (`DEBT-016`, `DEBT-017`); then R1.1 independent numerical
+  verification, R1.2 relational and reporting correctness, R1.3 expanded fault
+  injection and recovery, and 3E.3C field-type and storage architecture. Each
+  stage needs its own assignment and owner approval; no implementation is
+  authorized by their listing here. Approved directions are in
+  `docs/project/design/MAD_RESULT_INTEGRITY.md`.
+- **Capability coverage gaps.** `docs/project/registers/UI_COVERAGE.md` records
+  native parity gaps such as iOS composition authoring (desktop macOS/Windows
+  authoring is implemented), iOS classic-composition viewing/refresh, typed
+  parameter entry, MADQL authoring, export-format coverage on iOS, refresh
+  cancellation, verification-state labelling and selected-result grids. An
+  inventory entry is not a task.
 
 These are evidenced candidates, not authorization to start them:
 
@@ -125,19 +152,31 @@ These are evidenced candidates, not authorization to start them:
 
 ## Owner decisions needed
 
+- **Result integrity and verification (DESIGN-014, `MAD_RESULT_INTEGRITY.md`):**
+  decide receipt v3 fields/version compatibility, canonical row encoding and its
+  relation to DESIGN-008, verification timing/frequency and performance budgets
+  (including `MADSHA256` vs accelerated primitives), TOCTOU/immutability and
+  segment reuse, legacy/unverified surface policy and machine contracts,
+  derived-layout content identity, root-vs-node invalidation semantics and the
+  authenticity boundary. Approved D1/D3 directions are already recorded; exact
+  mechanisms are not.
+- **Compatibility baseline (DESIGN-015):** decide when the storage and field-type
+  architecture is stable enough to commit the supported containers, store
+  revisions, receipt versions, logical field-type contracts, historical snapshot
+  representations and migration/refusal matrix. No baseline or current revision
+  is designated.
+- **Historical report snapshots (DESIGN-016):** decide whether and when to pursue
+  user-managed snapshots under the recorded proposal (format, consent,
+  confidentiality, compatibility); no implementation is authorized.
 - SQLite linkage and build-flag changes, if ownership evidence supports them.
 - Field interpretation and temporal representation (DESIGN-008), group hierarchy and
   detail ordering (DESIGN-011), formula evaluation (DESIGN-004, DESIGN-007), generated
   layout overflow (DESIGN-005), selected-result grid (DESIGN-006), arrangement
   persistence (DESIGN-009), UIKit result trust (DESIGN-010), aggregate authoring
   surface (DESIGN-012) and financial decimal mappings (DESIGN-003).
-- Review and merge the Stage 3E.3B.6 cooperative-cancellation and test-synchronization
-  candidate (`fix/3e3b6-cancellation-synchronization`, `BUG-070`, `BUG-072`); preserve
-  idempotent monotonic cancellation, cancellation-over-timeout precedence and
-  deterministic timeout/probe test behavior.
 - Decide whether to update or pin GNUstep libobjc2 so `@synchronized` initializes its
-  hidden-class mutex before publishing it (`BUG-071`); no runtime remediation is included
-  in the candidate.
+  hidden-class mutex before publishing it (`BUG-071`); requires separate runtime
+  reproduction/patch and approval.
 - Decide whether to add safe in-flight cancellation and/or prioritization for the
   merged visible-page scheduler (`DEBT-015`); any scheduling change must stay
   bounded, cancellable and isolated from shared renderer state.
@@ -149,15 +188,18 @@ These are evidenced candidates, not authorization to start them:
   prior valid publication and offline results.
 - Keep one canonical shared-engine implementation per operation and keep platform
   adapters limited to genuine platform needs.
+- Every substantive capability change records a UI coverage disposition through
+  `mad-ui-coverage` (update, create, confirm or intentionally headless), and keeps
+  owner-approved directions separate from pending implementation decisions.
 
 ## Platform view
 
 | Platform | Surface | Current status |
 |---|---|---|
-| iOS/iPadOS | UIKit Designer and Viewer, shared engine | Ordinary reporting and Viewer navigation have regressions pinned by simulator suites; native interaction evidence is still required for UI changes. |
-| macOS | AppKit Designer/Viewer, native CLI, shared engine | Builds and tests with the Xcode workspace; AppKit print/export and Viewer paths share engine publication rules. |
-| Windows | WPF Designer/Viewer, `.NET` client, headless engine/CLI | Engine source builds with GNUstep/Clang in isolated checkouts; live Windows UI/provider checks depend on the Windows workstation. |
-| Linux | Headless engine/CLI, Docker toolchain | Source build and tests run in the pinned container; Linux suites govern headless behavior. |
+| iOS/iPadOS | UIKit Designer and Viewer, shared engine | Ordinary reporting, verification-state status and Viewer navigation are pinned by simulator suites; composition authoring/navigation, explicit Save As/recovery, typed-parameter entry, MADQL authoring and non-PDF exports are recorded gaps in `UI_COVERAGE.md`. |
+| macOS | AppKit Designer/Viewer, native CLI, shared engine | Builds and tests with the Xcode workspace; AppKit print/export and Viewer paths share engine publication rules; composition authoring and per-node reports are implemented (smoke suites). |
+| Windows | WPF Designer/Viewer, `.NET` client, headless engine/CLI | WPF uses `mad serve`; composition authoring/pane and per-node reports are implemented; numeric-format and aggregate inspector gaps are recorded in `UI_COVERAGE.md`/`DEBT-008`. |
+| Linux | Headless engine/CLI, Docker toolchain | Source build and tests run in the pinned container; Linux suites govern headless behavior; no native Designer or Viewer exists on Linux. |
 
 ## Update contract
 

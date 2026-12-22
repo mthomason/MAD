@@ -36,7 +36,10 @@ static dependencies.
   publication lock and pins). Readers validate identity and generation coherence,
   tolerate interrupted refresh without exposing partial data, and supply pinned reads
   to exports. Offline reads never contact a provider or acquire credentials. A modern
-  integrity failure never falls back to a legacy cache.
+  integrity failure never falls back to a legacy cache. Identity/metadata validation does
+  not yet bind row content (R1.0 findings `BUG-073`–`BUG-080`); the owner-approved
+  failure behavior (D1), integrity objective (D3) and pending verification decisions
+  are recorded in `docs/project/design/MAD_RESULT_INTEGRITY.md` and `DESIGN-014`.
 - **Derived layout cache:** `.madac` stores hold page membership (`reportIndexes`) and
   placement records (`reportLayout`) in a versioned SQLite namespace keyed by formatter
   identity, page size, generation and a canonical dependency digest (`MADReportFormatter`).
@@ -88,6 +91,8 @@ leak across renders, undo/redo, offline reopen or overlapping builders.
 | Expressions/formulas | `STATUS.md` (3E.3E), DESIGN-004/007, `.claude/skills/mad-report-element/SKILL.md`; bind once and evaluate in defined contexts. |
 | Data grid | `STATUS.md` (3F), DESIGN-006; bounded views over a reviewed result, comparing sorting before indexes. |
 | Derived layout cache and scheduling decisions | `docs/project/design/MAD_LAYOUT_CACHE.md` (merged PR #133, DESIGN-013), `DESIGN_ISSUES.md`, `mad-cache`/`mad-reporting`; scheduling changes remain subject to owner review. |
+| Result integrity and receipt verification | `docs/project/design/MAD_RESULT_INTEGRITY.md` (D1–D4), `DESIGN_ISSUES.md` DESIGN-014/015/016, `BUGS.md` BUG-073–BUG-080, `mad-cache`; verify current verification state from source before relying on it. |
+| User-facing capability coverage and platform parity | `docs/project/registers/UI_COVERAGE.md`, `.claude/skills/mad-ui-coverage/SKILL.md`; composition authoring is implemented on macOS and Windows and absent on iOS (UI-040). |
 
 ## Interfaces and contracts
 

@@ -19,6 +19,16 @@ Start with a known query node, generation, paper selection and fixture. Compare 
 
 Use mad-verify for the relevant suite. Include first, boundary and final pages, a group spanning pages, a child without layout and a competing refresh. Compare actual page content and totals. Distinguish a UI screenshot from a headless render.
 
+## Integrity and capability records
+
+Before changing print/export failure behavior, verification-state presentation or
+platform parity, read `docs/project/design/MAD_RESULT_INTEGRITY.md` (approved D1
+graceful-failure requirements and pending verification decisions) and
+`docs/project/registers/UI_COVERAGE.md` (Viewing and output matrix, UI-095–UI-107).
+Confirmed R1.0 rendering/export findings include BUG-076 (HTML incomplete success)
+and BUG-080 (derived layout reuse against damaged rows); follow `mad-ui-coverage`
+for the coverage disposition.
+
 ## Ordering, formatting and interchange pitfalls (Stage 3E.3A)
 
 - Report grouping is intentional local presentation: Query Designer creates `RptqQueryGroup` rows

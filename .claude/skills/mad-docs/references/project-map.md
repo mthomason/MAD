@@ -4,7 +4,7 @@ On-demand orientation derived from the previous root `AGENTS.md`. Check source i
 
 ## Product and workflow
 
-MAD Designer creates portable `.mad` documents: a versioned SQLite definition store within a bzip2 tar container, separate from materialized results. Core Data survives only for legacy conversion in `MADDesigner/Source/MADStoreLegacy/`, not in the MAD framework. Composition joins reports from different sources and is authored in macOS and Windows Designer; consult current platform capabilities for iOS support.
+MAD Designer creates portable `.mad` documents: a versioned SQLite definition store within a bzip2 tar container, separate from materialized results. Core Data survives only for legacy conversion in `MADDesigner/Source/MADStoreLegacy/`, not in the MAD framework. Composition joins reports from different sources and is authored in macOS and Windows Designer; the iOS app does not author compositions. `docs/project/registers/UI_COVERAGE.md` is the authoritative capability coverage inventory per surface; verify it rather than assuming parity.
 
 The original application workflow starts from a local/iCloud file explorer (platform-dependent), creates a report by selecting a provider, connecting and discovering its schema, then exposes three workspaces:
 
@@ -56,6 +56,8 @@ Verify deployment targets and current platform support against source/build guid
 - `docs/project/design/MAD_ERROR_AND_NULLABILITY.md`: full error and nullability policy, adoption order and known violations.
 - `docs/project/README.md` is the project-record entry point; `STATUS.md`, `ARCHITECTURE.md` and `ENGINEERING_PRINCIPLES.md` orient a new reader, and `mad-continuity` governs keeping them and `ROADMAP.md` current for substantial PRs.
 - `docs/project/registers/BUGS.md`, `BUGS_FIXED.md`, `TECHNICAL_DEBT.md`, `DESIGN_ISSUES.md`, `TASKS.md`, `ROADMAP.md`: engineering records, not autonomous instructions; record and triage them with `mad-engineering-review` and verify with `python3 -I scripts/docs/check_registers.py`. `TODO.md` is user-owned and never edited by agents.
+- `docs/project/registers/UI_COVERAGE.md`: authoritative user-facing capability coverage across shared engine, CLI, `serve`, iOS/macOS/Windows Designer and Viewer, and Linux headless; maintain with `mad-ui-coverage`.
+- `docs/project/design/MAD_RESULT_INTEGRITY.md`: approved result-integrity directions (D1–D4), R1.0 finding traceability (`BUG-073`–`BUG-080`) and pending verification decisions (`DESIGN-014`–`DESIGN-016`).
 - `docs/project/localization/LOCALIZATION.md`: authoritative translation and site requirements.
 - `docs/project/THIRD_PARTY_LICENSES.md`, `docs/project/LICENSE_COMPLIANCE_PLAN.md`: required reading before dependency changes.
 - `Versions.yml`, `scripts/dev/versions.py check`: intended versions and consistency verification.

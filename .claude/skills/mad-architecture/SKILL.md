@@ -15,6 +15,7 @@ Start with the user's observable operation. Locate one real entry point, one sha
 | CLI or serve | Find the exact command registration or method handler. Trace into the shared service. Use mad-cli. |
 | Stored definition vs displayed result | Separate the saved archive, edited working copy, published result and rendered pages. Choose mad-document, mad-cache or mad-reporting. |
 | Driver or SQL | MADAPI declares MADDatabase. Provider implementations and the report engine have separate responsibilities. Choose mad-driver, mad-query-engine or mad-madql. |
+| Platform capability or parity gap | Start with `docs/project/registers/UI_COVERAGE.md` and `mad-ui-coverage`; identify the engine capability, each surface entry point, persistence/round-trip and behavioral evidence before claiming parity or missing support. |
 
 ## Extending MAD
 
@@ -35,3 +36,4 @@ Trace a comparable implementation from registration or construction to the consu
 - `Mac/Source/MADMacDocument.m` — `activeRefreshGeneration`
 - `Mac/Tests/MADMacSmokeTest.m` — `MADSmokeRefreshComposed`
 - `CLI/serve-protocol.py` — `engine-info advertises node-result`
+- `docs/project/registers/UI_COVERAGE.md` — `## Maintenance procedure`

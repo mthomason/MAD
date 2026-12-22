@@ -12,6 +12,7 @@ Follow root `AGENTS.md` for scope, approval, confidentiality and the definition 
 - While already investigating assigned work, you have standing authorization to record material findings with appropriate evidence in the engineering registers. Recording an issue **never** authorizes remediation, redesign, unrelated investigation or implementing a queued task.
 - Respect narrower user restrictions. If repository edits are prohibited, return a proposed entry privately outside the repository instead of modifying the registers.
 - Avoid a whole-tree scan on routine tasks. Search only the relevant sections, code paths and existing entries. There is no quota, and do not make edits solely to report a zero-finding result.
+- For a substantive capability change or finding, also make the UI-coverage disposition required by `mad-ui-coverage` and `AGENTS.md`: update an existing coverage record, create one, confirm existing coverage, or explain why the operation is intentionally headless or internal.
 - Protect confidential data and follow the security disclosure policy. Do not publish unreviewed sensitive findings in the public repository; report the limitation privately to the owner.
 
 ## Registers and triage
@@ -20,6 +21,7 @@ Follow root `AGENTS.md` for scope, approval, confidentiality and the definition 
 - [`TECHNICAL_DEBT.md`](../../../docs/project/registers/TECHNICAL_DEBT.md) records maintainability, resource-cost, duplication and test-divergence findings with a concrete consequence. Do not file style-only complaints.
 - [`DESIGN_ISSUES.md`](../../../docs/project/registers/DESIGN_ISSUES.md) records unanswered decisions, affected contracts, options, costs and the owner. Record an approved decision only with its rationale and a link to the authoritative design; never declare an agent preference approved. The owner retains approval.
 - `TASKS.md` remains the approved engineering queue. Cross-link register findings instead of copying them, and never start a task merely because a finding is recorded. Never edit `TODO.md`.
+- [`UI_COVERAGE.md`](../../../docs/project/registers/UI_COVERAGE.md) records user-facing capability coverage across engine, CLI, `serve` and native surfaces; use `mad-ui-coverage` for its maintenance procedure. It is not a defect/debt/design register, and recording a coverage gap never authorizes implementation. A capability finding is recorded there (or cross-referenced to one primary register entry) and its disposition is reported.
 
 ## Structured entries
 
@@ -47,7 +49,7 @@ python3 -I scripts/docs/check_registers.py
 python3 -I scripts/docs/check_registers_test.py
 ```
 
-It checks duplicate IDs, dangling ID cross-references, invalid statuses, closed/fixed claims missing required evidence, valid legacy text, and scoped Markdown links and anchors. Report register **additions, updates, resolutions, pending decisions and any explicitly skipped recording** in the handoff; zero is acceptable. `mad-pr-workflow` requires the same handoff report.
+It checks duplicate IDs, dangling ID cross-references, invalid statuses, closed/fixed claims missing required evidence, valid legacy text, and scoped Markdown links and anchors. Report register **additions, updates, resolutions, pending decisions and any explicitly skipped recording** in the handoff, plus the UI coverage disposition (added, updated, confirmed or intentionally not applicable); zero is acceptable. `mad-pr-workflow` requires the same handoff report.
 
 ## Source anchors
 
@@ -56,3 +58,5 @@ It checks duplicate IDs, dangling ID cross-references, invalid statuses, closed/
 - `docs/project/registers/TECHNICAL_DEBT.md` — `# TECHNICAL_DEBT.md`
 - `docs/project/registers/DESIGN_ISSUES.md` — `# DESIGN_ISSUES.md`
 - `scripts/docs/check_registers.py` — `check_registers`
+- `docs/project/registers/UI_COVERAGE.md` — `## Maintenance procedure`
+- `.claude/skills/mad-ui-coverage/SKILL.md` — `## When to use`
