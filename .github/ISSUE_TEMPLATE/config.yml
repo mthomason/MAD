@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or scope check
+    url: https://github.com/mthomason/MAD/discussions
+    about: Ask a question or check whether an idea is in scope before opening an issue.
+  - name: Report a security vulnerability
+    url: https://github.com/mthomason/MAD/security/policy
+    about: Report vulnerabilities privately; never open a public issue.
