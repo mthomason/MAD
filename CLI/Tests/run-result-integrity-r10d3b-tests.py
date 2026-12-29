@@ -537,12 +537,21 @@ class Fixture:
                 return name
         return None
 
-    def _logical_rows_for_entry(self, qid, variant, zero):
+    def _logical_rows_for_entry(self, qid, variant, zero, rows_by_role=None):
         if zero:
             return []
         if not self.composed:
             return expected_plain_rows(self.rows)
         role = self.role_for_query(qid)
+        if rows_by_role is not None and role in rows_by_role:
+            override = rows_by_role[role]
+            if override and isinstance(override[0], dict):
+                return [dict(row) for row in override]
+            literal = COMPOSED_ROLES.get(role)
+            if literal is None:
+                return None
+            suffixes = [logical_suffix(c) for c in literal["columns"]]
+            return [dict(zip(suffixes, row)) for row in override]
         literal = COMPOSED_ROLES.get(role)
         if literal is None:
             # Reuse genuine template rows for unexpected roles.
@@ -677,7 +686,8 @@ class Fixture:
                           context_binding=None, published_at=None, executed_at=None,
                           required_node_identifiers=None, derive_evidence=False,
                           trusted_context=None, evidence_extra=None,
-                          omit_node_qids=None, extra_receipt_fields=None):
+                          omit_node_qids=None, extra_receipt_fields=None,
+                          rows_by_role=None):
         self.publication_counter += 1
         staging = (destination or self.case / f"publication-{variant}-{self.publication_counter}").resolve()
         if staging.exists():
@@ -702,7 +712,7 @@ class Fixture:
         for index, qid in enumerate(is_composed_entries):
             template = self.genuine_entries[qid]
             generation = str(uuid.uuid4()).lower()
-            row_dicts = self._logical_rows_for_entry(qid, variant, zero_flag)
+            row_dicts = self._logical_rows_for_entry(qid, variant, zero_flag, rows_by_role)
             if variant == "bad_cell" and qid == "0" and row_dicts is not None and len(row_dicts) >= 2:
                 row_dicts = [dict(row) for row in row_dicts]
                 row_dicts[1]["qty"] = "oops"

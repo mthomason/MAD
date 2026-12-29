@@ -1429,8 +1429,47 @@ def section_database_rebinding(mad: d3b.Mad, harness: d3b.Harness, work: Path):
             ])
         return rows
 
+    def independent_role_rows(left_source: str):
+        con = sqlite3.connect(f.case / "invoices.sqlite3")
+        invoices = dict(con.execute("SELECT id, amount FROM amounts").fetchall())
+        con.close()
+        con = sqlite3.connect(f.case / "rates.sqlite3")
+        rates = dict(con.execute("SELECT id, amount FROM amounts").fetchall())
+        con.close()
+        con = sqlite3.connect(f.case / "inventory.sqlite3")
+        inventory = dict(con.execute("SELECT id, amount FROM amounts").fetchall())
+        con.close()
+        left = invoices if left_source == "invoices" else rates
+
+        def dec(value):
+            return None if value is None else format(Decimal(value), ".2f")
+
+        return {
+            "joined": [
+                {"id": rid, "invoice_amount": dec(left.get(rid)),
+                 "rate_amount": dec(rates.get(rid)), "stock_amount": inventory.get(rid)}
+                for rid in sorted(left)
+            ],
+            "invoice_rates": [
+                {"id": rid, "invoice_amount": dec(left.get(rid)),
+                 "rate_amount": dec(rates.get(rid))}
+                for rid in sorted(left)
+            ],
+            "invoices": [
+                {"id": rid, "amount": dec(left.get(rid))} for rid in sorted(left)
+            ],
+            "rates": [
+                {"id": rid, "amount": dec(rates.get(rid))} for rid in sorted(rates)
+            ],
+            "inventory": [
+                {"id": rid, "amount": inventory.get(rid)} for rid in sorted(inventory)
+            ],
+        }
+
     expected_a = independent_expected("invoices")
     expected_b = independent_expected("rates")
+    role_rows_a = independent_role_rows("invoices")
+    role_rows_b = independent_role_rows("rates")
     check("DR independent SQLite oracle gives distinguishable original and rebound rows",
           expected_a == [[1, "100.00", "2.00", 5], [2, "250.00", "3.00", -2],
                          [3, "50.00", "4.00", 10]]
@@ -1456,17 +1495,32 @@ def section_database_rebinding(mad: d3b.Mad, harness: d3b.Harness, work: Path):
           and len(facts_orig.get("requiredNodeIdentifiers") or []) == 4
           and len(facts_orig.get("definitionDigest") or "") == 64,
           facts_orig)
-    pub_orig = derived_publication(f, facts_orig, TC_A)
-    expected_pub_rows = [list(r) for r in d3b.COMPOSED_ROLES["joined"]["rows"]]
+    pub_orig = derived_publication(f, facts_orig, TC_A, rows_by_role=role_rows_a)
     orig_sel_proc, orig_sel_report = f.run_harness(
         harness, pub_orig["spec"], f.case / "dr-orig-select.json",
         ["result", f.doc.name, "--root", "--json"])
     orig_sel = json.loads(orig_sel_proc.stdout or "{}")
-    check("DR unchanged original control still selects its verified publication",
-          orig_sel_proc.returncode == 0 and orig_sel.get("rows") == expected_pub_rows
-          and orig_sel.get("rowCount") == 4
+    check("DR A injected v3 publication (independent SQLite A rows; injected receipt evidence) selects A rows",
+          orig_sel_proc.returncode == 0 and orig_sel.get("rows") == expected_a
+          and orig_sel.get("rowCount") == len(expected_a)
+          and orig_sel.get("rows") != expected_b
           and orig_sel_report.get("openAttempts") == [{"opened": True}],
-          {"rc": orig_sel_proc.returncode, "payload": orig_sel, "report": orig_sel_report})
+          {"rc": orig_sel_proc.returncode, "payload": orig_sel, "report": orig_sel_report,
+           "expected_a": expected_a, "expected_b": expected_b})
+    orig_csv_path = f.case / "dr-orig-a.csv"
+    orig_csv_proc, _ = f.run_harness(
+        harness, pub_orig["spec"], f.case / "dr-orig-csv.json",
+        ["export", f.doc.name, "--cached", "--format", "csv", "--out", str(orig_csv_path)])
+    expected_root_keys = ["id", "invoice_amount", "rate_amount", "stock_amount"]
+    expected_a_csv = expected_csv_bytes(expected_root_keys, expected_a)
+    expected_b_csv = expected_csv_bytes(expected_root_keys, expected_b)
+    check("DR A verified CSV export matches independent A rows byte-for-byte",
+          orig_csv_proc.returncode == 0 and orig_csv_path.is_file()
+          and orig_csv_path.read_bytes() == expected_a_csv
+          and expected_a_csv != expected_b_csv,
+          {"rc": orig_csv_proc.returncode,
+           "got": orig_csv_path.read_bytes() if orig_csv_path.exists() else None,
+           "expected": expected_a_csv})
 
     rebound = f.case / "Rebound.mad"
     rebind_proc, rebind_report = rebind_leaf_database(
@@ -1559,7 +1613,7 @@ def section_database_rebinding(mad: d3b.Mad, harness: d3b.Harness, work: Path):
 
     # Positive control: a fresh publication made from the rebound document's
     # own engine facts selects under its distinct identity.
-    pub_reb = derived_publication(f, facts_reb, TC_A)
+    pub_reb = derived_publication(f, facts_reb, TC_A, rows_by_role=role_rows_b)
     reb_spec = json.loads(Path(pub_reb["spec"]).read_text(encoding="utf-8"))
     reb_spec["document"] = str(rebound.resolve())
     reb_spec["documentSha256"] = sha256_file(rebound)
@@ -1569,24 +1623,39 @@ def section_database_rebinding(mad: d3b.Mad, harness: d3b.Harness, work: Path):
         harness, reb_spec_path, f.case / "dr-reb-select.json",
         ["result", "Rebound.mad", "--root", "--json"])
     reb_sel = json.loads(reb_sel_proc.stdout or "{}")
-    check("DR coherent rebound publication facts select under the new identity",
+    check("DR B injected v3 publication (independent SQLite B rows; injected receipt evidence) selects B rows",
           reb_sel_proc.returncode == 0
-          and reb_sel.get("rows") == expected_pub_rows
-          and reb_sel.get("rowCount") == 4
+          and reb_sel.get("rows") == expected_b
+          and reb_sel.get("rowCount") == len(expected_b)
+          and reb_sel.get("rows") != expected_a
           and reb_sel.get("generation") == pub_reb["receipt"]["generation"]
           and pub_reb["receipt"]["generation"] != pub_orig["receipt"]["generation"]
           and reb_sel_report.get("openAttempts") == [{"opened": True}],
           {"rc": reb_sel_proc.returncode, "payload": reb_sel,
            "expected_generation": pub_reb["receipt"]["generation"],
-           "report": reb_sel_report})
+           "report": reb_sel_report,
+           "expected_b": expected_b, "expected_a": expected_a})
+    reb_csv_path = f.case / "dr-reb-b.csv"
+    reb_csv_proc, _ = f.run_harness(
+        harness, reb_spec_path, f.case / "dr-reb-csv.json",
+        ["export", "Rebound.mad", "--cached", "--format", "csv", "--out", str(reb_csv_path)])
+    check("DR B verified CSV export matches independent B rows byte-for-byte and differs from A",
+          reb_csv_proc.returncode == 0 and reb_csv_path.is_file()
+          and reb_csv_path.read_bytes() == expected_b_csv
+          and expected_b_csv != expected_a_csv,
+          {"rc": reb_csv_proc.returncode,
+           "got": reb_csv_path.read_bytes() if reb_csv_path.exists() else None,
+           "expected": expected_b_csv})
     check_public_clean("DR CLI outputs", f, [
         probe.stdout, probe.stderr, orig_result.stdout, orig_result.stderr,
         orig_sel_proc.stdout, orig_sel_proc.stderr,
+        orig_csv_proc.stdout, orig_csv_proc.stderr,
         rebind_proc.stdout, rebind_proc.stderr,
         reb_refresh.stdout, reb_refresh.stderr,
         reb_result.stdout, reb_result.stderr,
         stale_proc.stdout, stale_proc.stderr,
         reb_sel_proc.stdout, reb_sel_proc.stderr,
+        reb_csv_proc.stdout, reb_csv_proc.stderr,
     ])
 
 
