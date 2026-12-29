@@ -2142,8 +2142,9 @@ SQL equivalence prover is in scope.
 
 ### 7.5 R1.0D3C internal implementation progress (2026-12-29)
 
-On branch `feat/r10d3c-result-compatibility` (base PR #154 merge `d6867762b`,
-review-ready; not merged), the shared engine implements
+Merged in PR #155 at `02ac9a19b9716fcf7ab14a6dfd10dca9c5b93cf2` (base PR #154
+merge `d6867762b`; tested source `c95fa847b5e2fd54c55e3b9d306453f74f5fea2d`):
+the shared engine implements
 `MAD-EXECUTION-DEFINITION-V1` in
 `MAD/Source/MADExecutionDefinition.{h,m}` for classic single-query/composed
 graphs and MADQL stored programs, with deterministic canonical binary encoding,
@@ -2189,10 +2190,40 @@ or omitted required nodes refuse without output/provider contact. Internal v3
 result/export age checks use `executedAt`; `publishedAt` remains the actual
 publication time, and ordinary v1/v2 age behavior remains publication-time
 based. `BUG-084` was reproduced through the real save API; the classic
-stale-restamp and unsupported-receipt write defects are fixed on this branch
-while the entry remains open pending merge and MADQL same-path authoring
-reachability. No persistent format, public response field, v3 writer/public
-activation or native UI is changed; owner decisions in §11 remain pending.
+stale-restamp and unsupported-receipt write defects were fixed in PR #155
+(merged at `02ac9a19b`), while the entry remains open pending remaining MADQL
+same-path authoring reachability. `BUG-087` and `BUG-088` (owning-database
+identity and coherent preview evidence/session override refusal) were corrected
+and merged with PR #155 and archived in `BUGS_FIXED.md`. No persistent format,
+public response field, v3 writer/public activation or native UI is changed;
+owner decisions in §11 remain pending.
+
+### 7.6 R1.0D3D internal implementation progress (2026-12-29)
+
+On branch `feat/r10d3d-native-selection-export` (base merged PR #155
+`02ac9a19b9716fcf7ab14a6dfd10dca9c5b93cf2`; review-ready; not merged), the
+shared verified-result delivery binding/observation/consumption class extracted
+from the CLI (`MAD/Source/MADVerifiedResultDelivery.{h,m}`) is reused by the
+macOS AppKit document/Viewer export path through a test-only provider. The
+selected documented query/node, publication, generation, effective parameters,
+document fingerprint and context remain bound through fresh whole-entry
+verification and the final staged destination replacement; data exporters
+consume the engine-owned verified export source and preserve schema/order/
+scale, while rendered formats refuse without fallback. Ordinary macOS
+`exportToURL` now forwards the selected query (refusing non-root selections for
+root-only exporters) and ordinary node-scoped export preserves declared schema
+scale (`MADReportExportSource`); `BUG-091` and `BUG-092` record those defects.
+The UIKit `MADocument` export-eligibility path and
+`MADViewerController+PrintingAndExport` handoff were exercised with a test spy
+to refuse unsupported/corrupt publications before PDF sharing or print; no iOS
+CSV UI is added. Windows continues to use the existing `serve` reviewed-
+generation guard verified with the native engine; WPF and the public protocol
+are unchanged. Public receipt v3 consumption/writing, v3 writer activation,
+native verification presentation/recovery, derived layout identity and
+historical snapshots remain inactive; `BUG-073`/`BUG-079`/`BUG-080` remain
+open and `BUG-089`/`BUG-090` record newly confirmed merged-D3C/app-fixture
+findings. Synthetic v3 publications/evidence remain test-only; the shipping
+applications and `mad` still refuse v3.
 
 ---
 

@@ -1,6 +1,6 @@
 # ADR-0006 — Engine-owned verified-result lifetime and connection ownership; no pathname reopen inherits verification
 
-- **Status:** Accepted — architectural direction; engine handle/connection factory implemented in R1.0D2B (merged PR #148 at `301be271e`); internal observation/consumption merged in R1.0D3A (PR #151 at `bfae2a299`); test-only CLI/`serve` delivery integration review-ready in R1.0D3B (PR #154 open, not merged); native consumption, context/save integration and v3 writer activation proposed
+- **Status:** Accepted — architectural direction; engine handle/connection factory implemented in R1.0D2B (merged PR #148 at `301be271e`); internal observation/consumption merged in R1.0D3A (PR #151 at `bfae2a299`); test-only CLI/`serve` delivery integration merged in R1.0D3B (PR #154 at `d6867762b`); D3C compatibility/save integration merged in PR #155 at `02ac9a19b`; D3D internal native verified export is review-ready on `feat/r10d3d-native-selection-export` (not merged); public v3 consumption/writing, native presentation and writer activation proposed
 - **Decision date:** Not recorded separately; direction recorded in the 2026-12-27 revision 3 specification
 - **Recorded:** 2026-12-27
 - **Owner / approval basis:** Engineering Director direction and independent-review experiments in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §0.1 item 3, §3.3–§3.6; implementation details remain proposed
@@ -108,10 +108,12 @@ raced.
 - Residual same-inode in-place modification after the last verification boundary
   when no snapshot/OS control applies remains disclosed and is tested at fresh
   operation boundaries; per-row hashing is intentionally not performed.
-- R1.0D3B remains review-ready and unmerged; native app consumption, rendered
-  verified layout/PDF/HTML delivery, save/context integration, historical
-  snapshots, layout identity and gated v3 writer activation are deferred to
-  their authorized stages, and `BUG-073`/`BUG-079`/`BUG-080` remain open.
+- R1.0D3B merged in PR #154; D3C compatibility/save integration merged in PR
+  #155; D3D internal native verified export is review-ready and unmerged;
+  public native presentation/activation, rendered verified layout/PDF/HTML
+  delivery, historical snapshots, layout identity and gated v3 writer
+  activation are deferred to their authorized stages, and
+  `BUG-073`/`BUG-079`/`BUG-080` remain open.
 
 ## Alternatives and rationale
 
