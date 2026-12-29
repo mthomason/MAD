@@ -2221,9 +2221,14 @@ generation guard verified with the native engine; WPF and the public protocol
 are unchanged. Public receipt v3 consumption/writing, v3 writer activation,
 native verification presentation/recovery, derived layout identity and
 historical snapshots remain inactive; `BUG-073`/`BUG-079`/`BUG-080` remain
-open and `BUG-089`/`BUG-090` record newly confirmed merged-D3C/app-fixture
-findings. Synthetic v3 publications/evidence remain test-only; the shipping
-applications and `mad` still refuse v3.
+open and `BUG-089`/`BUG-090` were fixed on this branch (`1e940f149` separates
+the row-semantics fingerprint from the captured definition digest so UX.3
+incomplete-layout previews and D3C verified/restamp checks both hold;
+`63d6ddbc3` declares explicit fixture driver metadata, with missing metadata
+still refusing `driver_identifier_unavailable`). `BUG-093` records the
+pre-existing actual-resolver SQLite fallback for missing driverID. Synthetic
+v3 publications/evidence remain test-only; the shipping applications and
+`mad` still refuse v3.
 
 ---
 

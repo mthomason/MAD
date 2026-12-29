@@ -309,10 +309,12 @@ cooperative cancellation/test synchronization).
   enforce coherent preview evidence/session source override refusal, and
   include each classic/composed query's stable owning database identifier in
   the internal projection. `BUG-087` and `BUG-088` were fixed and archived in
-  `BUGS_FIXED.md`; newly observed merged/app-fixture findings `BUG-089` and
-  `BUG-090` are recorded in `BUGS.md` (`BUG-089` needs an owner/design
-  decision on definition-digest versus UIKit design-preview classification).
-  Verification spans iOS Simulator, native macOS suites and native macOS CLI
+  `BUGS_FIXED.md`; merged/app-fixture findings `BUG-089` and `BUG-090` are
+  fixed on the D3D branch (`1e940f149`, `63d6ddbc3`; complete
+  `MADDesignerUnitTests` target 179 tests, 164 passed, 15 skipped, 0 failed)
+  and remain recorded in `BUGS.md` pending merge; `BUG-093` records the
+  pre-existing actual-resolver SQLite fallback for missing credential
+  driverID. Verification spans iOS Simulator, native macOS suites and native macOS CLI
   D3C/D3B process suites, Linux Debug/ASan/clean full gate, and the
   provenance-checked native Windows source build with shared and process
   suites; details and raw evidence are in the PR and private correction
@@ -334,9 +336,11 @@ cooperative cancellation/test synchronization).
   unsupported/corrupt publications without adding iOS CSV UI; preserves the
   Windows `serve` reviewed-generation boundary; no public v3 activation, writer,
   WPF change or native verification presentation is introduced.
-  `BUG-089`/`BUG-090` remain open merged-D3C/test-fixture findings and
-  `BUG-073`/`BUG-079`/`BUG-080` remain open. Verification/performance evidence
-  is in the PR and private review.
+  `BUG-089`/`BUG-090` are fixed on this branch (preview/definition separation
+  and explicit fixture driver metadata; complete iOS unit target green) and
+  `BUG-093` records the separate pre-existing resolver fallback; `BUG-073`/
+  `BUG-079`/`BUG-080` remain open. Verification/performance evidence is in the
+  PR and private review.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in

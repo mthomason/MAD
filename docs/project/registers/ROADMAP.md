@@ -224,9 +224,10 @@ and `TODO.md` is never edited by agents.
   overrides, and record each classic/composed query's owning database
   identifier in the internal projection with an updated independent fixed
   vector; `BUG-087`/`BUG-088` were fixed and archived. Merged-D3C/app-fixture
-  findings `BUG-089`/`BUG-090` remain open (`BUG-089` needs an owner/design
-  decision on definition-digest versus UIKit design-preview classification).
-  Details and verification are in the PR and private review.
+  findings `BUG-089`/`BUG-090` were fixed on the D3D branch (`1e940f149`,
+  `63d6ddbc3`; complete iOS unit target green) and remain recorded pending
+  merge; `BUG-093` records the pre-existing resolver fallback. Details and
+  verification are in the PR and private review.
 - **R1.0D3D native selection and verified data export (review-ready on branch
   `feat/r10d3d-native-selection-export`; base merged PR #155 `02ac9a19b`; not
   merged).** Extracts shared `MADVerifiedResultDelivery` from the CLI for the
@@ -239,9 +240,10 @@ and `TODO.md` is never edited by agents.
   `BUG-092`), exercises UIKit export-eligibility/PDF-share/print refusal
   without adding iOS CSV UI, and preserves the Windows `serve` reviewed-
   generation boundary. Public v3 activation, writer, native verification
-  presentation and WPF changes remain inactive; `BUG-073`/`BUG-079`/`BUG-080`
-  remain open and `BUG-089`/`BUG-090` remain open pending decision. Details and
-  verification are in the PR and private review.
+  presentation and WPF changes remain inactive; `BUG-089`/`BUG-090` are fixed
+  on this branch and `BUG-093` records the separate pre-existing resolver
+  fallback; `BUG-073`/`BUG-079`/`BUG-080` remain open. Details and verification
+  are in the PR and private review.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
