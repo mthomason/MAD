@@ -485,7 +485,7 @@ static void MADCLICloseVerifiedSource(MADReportExportSource * _Nullable source) 
 	[source.fallbackTable closeConnections];
 }
 
-static MADCLIOutcome *MADCLIVerifiedFailureOutcome(MADCLIVerifiedDelivery * _Nullable delivery,
+static MADCLIOutcome *MADCLIVerifiedFailureOutcome(MADVerifiedResultDelivery * _Nullable delivery,
 												   MADReportExportSource * _Nullable source,
 												   NSError * _Nullable underlying,
 												   NSString *phase) {
@@ -544,7 +544,7 @@ static BOOL MADCLICheckVerifiedResultAge(MADCLIContext *context, NSString *execu
 /// when provisioning exists but was refused.  The caller owns a returned delivery.
 static BOOL MADCLIAcquireVerifiedDelivery(MADCLIContext *context,
 										  NSURL *url,
-										  MADCLIVerifiedDelivery * _Nullable * _Nullable deliveryOut,
+										  MADVerifiedResultDelivery * _Nullable * _Nullable deliveryOut,
 										  BOOL *provisionedOut,
 										  NSError **error) {
 	if (deliveryOut != NULL) *deliveryOut = nil;
@@ -552,7 +552,7 @@ static BOOL MADCLIAcquireVerifiedDelivery(MADCLIContext *context,
 	id<MADCLIVerifiedDeliveryProviding> provider = context.verifiedDeliveryProvider;
 	if (provider == nil) return YES;
 	NSError *providerError = nil;
-	MADCLIVerifiedDelivery *delivery = [provider verifiedDeliveryForDocumentAtURL: url error: &providerError];
+	MADVerifiedResultDelivery *delivery = [provider verifiedDeliveryForDocumentAtURL: url error: &providerError];
 	if (delivery == nil && providerError == nil) return YES;
 	if (provisionedOut != NULL) *provisionedOut = YES;
 	if (delivery == nil) {
@@ -2185,7 +2185,7 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 		__block NSString *cacheStructure = @"none";
 		NSDictionary *verifiedCacheObject = nil;
 		NSString *verifiedCacheText = nil;
-		MADCLIVerifiedDelivery *inspectDelivery = nil;
+		MADVerifiedResultDelivery *inspectDelivery = nil;
 		BOOL inspectVerifiedProvisioned = NO;
 		NSError *inspectProviderError = nil;
 		if (!MADCLIAcquireVerifiedDelivery(context, url, &inspectDelivery, &inspectVerifiedProvisioned, &inspectProviderError)) {
@@ -2196,7 +2196,7 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 		if (inspectVerifiedProvisioned) {
 			NSString *cachePath = document.urlDataTableCache.path ?: @"";
 			NSString *verifiedCacheDetail = nil;
-			MADCLIVerifiedResultView *cacheView = nil;
+			MADVerifiedResultView *cacheView = nil;
 			NSError *cacheError = nil;
 			if (inspectDelivery != nil) {
 				NSArray<MADQLParameterDeclaration *> *declarations = nil;
@@ -3695,14 +3695,14 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 		return MADCLIOutcomeForFailure(parameterError, @"E_BINDING", @"result");
 	}
 
-	MADCLIVerifiedDelivery *verifiedDelivery = nil;
+	MADVerifiedResultDelivery *verifiedDelivery = nil;
 	BOOL verifiedProvisioned = NO;
 	NSError *providerError = nil;
 	if (!MADCLIAcquireVerifiedDelivery(context, url, &verifiedDelivery, &verifiedProvisioned, &providerError)) {
 		return MADCLIVerifiedFailureOutcome(nil, nil, providerError, @"read");
 	}
 	if (verifiedProvisioned) {
-		MADCLIVerifiedDelivery *delivery = verifiedDelivery;
+		MADVerifiedResultDelivery *delivery = verifiedDelivery;
 		NSError *deliveryError = nil;
 		if (![delivery bindToDocumentAtURL: url document: document
 				  normalizedParameterValues: parameterValues error: &deliveryError]) {
@@ -3734,7 +3734,7 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 		}
 		BOOL summary = [context.options hasOptionNamed: @"summary"];
 		if (summary) {
-			MADCLIVerifiedResultView *view = [delivery structureViewForQueryIdentifier: queryIdentifier
+			MADVerifiedResultView *view = [delivery structureViewForQueryIdentifier: queryIdentifier
 																		 freshContent: NO
 																				error: &deliveryError];
 			if (!view.structurallyAvailable || view.failureError != nil || view.cancelled) {
@@ -3757,7 +3757,7 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 			[delivery closeWithError: NULL];
 			return outcome;
 		}
-		MADCLIVerifiedResultView *view = [delivery consumeViewForQueryIdentifier: queryIdentifier
+		MADVerifiedResultView *view = [delivery consumeViewForQueryIdentifier: queryIdentifier
 																  freshContent: YES
 																		 error: &deliveryError];
 		if (!view.mayConsumeRows || view.failureError != nil || view.cancelled) {
@@ -3920,8 +3920,8 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		return MADCLIOutcomeForFailure(parameterError, @"E_BINDING", @"export");
 	}
 	MADCLIGenerationPins *pins = [[MADCLIGenerationPins alloc] init];
-	MADCLIVerifiedDelivery *verifiedDelivery = nil;
-	MADCLIVerifiedResultView *verifiedConsumeView = nil;
+	MADVerifiedResultDelivery *verifiedDelivery = nil;
+	MADVerifiedResultView *verifiedConsumeView = nil;
 	MADReportExportSource *verifiedSource = nil;
 	BOOL verifiedPath = NO;
 	NSString *verifiedGeneration = nil;
@@ -3981,7 +3981,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	}
 	if (context.verifiedDeliveryProvider != nil) {
 		NSError *providerError = nil;
-		MADCLIVerifiedDelivery *candidate = [context.verifiedDeliveryProvider
+		MADVerifiedResultDelivery *candidate = [context.verifiedDeliveryProvider
 			verifiedDeliveryForDocumentAtURL: url error: &providerError];
 		if (candidate != nil || providerError != nil) {
 			if (candidate == nil) {

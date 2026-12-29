@@ -349,7 +349,7 @@ static void MADCLIServeWriteMissingHandleError(id requestID, NSInteger handle) {
 @property (nonatomic) BOOL previewParameterOverride;
 /// Verified-result delivery provisioned by a trusted engine caller for this
 /// document handle (R1.0D3B).  Ordinary public sessions never set either.
-@property (nonatomic, strong, nullable) MADCLIVerifiedDelivery *verifiedDelivery;
+@property (nonatomic, strong, nullable) MADVerifiedResultDelivery *verifiedDelivery;
 @property (nonatomic, strong, nullable) NSError *verifiedDeliveryError;
 @end
 
@@ -1162,7 +1162,7 @@ static void MADCLIServeOpen(NSDictionary *params, NSMutableDictionary <NSNumber 
 	}
 	if (provider != nil) {
 		NSError *providerError = nil;
-		MADCLIVerifiedDelivery *delivery = [provider verifiedDeliveryForDocumentAtURL: url error: &providerError];
+		MADVerifiedResultDelivery *delivery = [provider verifiedDeliveryForDocumentAtURL: url error: &providerError];
 		if (delivery != nil || providerError != nil) {
 			if (delivery == nil) {
 				entry.verifiedDeliveryError = providerError;
@@ -1654,7 +1654,7 @@ static void MADCLIServeAdoptParameterValues(MADCLIServeDocument *entry,
 /// omitted values and malformed-input errors).  Runs before summary, row access
 /// or export and never loads an ordinary publication.
 static BOOL MADCLIServeValidateVerifiedRequestParameters(MADCLIServeDocument *entry,
-														 MADCLIVerifiedDelivery *delivery,
+														 MADVerifiedResultDelivery *delivery,
 														 NSDictionary *params,
 														 id requestID) {
 	NSDictionary<NSString *, id> *normalized = nil;
@@ -2537,7 +2537,7 @@ static void MADCLIServeVerifiedNodeResult(MADCLIServeDocument *entry,
 										  BOOL exactValues,
 										  id requestID) {
 	id <MADDocumentDataProtocol> document = entry.document.document;
-	MADCLIVerifiedDelivery *delivery = entry.verifiedDelivery;
+	MADVerifiedResultDelivery *delivery = entry.verifiedDelivery;
 	if (delivery == nil) {
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
 			MADCLIVerifiedDetailText(entry.verifiedDeliveryError));
@@ -2557,7 +2557,7 @@ static void MADCLIServeVerifiedNodeResult(MADCLIServeDocument *entry,
 	BOOL summary = [params[@"summary"] isKindOfClass: [NSNumber class]] &&
 		[params[@"summary"] boolValue];
 	if (summary) {
-		MADCLIVerifiedResultView *view = [delivery structureViewForQueryIdentifier: queryIdentifier
+		MADVerifiedResultView *view = [delivery structureViewForQueryIdentifier: queryIdentifier
 																	 freshContent: NO
 																			error: &verifiedError];
 		if (!view.structurallyAvailable || view.failureError != nil || view.cancelled) {
@@ -2599,7 +2599,7 @@ static void MADCLIServeVerifiedNodeResult(MADCLIServeDocument *entry,
 		MADCLIServeWriteResult(requestID, [resultObject copy]);
 		return;
 	}
-	MADCLIVerifiedResultView *view = [delivery consumeViewForQueryIdentifier: queryIdentifier
+	MADVerifiedResultView *view = [delivery consumeViewForQueryIdentifier: queryIdentifier
 															   freshContent: YES
 																	  error: &verifiedError];
 	if (!view.mayConsumeRows || view.failureError != nil || view.cancelled) {
@@ -2952,8 +2952,8 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 
 	NSDictionary *exportManifest = nil;
 	NSError *cacheError = nil;
-	MADCLIVerifiedDelivery *verifiedDelivery = nil;
-	MADCLIVerifiedResultView *verifiedConsumeView = nil;
+	MADVerifiedResultDelivery *verifiedDelivery = nil;
+	MADVerifiedResultView *verifiedConsumeView = nil;
 	MADReportExportSource *verifiedSource = nil;
 	BOOL verifiedPath = NO;
 	if (entry.verifiedDelivery != nil || entry.verifiedDeliveryError != nil) {

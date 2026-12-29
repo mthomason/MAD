@@ -8,7 +8,7 @@
 //  synthetic receipt-v3 publication files into an isolated fixture cache using
 //  the production owner-private storage helper, opens the production
 //  MADVerifiedResult handle from independently supplied evidence in a JSON
-//  fixture specification, wraps it in the shared MADCLIVerifiedDelivery
+//  fixture specification, wraps it in the shared MADVerifiedResultDelivery
 //  handoff, and invokes the real CLI parser/handlers/serve session through
 //  MADCLIMainWithVerifiedDeliveryProvider.  It also writes a test-only JSON
 //  report of handle counters, adapter/snapshot cleanup and open errors.
@@ -654,7 +654,7 @@ static void MADHarnessWriteJSON(NSString *path, id object) {
 	return handle;
 }
 
-- (nullable MADCLIVerifiedDelivery *)verifiedDeliveryForDocumentAtURL:(NSURL *)documentURL
+- (nullable MADVerifiedResultDelivery *)verifiedDeliveryForDocumentAtURL:(NSURL *)documentURL
 																error:(NSError **)error {
 	@try {
 		MADVerifiedResult *handle = [self openHandleForDocumentURL: documentURL error: error];
@@ -664,7 +664,7 @@ static void MADHarnessWriteJSON(NSString *path, id object) {
 		NSDictionary *normalized = binding[@"normalizedParameterValues"];
 		if (![normalized isKindOfClass: [NSDictionary class]]) normalized = nil;
 		NSError *deliveryError = nil;
-		MADCLIVerifiedDelivery *delivery = [[MADCLIVerifiedDelivery alloc]
+		MADVerifiedResultDelivery *delivery = [[MADVerifiedResultDelivery alloc]
 			initWithHandle: handle
 			   documentURL: documentURL
 		 documentFingerprint: MADHarnessString(self.spec[@"documentSha256"]) ?: @""
@@ -823,7 +823,7 @@ static BOOL MADHarnessProvisionFromSpec(NSDictionary *spec, NSMutableDictionary 
 
 #pragma mark - Projection self-test
 
-static NSDictionary *MADHarnessViewRecord(MADCLIVerifiedResultView *view, NSError *error) {
+static NSDictionary *MADHarnessViewRecord(MADVerifiedResultView *view, NSError *error) {
 	NSMutableDictionary *record = [NSMutableDictionary dictionary];
 	if (view == nil) {
 		record[@"error"] = MADHarnessErrorTokens(error);
@@ -922,7 +922,7 @@ static int MADHarnessRunProjection(MADHarnessProvider *provider, NSDictionary *s
 	NSDictionary *normalized = binding[@"normalizedParameterValues"];
 	if (![normalized isKindOfClass: [NSDictionary class]]) normalized = nil;
 	NSError *deliveryError = nil;
-	MADCLIVerifiedDelivery *delivery = [[MADCLIVerifiedDelivery alloc]
+	MADVerifiedResultDelivery *delivery = [[MADVerifiedResultDelivery alloc]
 		initWithHandle: handle
 		   documentURL: docURL
 	 documentFingerprint: MADHarnessString(spec[@"documentSha256"]) ?: @""
@@ -936,7 +936,7 @@ normalizedParameterValues: normalized
 	}
 	NSArray *steps = spec[@"projection"];
 	NSMutableArray *records = [NSMutableArray array];
-	MADCLIVerifiedResultView *lastView = nil;
+	MADVerifiedResultView *lastView = nil;
 	for (id raw in [steps isKindOfClass: [NSArray class]] ? steps : @[]) {
 		if (![raw isKindOfClass: [NSDictionary class]]) continue;
 		NSString *op = MADHarnessString(raw[@"op"]) ?: @"";
@@ -948,12 +948,12 @@ normalizedParameterValues: normalized
 		record[@"totalsBefore"] = MADHarnessTotals(handle);
 		NSError *stepError = nil;
 		if ([op isEqualToString: @"metadata"]) {
-			MADCLIVerifiedResultView *view = [delivery metadataViewForQueryIdentifier: query error: &stepError];
+			MADVerifiedResultView *view = [delivery metadataViewForQueryIdentifier: query error: &stepError];
 			lastView = view;
 			[record addEntriesFromDictionary: MADHarnessViewRecord(view, stepError)];
 			record[@"op"] = @"metadata";
 		} else if ([op isEqualToString: @"structure"] || [op isEqualToString: @"consume"]) {
-			MADCLIVerifiedResultView *view = [op isEqualToString: @"structure"]
+			MADVerifiedResultView *view = [op isEqualToString: @"structure"]
 				? [delivery structureViewForQueryIdentifier: query freshContent: fresh error: &stepError]
 				: [delivery consumeViewForQueryIdentifier: query freshContent: fresh error: &stepError];
 			lastView = view;
