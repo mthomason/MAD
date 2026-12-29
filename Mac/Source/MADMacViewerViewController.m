@@ -10,6 +10,7 @@
 #import "MADMacWindowController.h"
 #import "MADMacConnectionWindowController.h"
 #import "MADMacTipBar.h"
+#import "MADMacVerifiedExport.h"
 
 #import <MAD/MAD.h>
 #import <MADFoundation/madlog.h>
@@ -230,6 +231,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 @property (nonatomic, assign, readwrite) MTPaperType renderedPaperType;
 @property (nonatomic, assign, readwrite) CGSize renderedPaperSize;
 @property (nonatomic, weak, nullable) NSSavePanel *activeExportSavePanel;
+@property (nonatomic, strong, nullable) MADReportExportCancellation *activeVerifiedExportCancellation;
 @property (nonatomic, copy) NSArray<Class<MADReportExporting>> *exporterClasses;
 
 @property (nonatomic, strong, nullable) NSBundle *localizationBundle;
@@ -1362,6 +1364,9 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 					onRetrySuccess:(nullable void (^)(void))onRetrySuccess {
 	MADMacDocument *document = _document;
 	MADHeadlessDocument *doc = document.headlessDocument;
+	// A refresh supersedes any in-flight verified export verification.
+	[self.activeVerifiedExportCancellation cancel];
+	self.activeVerifiedExportCancellation = nil;
 	if (doc == nil) {
 		if (completion) {
 			completion(NO, [NSError errorWithDomain:MADMacViewerErrorDomain
@@ -1968,6 +1973,9 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 /// Exports `query`'s result through the registry.  The no-query form is the report
 /// root's only; a non-root node never falls back to it (that would silently write
 /// the root's rows).  The caller has already verified the reviewed result identity.
+/// When an engine-owned verified delivery is provisioned the same exporter and
+/// writer consume the verified export source; failures refuse and never fall back
+/// to an ordinary document lookup.
 - (BOOL)exportQuery:(nullable RptqQuery *)query
 			 format:(NSString *)formatName
 			  toURL:(NSURL *)url
@@ -1981,6 +1989,27 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 		return NO;
 	}
 	RptqQuery *exportQuery = query ?: _document.selectedQuery;
+	NSError *verifiedStateError = nil;
+	if (![_document resolveVerifiedDeliveryIfProvisionedWithError:&verifiedStateError]) {
+		if (error != NULL) *error = verifiedStateError;
+		return NO;
+	}
+	if ([_document isVerifiedDeliveryProvisioned]) {
+		if ([_document verifiedDelivery] == nil) {
+			if (error != NULL) {
+				*error = verifiedStateError ?: [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The verified result is no longer available. Reopen the report before exporting.",
+						@"Export refusal when a provisioned verified result was retired by refresh, save, edit or close.") }];
+			}
+			return NO;
+		}
+		return [_document exportVerifiedQuery:exportQuery
+									   format:formatName
+										toURL:url
+									  options:MADReportExportOptionsNone
+								 cancellation:nil
+										error:error];
+	}
 	Class<MADReportExporting> cls = [MADReportExporterRegistry exporterClassForFormat:formatName];
 	if (cls == Nil) {
 		if (error != NULL) {
@@ -2022,6 +2051,44 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	return [self exportQuery:query format:formatName toURL:url error:error];
 }
 
+/// Identity checks before any export side effect: destination, document and paper
+/// identity, reviewed result freshness and the format name.  Returns nil when the
+/// captured snapshot may be exported.  Order and errors match the save-panel
+/// completion contract.
+- (nullable NSError *)reviewedExportRefusalForDocument:(nullable MADMacDocument *)reviewedDocument
+                                     headlessDocument:(nullable MADHeadlessDocument *)reviewedHeadlessDocument
+                                                query:(nullable RptqQuery *)reviewedQuery
+                                       reviewedResult:(nullable MADDataResult *)reviewedResult
+                                            paperType:(MTPaperType)reviewedPaperType
+                                               format:(nullable NSString *)formatName
+                                                toURL:(nullable NSURL *)url {
+	if (url == nil) {
+		return [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorNoDestination userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"No destination was chosen for the export.", @"Export refusal when no destination URL was supplied.") }];
+	}
+	if (reviewedDocument == nil || self.document != reviewedDocument ||
+		reviewedHeadlessDocument == nil ||
+		reviewedDocument.headlessDocument != reviewedHeadlessDocument) {
+		return [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorDocumentChanged userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The document changed while the export panel was open; reopen it and review the result before exporting.", @"Export refusal after the open document changed while the save panel was open.") }];
+	}
+	MTPaper *activePaper = reviewedHeadlessDocument.paper;
+	if (self.renderedPaperType != reviewedPaperType ||
+		activePaper == nil || activePaper.paperType != reviewedPaperType) {
+		return [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorPaperChanged userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The paper size changed while the export panel was open; refresh and review the result before exporting.", @"Export refusal after the paper size changed while the save panel was open.") }];
+	}
+	NSError *freshnessError = nil;
+	if (![reviewedDocument isReviewedResult:reviewedResult currentForQuery:reviewedQuery error:&freshnessError]) {
+		return freshnessError;
+	}
+	if (formatName == nil) {
+		return [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorUnknownFormat userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"Unknown export format.", @"Error when the export format identifier is unknown or missing.") }];
+	}
+	return nil;
+}
+
 /// Completes the export panel for the document, node, result and paper captured
 /// when the panel opened.  Identity is validated before any paper state or
 /// destination is touched: a changed document, rendered/active paper, result,
@@ -2038,52 +2105,108 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
                                accepted:(BOOL)accepted
                                   error:(NSError * _Nullable __autoreleasing *)error {
 	if (!accepted) return YES;
-	if (url == nil) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorNoDestination userInfo:@{
-				NSLocalizedDescriptionKey: NSLocalizedString(@"No destination was chosen for the export.", @"Export refusal when no destination URL was supplied.") }];
-		}
-		return NO;
-	}
-	if (reviewedDocument == nil || self.document != reviewedDocument ||
-		reviewedHeadlessDocument == nil ||
-		reviewedDocument.headlessDocument != reviewedHeadlessDocument) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorDocumentChanged userInfo:@{
-				NSLocalizedDescriptionKey: NSLocalizedString(@"The document changed while the export panel was open; reopen it and review the result before exporting.", @"Export refusal after the open document changed while the save panel was open.") }];
-		}
-		return NO;
-	}
-	MTPaper *activePaper = reviewedHeadlessDocument.paper;
-	if (self.renderedPaperType != reviewedPaperType ||
-		activePaper == nil || activePaper.paperType != reviewedPaperType) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorPaperChanged userInfo:@{
-				NSLocalizedDescriptionKey: NSLocalizedString(@"The paper size changed while the export panel was open; refresh and review the result before exporting.", @"Export refusal after the paper size changed while the save panel was open.") }];
-		}
-		return NO;
-	}
-	NSError *freshnessError = nil;
-	if (![reviewedDocument isReviewedResult:reviewedResult currentForQuery:reviewedQuery error:&freshnessError]) {
-		if (error != NULL) *error = freshnessError;
+	NSError *refusal = [self reviewedExportRefusalForDocument:reviewedDocument
+											headlessDocument:reviewedHeadlessDocument
+													   query:reviewedQuery
+											  reviewedResult:reviewedResult
+												   paperType:reviewedPaperType
+													  format:formatName
+													   toURL:url];
+	if (refusal != nil) {
+		if (error != NULL) *error = refusal;
 		return NO;
 	}
 	// The active document and paper still match the reviewed snapshot after the
 	// checks above; export uses the captured query/result without mutating paper.
-	BOOL exported = NO;
-	if (formatName == nil) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorUnknownFormat userInfo:@{
-				NSLocalizedDescriptionKey: NSLocalizedString(@"Unknown export format.", @"Error when the export format identifier is unknown or missing.") }];
-		}
-	} else {
-		exported = [self exportQuery:reviewedQuery format:formatName toURL:url error:error];
-	}
+	BOOL exported = [self exportQuery:reviewedQuery format:formatName toURL:url error:error];
 	if (!exported && error != NULL && *error == nil) {
 		*error = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be exported.", @"Fallback error when an exporter reports failure without an error object.") }];
 	}
 	return exported;
+}
+
+/// Save-panel completion for the captured reviewed snapshot.  Ordinary results
+/// export synchronously as before.  A provisioned verified result runs its fresh
+/// whole-entry content verification on a background queue and performs only the
+/// streaming exporter/writer and final revalidation on the main thread; the
+/// completion is always delivered on the main thread.
+- (void)performReviewedExportForDocument:(nullable MADMacDocument *)reviewedDocument
+                        headlessDocument:(nullable MADHeadlessDocument *)reviewedHeadlessDocument
+                                   query:(nullable RptqQuery *)reviewedQuery
+                          reviewedResult:(nullable MADDataResult *)reviewedResult
+                               paperType:(MTPaperType)reviewedPaperType
+                                  format:(nullable NSString *)formatName
+                                   toURL:(nullable NSURL *)url
+                                accepted:(BOOL)accepted
+                              completion:(void (^)(BOOL exported, NSError * _Nullable error))completion {
+	if (!accepted) {
+		if (completion) completion(YES, nil);
+		return;
+	}
+	NSError *refusal = [self reviewedExportRefusalForDocument:reviewedDocument
+											headlessDocument:reviewedHeadlessDocument
+													   query:reviewedQuery
+											  reviewedResult:reviewedResult
+												   paperType:reviewedPaperType
+													  format:formatName
+													   toURL:url];
+	if (refusal != nil) {
+		if (completion) completion(NO, refusal);
+		return;
+	}
+	NSError *resolveError = nil;
+	if (![reviewedDocument resolveVerifiedDeliveryIfProvisionedWithError:&resolveError]) {
+		if (completion) completion(NO, resolveError);
+		return;
+	}
+	if ([reviewedDocument isVerifiedDeliveryProvisioned]) {
+		if ([reviewedDocument verifiedDelivery] == nil) {
+			NSError *unavailable = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The verified result is no longer available. Reopen the report before exporting.",
+					@"Export refusal when a provisioned verified result was retired by refresh, save, edit or close.") }];
+			if (completion) completion(NO, unavailable);
+			return;
+		}
+		MADReportExportCancellation *token = [[MADReportExportCancellation alloc] init];
+		self.activeVerifiedExportCancellation = token;
+		__weak typeof(self) weakSelf = self;
+		[reviewedDocument verifyVerifiedQuery:reviewedQuery completion:^(MADVerifiedResultView * _Nullable view, NSError * _Nullable viewError) {
+			__strong typeof(weakSelf) strongSelf = weakSelf;
+			if (view == nil) {
+				if (strongSelf != nil && strongSelf.activeVerifiedExportCancellation == token) {
+					strongSelf.activeVerifiedExportCancellation = nil;
+				}
+				if (completion) completion(NO, viewError ?: [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be exported.", @"Fallback error when an exporter reports failure without an error object.") }]);
+				return;
+			}
+			NSError *exportError = nil;
+			BOOL exported = [reviewedDocument exportVerifiedQuery:reviewedQuery
+														   format:formatName
+															toURL:url
+														  options:MADReportExportOptionsNone
+													  consumeView:view
+													 cancellation:token
+															error:&exportError];
+			if (!exported && exportError == nil) {
+				exportError = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be exported.", @"Fallback error when an exporter reports failure without an error object.") }];
+			}
+			if (strongSelf != nil && strongSelf.activeVerifiedExportCancellation == token) {
+				strongSelf.activeVerifiedExportCancellation = nil;
+			}
+			if (completion) completion(exported, exported ? nil : exportError);
+		}];
+		return;
+	}
+	NSError *exportError = nil;
+	BOOL exported = [self exportQuery:reviewedQuery format:formatName toURL:url error:&exportError];
+	if (!exported && exportError == nil) {
+		exportError = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be exported.", @"Fallback error when an exporter reports failure without an error object.") }];
+	}
+	if (completion) completion(exported, exported ? nil : exportError);
 }
 
 /// Exports the result the save panel was opened for.  A refresh that started while
@@ -2213,7 +2336,13 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 			NSLocalizedDescriptionKey: NSLocalizedString(@"A refresh is in progress. Wait for it to finish, then review the result before exporting.",
 														@"Export refusal while a refresh is still running.") }];
 	}
-	if (result == nil) {
+	NSError *verifiedStateError = nil;
+	if (![_document resolveVerifiedDeliveryIfProvisionedWithError:&verifiedStateError]) {
+		return verifiedStateError ?: [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The displayed result cannot be exported. Refresh the report before exporting.",
+														@"Fallback export refusal when the reviewed result identity is unavailable.") }];
+	}
+	if (result == nil && ![_document isVerifiedDeliveryProvisioned]) {
 		return [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"This report has no result to export. Refresh the report, then export the result you review.",
 														@"Export refusal when no result exists yet; tells the user to refresh explicitly.") }];
@@ -2252,8 +2381,10 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	BOOL hasDocument = _document != nil && _document.headlessDocument != nil;
 	BOOL refreshing = self.activeRefreshGeneration != 0 || (_document != nil && [_document isRefreshInFlight]);
 	MADDataResult *selectedResult = hasDocument ? [_document resultForQuery:_document.selectedQuery] : nil;
-	BOOL verified = selectedResult != nil && !refreshing &&
-		[_document isReviewedResult:selectedResult currentForQuery:_document.selectedQuery error:NULL];
+	if (hasDocument) (void)[_document resolveVerifiedDeliveryIfProvisionedWithError:NULL];
+	BOOL verifiedMode = hasDocument && [_document isVerifiedDeliveryProvisioned];
+	BOOL verified = !refreshing && (selectedResult != nil || verifiedMode) &&
+		hasDocument && [_document isReviewedResult:selectedResult currentForQuery:_document.selectedQuery error:NULL];
 	_exportButton.enabled = hasDocument && !refreshing && verified;
 	_exportButton.toolTip = refreshing
 		? NSLocalizedString(@"Wait for the refresh to finish before exporting.", @"Tooltip for the disabled export button while a refresh runs.")
@@ -2312,29 +2443,44 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 		BOOL accepted = (response == NSModalResponseOK && panel.URL != nil);
 		NSString *formatName = accepted
 			? (strongSelf.exportFormatPopup.selectedItem.representedObject ?: @"pdf") : nil;
-		NSError *err = nil;
-		BOOL exported = [strongSelf finishReviewedExportForDocument:reviewedDocument
-												   headlessDocument:reviewedHeadlessDocument
-															  query:reviewedQuery
-													 reviewedResult:reviewedResult
-														  paperType:reviewedPaperType
-															 format:formatName
-															  toURL:(accepted ? panel.URL : nil)
-														   accepted:accepted
-															  error:&err];
-		if (!accepted) return;
-		if (!exported) {
-			if (err == nil) {
-				err = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
-					NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be exported.", @"Fallback error when an exporter reports failure without an error object.") }];
-			}
-			[NSApp presentError:err];
-		} else {
-			NSString *message = [[NSString alloc] initWithFormat:NSLocalizedString(@"Exported %1$@ to %2$@", @"Viewer status line after a successful export. %1$@ is the format, %2$@ the file name."),
-								 formatName.uppercaseString,
-								 panel.URL.lastPathComponent];
-			[strongSelf setStatusMessage:message color:[NSColor systemGreenColor]];
+		if (!accepted) {
+			NSError *ignored = nil;
+			(void)[strongSelf finishReviewedExportForDocument:reviewedDocument
+											headlessDocument:reviewedHeadlessDocument
+													   query:reviewedQuery
+											  reviewedResult:reviewedResult
+												   paperType:reviewedPaperType
+													  format:nil
+													   toURL:nil
+													accepted:NO
+													   error:&ignored];
+			return;
 		}
+		__weak typeof(strongSelf) weakCompletion = strongSelf;
+		[strongSelf performReviewedExportForDocument:reviewedDocument
+									headlessDocument:reviewedHeadlessDocument
+											   query:reviewedQuery
+									  reviewedResult:reviewedResult
+										   paperType:reviewedPaperType
+											  format:formatName
+											   toURL:panel.URL
+											accepted:YES
+										  completion:^(BOOL exported, NSError * _Nullable err) {
+			__strong typeof(weakCompletion) completionSelf = weakCompletion;
+			if (!completionSelf) return;
+			if (!exported) {
+				if (err == nil) {
+					err = [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+						NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be exported.", @"Fallback error when an exporter reports failure without an error object.") }];
+				}
+				[NSApp presentError:err];
+			} else {
+				NSString *message = [[NSString alloc] initWithFormat:NSLocalizedString(@"Exported %1$@ to %2$@", @"Viewer status line after a successful export. %1$@ is the format, %2$@ the file name."),
+									 formatName.uppercaseString,
+									 panel.URL.lastPathComponent];
+				[completionSelf setStatusMessage:message color:[NSColor systemGreenColor]];
+			}
+		}];
 	};
 
 	if (win != nil) {

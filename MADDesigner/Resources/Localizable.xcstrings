@@ -59512,6 +59512,222 @@
           }
         }
       }
+    },
+    "The export destination cannot be the report document itself.": {
+      "comment": "Export error when the destination is the open document.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Exportziel darf nicht die Berichtsdatei selbst sein."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El destino de la exportación no puede ser el propio documento del informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出し先にレポート文書自体を指定することはできません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O destino da exportação não pode ser o próprio documento do relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出目标不能是报告文档本身。"
+          }
+        }
+      }
+    },
+    "The exported file could not be staged.": {
+      "comment": "Export error when a staging file for the verified export could not be named.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die exportierte Datei konnte nicht bereitgestellt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo preparar el archivo exportado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出したファイルをステージできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível preparar o arquivo exportado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法暂存导出的文件。"
+          }
+        }
+      }
+    },
+    "The exported file could not replace the destination.": {
+      "comment": "Export error when the staged verified output could not be moved into place.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die exportierte Datei konnte das Ziel nicht ersetzen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo exportado no pudo reemplazar el destino."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出したファイルで保存先を置き換えできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O arquivo exportado não pôde substituir o destino."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出的文件无法替换目标文件。"
+          }
+        }
+      }
+    },
+    "The selected query is not part of the verified result.": {
+      "comment": "Export refusal when the selected query has no entry in the verified publication.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die ausgewählte Abfrage ist nicht Teil des verifizierten Ergebnisses."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La consulta seleccionada no forma parte del resultado verificado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したクエリは検証済み結果に含まれていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A consulta selecionada não faz parte do resultado verificado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选查询不属于已验证结果。"
+          }
+        }
+      }
+    },
+    "The verified result is no longer available. Reopen the report before exporting.": {
+      "comment": "Export refusal when a provisioned verified result was retired by refresh, save, edit or close.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das verifizierte Ergebnis ist nicht mehr verfügbar. Öffnen Sie den Bericht vor dem Export erneut."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado verificado ya no está disponible. Vuelva a abrir el informe antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検証済みの結果は利用できなくなりました。書き出す前にレポートを開き直してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado verificado não está mais disponível. Reabra o relatório antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已验证结果不再可用。请在导出前重新打开报告。"
+          }
+        }
+      }
+    },
+    "This format cannot export a verified result. Verified export supports data formats only.": {
+      "comment": "Export refusal when the selected exporter cannot consume an engine-owned verified result source.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieses Format kann kein verifiziertes Ergebnis exportieren. Der verifizierte Export unterstützt nur Datenformate."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este formato no puede exportar un resultado verificado. La exportación verificada solo admite formatos de datos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この形式では検証済みの結果を書き出せません。検証済みの書き出しはデータ形式のみに対応しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este formato não pode exportar um resultado verificado. A exportação verificada oferece suporte apenas a formatos de dados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此格式无法导出已验证结果。已验证导出仅支持数据格式。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

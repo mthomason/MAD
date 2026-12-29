@@ -6,8 +6,14 @@
 //
 
 #import "MADMacDocument.h"
+#import "MADMacVerifiedExport.h"
 #import <os/log.h>
 #import <MAD/MADDocumentRecoveryStore.h>
+#import <MAD/MADVerifiedResultDelivery.h>
+#import <MAD/MADReportExporting.h>
+#import <MAD/MADReportExporterRegistry.h>
+#import <MAD/MADReportExportSource.h>
+#import <MAD/MADReceiptV3.h>
 #import <MAD/MADQLDocumentPersistence.h>
 #import <MAD/MADQLDocumentAuthoring.h>
 #import <MAD/MADQLDocumentRefresh.h>
@@ -37,6 +43,11 @@
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 #import <MADAPI/MADDatabaseConnectionsPropertiesURLProtocol.h>
 #import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADVerifiedRowAccess.h>
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
 
 NSNotificationName const MADMacDocumentDidMutateNotification = @"MADMacDocumentDidMutateNotification";
 NSNotificationName const MADMacDocumentDidRefreshNotification = @"MADMacDocumentDidRefreshNotification";
@@ -78,6 +89,7 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 @interface MADMacDocument () {
 	RptqQuery *_selectedQuery;
 	NSUInteger _selectionVersion;
+	id<MADVerifiedResultDeliveryProviding> _verifiedDeliveryProvider;
 }
 
 @property (nonatomic, strong, readwrite, nullable) MADHeadlessDocument *headlessDocument;
@@ -128,6 +140,26 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 @property (nonatomic, copy, nullable) NSURL *ownedSessionCacheDirectory;
 @property (nonatomic, weak, nullable) NSSavePanel *activeSavePanel;
 @property (nonatomic) BOOL closing;
+
+/// Engine-owned verified-result delivery (R1.0D3D).  A provider is attached
+/// only by a test or a future trusted activation boundary; the shipping app
+/// never sets one.  A provisioned refusal/retirement is retained so exports
+/// never silently fall back to an ordinary result lookup.
+@property (nonatomic, strong, nullable) id<MADVerifiedResultDeliveryProviding> verifiedDeliveryProvider;
+@property (nonatomic, strong, nullable) MADVerifiedResultDelivery *verifiedDelivery;
+@property (nonatomic, copy, nullable) NSError *verifiedDeliveryError;
+@property (nonatomic) BOOL hasVerifiedSnapshot;
+@property (nonatomic) NSUInteger verifiedDefinitionRevision;
+@property (nonatomic) NSUInteger verifiedQueryChangeRevision;
+@property (nonatomic, copy, nullable) NSDictionary<NSString *, id> *verifiedParameterValues;
+@property (nonatomic, copy, nullable) NSString *verifiedSourceDigest;
+@property (nonatomic, copy, nullable) NSString *verifiedPublicationId;
+@property (nonatomic) BOOL verifiedDeliveryClosed;
+
+- (void)retireVerifiedDeliveryWithReason:(nullable NSString *)reason closeOnly:(BOOL)closeOnly;
+- (BOOL)isVerifiedSelectionCurrentForQuery:(nullable RptqQuery *)query
+									  error:(NSError * _Nullable __autoreleasing *)error;
+- (NSError *)verifiedExportErrorWithCode:(NSInteger)code underlying:(nullable NSError *)underlying;
 
 - (void)refreshComposedDataWithDocument:(MADHeadlessDocument *)document
 							generation:(NSUInteger)generation
@@ -286,6 +318,8 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 	[[NSNotificationCenter defaultCenter] removeObserver: self];
 	[[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver: self];
 	[_recoveryTimer invalidate];
+	[_verifiedDelivery closeWithError:NULL];
+	_verifiedDelivery = nil;
 	if (_ownedSessionCacheDirectory != nil) {
 		[[NSFileManager defaultManager] removeItemAtURL:_ownedSessionCacheDirectory error:NULL];
 	}
@@ -300,6 +334,24 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 + (nullable MADHeadlessDocument *)headlessDocumentWithContentsOfURL:(NSURL *)url
 															 error:(NSError * _Nullable __autoreleasing *)error {
 	return [MADHeadlessDocument documentWithContentsOfURL:url error:error];
+}
+
+- (nullable instancetype)initWithContentsOfURL:(NSURL *)url
+										ofType:(nullable NSString *)typeName
+				  verifiedDeliveryProvider:(nullable id<MADVerifiedResultDeliveryProviding>)provider
+										 error:(NSError * _Nullable __autoreleasing *)error {
+	self = [super initWithContentsOfURL:url ofType:typeName error:error];
+	if (self == nil) return nil;
+	[self setVerifiedDeliveryProvider:provider];
+	if (provider != nil) {
+		NSError *resolveError = nil;
+		if (![self resolveVerifiedDeliveryIfProvisionedWithError:&resolveError]) {
+			// A provisioned refusal is retained for export; the document can still
+			// be opened for ordinary viewing and editing.
+			(void)resolveError;
+		}
+	}
+	return self;
 }
 
 #pragma mark - MADocumentDesignerProtocol
@@ -440,6 +492,9 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right);
 	// edit; keep a current reviewed snapshot current for its row result.
 	if (self.hasRefreshSnapshot && self.refreshDefinitionRevision == revisionBefore) {
 		self.refreshDefinitionRevision = context.changeRevision;
+	}
+	if (self.hasVerifiedSnapshot && self.verifiedDefinitionRevision == revisionBefore) {
+		self.verifiedDefinitionRevision = context.changeRevision;
 	}
 	[self persistAfterLayoutCreation];
 }
@@ -1087,6 +1142,10 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 		(parameterValues != nil && _parameterValues != nil && [parameterValues isEqualToDictionary:_parameterValues]);
 	if (same) return;
 	_parameterValues = [parameterValues copy];
+	if (self.verifiedDelivery != nil || self.verifiedDeliveryError != nil) {
+		[self retireVerifiedDeliveryWithReason:nil closeOnly:NO];
+		return;
+	}
 	if (self.hasRefreshSnapshot || self.isRefreshInFlight) return;
 	MADHeadlessDocument *doc = _headlessDocument;
 	if (doc == nil || doc.storeContext == nil ||
@@ -1245,6 +1304,11 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
                                     queryRevision:(NSUInteger)queryRevision
                                        parameters:(nullable NSDictionary<NSString *, id> *)parameters
                                       sessionOnly:(BOOL)sessionOnly {
+	// A successful refresh publishes a new result/publication; an attached
+	// verified delivery is retired and never switched silently to ordinary rows.
+	if (self.verifiedDelivery != nil || self.verifiedDeliveryError != nil) {
+		[self retireVerifiedDeliveryWithReason:nil closeOnly:NO];
+	}
 	if (sessionOnly) {
 		[self captureReviewedSnapshotForDocument:document
 										revision:definitionRevision
@@ -1368,6 +1432,8 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 }
 
 - (void)adoptHeadlessDocument:(MADHeadlessDocument *)headlessDocument {
+	self.verifiedDeliveryClosed = NO;
+	[self retireVerifiedDeliveryWithReason:nil closeOnly:YES];
 	[self invalidateRefreshForDocumentChange];
 	_headlessDocument = headlessDocument;
 	[self attachPublicationHooksForDocument:headlessDocument];
@@ -1441,9 +1507,14 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 	[self beginRecoverySession];
 	[[NSNotificationCenter defaultCenter] postNotificationName:@"MADMacDocumentDidReplaceHeadlessNotification"
 														object:self];
+	if (self.verifiedDeliveryProvider != nil) {
+		(void)[self resolveVerifiedDeliveryIfProvisionedWithError:NULL];
+	}
 }
 
 - (BOOL)readFromURL:(NSURL *)url ofType:(NSString *) __unused typeName error:(NSError * __autoreleasing *)outError {
+	self.verifiedDeliveryClosed = NO;
+	[self retireVerifiedDeliveryWithReason:nil closeOnly:YES];
 	[self invalidateRefreshForDocumentChange];
 	MADHeadlessDocument *doc = [[self class] headlessDocumentWithContentsOfURL:url error:outError];
 	if (doc == nil) {
@@ -1671,6 +1742,11 @@ completionHandler:(void (^)(NSError * _Nullable))completionHandler {
 					   writtenDigest:(nullable NSString *)writtenDigest
 			preservesReviewedResult:(BOOL)preservesReviewedResult {
 	if (finalURL == nil || operation == NSSaveToOperation || _headlessDocument == nil) return;
+	// A document write changes the saved bytes (and on Save As the namespace);
+	// an attached verified delivery is retired rather than rebound silently.
+	if (self.verifiedDelivery != nil || self.verifiedDeliveryError != nil) {
+		[self retireVerifiedDeliveryWithReason:nil closeOnly:NO];
+	}
 	NSString *digest = MADMacDocumentDigest(finalURL) ?: writtenDigest;
 	NSURL *previousHeadlessURL = _headlessDocument.fileURL;
 	BOOL samePath = previousHeadlessURL != nil &&
@@ -1991,6 +2067,9 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 }
 
 - (void)notifyDocumentMutated {
+	if (self.verifiedDelivery != nil || self.verifiedDeliveryError != nil) {
+		[self retireVerifiedDeliveryWithReason:nil closeOnly:NO];
+	}
 	[self updateChangeCount:NSChangeDone];
 	[self scheduleRecoveryCheckpoint];
 	[_headlessDocument invalidateQueryAndModelCaches];
@@ -2807,7 +2886,15 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 }
 
 - (BOOL)isResultCurrentForQuery:(nullable RptqQuery *)query
-						  error:(NSError * _Nullable __autoreleasing *)error {
+							  error:(NSError * _Nullable __autoreleasing *)error {
+	NSError *verifiedResolveError = nil;
+	if (![self resolveVerifiedDeliveryIfProvisionedWithError:&verifiedResolveError]) {
+		if (error != NULL) *error = verifiedResolveError;
+		return NO;
+	}
+	if (self.verifiedDelivery != nil) {
+		return [self isVerifiedSelectionCurrentForQuery:query error:error];
+	}
 	MADHeadlessDocument *doc = self.headlessDocument;
 	RptqQuery *node = query ?: self.selectedQuery;
 	if (doc == nil || node == nil) {
@@ -2901,6 +2988,27 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		return NO;
 	}
 	MADDataResult *current = [self resultForQuery: node];
+	if (self.verifiedDelivery != nil) {
+		if (reviewedResult == nil) {
+			if (current != nil) {
+				if (error != NULL) {
+					*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+						NSLocalizedDescriptionKey: NSLocalizedString(@"The result changed while the export panel was open; review the current result before exporting.", @"Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed.") }];
+				}
+				return NO;
+			}
+			return YES;
+		}
+		if (current == nil || current != reviewedResult ||
+			![current.identifier isEqualToString: reviewedResult.identifier]) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The result changed while the export panel was open; review the current result before exporting.", @"Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed.") }];
+			}
+			return NO;
+		}
+		return YES;
+	}
 	if (current == nil || reviewedResult == nil || current != reviewedResult ||
 		![current.identifier isEqualToString: reviewedResult.identifier]) {
 		if (error != NULL) {
@@ -2933,6 +3041,11 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 - (BOOL)exportToURL:(NSURL *)url
 			 format:(NSString *)format
 			  error:(NSError * _Nullable __autoreleasing *)error {
+	NSError *verifiedResolveError = nil;
+	if (![self resolveVerifiedDeliveryIfProvisionedWithError:&verifiedResolveError]) {
+		if (error != NULL) *error = verifiedResolveError;
+		return NO;
+	}
 	NSError *freshnessError = nil;
 	MADDataResult *selectedResult = [self resultForQuery: self.selectedQuery];
 	if (![self isReviewedResult:selectedResult currentForQuery:self.selectedQuery error:&freshnessError]) {
@@ -2946,6 +3059,14 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 									 userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"No active document to export.", @"Error: an export was requested with no open report.") }];
 		}
 		return NO;
+	}
+	if (self.verifiedDelivery != nil) {
+		return [self exportVerifiedQuery:self.selectedQuery
+								  format:format
+								   toURL:url
+								 options:MADReportExportOptionsNone
+							cancellation:nil
+								   error:error];
 	}
 	Class<MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat:format];
 	if (exporterClass == Nil) {
@@ -2965,10 +3086,655 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		return NO;
 	}
 	id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
-	return [exporter exportDocument:_headlessDocument
-							  toURL:url
-							options:MADReportExportOptionsNone
-							  error:error];
+	RptqQuery *node = self.selectedQuery;
+	BOOL isReportRoot = [self queryIsReportRoot:node];
+	// A selected non-root node is exported as that node; an exporter that only
+	// reads the report root refuses instead of silently writing the root's rows.
+	if ([exporter respondsToSelector:@selector(exportDocument:query:toURL:options:error:)]) {
+		return [exporter exportDocument:_headlessDocument
+								  query:node
+								  toURL:url
+								options:MADReportExportOptionsNone
+								  error:error];
+	}
+	if (isReportRoot) {
+		return [exporter exportDocument:_headlessDocument
+								  toURL:url
+								options:MADReportExportOptionsNone
+								  error:error];
+	}
+	if (error != NULL) {
+		*error = [NSError errorWithDomain:@"MADMacDocument"
+									 code:33
+								 userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"This format cannot export a specific node.", @"Error when a node-scoped export format does not support selecting the node.") }];
+	}
+	return NO;
+}
+
+#pragma mark - Verified Result Delivery (R1.0D3D)
+
+- (void)setVerifiedDeliveryProvider:(nullable id<MADVerifiedResultDeliveryProviding>)provider {
+	@synchronized (self) {
+		_verifiedDeliveryProvider = provider;
+	}
+}
+
+- (nullable id<MADVerifiedResultDeliveryProviding>)verifiedDeliveryProvider {
+	@synchronized (self) {
+		return _verifiedDeliveryProvider;
+	}
+}
+
+- (BOOL)isVerifiedDeliveryProvisioned {
+	@synchronized (self) {
+		return self.verifiedDelivery != nil || self.verifiedDeliveryError != nil;
+	}
+}
+
+- (BOOL)resolveVerifiedDeliveryIfProvisionedWithError:(NSError * _Nullable __autoreleasing *)error {
+	if (self.verifiedDeliveryClosed) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The verified result is no longer available. Reopen the report before exporting.",
+					@"Export refusal when a provisioned verified result was retired by refresh, save, edit or close.") }];
+		}
+		return NO;
+	}
+	id<MADVerifiedResultDeliveryProviding> provider = nil;
+	MADVerifiedResultDelivery *existing = nil;
+	NSError *existingError = nil;
+	@synchronized (self) {
+		provider = self.verifiedDeliveryProvider;
+		existing = self.verifiedDelivery;
+		existingError = self.verifiedDeliveryError;
+	}
+	if (existingError != nil) {
+		if (error != NULL) *error = existingError;
+		return NO;
+	}
+	if (existing != nil) {
+		if (existing.isClosed || existing.handle.isClosed || existing.handle.isInvalidated ||
+			!existing.handle.metadataValidated) {
+			[self retireVerifiedDeliveryWithReason:nil closeOnly:NO];
+			if (error != NULL) *error = self.verifiedDeliveryError;
+			return NO;
+		}
+		@synchronized (self) {
+			self.verifiedDelivery = existing;
+		}
+		return YES;
+	}
+	if (provider == nil) return YES;
+	MADHeadlessDocument *doc = _headlessDocument;
+	NSURL *url = self.fileURL ?: doc.fileURL;
+	if (url == nil || doc == nil) return YES;
+	if ([doc conformsToProtocol:@protocol(MADDocumentSessionConnectionConfiguration)] &&
+		((id<MADDocumentSessionConnectionConfiguration>)doc).hasSessionConnectionOverrides) {
+		NSError *overrideError = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result could not be verified for this report. Refresh the report before exporting.",
+				@"Export refusal when a cached or prior result fails publication verification. Refreshing is the recovery action.") }];
+		@synchronized (self) {
+			self.verifiedDeliveryError = overrideError;
+		}
+		if (error != NULL) *error = overrideError;
+		return NO;
+	}
+	NSError *providerError = nil;
+	MADVerifiedResultDelivery *delivery = nil;
+	@try {
+		delivery = [provider verifiedDeliveryForDocumentAtURL:url error:&providerError];
+	} @catch (NSException * __unused exception) {
+		delivery = nil;
+		providerError = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result could not be verified for this report. Refresh the report before exporting.",
+				@"Export refusal when a cached or prior result fails publication verification. Refreshing is the recovery action.") }];
+	}
+	if (delivery == nil && providerError == nil) return YES;
+	if (delivery == nil) {
+		NSError *refusal = [self verifiedExportErrorWithCode:24 underlying:providerError];
+		@synchronized (self) {
+			self.verifiedDeliveryError = refusal;
+		}
+		if (error != NULL) *error = refusal;
+		return NO;
+	}
+	NSError *bindError = nil;
+	if (![delivery bindToDocumentAtURL:url
+							  document:doc
+			 normalizedParameterValues:[self currentEffectiveParameterValues]
+								 error:&bindError]) {
+		[delivery closeWithError:NULL];
+		NSError *refusal = [self verifiedExportErrorWithCode:24 underlying:bindError];
+		@synchronized (self) {
+			self.verifiedDeliveryError = refusal;
+		}
+		if (error != NULL) *error = refusal;
+		return NO;
+	}
+	RptqStoreContext *context = doc.storeContext;
+	@synchronized (self) {
+		if (self.verifiedDeliveryError == nil && self.verifiedDelivery == nil) {
+			self.verifiedDelivery = delivery;
+			self.verifiedPublicationId = delivery.publicationId;
+			self.hasVerifiedSnapshot = YES;
+			self.verifiedDefinitionRevision = context != nil ? context.changeRevision : 0;
+			self.verifiedQueryChangeRevision = context != nil ? context.queryChangeRevision : 0;
+			self.verifiedParameterValues = [[self currentEffectiveParameterValues] copy] ?: @{};
+			self.verifiedSourceDigest = MADMacDocumentDigest(url);
+		} else if (self.verifiedDelivery != delivery) {
+			[delivery closeWithError:NULL];
+		}
+	}
+	return YES;
+}
+
+- (void)retireVerifiedDeliveryWithReason:(nullable NSString *)reason closeOnly:(BOOL)closeOnly {
+	MADVerifiedResultDelivery *delivery = nil;
+	BOOL wasProvisioned = NO;
+	@synchronized (self) {
+		delivery = self.verifiedDelivery;
+		wasProvisioned = (delivery != nil || self.verifiedDeliveryError != nil);
+		self.verifiedDelivery = nil;
+		self.hasVerifiedSnapshot = NO;
+		self.verifiedDefinitionRevision = 0;
+		self.verifiedQueryChangeRevision = 0;
+		self.verifiedParameterValues = nil;
+		self.verifiedSourceDigest = nil;
+		self.verifiedPublicationId = nil;
+		if (closeOnly) {
+			self.verifiedDeliveryError = nil;
+		} else if (wasProvisioned && self.verifiedDeliveryError == nil) {
+			self.verifiedDeliveryError = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: reason.length > 0 ? reason : NSLocalizedString(@"The verified result is no longer available. Reopen the report before exporting.",
+					@"Export refusal when a provisioned verified result was retired by refresh, save, edit or close.") }];
+		}
+	}
+	if (delivery != nil) [delivery closeWithError:NULL];
+}
+
+- (NSError *)verifiedExportErrorWithCode:(NSInteger)code underlying:(nullable NSError *)underlying {
+	NSString *message = NSLocalizedString(@"The saved result could not be verified for this report. Refresh the report before exporting.",
+		@"Export refusal when a cached or prior result fails publication verification. Refreshing is the recovery action.");
+	NSString *category = nil;
+	NSString *reasonToken = nil;
+	NSError *current = underlying;
+	for (NSUInteger depth = 0; depth < 8 && [current isKindOfClass:[NSError class]]; depth++) {
+		NSDictionary *info = current.userInfo;
+		if (category == nil) {
+			for (NSString *key in @[ MADVerifiedResultFailureCategoryErrorKey, MADReceiptV3FailureCategoryErrorKey ]) {
+				id value = info[key];
+				if ([value isKindOfClass:[NSString class]] && ((NSString *)value).length > 0) {
+					category = (NSString *)value;
+					break;
+				}
+			}
+		}
+		if (reasonToken == nil) {
+			for (NSString *key in @[ MADVerifiedResultReasonErrorKey, MADReceiptV3ReasonErrorKey ]) {
+				id value = info[key];
+				if ([value isKindOfClass:[NSString class]] && ((NSString *)value).length > 0) {
+					reasonToken = (NSString *)value;
+					break;
+				}
+			}
+		}
+		id next = info[NSUnderlyingErrorKey];
+		if (![next isKindOfClass:[NSError class]]) break;
+		current = (NSError *)next;
+	}
+	BOOL cancelled = ((underlying.domain.length > 0 && [underlying.domain isEqualToString:@"MADReportExport"] &&
+					   underlying.code == MADReportExportErrorCancelled) ||
+					  (underlying.domain.length > 0 && [underlying.domain isEqualToString:MADVerifiedResultErrorDomain] &&
+					   underlying.code == MADVerifiedResultErrorCancelled) ||
+					  [category isEqualToString:@"cancelled"] || [reasonToken isEqualToString:@"cancelled"]);
+	if (cancelled) {
+		NSString *cancelText = underlying.localizedDescription;
+		if (cancelText.length > 0 && ![cancelText isEqualToString:@"The export was cancelled."]) {
+			message = NSLocalizedString(@"The export was cancelled.", @"Error when a cooperative cancellation interrupts an export.");
+		} else if (cancelText.length > 0) {
+			message = cancelText;
+		} else {
+			message = NSLocalizedString(@"The export was cancelled.", @"Error when a cooperative cancellation interrupts an export.");
+		}
+	}
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = message;
+	if (underlying != nil) info[NSUnderlyingErrorKey] = underlying;
+	return [NSError errorWithDomain:@"MADMacDocument" code:code userInfo:info];
+}
+
+- (BOOL)isVerifiedSelectionCurrentForQuery:(nullable RptqQuery *)query
+									  error:(NSError * _Nullable __autoreleasing *)error {
+	MADHeadlessDocument *doc = _headlessDocument;
+	RptqQuery *node = query ?: self.selectedQuery;
+	if (doc == nil || node == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"There is no report result to export.", @"Export refusal when no document or query is selected.") }];
+		}
+		return NO;
+	}
+	MADVerifiedResultDelivery *delivery = self.verifiedDelivery;
+	if (delivery == nil || delivery.isClosed || delivery.handle.isClosed || delivery.handle.isInvalidated) {
+		[self retireVerifiedDeliveryWithReason:nil closeOnly:NO];
+		if (error != NULL) {
+			*error = self.verifiedDeliveryError ?: [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The verified result is no longer available. Reopen the report before exporting.",
+					@"Export refusal when a provisioned verified result was retired by refresh, save, edit or close.") }];
+		}
+		return NO;
+	}
+	if (doc.pendingResult != nil || self.refreshQueue.operationCount > 0) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"A refresh is in progress; wait for it to finish and review the new result before exporting.", @"Export refusal when a refresh is still running while the save panel is open.") }];
+		}
+		return NO;
+	}
+	RptqStoreContext *context = doc.storeContext;
+	if (self.hasVerifiedSnapshot && context != nil) {
+		if (context.queryChangeRevision != self.verifiedQueryChangeRevision) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The query definition changed after this result was refreshed; refresh it before exporting.", @"Export refusal after a query edit made the result stale.") }];
+			}
+			return NO;
+		}
+		if (context.changeRevision != self.verifiedDefinitionRevision) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The report layout or paper size changed after this result was refreshed; refresh it before exporting.", @"Export refusal after a layout or paper edit made the result stale.") }];
+			}
+			return NO;
+		}
+	}
+	NSDictionary<NSString *, id> *currentParameters = [self currentEffectiveParameterValues] ?: @{};
+	NSDictionary<NSString *, id> *verifiedParameters = self.verifiedParameterValues ?: @{};
+	if (![currentParameters isEqualToDictionary:verifiedParameters]) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The report parameters changed after this result was refreshed; refresh it before exporting.", @"Export refusal when runtime parameter bindings differ from the reviewed result.") }];
+		}
+		return NO;
+	}
+	if (self.verifiedSourceDigest.length > 0 && self.fileURL != nil) {
+		NSString *currentDigest = MADMacDocumentDigest(self.fileURL);
+		if (currentDigest == nil || ![currentDigest isEqualToString:self.verifiedSourceDigest]) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The document on disk changed after this result was refreshed; refresh it before exporting.", @"Export refusal after the saved document changed.") }];
+			}
+			return NO;
+		}
+	}
+	if (self.verifiedPublicationId.length > 0 &&
+		![self.verifiedPublicationId isEqualToString:delivery.publicationId]) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 24 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The verified result is no longer available. Reopen the report before exporting.",
+					@"Export refusal when a provisioned verified result was retired by refresh, save, edit or close.") }];
+		}
+		return NO;
+	}
+	NSString *queryIdentifier = [MADVerifiedResultDelivery queryIdentifierForQuery:node document:doc];
+	if (![delivery hasEntryForQueryIdentifier:queryIdentifier]) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADMacDocument" code: 24 userInfo: @{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The selected query is not part of the verified result.", @"Export refusal when the selected query has no entry in the verified publication.") }];
+		}
+		return NO;
+	}
+	return YES;
+}
+
+static BOOL MADMacReplaceStagedExportFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error) {
+	if (stagedURL.path.length == 0 || destinationURL.path.length == 0) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The exported file could not replace the destination.", @"Export error when the staged verified output could not be moved into place.") }];
+		}
+		return NO;
+	}
+	if (rename(stagedURL.path.fileSystemRepresentation, destinationURL.path.fileSystemRepresentation) != 0) {
+		int code = errno;
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The exported file could not replace the destination.", @"Export error when the staged verified output could not be moved into place."),
+				NSLocalizedFailureReasonErrorKey: [NSString stringWithUTF8String:strerror(code)] ?: @"unknown error" }];
+		}
+		return NO;
+	}
+	return YES;
+}
+
+- (nullable NSError *)verifiedExportFormatRefusalForClass:(Class)exporterClass format:(NSString *)format {
+	if (exporterClass == Nil) {
+		return [NSError errorWithDomain:@"MADMacDocument"
+								   code:5
+							   userInfo:@{ NSLocalizedDescriptionKey: [[NSString alloc] initWithFormat:NSLocalizedString(@"Unknown export format '%@'.", @"Error: the export format identifier is not registered. %@ is the identifier."), format] }];
+	}
+	if (![exporterClass isAvailable]) {
+		return [NSError errorWithDomain:@"MADMacDocument"
+								   code:6
+							   userInfo:@{ NSLocalizedDescriptionKey: [exporterClass unavailableReason] ?: NSLocalizedString(@"Exporter unavailable.", @"Error: the chosen export format is not available on this system.") }];
+	}
+	BOOL supportsVerified = [exporterClass respondsToSelector:@selector(supportsVerifiedDataExport)] &&
+		[exporterClass supportsVerifiedDataExport];
+	BOOL implementsSourceExport = [exporterClass instancesRespondToSelector:
+		@selector(exportDocument:query:exportSource:toURL:options:error:)];
+	if (!supportsVerified || !implementsSourceExport) {
+		return [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"This format cannot export a verified result. Verified export supports data formats only.",
+				@"Export refusal when the selected exporter cannot consume an engine-owned verified result source.") }];
+	}
+	return nil;
+}
+
+- (void)verifyVerifiedQuery:(nullable RptqQuery *)query
+				 completion:(void (^)(MADVerifiedResultView * _Nullable view, NSError * _Nullable error))completion {
+	NSError *resolveError = nil;
+	if (![self resolveVerifiedDeliveryIfProvisionedWithError:&resolveError]) {
+		if (completion) completion(nil, resolveError);
+		return;
+	}
+	MADVerifiedResultDelivery *delivery = self.verifiedDelivery;
+	MADHeadlessDocument *doc = _headlessDocument;
+	if (delivery == nil || doc == nil) {
+		NSError *unavailable = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result could not be verified for this report. Refresh the report before exporting.",
+				@"Export refusal when a cached or prior result fails publication verification. Refreshing is the recovery action.") }];
+		if (completion) completion(nil, unavailable);
+		return;
+	}
+	RptqQuery *node = query ?: self.selectedQuery;
+	if (![self isVerifiedSelectionCurrentForQuery:node error:&resolveError]) {
+		if (completion) completion(nil, resolveError);
+		return;
+	}
+	NSURL *documentURL = self.fileURL ?: doc.fileURL;
+	if (documentURL == nil ||
+		![delivery bindToDocumentAtURL:documentURL
+							  document:doc
+			 normalizedParameterValues:[self currentEffectiveParameterValues]
+								 error:&resolveError]) {
+		NSError *refusal = [self verifiedExportErrorWithCode:24 underlying:resolveError];
+		if (completion) completion(nil, refusal);
+		return;
+	}
+	NSString *queryIdentifier = [MADVerifiedResultDelivery queryIdentifierForQuery:node document:doc];
+	if (![delivery hasEntryForQueryIdentifier:queryIdentifier]) {
+		NSError *missing = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The selected query is not part of the verified result.", @"Export refusal when the selected query has no entry in the verified publication.") }];
+		if (completion) completion(nil, missing);
+		return;
+	}
+	__weak MADMacDocument *weakSelf = self;
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		NSError *viewError = nil;
+		MADVerifiedResultView *view = [delivery consumeViewForQueryIdentifier:queryIdentifier
+																freshContent:YES
+																	   error:&viewError];
+		NSError *failure = nil;
+		if (view == nil || !view.mayConsumeRows || view.failureError != nil || view.cancelled ||
+			view.rawObservation == nil) {
+			MADMacDocument *strongSelf = weakSelf;
+			failure = strongSelf != nil
+				? [strongSelf verifiedExportErrorWithCode:24 underlying:view.failureError ?: viewError]
+				: [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result could not be verified for this report. Refresh the report before exporting.",
+						@"Export refusal when a cached or prior result fails publication verification. Refreshing is the recovery action.") }];
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (completion) completion(failure != nil ? nil : view, failure);
+		});
+	});
+}
+
+- (BOOL)exportVerifiedQuery:(nullable RptqQuery *)query
+					 format:(NSString *)format
+					  toURL:(NSURL *)url
+					options:(MADReportExportOptions)options
+			   cancellation:(nullable MADReportExportCancellation *)cancellation
+					  error:(NSError * _Nullable __autoreleasing *)error {
+	NSError *resolveError = nil;
+	if (![self resolveVerifiedDeliveryIfProvisionedWithError:&resolveError]) {
+		if (error != NULL) *error = resolveError;
+		return NO;
+	}
+	MADVerifiedResultDelivery *delivery = self.verifiedDelivery;
+	MADHeadlessDocument *doc = _headlessDocument;
+	if (delivery == nil || doc == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result could not be verified for this report. Refresh the report before exporting.",
+					@"Export refusal when a cached or prior result fails publication verification. Refreshing is the recovery action.") }];
+		}
+		return NO;
+	}
+	RptqQuery *node = query ?: self.selectedQuery;
+	if (![self isVerifiedSelectionCurrentForQuery:node error:&resolveError]) {
+		if (error != NULL) *error = resolveError;
+		return NO;
+	}
+	Class exporterClassObj = (Class)[MADReportExporterRegistry exporterClassForFormat:format];
+	NSError *formatRefusal = [self verifiedExportFormatRefusalForClass:exporterClassObj format:format];
+	if (formatRefusal != nil) {
+		if (error != NULL) *error = formatRefusal;
+		return NO;
+	}
+	NSURL *documentURL = self.fileURL ?: doc.fileURL;
+	if (documentURL == nil ||
+		![delivery bindToDocumentAtURL:documentURL
+							  document:doc
+			 normalizedParameterValues:[self currentEffectiveParameterValues]
+								 error:&resolveError]) {
+		if (error != NULL) *error = [self verifiedExportErrorWithCode:24 underlying:resolveError];
+		return NO;
+	}
+	NSString *queryIdentifier = [MADVerifiedResultDelivery queryIdentifierForQuery:node document:doc];
+	if (![delivery hasEntryForQueryIdentifier:queryIdentifier]) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The selected query is not part of the verified result.", @"Export refusal when the selected query has no entry in the verified publication.") }];
+		}
+		return NO;
+	}
+	MADVerifiedResultView *view = [delivery consumeViewForQueryIdentifier:queryIdentifier
+															 freshContent:YES
+																	error:&resolveError];
+	if (view == nil || !view.mayConsumeRows || view.failureError != nil || view.cancelled ||
+		view.rawObservation == nil) {
+		if (error != NULL) *error = [self verifiedExportErrorWithCode:24 underlying:view.failureError ?: resolveError];
+		return NO;
+	}
+	return [self exportVerifiedQuery:node
+							  format:format
+							   toURL:url
+							 options:options
+						 consumeView:view
+						cancellation:cancellation
+							   error:error];
+}
+
+- (BOOL)exportVerifiedQuery:(nullable RptqQuery *)query
+					 format:(NSString *)format
+					  toURL:(NSURL *)url
+					options:(MADReportExportOptions)options
+				consumeView:(MADVerifiedResultView *)consumeView
+			   cancellation:(nullable MADReportExportCancellation *)cancellation
+					  error:(NSError * _Nullable __autoreleasing *)error {
+	NSError *resolveError = nil;
+	if (![self resolveVerifiedDeliveryIfProvisionedWithError:&resolveError]) {
+		if (error != NULL) *error = resolveError;
+		return NO;
+	}
+	MADVerifiedResultDelivery *delivery = self.verifiedDelivery;
+	MADHeadlessDocument *doc = _headlessDocument;
+	if (delivery == nil || doc == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result could not be verified for this report. Refresh the report before exporting.",
+					@"Export refusal when a cached or prior result fails publication verification. Refreshing is the recovery action.") }];
+		}
+		return NO;
+	}
+	RptqQuery *node = query ?: self.selectedQuery;
+	if (![self isVerifiedSelectionCurrentForQuery:node error:&resolveError]) {
+		if (error != NULL) *error = resolveError;
+		return NO;
+	}
+	Class exporterClassObj = (Class)[MADReportExporterRegistry exporterClassForFormat:format];
+	NSError *formatRefusal = [self verifiedExportFormatRefusalForClass:exporterClassObj format:format];
+	if (formatRefusal != nil) {
+		if (error != NULL) *error = formatRefusal;
+		return NO;
+	}
+	if (consumeView == nil || consumeView.operation != MADVerifiedResultOperationConsumeRows ||
+		!consumeView.mayConsumeRows || consumeView.failureError != nil || consumeView.cancelled ||
+		consumeView.rawObservation == nil) {
+		if (error != NULL) *error = [self verifiedExportErrorWithCode:24 underlying:consumeView.failureError];
+		return NO;
+	}
+	NSURL *documentURL = self.fileURL ?: doc.fileURL;
+	if (documentURL == nil ||
+		![delivery bindToDocumentAtURL:documentURL
+							  document:doc
+			 normalizedParameterValues:[self currentEffectiveParameterValues]
+								 error:&resolveError]) {
+		if (error != NULL) *error = [self verifiedExportErrorWithCode:24 underlying:resolveError];
+		return NO;
+	}
+	NSString *queryIdentifier = [MADVerifiedResultDelivery queryIdentifierForQuery:node document:doc];
+	if (![queryIdentifier isEqualToString:consumeView.queryIdentifier] ||
+		![delivery hasEntryForQueryIdentifier:queryIdentifier]) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The selected query is not part of the verified result.", @"Export refusal when the selected query has no entry in the verified publication.") }];
+		}
+		return NO;
+	}
+	NSString *verifiedGeneration = [delivery generationForQueryIdentifier:queryIdentifier];
+	if (verifiedGeneration.length == 0 || ![verifiedGeneration isEqualToString:consumeView.generation]) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The result changed while the export panel was open; review the current result before exporting.",
+					@"Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed.") }];
+		}
+		return NO;
+	}
+	if (url == nil || !url.isFileURL || url.path.length == 0) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The exported file could not replace the destination.", @"Export error when the staged verified output could not be moved into place.") }];
+		}
+		return NO;
+	}
+	if (self.fileURL != nil && MADMacDocumentURLsAreSameFile(url, self.fileURL)) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The export destination cannot be the report document itself.", @"Export error when the destination is the open document.") }];
+		}
+		return NO;
+	}
+	MADReportExportSource *source = [delivery newExportSourceForQueryIdentifier:queryIdentifier
+																	   document:doc
+																		  query:([self queryIsReportRoot:node] ? nil : node)
+																	consumeView:consumeView
+																		  error:&resolveError];
+	if (source == nil) {
+		if (error != NULL) *error = [self verifiedExportErrorWithCode:24 underlying:resolveError];
+		return NO;
+	}
+	NSURL *destinationDirectory = url.URLByDeletingLastPathComponent;
+	if (destinationDirectory == nil) {
+		[source.fallbackTable closeConnections];
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The exported file could not replace the destination.", @"Export error when the staged verified output could not be moved into place.") }];
+		}
+		return NO;
+	}
+	NSError *directoryError = nil;
+	if (![[NSFileManager defaultManager] createDirectoryAtURL:destinationDirectory
+									withIntermediateDirectories:YES
+													 attributes:nil
+														  error:&directoryError]) {
+		[source.fallbackTable closeConnections];
+		if (error != NULL) *error = directoryError;
+		return NO;
+	}
+	MADPublicationCleanupStaleExportStagingFiles(destinationDirectory);
+	NSString *stagedName = nil;
+	for (int attempt = 0; attempt < 32; attempt++) {
+		NSString *candidate = MADPublicationNewExportStagingFileName();
+		NSString *candidatePath = [destinationDirectory.path stringByAppendingPathComponent:candidate];
+		if (![[NSFileManager defaultManager] fileExistsAtPath:candidatePath]) {
+			stagedName = candidate;
+			break;
+		}
+	}
+	if (stagedName == nil) {
+		[source.fallbackTable closeConnections];
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The exported file could not be staged.", @"Export error when a staging file for the verified export could not be named.") }];
+		}
+		return NO;
+	}
+	NSURL *stagedURL = [destinationDirectory URLByAppendingPathComponent:stagedName];
+	BOOL exported = NO;
+	if (cancellation != nil) [MADReportExportCancellation pushCurrentCancellation:cancellation];
+	@try {
+		id<MADReportExporting> exporter = [[exporterClassObj alloc] init];
+		NSError *exportError = nil;
+		BOOL wrote = [exporter exportDocument:doc
+										query:([self queryIsReportRoot:node] ? nil : node)
+								 exportSource:source
+										toURL:stagedURL
+									  options:options
+										error:&exportError];
+		NSError *failure = nil;
+		if (!wrote) {
+			failure = [self verifiedExportErrorWithCode:24 underlying:exportError];
+		} else if ([MADReportExportCancellation isCurrentCancelled]) {
+			failure = [MADReportExportCancellation currentCancellationError] ?:
+				(cancellation != nil ? [cancellation cancelledError] : nil);
+			if (failure == nil) failure = [self verifiedExportErrorWithCode:24 underlying:nil];
+		} else {
+			// Test-only coordination point (no-op in production) immediately
+			// before the final identity validation and destination replacement.
+			MADVerifiedRowAccessRunTestInterlock(@"mac_verified_export_before_final_validation");
+			if ([MADReportExportCancellation isCurrentCancelled]) {
+				failure = [MADReportExportCancellation currentCancellationError] ?:
+					(cancellation != nil ? [cancellation cancelledError] : nil);
+				if (failure == nil) failure = [self verifiedExportErrorWithCode:24 underlying:nil];
+			} else {
+				NSError *finalError = nil;
+				if (![self isVerifiedSelectionCurrentForQuery:node error:&finalError]) {
+					failure = finalError;
+				} else if (![delivery bindToDocumentAtURL:documentURL
+												 document:doc
+								normalizedParameterValues:[self currentEffectiveParameterValues]
+													error:&finalError]) {
+					failure = [self verifiedExportErrorWithCode:24 underlying:finalError];
+				} else if (![delivery revalidateView:consumeView error:&finalError]) {
+					failure = [self verifiedExportErrorWithCode:24 underlying:finalError];
+				} else if (!MADMacReplaceStagedExportFile(stagedURL, url, &finalError)) {
+					failure = finalError;
+				}
+			}
+		}
+		if (failure != nil) {
+			[[NSFileManager defaultManager] removeItemAtURL:stagedURL error:NULL];
+			if (error != NULL) *error = failure;
+		} else {
+			exported = YES;
+		}
+	} @finally {
+		if (cancellation != nil) [MADReportExportCancellation popCurrentCancellation];
+		[source.fallbackTable closeConnections];
+	}
+	return exported;
 }
 
 #pragma mark - Recovery
@@ -3161,6 +3927,9 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right) {
 	self.sourceDigestAtOpen = working.baseDigest;
 	self.recoveredWorkingCopy = YES;
 	self.automaticSavePaused = NO;
+	if (self.verifiedDelivery != nil || self.verifiedDeliveryError != nil) {
+		[self retireVerifiedDeliveryWithReason:nil closeOnly:NO];
+	}
 	[self clearReviewedSnapshot];
 	[_headlessDocument adoptWorkingSourceURL: working.sourceURL];
 	[self removeOwnedSessionCacheDirectory];
@@ -3262,6 +4031,8 @@ static BOOL MADMacDocumentURLsAreSameFile(NSURL *left, NSURL *right) {
 	self.closing = YES;
 	self.automaticSaveRequested = NO;
 	self.automaticSaveSuppressionCount = 0;
+	[self retireVerifiedDeliveryWithReason:nil closeOnly:YES];
+	self.verifiedDeliveryClosed = YES;
 	[self invalidateRefreshForDocumentChange];
 	[self discardRecoverySession];
 	[super close];
