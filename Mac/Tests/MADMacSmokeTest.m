@@ -149,16 +149,17 @@
 @end
 
 @interface MADMacViewerViewController (MADSmokeVerifiedExport)
-- (void)performReviewedExportForDocument:(nullable MADMacDocument *)reviewedDocument
-                        headlessDocument:(nullable MADHeadlessDocument *)reviewedHeadlessDocument
-                                   query:(nullable RptqQuery *)reviewedQuery
-                          reviewedResult:(nullable MADDataResult *)reviewedResult
-                               paperType:(MTPaperType)reviewedPaperType
-                                  format:(nullable NSString *)formatName
-                                   toURL:(nullable NSURL *)url
-                                accepted:(BOOL)accepted
-                              completion:(void (^)(BOOL exported, NSError * _Nullable error))completion;
 - (nullable NSError *)exportReadinessErrorWithResult:(nullable MADDataResult *)result;
+- (nullable MADMacReviewedExport *)captureReviewedExportWithError:(NSError * _Nullable __autoreleasing *)error;
+- (void)performReviewedExportForReview:(nullable MADMacReviewedExport *)review
+								format:(nullable NSString *)formatName
+								 toURL:(nullable NSURL *)url
+							completion:(void (^)(BOOL exported, NSError * _Nullable error))completion;
+- (BOOL)finishReviewedExportForReview:(nullable MADMacReviewedExport *)review
+							   format:(nullable NSString *)formatName
+								toURL:(nullable NSURL *)url
+							 accepted:(BOOL)accepted
+								error:(NSError * _Nullable __autoreleasing *)error;
 @end
 
 @interface MADSmokeDesignerHost : NSObject <MADocumentDesignerProtocol>
@@ -7616,6 +7617,40 @@ normalizedParameterValues:nil
 
 @end
 
+static BOOL MADSmokeProviderTeardownClean(MADSmokeVerifiedProvider *provider) {
+	if (provider == nil || provider.deliveries.count == 0 || provider.handles.count == 0) return NO;
+	for (MADVerifiedResultDelivery *delivery in provider.deliveries) {
+		if (!delivery.isClosed) return NO;
+	}
+	for (MADVerifiedResult *handle in provider.handles) {
+		if (!handle.isClosed || handle.activeLeaseCount != 0 || handle.leasedConnectionCount != 0 ||
+			handle.hasActivePins ||
+			(handle.snapshotDirectoryURL != nil &&
+			 [[NSFileManager defaultManager] fileExistsAtPath:handle.snapshotDirectoryURL.path])) {
+			return NO;
+		}
+	}
+	return YES;
+}
+
+static BOOL MADSmokeMoveSourcesAway(NSDictionary<NSString *, NSString *> *sources,
+									NSMutableArray<NSArray<NSString *> *> *outPairs) {
+	if (sources.count == 0) return NO;
+	for (NSString *sourcePath in sources.allValues) {
+		NSString *away = [sourcePath stringByAppendingString:@".away"];
+		if (![[NSFileManager defaultManager] moveItemAtPath:sourcePath toPath:away error:NULL]) return NO;
+		[outPairs addObject:@[sourcePath, away]];
+	}
+	return outPairs.count == sources.count;
+}
+
+static BOOL MADSmokeRestoreMovedSources(NSArray<NSArray<NSString *> *> *pairs) {
+	for (NSArray<NSString *> *pair in pairs) {
+		if (![[NSFileManager defaultManager] moveItemAtPath:pair[1] toPath:pair[0] error:NULL]) return NO;
+	}
+	return YES;
+}
+
 static NSDictionary * _Nullable MADSmokeVerifiedFacts(NSString *documentPath,
 													NSDictionary *trusted,
 													NSError * _Nullable __autoreleasing *outError) {
@@ -7872,27 +7907,37 @@ static BOOL MADSmokeProvisionVerifiedPublication(NSArray<NSDictionary *> *files,
 	return YES;
 }
 
-static BOOL MADSmokePerformReviewedExport(MADMacViewerViewController *viewer,
-										  MADMacDocument *document,
-										  RptqQuery *query,
-										  NSString *format,
-										  NSString *outputPath,
-										  NSError * _Nullable __autoreleasing *outError) {
-	MADHeadlessDocument *headless = document.headlessDocument;
-	MADDataResult *result = query != nil ? [document resultForQuery:query] : nil;
-	MTPaperType paper = viewer.renderedPaperType;
+static NSString *MADSmokeErrorReason(NSError * _Nullable error) {
+	NSError *current = error;
+	for (NSUInteger depth = 0; depth < 8 && [current isKindOfClass:[NSError class]]; depth++) {
+		id reason = current.userInfo[MADMacReviewedExportReasonErrorKey];
+		if ([reason isKindOfClass:[NSString class]] && ((NSString *)reason).length > 0) return reason;
+		id next = current.userInfo[NSUnderlyingErrorKey];
+		current = [next isKindOfClass:[NSError class]] ? (NSError *)next : nil;
+	}
+	return @"";
+}
+
+static MADMacReviewedExport * _Nullable MADSmokeCaptureReviewedExport(MADMacViewerViewController *viewer,
+																	  NSError * _Nullable __autoreleasing *outError) {
+	NSError *error = nil;
+	MADMacReviewedExport *review = [viewer captureReviewedExportWithError:&error];
+	if (outError) *outError = error;
+	return review;
+}
+
+static BOOL MADSmokePerformCapturedReviewedExport(MADMacViewerViewController *viewer,
+												  MADMacReviewedExport *review,
+												  NSString *format,
+												  NSString *outputPath,
+												  NSError * _Nullable __autoreleasing *outError) {
 	__block BOOL done = NO;
 	__block BOOL exported = NO;
 	__block NSError *failure = nil;
-	[viewer performReviewedExportForDocument:document
-							headlessDocument:headless
-									   query:query
-							  reviewedResult:result
-								   paperType:paper
-									  format:format
-									   toURL:(outputPath != nil ? [NSURL fileURLWithPath:outputPath] : nil)
-									accepted:YES
-								  completion:^(BOOL ok, NSError * _Nullable error) {
+	[viewer performReviewedExportForReview:review
+									format:format
+									 toURL:(outputPath != nil ? [NSURL fileURLWithPath:outputPath] : nil)
+								completion:^(BOOL ok, NSError * _Nullable error) {
 		exported = ok;
 		failure = error;
 		done = YES;
@@ -7904,6 +7949,45 @@ static BOOL MADSmokePerformReviewedExport(MADMacViewerViewController *viewer,
 	}
 	if (outError) *outError = failure;
 	return exported;
+}
+
+// Writes a staged verified publication's files without deleting existing
+// generation files, modelling a real publication commit that leaves pinned
+// earlier-generation files on disk while replacing the receipt.
+static BOOL MADSmokeWriteVerifiedPublicationFiles(NSArray<NSDictionary *> *files,
+												  NSString *cacheDirectory,
+												  NSError * _Nullable __autoreleasing *outError) {
+	for (NSDictionary *file in files) {
+		NSData *data = [NSData dataWithContentsOfFile:file[@"source"]];
+		if (data == nil) {
+			if (outError) *outError = [NSError errorWithDomain:@"MADSmokeVerified" code:10 userInfo:@{ NSLocalizedDescriptionKey: @"A staged verified publication file could not be read." }];
+			return NO;
+		}
+		NSURL *destination = [NSURL fileURLWithPath:[cacheDirectory stringByAppendingPathComponent:file[@"name"]]];
+		NSError *writeError = nil;
+		if (![MADPrivateStorage writePrivateData:data toURL:destination error:&writeError]) {
+			if (outError) *outError = writeError;
+			return NO;
+		}
+	}
+	return YES;
+}
+
+static BOOL MADSmokePerformReviewedExport(MADMacViewerViewController *viewer,
+										  MADMacDocument *document,
+										  RptqQuery *query,
+										  NSString *format,
+										  NSString *outputPath,
+										  NSError * _Nullable __autoreleasing *outError) {
+	(void)document;
+	(void)query;
+	NSError *captureError = nil;
+	MADMacReviewedExport *review = MADSmokeCaptureReviewedExport(viewer, &captureError);
+	if (review == nil) {
+		if (outError) *outError = captureError;
+		return NO;
+	}
+	return MADSmokePerformCapturedReviewedExport(viewer, review, format, outputPath, outError);
 }
 
 static NSDictionary<NSString *, RptqQuery *> *MADSmokeQueriesByName(MADMacDocument *document) {
@@ -8382,7 +8466,11 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 		MADSmokeCloseProvisionedContext(emptyContext);
 		return 1;
 	}
-	[[NSFileManager defaultManager] moveItemAtPath:rateAwayPath toPath:rateRowPath error:NULL];
+	if (![[NSFileManager defaultManager] moveItemAtPath:rateAwayPath toPath:rateRowPath error:NULL]) {
+		fprintf(stderr, "FAIL: verified export: could not restore the hidden node row file\n");
+		MADSmokeCloseProvisionedContext(emptyContext);
+		return 1;
+	}
 	MADSmokeCloseProvisionedContext(emptyContext);
 	printf("PASS: verified export: valid empty root result exports its header only while a damaged/missing node refuses and preserves the destination\n");
 
@@ -8397,26 +8485,64 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	RptqQuery *selectionRoot = selectionContext[@"rootQuery"];
 	NSDictionary<NSString *, RptqQuery *> *selectionQueries = selectionContext[@"queries"];
 	selectionDoc.selectedQuery = selectionRoot;
-	NSString *selectionPath = [root stringByAppendingPathComponent:@"selection-captured.csv"];
+	error = nil;
+	MADMacReviewedExport *rootReview = MADSmokeCaptureReviewedExport(selectionViewer, &error);
+	NSString *selectionRootExpectedGeneration = selectionContext[@"report"][@"entries"][@"0"][@"generation"];
+	if (rootReview == nil || rootReview.selectionKind != MADMacReviewedExportSelectionKindVerified ||
+		rootReview.query != selectionRoot || ![rootReview.queryIdentifier isEqualToString:@"0"] ||
+		rootReview.owner != selectionViewer || rootReview.document != selectionDoc ||
+		rootReview.headlessDocument != selectionDoc.headlessDocument ||
+		rootReview.paperType != selectionViewer.renderedPaperType ||
+		![rootReview.verifiedPublicationId isEqualToString:selectionContext[@"report"][@"publicationId"]] ||
+		![rootReview.verifiedGeneration isEqualToString:selectionRootExpectedGeneration]) {
+		fprintf(stderr, "FAIL: verified export: panel-open root capture did not record the reviewed verified identity: review=%p err=%s\n",
+				rootReview, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(selectionContext);
+		return 1;
+	}
+	fprintf(stderr, "IDENTITY: selection root captured kind=verified query=%s publication=%s generation=%s paper=%ld\n",
+			rootReview.queryIdentifier.UTF8String, rootReview.verifiedPublicationId.UTF8String,
+			rootReview.verifiedGeneration.UTF8String, (long)rootReview.paperType);
 	// The save panel captured the root selection; then the user selects a node.
 	selectionDoc.selectedQuery = selectionQueries[@"invoices"];
+	if (selectionDoc.selectedQuery != selectionQueries[@"invoices"]) {
+		fprintf(stderr, "FAIL: verified export: could not switch the selection while the review was open\n");
+		MADSmokeCloseProvisionedContext(selectionContext);
+		return 1;
+	}
+	NSString *selectionPath = [root stringByAppendingPathComponent:@"selection-captured.csv"];
 	error = nil;
-	if (!MADSmokePerformReviewedExport(selectionViewer, selectionDoc, selectionRoot, @"csv", selectionPath, &error) ||
-		![[NSData dataWithContentsOfFile:selectionPath] isEqualToData:MADSmokeExpectedCSV(selectionContext[@"report"], @"0")]) {
+	if (!MADSmokePerformCapturedReviewedExport(selectionViewer, rootReview, @"csv", selectionPath, &error) ||
+		![[NSData dataWithContentsOfFile:selectionPath] isEqualToData:MADSmokeExpectedCSV(selectionContext[@"report"], @"0")] ||
+		rootReview.query != selectionRoot || selectionDoc.selectedQuery != selectionQueries[@"invoices"]) {
 		fprintf(stderr, "FAIL: verified export: selection change exported the new selection or refused the reviewed one: %s\n", MADSmokeDescribeError(error).UTF8String);
 		MADSmokeCloseProvisionedContext(selectionContext);
 		return 1;
 	}
-	NSString *newSelectionPath = [root stringByAppendingPathComponent:@"selection-new.csv"];
 	RptqQuery *selectionInvoice = selectionQueries[@"invoices"];
-	NSString *selectionInvoiceKey = [MADVerifiedResultDelivery queryIdentifierForQuery:selectionInvoice document:selectionDoc.headlessDocument];
+	selectionDoc.selectedQuery = selectionInvoice;
 	error = nil;
-	if (!MADSmokePerformReviewedExport(selectionViewer, selectionDoc, selectionInvoice, @"csv", newSelectionPath, &error) ||
-		![[NSData dataWithContentsOfFile:newSelectionPath] isEqualToData:MADSmokeExpectedCSV(selectionContext[@"report"], selectionInvoiceKey)]) {
+	MADMacReviewedExport *invoiceReview = MADSmokeCaptureReviewedExport(selectionViewer, &error);
+	NSString *selectionInvoiceKey = [MADVerifiedResultDelivery queryIdentifierForQuery:selectionInvoice document:selectionDoc.headlessDocument];
+	if (invoiceReview == nil || invoiceReview.query != selectionInvoice ||
+		![invoiceReview.queryIdentifier isEqualToString:selectionInvoiceKey]) {
+		fprintf(stderr, "FAIL: verified export: panel-open leaf capture did not record the leaf query: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(selectionContext);
+		return 1;
+	}
+	selectionDoc.selectedQuery = selectionRoot;
+	NSString *newSelectionPath = [root stringByAppendingPathComponent:@"selection-new.csv"];
+	error = nil;
+	if (!MADSmokePerformCapturedReviewedExport(selectionViewer, invoiceReview, @"csv", newSelectionPath, &error) ||
+		![[NSData dataWithContentsOfFile:newSelectionPath] isEqualToData:MADSmokeExpectedCSV(selectionContext[@"report"], selectionInvoiceKey)] ||
+		selectionDoc.selectedQuery != selectionRoot) {
 		fprintf(stderr, "FAIL: verified export: new selection export failed: %s\n", MADSmokeDescribeError(error).UTF8String);
 		MADSmokeCloseProvisionedContext(selectionContext);
 		return 1;
 	}
+	fprintf(stderr, "IDENTITY: selection leaf captured kind=verified query=%s publication=%s generation=%s\n",
+			invoiceReview.queryIdentifier.UTF8String, invoiceReview.verifiedPublicationId.UTF8String,
+			invoiceReview.verifiedGeneration.UTF8String);
 	MADSmokeCloseProvisionedContext(selectionContext);
 	printf("PASS: verified export: a changed selection exports the captured reviewed selection only, never the new selection\n");
 
@@ -8430,6 +8556,14 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	MADMacViewerViewController *refreshViewer = refreshContext[@"viewer"];
 	RptqQuery *refreshRoot = refreshContext[@"rootQuery"];
 	refreshDoc.selectedQuery = refreshRoot;
+	error = nil;
+	MADMacReviewedExport *refreshReview = MADSmokeCaptureReviewedExport(refreshViewer, &error);
+	if (refreshReview == nil || refreshReview.selectionKind != MADMacReviewedExportSelectionKindVerified ||
+		![refreshReview.verifiedPublicationId isEqualToString:refreshContext[@"report"][@"publicationId"]]) {
+		fprintf(stderr, "FAIL: verified export: refresh panel-open capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(refreshContext);
+		return 1;
+	}
 	BOOL refreshOK = NO;
 	error = nil;
 	if (!MADSmokePerformDocumentRefresh(refreshDoc, &refreshOK, &error) || !refreshOK) {
@@ -8440,19 +8574,20 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	NSString *refreshSentinel = [root stringByAppendingPathComponent:@"refresh-sentinel.csv"];
 	[@"pre-existing destination sentinel\n" writeToFile:refreshSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 	error = nil;
-	BOOL refreshExported = MADSmokePerformReviewedExport(refreshViewer, refreshDoc, refreshRoot, @"csv", refreshSentinel, &error);
-	if (refreshExported || error == nil ||
+	BOOL refreshExported = MADSmokePerformCapturedReviewedExport(refreshViewer, refreshReview, @"csv", refreshSentinel, &error);
+	NSString *refreshReason = MADSmokeErrorReason(error);
+	if (refreshExported || error == nil || ![refreshReason isEqualToString:@"verified_delivery_retired"] ||
 		![[NSString stringWithContentsOfFile:refreshSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
 		MADSmokeDirectoryHasExportStaging(root) ||
 		([refreshViewer exportReadinessErrorWithResult:nil] == nil)) {
-		fprintf(stderr, "FAIL: verified export: refresh did not retire the verified result cleanly (exported=%d err=%s)\n",
-				refreshExported, MADSmokeDescribeError(error).UTF8String);
+		fprintf(stderr, "FAIL: verified export: refresh did not retire the verified result cleanly (exported=%d reason=%s err=%s)\n",
+				refreshExported, refreshReason.UTF8String, MADSmokeDescribeError(error).UTF8String);
 		MADSmokeCloseProvisionedContext(refreshContext);
 		return 1;
 	}
 	MADVerifiedResultDelivery *refreshDelivery = [refreshContext[@"provider"] deliveries].firstObject;
-	if (refreshDelivery == nil || !refreshDelivery.isClosed) {
-		fprintf(stderr, "FAIL: verified export: refresh did not close the verified delivery\n");
+	if (refreshDelivery == nil || !refreshDelivery.isClosed || [refreshContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: refresh did not close the verified delivery or changed provider calls\n");
 		MADSmokeCloseProvisionedContext(refreshContext);
 		return 1;
 	}
@@ -8468,38 +8603,56 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	MADMacDocument *failedRefreshDoc = failedRefreshContext[@"document"];
 	MADMacViewerViewController *failedRefreshViewer = failedRefreshContext[@"viewer"];
 	RptqQuery *failedRefreshRoot = failedRefreshContext[@"rootQuery"];
-	NSString *failedDir = failedRefreshContext[@"fixture"][@"directory"];
+	failedRefreshDoc.selectedQuery = failedRefreshRoot;
+	error = nil;
+	MADMacReviewedExport *failedReview = MADSmokeCaptureReviewedExport(failedRefreshViewer, &error);
+	if (failedReview == nil || failedReview.selectionKind != MADMacReviewedExportSelectionKindVerified ||
+		![failedReview.verifiedPublicationId isEqualToString:failedRefreshContext[@"report"][@"publicationId"]]) {
+		fprintf(stderr, "FAIL: verified export: failed-refresh panel-open capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(failedRefreshContext);
+		return 1;
+	}
 	NSDictionary *failedSources = failedRefreshContext[@"fixture"][@"sources"];
 	NSMutableArray<NSArray<NSString *> *> *movedSources = [NSMutableArray array];
 	for (NSString *sourcePath in failedSources.allValues) {
 		NSString *away = [sourcePath stringByAppendingString:@".away"];
-		if ([[NSFileManager defaultManager] moveItemAtPath:sourcePath toPath:away error:NULL]) {
-			[movedSources addObject:@[sourcePath, away]];
+		if (![[NSFileManager defaultManager] moveItemAtPath:sourcePath toPath:away error:NULL]) {
+			fprintf(stderr, "FAIL: verified export: failed-refresh source move did not succeed for %s\n", sourcePath.UTF8String);
+			MADSmokeCloseProvisionedContext(failedRefreshContext);
+			return 1;
 		}
+		[movedSources addObject:@[sourcePath, away]];
+	}
+	if (movedSources.count != failedSources.count || movedSources.count != 3) {
+		fprintf(stderr, "FAIL: verified export: failed-refresh source move count mismatch (%lu/%lu)\n",
+				(unsigned long)movedSources.count, (unsigned long)failedSources.count);
+		MADSmokeCloseProvisionedContext(failedRefreshContext);
+		return 1;
 	}
 	BOOL failedRefreshOK = YES;
 	error = nil;
 	BOOL failedRefreshCompleted = MADSmokePerformDocumentRefresh(failedRefreshDoc, &failedRefreshOK, &error);
+	BOOL restoredAllSources = YES;
 	for (NSArray<NSString *> *pair in movedSources) {
-		[[NSFileManager defaultManager] moveItemAtPath:pair[1] toPath:pair[0] error:NULL];
+		if (![[NSFileManager defaultManager] moveItemAtPath:pair[1] toPath:pair[0] error:NULL]) restoredAllSources = NO;
 	}
-	(void)failedDir;
-	if (!failedRefreshCompleted || failedRefreshOK || error == nil) {
-		fprintf(stderr, "FAIL: verified export: refresh with unavailable sources did not fail\n");
+	if (!failedRefreshCompleted || failedRefreshOK || error == nil || !restoredAllSources) {
+		fprintf(stderr, "FAIL: verified export: refresh with unavailable sources did not fail or sources were not restored\n");
 		MADSmokeCloseProvisionedContext(failedRefreshContext);
 		return 1;
 	}
 	MADVerifiedResultDelivery *failedRefreshDelivery = [failedRefreshContext[@"provider"] deliveries].firstObject;
-	if (failedRefreshDelivery == nil || failedRefreshDelivery.isClosed) {
+	if (failedRefreshDelivery == nil || failedRefreshDelivery.isClosed ||
+		failedRefreshDelivery.handle.isClosed || failedRefreshDelivery.handle.isInvalidated) {
 		fprintf(stderr, "FAIL: verified export: failed refresh retired the pinned verified delivery\n");
 		MADSmokeCloseProvisionedContext(failedRefreshContext);
 		return 1;
 	}
-	failedRefreshDoc.selectedQuery = failedRefreshRoot;
 	NSString *failedRefreshOut = [root stringByAppendingPathComponent:@"failed-refresh-pinned.csv"];
 	error = nil;
-	if (!MADSmokePerformReviewedExport(failedRefreshViewer, failedRefreshDoc, failedRefreshRoot, @"csv", failedRefreshOut, &error) ||
-		![[NSData dataWithContentsOfFile:failedRefreshOut] isEqualToData:MADSmokeExpectedCSV(failedRefreshContext[@"report"], @"0")]) {
+	if (!MADSmokePerformCapturedReviewedExport(failedRefreshViewer, failedReview, @"csv", failedRefreshOut, &error) ||
+		![[NSData dataWithContentsOfFile:failedRefreshOut] isEqualToData:MADSmokeExpectedCSV(failedRefreshContext[@"report"], @"0")] ||
+		[failedRefreshContext[@"provider"] callCount] != 1) {
 		fprintf(stderr, "FAIL: verified export: pinned original was not exportable after a failed refresh: %s\n", MADSmokeDescribeError(error).UTF8String);
 		MADSmokeCloseProvisionedContext(failedRefreshContext);
 		return 1;
@@ -8517,6 +8670,13 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	MADMacViewerViewController *closeViewer = closeContext[@"viewer"];
 	RptqQuery *closeRoot = closeContext[@"rootQuery"];
 	closeDoc.selectedQuery = closeRoot;
+	error = nil;
+	MADMacReviewedExport *closeReview = MADSmokeCaptureReviewedExport(closeViewer, &error);
+	if (closeReview == nil || closeReview.selectionKind != MADMacReviewedExportSelectionKindVerified) {
+		fprintf(stderr, "FAIL: verified export: close panel-open capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(closeContext);
+		return 1;
+	}
 	MADVerifiedResultDelivery *closeDelivery = [closeContext[@"provider"] deliveries].firstObject;
 	[closeContext[@"windowController"] close];
 	[closeDoc updateChangeCount:NSChangeCleared];
@@ -8524,14 +8684,16 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	NSString *closeSentinel = [root stringByAppendingPathComponent:@"close-sentinel.csv"];
 	[@"pre-existing destination sentinel\n" writeToFile:closeSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 	error = nil;
-	BOOL closeExported = MADSmokePerformReviewedExport(closeViewer, closeDoc, closeRoot, @"csv", closeSentinel, &error);
-	if (closeExported || error == nil || closeDelivery == nil || !closeDelivery.isClosed ||
+	BOOL closeExported = MADSmokePerformCapturedReviewedExport(closeViewer, closeReview, @"csv", closeSentinel, &error);
+	NSString *closeReason = MADSmokeErrorReason(error);
+	if (closeExported || error == nil || closeReason.length == 0 || closeDelivery == nil || !closeDelivery.isClosed ||
 		![[NSString stringWithContentsOfFile:closeSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
-		MADSmokeDirectoryHasExportStaging(root)) {
-		fprintf(stderr, "FAIL: verified export: close did not invalidate the verified delivery cleanly (exported=%d err=%s)\n",
-				closeExported, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeDirectoryHasExportStaging(root) || [closeContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: close did not invalidate the verified delivery cleanly (exported=%d reason=%s err=%s)\n",
+				closeExported, closeReason.UTF8String, MADSmokeDescribeError(error).UTF8String);
 		return 1;
 	}
+	fprintf(stderr, "STAGE: close refusal reason=%s\n", closeReason.UTF8String);
 	NSDictionary *saveAsContext = MADSmokeProvisionedContext(root, @"SaveAsInvalidation", mad, messages, repoRoot, trusted, @[], &error);
 	if (saveAsContext == nil) {
 		fprintf(stderr, "FAIL: verified export: Save As fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
@@ -8541,6 +8703,13 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	MADMacViewerViewController *saveAsViewer = saveAsContext[@"viewer"];
 	RptqQuery *saveAsRoot = saveAsContext[@"rootQuery"];
 	saveAsDoc.selectedQuery = saveAsRoot;
+	error = nil;
+	MADMacReviewedExport *saveAsReview = MADSmokeCaptureReviewedExport(saveAsViewer, &error);
+	if (saveAsReview == nil || saveAsReview.selectionKind != MADMacReviewedExportSelectionKindVerified) {
+		fprintf(stderr, "FAIL: verified export: Save As panel-open capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(saveAsContext);
+		return 1;
+	}
 	MADVerifiedResultDelivery *saveAsDelivery = [saveAsContext[@"provider"] deliveries].firstObject;
 	NSString *copyPath = [root stringByAppendingPathComponent:@"VerifiedCopy.mad"];
 	error = nil;
@@ -8552,15 +8721,17 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	NSString *saveAsSentinel = [root stringByAppendingPathComponent:@"saveas-sentinel.csv"];
 	[@"pre-existing destination sentinel\n" writeToFile:saveAsSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 	error = nil;
-	BOOL saveAsExported = MADSmokePerformReviewedExport(saveAsViewer, saveAsDoc, saveAsRoot, @"csv", saveAsSentinel, &error);
-	if (saveAsExported || error == nil || saveAsDelivery == nil || !saveAsDelivery.isClosed ||
+	BOOL saveAsExported = MADSmokePerformCapturedReviewedExport(saveAsViewer, saveAsReview, @"csv", saveAsSentinel, &error);
+	NSString *saveAsReason = MADSmokeErrorReason(error);
+	if (saveAsExported || error == nil || saveAsReason.length == 0 || saveAsDelivery == nil || !saveAsDelivery.isClosed ||
 		![[NSString stringWithContentsOfFile:saveAsSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
-		MADSmokeDirectoryHasExportStaging(root)) {
-		fprintf(stderr, "FAIL: verified export: Save As did not invalidate the verified delivery cleanly (exported=%d err=%s)\n",
-				saveAsExported, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeDirectoryHasExportStaging(root) || [saveAsContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: Save As did not invalidate the verified delivery cleanly (exported=%d reason=%s err=%s)\n",
+				saveAsExported, saveAsReason.UTF8String, MADSmokeDescribeError(error).UTF8String);
 		MADSmokeCloseProvisionedContext(saveAsContext);
 		return 1;
 	}
+	fprintf(stderr, "STAGE: save-as refusal reason=%s\n", saveAsReason.UTF8String);
 	MADSmokeCloseProvisionedContext(saveAsContext);
 	NSDictionary *secondContext = MADSmokeProvisionedContext(root, @"UnaffectedSecond", mad, messages, repoRoot, trusted, @[], &error);
 	if (secondContext == nil) {
@@ -8571,12 +8742,17 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	MADMacViewerViewController *secondViewer = secondContext[@"viewer"];
 	RptqQuery *secondRoot = secondContext[@"rootQuery"];
 	secondDoc.selectedQuery = secondRoot;
+	error = nil;
+	MADMacReviewedExport *secondReview = MADSmokeCaptureReviewedExport(secondViewer, &error);
 	MADVerifiedResultDelivery *secondDelivery = [secondContext[@"provider"] deliveries].firstObject;
 	NSString *secondPath = [root stringByAppendingPathComponent:@"second-doc.csv"];
 	error = nil;
-	if (secondDelivery == nil || secondDelivery.isClosed ||
-		!MADSmokePerformReviewedExport(secondViewer, secondDoc, secondRoot, @"csv", secondPath, &error) ||
-		![[NSData dataWithContentsOfFile:secondPath] isEqualToData:MADSmokeExpectedCSV(secondContext[@"report"], @"0")]) {
+	if (secondDelivery == nil || secondDelivery.isClosed || secondReview == nil ||
+		secondReview.selectionKind != MADMacReviewedExportSelectionKindVerified ||
+		![secondReview.verifiedPublicationId isEqualToString:secondContext[@"report"][@"publicationId"]] ||
+		!MADSmokePerformCapturedReviewedExport(secondViewer, secondReview, @"csv", secondPath, &error) ||
+		![[NSData dataWithContentsOfFile:secondPath] isEqualToData:MADSmokeExpectedCSV(secondContext[@"report"], @"0")] ||
+		[secondContext[@"provider"] callCount] != 1) {
 		fprintf(stderr, "FAIL: verified export: unaffected second document could not export: %s\n", MADSmokeDescribeError(error).UTF8String);
 		MADSmokeCloseProvisionedContext(secondContext);
 		return 1;
@@ -8666,11 +8842,12 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	error = nil;
 	BOOL lateExported = MADSmokePerformReviewedExport(lateViewer, lateDoc, lateRoot, @"csv", lateSentinel, &error);
 	MADVerifiedRowAccessSetTestInterlock(nil);
-	if (lateExported || error == nil || lateFired != 1 ||
+	NSString *lateReason = MADSmokeErrorReason(error);
+	if (lateExported || error == nil || lateFired != 1 || ![lateReason isEqualToString:@"verified_delivery_closed"] ||
 		![[NSString stringWithContentsOfFile:lateSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
 		MADSmokeDirectoryHasExportStaging(root)) {
-		fprintf(stderr, "FAIL: verified export: late invalidation was not refused cleanly (exported=%d fired=%ld err=%s)\n",
-				lateExported, (long)lateFired, MADSmokeDescribeError(error).UTF8String);
+		fprintf(stderr, "FAIL: verified export: late invalidation was not refused cleanly (exported=%d fired=%ld reason=%s err=%s)\n",
+				lateExported, (long)lateFired, lateReason.UTF8String, MADSmokeDescribeError(error).UTF8String);
 		MADSmokeCloseProvisionedContext(lateContext);
 		return 1;
 	}
@@ -8699,6 +8876,7 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	error = nil;
 	BOOL cancelExported = MADSmokePerformReviewedExport(cancelViewer, cancelDoc, cancelRoot, @"csv", cancelSentinel, &error);
 	if (cancelExported || error == nil || cancelFired != 1 ||
+		![error.domain isEqualToString:@"MADReportExport"] || error.code != 11 ||
 		![[NSString stringWithContentsOfFile:cancelSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
 		MADSmokeDirectoryHasExportStaging(root)) {
 		fprintf(stderr, "FAIL: verified export: late cancellation was not refused cleanly (exported=%d fired=%ld err=%s)\n",
@@ -8710,17 +8888,35 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	error = nil;
 	BOOL cancelNewExported = MADSmokePerformReviewedExport(cancelViewer, cancelDoc, cancelRoot, @"csv", cancelNew, &error);
 	MADVerifiedRowAccessSetTestInterlock(nil);
-	if (cancelNewExported || error == nil || [[NSFileManager defaultManager] fileExistsAtPath:cancelNew] ||
+	if (cancelNewExported || error == nil || ![error.domain isEqualToString:@"MADReportExport"] || error.code != 11 ||
+		[[NSFileManager defaultManager] fileExistsAtPath:cancelNew] ||
 		MADSmokeDirectoryHasExportStaging(root)) {
 		fprintf(stderr, "FAIL: verified export: late cancellation left a new destination or staging file (exported=%d err=%s)\n",
 				cancelNewExported, MADSmokeDescribeError(error).UTF8String);
 		MADSmokeCloseProvisionedContext(cancelContext);
 		return 1;
 	}
+	NSString *cancelCleanPath = [root stringByAppendingPathComponent:@"cancel-clean.csv"];
+	error = nil;
+	MADVerifiedResult *cancelHandle = [cancelContext[@"provider"] handles].firstObject;
+	if (!MADSmokePerformReviewedExport(cancelViewer, cancelDoc, cancelRoot, @"csv", cancelCleanPath, &error) ||
+		![[NSData dataWithContentsOfFile:cancelCleanPath] isEqualToData:MADSmokeExpectedCSV(cancelContext[@"report"], @"0")] ||
+		cancelHandle.isInvalidated || cancelHandle.isClosed ||
+		[cancelContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: post-staging cancellation did not leave the handle usable (invalid=%d closed=%d calls=%ld err=%s)\n",
+				cancelHandle.isInvalidated, cancelHandle.isClosed, (long)[cancelContext[@"provider"] callCount],
+				MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(cancelContext);
+		return 1;
+	}
 	MADSmokeCloseProvisionedContext(cancelContext);
+	if (!MADSmokeProviderTeardownClean(cancelContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: post-staging cancellation teardown leaked handle state\n");
+		return 1;
+	}
 	printf("PASS: verified export: late invalidation and cancellation after staging preserve the destination, create no new destination and remove staging\n");
 
-	// --- Distinguishable decoy: verified rows win offline, no ordinary lookup ---
+	// --- Panel-open review identity: ordinary A captured before B is provisioned ---
 	NSDictionary *decoyFixture = MADSmokeBuildComposedFixture(root, @"Decoy", mad, messages, &error);
 	if (decoyFixture == nil) {
 		fprintf(stderr, "FAIL: verified export: decoy fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
@@ -8748,7 +8944,28 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 		fprintf(stderr, "FAIL: verified export: decoy ordinary result missing\n");
 		return 1;
 	}
-	// Change the source data to B; the in-memory ordinary result A is now a decoy.
+	decoyDoc.selectedQuery = decoyRoot;
+	error = nil;
+	MADMacReviewedExport *ordinaryReview = MADSmokeCaptureReviewedExport(decoyViewer, &error);
+	NSString *ordinaryAPath = [root stringByAppendingPathComponent:@"decoy-ordinary-a.csv"];
+	error = nil;
+	BOOL ordinaryControlExported = ordinaryReview != nil &&
+		ordinaryReview.selectionKind == MADMacReviewedExportSelectionKindOrdinary &&
+		ordinaryReview.ordinaryResult == decoyDisplayed &&
+		ordinaryReview.verifiedDelivery == nil &&
+		ordinaryReview.query == decoyRoot &&
+		MADSmokePerformCapturedReviewedExport(decoyViewer, ordinaryReview, @"csv", ordinaryAPath, &error);
+	NSData *ordinaryABytes = [NSData dataWithContentsOfFile:ordinaryAPath];
+	NSString *ordinaryAText = ordinaryABytes != nil ? [[NSString alloc] initWithData:ordinaryABytes encoding:NSUTF8StringEncoding] : nil;
+	if (!ordinaryControlExported || ordinaryAText == nil ||
+		![ordinaryAText containsString:@"100.00"] || [ordinaryAText containsString:@"777.00"]) {
+		fprintf(stderr, "FAIL: verified export: ordinary captured review control did not export exact A: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	fprintf(stderr, "IDENTITY: ordinary review captured kind=ordinary query=%s result=%s namespace=%lu provider=nil\n",
+			ordinaryReview.queryIdentifier.UTF8String, ordinaryReview.ordinaryResultIdentifier.UTF8String,
+			(unsigned long)ordinaryReview.cacheNamespaceHash);
+	// Change the source data to B; the in-memory ordinary result A remains loaded as a decoy.
 	if (!MADSmokeExecuteSQLite([NSURL fileURLWithPath:decoyFixture[@"sources"][@"invoices"]], @[
 			@"UPDATE amounts SET amount = '777.00' WHERE id = 1;",
 			@"UPDATE amounts SET amount = '888.00' WHERE id = 2;",
@@ -8775,32 +8992,89 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	decoyProvider.publicationId = decoyReport[@"publicationId"];
 	decoyProvider.facts = decoyFacts;
 	[decoyDoc setVerifiedDeliveryProvider:decoyProvider];
-	// The verified export is offline: remove the SQLite sources before exporting.
+	NSString *ordinaryRefusalPath = [root stringByAppendingPathComponent:@"decoy-ordinary-refused.csv"];
+	[@"pre-existing destination sentinel\n" writeToFile:ordinaryRefusalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	error = nil;
+	BOOL ordinaryAccepted = MADSmokePerformCapturedReviewedExport(decoyViewer, ordinaryReview, @"csv", ordinaryRefusalPath, &error);
+	NSString *ordinaryReason = MADSmokeErrorReason(error);
+	if (ordinaryAccepted || error == nil || ![ordinaryReason isEqualToString:@"selection_kind_changed"] ||
+		![[NSString stringWithContentsOfFile:ordinaryRefusalPath encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || decoyProvider.callCount != 0) {
+		fprintf(stderr, "FAIL: verified export: ordinary A review accepted B or was refused at the wrong stage (exported=%d reason=%s calls=%ld err=%s)\n",
+				ordinaryAccepted, ordinaryReason.UTF8String, (long)decoyProvider.callCount, MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: ordinary-A-before-B refusal reason=%s providerCalls=%ld sentinelPreserved=1\n",
+			ordinaryReason.UTF8String, (long)decoyProvider.callCount);
+	NSString *ordinaryAbsentPath = [root stringByAppendingPathComponent:@"decoy-ordinary-absent.csv"];
+	error = nil;
+	BOOL ordinaryAbsentExported = MADSmokePerformCapturedReviewedExport(decoyViewer, ordinaryReview, @"csv", ordinaryAbsentPath, &error);
+	if (ordinaryAbsentExported || error == nil ||
+		![[NSFileManager defaultManager] fileExistsAtPath:ordinaryAbsentPath] == NO ||
+		![MADSmokeErrorReason(error) isEqualToString:@"selection_kind_changed"] ||
+		decoyProvider.callCount != 0 || MADSmokeDirectoryHasExportStaging(root)) {
+		fprintf(stderr, "FAIL: verified export: ordinary A refusal created an output at the absent path (exported=%d exists=%d err=%s)\n",
+				ordinaryAbsentExported, [[NSFileManager defaultManager] fileExistsAtPath:ordinaryAbsentPath],
+				MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+
+	// --- Explicit verified B review while ordinary A remains a distinguishable decoy ---
+	if ([decoyDoc resultForQuery:decoyRoot] != decoyDisplayed) {
+		fprintf(stderr, "FAIL: verified export: ordinary A decoy was not retained as the displayed ordinary result\n");
+		return 1;
+	}
 	NSMutableArray<NSArray<NSString *> *> *movedDecoySources = [NSMutableArray array];
 	for (NSString *sourcePath in [decoyFixture[@"sources"] allValues]) {
 		NSString *away = [sourcePath stringByAppendingString:@".away"];
-		if ([[NSFileManager defaultManager] moveItemAtPath:sourcePath toPath:away error:NULL]) {
-			[movedDecoySources addObject:@[sourcePath, away]];
+		if (![[NSFileManager defaultManager] moveItemAtPath:sourcePath toPath:away error:NULL]) {
+			fprintf(stderr, "FAIL: verified export: decoy source move did not succeed for %s\n", sourcePath.UTF8String);
+			return 1;
 		}
+		[movedDecoySources addObject:@[sourcePath, away]];
 	}
+	if (movedDecoySources.count != 3) {
+		fprintf(stderr, "FAIL: verified export: decoy source move count mismatch\n");
+		return 1;
+	}
+	error = nil;
+	MADMacReviewedExport *verifiedReview = MADSmokeCaptureReviewedExport(decoyViewer, &error);
+	if (verifiedReview == nil || verifiedReview.selectionKind != MADMacReviewedExportSelectionKindVerified ||
+		verifiedReview.ordinaryResult != nil ||
+		![verifiedReview.queryIdentifier isEqualToString:@"0"] ||
+		![verifiedReview.verifiedPublicationId isEqualToString:decoyReport[@"publicationId"]] ||
+		![verifiedReview.verifiedGeneration isEqualToString:decoyReport[@"entries"][@"0"][@"generation"]] ||
+		verifiedReview.verifiedSourceContext == nil ||
+		decoyProvider.callCount != 1) {
+		fprintf(stderr, "FAIL: verified export: verified B panel-open capture did not record verified identity (review=%p calls=%ld err=%s)\n",
+				verifiedReview, (long)decoyProvider.callCount, MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	fprintf(stderr, "IDENTITY: verified decoy review captured kind=verified query=%s publication=%s generation=%s ordinaryResult=nil\n",
+			verifiedReview.queryIdentifier.UTF8String, verifiedReview.verifiedPublicationId.UTF8String,
+			verifiedReview.verifiedGeneration.UTF8String);
 	decoyDoc.selectedQuery = decoyRoot;
 	NSString *decoyOut = [root stringByAppendingPathComponent:@"decoy.csv"];
 	error = nil;
-	BOOL decoyExported = MADSmokePerformReviewedExport(decoyViewer, decoyDoc, decoyRoot, @"csv", decoyOut, &error);
+	BOOL decoyExported = MADSmokePerformCapturedReviewedExport(decoyViewer, verifiedReview, @"csv", decoyOut, &error);
 	NSData *decoyActual = [NSData dataWithContentsOfFile:decoyOut];
 	NSString *decoyText = decoyActual != nil ? [[NSString alloc] initWithData:decoyActual encoding:NSUTF8StringEncoding] : nil;
+	BOOL decoyRestored = YES;
 	for (NSArray<NSString *> *pair in movedDecoySources) {
-		[[NSFileManager defaultManager] moveItemAtPath:pair[1] toPath:pair[0] error:NULL];
+		if (![[NSFileManager defaultManager] moveItemAtPath:pair[1] toPath:pair[0] error:NULL]) decoyRestored = NO;
 	}
 	if (!decoyExported || error != nil || decoyActual == nil ||
 		![decoyActual isEqualToData:MADSmokeExpectedCSV(decoyReport, @"0")] ||
 		![decoyText containsString:@"777.00"] || [decoyText containsString:@"100.00"] ||
-		decoyProvider.callCount != 1) {
-		fprintf(stderr, "FAIL: verified export: decoy export did not use verified rows offline (exported=%d calls=%ld err=%s got=%s)\n",
-				decoyExported, (long)decoyProvider.callCount, MADSmokeDescribeError(error).UTF8String,
+		decoyProvider.callCount != 1 || !decoyRestored) {
+		fprintf(stderr, "FAIL: verified export: explicit verified B review did not export exact B offline (exported=%d calls=%ld restored=%d err=%s got=%s)\n",
+				decoyExported, (long)decoyProvider.callCount, decoyRestored, MADSmokeDescribeError(error).UTF8String,
 				decoyText.UTF8String ?: "");
 		return 1;
 	}
+	fprintf(stderr, "EXPORTED: verified decoy export publication=%s generation=%s bytes=%lu sha=%s\n",
+			verifiedReview.verifiedPublicationId.UTF8String, verifiedReview.verifiedGeneration.UTF8String,
+			(unsigned long)decoyActual.length, MADSmokeDigestAtPath(decoyOut).UTF8String ?: "");
 	MADVerifiedResult *decoyHandle = decoyProvider.handles.firstObject;
 	MADVerifiedResultDelivery *decoyDelivery = decoyProvider.deliveries.firstObject;
 	[decoyWindow close];
@@ -8812,7 +9086,839 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 		fprintf(stderr, "FAIL: verified export: decoy teardown leaked handle/leases/pins\n");
 		return 1;
 	}
-	printf("PASS: verified export: distinguishable decoy displayed rows never substituted for the verified rows offline, one provider call, clean teardown\n");
+	printf("PASS: verified export: ordinary A review refuses B without provider lookup; explicit verified B review exports exact B offline with no ordinary row substitution\n");
+
+	// --- Verified A captured, then distinct valid B (same shape and query ID) before completion ---
+	NSDictionary *abFixture = MADSmokeBuildComposedFixture(root, @"VerifiedAB", mad, messages, &error);
+	NSString *abDocPath = abFixture[@"documentPath"];
+	if (abFixture == nil || MADSmokeRunMad(mad, @[@"refresh", abDocPath, @"--json"], abFixture[@"directory"], @"verified-ab-refresh.log", messages) != 0) {
+		fprintf(stderr, "FAIL: verified export: verified A/B fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	NSString *abCache = MADSmokeSharedCacheDirectory(abDocPath, mad, abFixture[@"directory"], messages, &error);
+	NSDictionary *abFactsA = MADSmokeVerifiedFacts(abDocPath, trusted, &error);
+	NSDictionary *abReportA = abFactsA != nil ? MADSmokeBuildVerifiedStaging(repoRoot, abFixture, abCache,
+		[root stringByAppendingPathComponent:@"verified-ab-a"], abFactsA, @[], &error) : nil;
+	if (!MADSmokeExecuteSQLite([NSURL fileURLWithPath:abFixture[@"sources"][@"invoices"]], @[
+			@"UPDATE amounts SET amount = '777.00' WHERE id = 1;",
+			@"UPDATE amounts SET amount = '888.00' WHERE id = 2;",
+			@"UPDATE amounts SET amount = '999.00' WHERE id = 3;"])) {
+		fprintf(stderr, "FAIL: verified export: verified A/B source change failed\n");
+		return 1;
+	}
+	NSDictionary *abFactsB = MADSmokeVerifiedFacts(abDocPath, trusted, &error);
+	NSDictionary *abReportB = (abReportA != nil && abFactsB != nil) ? MADSmokeBuildVerifiedStaging(repoRoot, abFixture, abCache,
+		[root stringByAppendingPathComponent:@"verified-ab-b"], abFactsB, @[], &error) : nil;
+	NSData *abExpectedA = abReportA != nil ? MADSmokeExpectedCSV(abReportA, @"0") : nil;
+	NSData *abExpectedB = abReportB != nil ? MADSmokeExpectedCSV(abReportB, @"0") : nil;
+	NSString *abExpectedAText = abExpectedA != nil ? [[NSString alloc] initWithData:abExpectedA encoding:NSUTF8StringEncoding] : nil;
+	NSString *abExpectedBText = abExpectedB != nil ? [[NSString alloc] initWithData:abExpectedB encoding:NSUTF8StringEncoding] : nil;
+	NSArray<NSString *> *abLinesA = [abExpectedAText componentsSeparatedByString:@"\r\n"];
+	NSArray<NSString *> *abLinesB = [abExpectedBText componentsSeparatedByString:@"\r\n"];
+	NSString *abGenA = abReportA != nil ? abReportA[@"entries"][@"0"][@"generation"] : nil;
+	NSString *abGenB = abReportB != nil ? abReportB[@"entries"][@"0"][@"generation"] : nil;
+	if (abReportA == nil || abReportB == nil || abExpectedA == nil || abExpectedB == nil ||
+		[abExpectedA isEqualToData:abExpectedB] ||
+		![abLinesA.firstObject isEqualToString:abLinesB.firstObject] ||
+		abLinesA.count != abLinesB.count ||
+		![abReportA[@"publicationId"] isEqualToString:abReportB[@"publicationId"]] == NO ||
+		abGenA == nil || abGenB == nil || [abGenA isEqualToString:abGenB] ||
+		!MADSmokeProvisionVerifiedPublication(abReportA[@"files"], abCache, &error)) {
+		fprintf(stderr, "FAIL: verified export: verified A/B fixtures were not same-shape distinct publications: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADSmokeVerifiedProvider *providerA = [[MADSmokeVerifiedProvider alloc] init];
+	providerA.documentPath = abDocPath;
+	providerA.cacheDirectoryPath = abCache;
+	providerA.documentSha256 = abReportA[@"documentSha256"];
+	providerA.publicationId = abReportA[@"publicationId"];
+	providerA.facts = abFactsA;
+	MADMacDocument *docA = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:abDocPath]
+																   ofType:@"com.everydayapps.mad"
+											 verifiedDeliveryProvider:providerA
+																	error:&error];
+	if (docA == nil) {
+		fprintf(stderr, "FAIL: verified export: verified A document open failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	[docA makeWindowControllers];
+	MADMacWindowController *wcA = docA.windowControllers.firstObject;
+	MADMacViewerViewController *viewerA = wcA.viewerViewController;
+	RptqQuery *rootA = docA.reportQuery;
+	docA.selectedQuery = rootA;
+	MADDataResult *ordinaryResultA = [docA resultForQuery:rootA];
+	error = nil;
+	MADMacReviewedExport *reviewA0 = MADSmokeCaptureReviewedExport(viewerA, &error);
+	if (ordinaryResultA != nil || reviewA0 == nil ||
+		reviewA0.selectionKind != MADMacReviewedExportSelectionKindVerified ||
+		reviewA0.ordinaryResult != nil ||
+		![reviewA0.verifiedPublicationId isEqualToString:abReportA[@"publicationId"]] ||
+		![reviewA0.verifiedGeneration isEqualToString:abGenA] ||
+		reviewA0.verifiedSourceContext == nil || providerA.callCount != 1) {
+		fprintf(stderr, "FAIL: verified export: provider-only verified A capture failed (ordinaryNil=%d calls=%ld err=%s)\n",
+				ordinaryResultA == nil, (long)providerA.callCount, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(@{ @"windowController": wcA, @"document": docA });
+		return 1;
+	}
+	NSMutableArray<NSArray<NSString *> *> *movedABSources = [NSMutableArray array];
+	if (!MADSmokeMoveSourcesAway(abFixture[@"sources"], movedABSources)) {
+		fprintf(stderr, "FAIL: verified export: verified A/B source move did not succeed\n");
+		MADSmokeCloseProvisionedContext(@{ @"windowController": wcA, @"document": docA });
+		return 1;
+	}
+	NSString *abControlAPath = [root stringByAppendingPathComponent:@"verified-a-control.csv"];
+	error = nil;
+	if (!MADSmokePerformCapturedReviewedExport(viewerA, reviewA0, @"csv", abControlAPath, &error) ||
+		![[NSData dataWithContentsOfFile:abControlAPath] isEqualToData:abExpectedA] || providerA.callCount != 1) {
+		fprintf(stderr, "FAIL: verified export: provider-only verified A export failed offline: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeRestoreMovedSources(movedABSources);
+		MADSmokeCloseProvisionedContext(@{ @"windowController": wcA, @"document": docA });
+		return 1;
+	}
+	fprintf(stderr, "IDENTITY: verified A captured kind=verified ordinaryResult=nil query=0 publication=%s generation=%s\n",
+			reviewA0.verifiedPublicationId.UTF8String, reviewA0.verifiedGeneration.UTF8String);
+	error = nil;
+	MADMacReviewedExport *reviewA = MADSmokeCaptureReviewedExport(viewerA, &error);
+	if (reviewA == nil || reviewA.selectionKind != MADMacReviewedExportSelectionKindVerified ||
+		![reviewA.verifiedPublicationId isEqualToString:abReportA[@"publicationId"]] ||
+		![reviewA.verifiedGeneration isEqualToString:abGenA] || providerA.callCount != 1) {
+		fprintf(stderr, "FAIL: verified export: second verified A capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeRestoreMovedSources(movedABSources);
+		MADSmokeCloseProvisionedContext(@{ @"windowController": wcA, @"document": docA });
+		return 1;
+	}
+	if (!MADSmokeWriteVerifiedPublicationFiles(abReportB[@"files"], abCache, &error)) {
+		fprintf(stderr, "FAIL: verified export: verified B publication write failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeRestoreMovedSources(movedABSources);
+		MADSmokeCloseProvisionedContext(@{ @"windowController": wcA, @"document": docA });
+		return 1;
+	}
+	NSString *abAfterBPath = [root stringByAppendingPathComponent:@"verified-a-with-b-current.csv"];
+	error = nil;
+	BOOL abAfterExported = MADSmokePerformCapturedReviewedExport(viewerA, reviewA, @"csv", abAfterBPath, &error);
+	NSData *abAfterData = [NSData dataWithContentsOfFile:abAfterBPath];
+	BOOL abAfterExactA = abAfterExported && abAfterData != nil && [abAfterData isEqualToData:abExpectedA] &&
+		![abAfterData isEqualToData:abExpectedB];
+	BOOL abAfterRefused = !abAfterExported && error != nil && abAfterData == nil &&
+		MADSmokeErrorReason(error).length > 0 && MADSmokeDirectoryHasExportStaging(root) == NO;
+	if (!abAfterExactA && !abAfterRefused) {
+		fprintf(stderr, "FAIL: verified export: verified A with distinct B current neither exported pinned A nor refused cleanly (exported=%d err=%s)\n",
+				abAfterExported, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeRestoreMovedSources(movedABSources);
+		MADSmokeCloseProvisionedContext(@{ @"windowController": wcA, @"document": docA });
+		return 1;
+	}
+	fprintf(stderr, "STAGE: verified-A-with-B-current outcome=%s reason=%s publication=%s generation=%s\n",
+			abAfterExactA ? "pinned-A" : "refused", abAfterExactA ? "(none)" : MADSmokeErrorReason(error).UTF8String,
+			reviewA.verifiedPublicationId.UTF8String, reviewA.verifiedGeneration.UTF8String);
+	[wcA close];
+	[docA updateChangeCount:NSChangeCleared];
+	[docA close];
+	if (!MADSmokeProviderTeardownClean(providerA)) {
+		fprintf(stderr, "FAIL: verified export: verified A teardown leaked delivery/handle state\n");
+		MADSmokeRestoreMovedSources(movedABSources);
+		return 1;
+	}
+	// Fresh independent review of B: exact B bytes, distinct from A.
+	MADSmokeVerifiedProvider *providerB = [[MADSmokeVerifiedProvider alloc] init];
+	providerB.documentPath = abDocPath;
+	providerB.cacheDirectoryPath = abCache;
+	providerB.documentSha256 = abReportB[@"documentSha256"];
+	providerB.publicationId = abReportB[@"publicationId"];
+	providerB.facts = abFactsB;
+	MADMacDocument *docB = [[MADMacDocument alloc] initWithContentsOfURL:[NSURL fileURLWithPath:abDocPath]
+																   ofType:@"com.everydayapps.mad"
+											 verifiedDeliveryProvider:providerB
+																	error:&error];
+	if (docB == nil) {
+		fprintf(stderr, "FAIL: verified export: verified B document open failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeRestoreMovedSources(movedABSources);
+		return 1;
+	}
+	[docB makeWindowControllers];
+	MADMacWindowController *wcB = docB.windowControllers.firstObject;
+	MADMacViewerViewController *viewerB = wcB.viewerViewController;
+	RptqQuery *rootB = docB.reportQuery;
+	docB.selectedQuery = rootB;
+	MADDataResult *ordinaryResultB = [docB resultForQuery:rootB];
+	error = nil;
+	MADMacReviewedExport *reviewB = MADSmokeCaptureReviewedExport(viewerB, &error);
+	if (ordinaryResultB != nil || reviewB == nil ||
+		reviewB.selectionKind != MADMacReviewedExportSelectionKindVerified ||
+		reviewB.ordinaryResult != nil ||
+		![reviewB.verifiedPublicationId isEqualToString:abReportB[@"publicationId"]] ||
+		![reviewB.verifiedGeneration isEqualToString:abGenB] ||
+		[reviewB.verifiedGeneration isEqualToString:abGenA] || providerB.callCount != 1) {
+		fprintf(stderr, "FAIL: verified export: fresh verified B review capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeRestoreMovedSources(movedABSources);
+		MADSmokeCloseProvisionedContext(@{ @"windowController": wcB, @"document": docB });
+		return 1;
+	}
+	NSString *abFreshBPath = [root stringByAppendingPathComponent:@"verified-fresh-b.csv"];
+	error = nil;
+	BOOL abBExported = MADSmokePerformCapturedReviewedExport(viewerB, reviewB, @"csv", abFreshBPath, &error);
+	NSData *abBData = [NSData dataWithContentsOfFile:abFreshBPath];
+	BOOL abSourcesRestored = MADSmokeRestoreMovedSources(movedABSources);
+	MADSmokeCloseProvisionedContext(@{ @"windowController": wcB, @"document": docB });
+	if (!abBExported || abBData == nil || ![abBData isEqualToData:abExpectedB] ||
+		[abBData isEqualToData:abExpectedA] || providerB.callCount != 1 || !abSourcesRestored ||
+		!MADSmokeProviderTeardownClean(providerB)) {
+		fprintf(stderr, "FAIL: verified export: fresh verified B review did not export exact B offline (exported=%d restored=%d err=%s)\n",
+				abBExported, abSourcesRestored, MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	fprintf(stderr, "EXPORTED: verified B fresh review publication=%s generation=%s bytes=%lu sha=%s\n",
+			reviewB.verifiedPublicationId.UTF8String, reviewB.verifiedGeneration.UTF8String,
+			(unsigned long)abBData.length, MADSmokeDigestAtPath(abFreshBPath).UTF8String ?: "");
+	printf("PASS: verified export: verified A captured then distinct same-shape B current exported exact pinned A (or refused); fresh B review exported exact B offline\n");
+
+	// --- Document/viewer/namespace changes invalidate a captured verified review ---
+	NSDictionary *viewChangeContext = MADSmokeProvisionedContext(root, @"ViewerChange", mad, messages, repoRoot, trusted, @[], &error);
+	if (viewChangeContext == nil) {
+		fprintf(stderr, "FAIL: verified export: viewer-change fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADMacDocument *viewChangeDoc = viewChangeContext[@"document"];
+	MADMacViewerViewController *viewChangeViewer = viewChangeContext[@"viewer"];
+	RptqQuery *viewChangeRoot = viewChangeContext[@"rootQuery"];
+	viewChangeDoc.selectedQuery = viewChangeRoot;
+	error = nil;
+	MADMacReviewedExport *viewChangeReview = MADSmokeCaptureReviewedExport(viewChangeViewer, &error);
+	if (viewChangeReview == nil || viewChangeReview.selectionKind != MADMacReviewedExportSelectionKindVerified) {
+		fprintf(stderr, "FAIL: verified export: viewer-change capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(viewChangeContext);
+		return 1;
+	}
+	NSString *viewChangeSentinel = [root stringByAppendingPathComponent:@"view-change-sentinel.csv"];
+	[@"pre-existing destination sentinel\n" writeToFile:viewChangeSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	viewChangeViewer.document = nil;
+	error = nil;
+	BOOL detachedExported = MADSmokePerformCapturedReviewedExport(viewChangeViewer, viewChangeReview, @"csv", viewChangeSentinel, &error);
+	NSString *detachedReason = MADSmokeErrorReason(error);
+	if (detachedExported || error == nil || ![detachedReason isEqualToString:@"document_changed"] ||
+		[error.domain isEqualToString:@"com.everydayapps.mad.viewer"] == NO || error.code != 4 ||
+		![[NSString stringWithContentsOfFile:viewChangeSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || [viewChangeContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: detached viewer accepted the captured review (exported=%d reason=%s err=%s)\n",
+				detachedExported, detachedReason.UTF8String, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(viewChangeContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: detached-viewer refusal reason=%s code=%ld\n", detachedReason.UTF8String, (long)error.code);
+	viewChangeViewer.document = viewChangeDoc;
+	MADMacViewerViewController *otherViewer = [[MADMacViewerViewController alloc] initWithDocument:viewChangeDoc];
+	(void)otherViewer.view;
+	error = nil;
+	BOOL wrongViewerExported = MADSmokePerformCapturedReviewedExport(otherViewer, viewChangeReview, @"csv", viewChangeSentinel, &error);
+	NSString *wrongViewerReason = MADSmokeErrorReason(error);
+	if (wrongViewerExported || error == nil || ![wrongViewerReason isEqualToString:@"document_changed"] ||
+		error.code != 4 ||
+		![[NSString stringWithContentsOfFile:viewChangeSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || [viewChangeContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: another viewer accepted a review captured by the first (exported=%d reason=%s err=%s)\n",
+				wrongViewerExported, wrongViewerReason.UTF8String, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(viewChangeContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: foreign-viewer refusal reason=%s code=%ld\n", wrongViewerReason.UTF8String, (long)error.code);
+	MADHeadlessDocument *savedHeadless = viewChangeDoc.headlessDocument;
+	[viewChangeDoc setValue:nil forKey:@"headlessDocument"];
+	error = nil;
+	BOOL replacedHeadlessExported = MADSmokePerformCapturedReviewedExport(viewChangeViewer, viewChangeReview, @"csv", viewChangeSentinel, &error);
+	NSString *replacedHeadlessReason = MADSmokeErrorReason(error);
+	[viewChangeDoc setValue:savedHeadless forKey:@"headlessDocument"];
+	if (replacedHeadlessExported || error == nil || ![replacedHeadlessReason isEqualToString:@"document_changed"] ||
+		![[NSString stringWithContentsOfFile:viewChangeSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || [viewChangeContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: replaced headless document accepted the review (exported=%d reason=%s err=%s)\n",
+				replacedHeadlessExported, replacedHeadlessReason.UTF8String, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(viewChangeContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: replaced-headless refusal reason=%s\n", replacedHeadlessReason.UTF8String);
+	NSString *viewChangeControlPath = [root stringByAppendingPathComponent:@"view-change-control.csv"];
+	error = nil;
+	if (!MADSmokePerformCapturedReviewedExport(viewChangeViewer, viewChangeReview, @"csv", viewChangeControlPath, &error) ||
+		![[NSData dataWithContentsOfFile:viewChangeControlPath] isEqualToData:MADSmokeExpectedCSV(viewChangeContext[@"report"], @"0")] ||
+		[viewChangeContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: restored original viewer could not export the captured review: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(viewChangeContext);
+		return 1;
+	}
+	MADSmokeCloseProvisionedContext(viewChangeContext);
+	printf("PASS: verified export: detached, foreign-viewer and replaced-document reviews refuse with document_changed and no output; the restored review still exports exact A\n");
+
+	// --- Session source override installed after binding refuses at use and at commit ---
+	NSDictionary *overrideContext = MADSmokeProvisionedContext(root, @"SessionOverride", mad, messages, repoRoot, trusted, @[], &error);
+	if (overrideContext == nil) {
+		fprintf(stderr, "FAIL: verified export: session-override fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADMacDocument *overrideDoc = overrideContext[@"document"];
+	MADMacViewerViewController *overrideViewer = overrideContext[@"viewer"];
+	RptqQuery *overrideRoot = overrideContext[@"rootQuery"];
+	overrideDoc.selectedQuery = overrideRoot;
+	error = nil;
+	MADMacReviewedExport *overrideReview = MADSmokeCaptureReviewedExport(overrideViewer, &error);
+	if (overrideReview == nil || overrideReview.selectionKind != MADMacReviewedExportSelectionKindVerified) {
+		fprintf(stderr, "FAIL: verified export: session-override capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(overrideContext);
+		return 1;
+	}
+	NSString *overrideControlPath = [root stringByAppendingPathComponent:@"override-control.csv"];
+	error = nil;
+	if (!MADSmokePerformCapturedReviewedExport(overrideViewer, overrideReview, @"csv", overrideControlPath, &error) ||
+		![[NSData dataWithContentsOfFile:overrideControlPath] isEqualToData:MADSmokeExpectedCSV(overrideContext[@"report"], @"0")] ||
+		[overrideContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: bound clean control could not export before override: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(overrideContext);
+		return 1;
+	}
+	NSString *overrideDocPath = overrideContext[@"fixture"][@"documentPath"];
+	NSData *overrideDocBefore = [NSData dataWithContentsOfFile:overrideDocPath];
+	id overrideParamsBefore = [[overrideDoc valueForKey:@"parameterValues"] copy];
+	NSString *overrideOtherPath = [root stringByAppendingPathComponent:@"override-other.sqlite3"];
+	BOOL overrideCopyOK = [[NSFileManager defaultManager] copyItemAtPath:overrideContext[@"fixture"][@"sources"][@"invoices"] toPath:overrideOtherPath error:NULL];
+	MADDatabaseConnectionSqlite3 *overrideConn = overrideCopyOK ? [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:[NSURL fileURLWithPath:overrideOtherPath]] : nil;
+	if (overrideConn != nil) {
+		MADSmokeExecuteSQLite([NSURL fileURLWithPath:overrideOtherPath], @[@"UPDATE amounts SET amount = '555.00' WHERE id = 1;"]);
+		[overrideDoc.headlessDocument setSessionConnection:overrideConn forQueryIdentifier:0];
+	}
+	BOOL overrideInstalled = overrideDoc.headlessDocument.hasSessionConnectionOverrides;
+	NSData *overrideDocAfter = [NSData dataWithContentsOfFile:overrideDocPath];
+	id overrideParamsAfter = [overrideDoc valueForKey:@"parameterValues"];
+	NSString *overrideSentinel = [root stringByAppendingPathComponent:@"override-sentinel.csv"];
+	[@"pre-existing destination sentinel\n" writeToFile:overrideSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	error = nil;
+	MADMacReviewedExport *overrideCaptureAfter = MADSmokeCaptureReviewedExport(overrideViewer, &error);
+	NSString *overrideCaptureReason = MADSmokeErrorReason(error);
+	BOOL capturedAfterOverride = overrideCaptureAfter != nil;
+	if (overrideCaptureAfter == nil && error == nil) {
+		fprintf(stderr, "FAIL: verified export: override capture refusal lacked an error\n");
+		MADSmokeCloseProvisionedContext(overrideContext);
+		return 1;
+	}
+	BOOL captureRefusedOverride = (overrideCaptureAfter == nil) && ![overrideCaptureReason isEqualToString:@""] &&
+		[overrideCaptureReason isEqualToString:@"session_source_override_evidence_unavailable"];
+	error = nil;
+	BOOL overrideAccepted = MADSmokePerformCapturedReviewedExport(overrideViewer, overrideReview, @"csv", overrideSentinel, &error);
+	NSString *overrideAcceptReason = MADSmokeErrorReason(error);
+	if (overrideCopyOK == NO || overrideConn == nil || overrideInstalled == NO ||
+		overrideDocBefore == nil || ![overrideDocBefore isEqualToData:overrideDocAfter] ||
+		!((overrideParamsBefore == nil && overrideParamsAfter == nil) || [overrideParamsBefore isEqual:overrideParamsAfter]) ||
+		captureRefusedOverride == NO || overrideAccepted ||
+		![overrideAcceptReason isEqualToString:@"session_source_override_evidence_unavailable"] ||
+		![[NSString stringWithContentsOfFile:overrideSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || [overrideContext[@"provider"] callCount] != 1 ||
+		[overrideContext[@"provider"] deliveries].firstObject.isClosed) {
+		fprintf(stderr, "FAIL: verified export: session override was not refused cleanly at use (copy=%d installed=%d docSame=%d paramsSame=%d captureAfter=%d capReason=%s acceptExported=%d accReason=%s calls=%ld closed=%d err=%s)\n",
+				overrideCopyOK, overrideInstalled, [overrideDocBefore isEqualToData:overrideDocAfter],
+				(overrideParamsBefore == overrideParamsAfter) || [overrideParamsBefore isEqual:overrideParamsAfter], capturedAfterOverride,
+				overrideCaptureReason.UTF8String, overrideAccepted, overrideAcceptReason.UTF8String,
+				(long)[overrideContext[@"provider"] callCount],
+				[overrideContext[@"provider"] deliveries].firstObject.isClosed, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(overrideContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: session-override-use refusal reason=%s docBytesSame=1 paramsSame=1 providerCalls=1\n",
+			overrideAcceptReason.UTF8String);
+	NSString *overrideAbsentPath = [root stringByAppendingPathComponent:@"override-absent.csv"];
+	error = nil;
+	BOOL overrideAbsentExported = MADSmokePerformCapturedReviewedExport(overrideViewer, overrideReview, @"csv", overrideAbsentPath, &error);
+	if (overrideAbsentExported || error == nil ||
+		[[NSFileManager defaultManager] fileExistsAtPath:overrideAbsentPath] ||
+		![MADSmokeErrorReason(error) isEqualToString:@"session_source_override_evidence_unavailable"] ||
+		[overrideContext[@"provider"] callCount] != 1 || MADSmokeDirectoryHasExportStaging(root)) {
+		fprintf(stderr, "FAIL: verified export: override-use refusal created an absent output or changed provider calls: %s\n",
+				MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(overrideContext);
+		return 1;
+	}
+	[overrideDoc.headlessDocument setSessionConnection:nil forQueryIdentifier:0];
+	NSString *overrideRemovedPath = [root stringByAppendingPathComponent:@"override-removed.csv"];
+	error = nil;
+	MADMacReviewedExport *overrideReviewAfterRemoval = MADSmokeCaptureReviewedExport(overrideViewer, &error);
+	if (overrideReviewAfterRemoval == nil || overrideDoc.headlessDocument.hasSessionConnectionOverrides ||
+		!MADSmokePerformCapturedReviewedExport(overrideViewer, overrideReviewAfterRemoval, @"csv", overrideRemovedPath, &error) ||
+		![[NSData dataWithContentsOfFile:overrideRemovedPath] isEqualToData:MADSmokeExpectedCSV(overrideContext[@"report"], @"0")] ||
+		[overrideContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: removing the session override did not restore export: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(overrideContext);
+		return 1;
+	}
+	MADSmokeCloseProvisionedContext(overrideContext);
+
+	NSDictionary *lateOverrideContext = MADSmokeProvisionedContext(root, @"LateSessionOverride", mad, messages, repoRoot, trusted, @[], &error);
+	if (lateOverrideContext == nil) {
+		fprintf(stderr, "FAIL: verified export: late session-override fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADMacDocument *lateOverrideDoc = lateOverrideContext[@"document"];
+	MADMacViewerViewController *lateOverrideViewer = lateOverrideContext[@"viewer"];
+	RptqQuery *lateOverrideRoot = lateOverrideContext[@"rootQuery"];
+	lateOverrideDoc.selectedQuery = lateOverrideRoot;
+	error = nil;
+	MADMacReviewedExport *lateOverrideReview = MADSmokeCaptureReviewedExport(lateOverrideViewer, &error);
+	if (lateOverrideReview == nil || lateOverrideReview.selectionKind != MADMacReviewedExportSelectionKindVerified) {
+		fprintf(stderr, "FAIL: verified export: late session-override capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(lateOverrideContext);
+		return 1;
+	}
+	NSString *lateOverrideDocPath = lateOverrideContext[@"fixture"][@"documentPath"];
+	NSData *lateOverrideDocBefore = [NSData dataWithContentsOfFile:lateOverrideDocPath];
+	id lateOverrideParamsBefore = [[lateOverrideDoc valueForKey:@"parameterValues"] copy];
+	NSString *lateOverrideOtherPath = [root stringByAppendingPathComponent:@"late-override-other.sqlite3"];
+	BOOL lateOverrideCopyOK = [[NSFileManager defaultManager] copyItemAtPath:lateOverrideContext[@"fixture"][@"sources"][@"invoices"] toPath:lateOverrideOtherPath error:NULL];
+	MADDatabaseConnectionSqlite3 *lateOverrideConn = lateOverrideCopyOK ? [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:[NSURL fileURLWithPath:lateOverrideOtherPath]] : nil;
+	__block NSInteger lateOverrideFired = 0;
+	MADDatabaseConnectionSqlite3 *blockConn = lateOverrideConn;
+	MADMacDocument *blockLateDoc = lateOverrideDoc;
+	MADVerifiedRowAccessSetTestInterlock(^(NSString *stage) {
+		if ([stage isEqualToString:@"mac_verified_export_before_final_validation"]) {
+			lateOverrideFired += 1;
+			[blockLateDoc.headlessDocument setSessionConnection:blockConn forQueryIdentifier:0];
+		}
+	});
+	NSString *lateOverrideSentinel = [root stringByAppendingPathComponent:@"late-override-sentinel.csv"];
+	[@"pre-existing destination sentinel\n" writeToFile:lateOverrideSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	error = nil;
+	BOOL lateOverrideExported = MADSmokePerformCapturedReviewedExport(lateOverrideViewer, lateOverrideReview, @"csv", lateOverrideSentinel, &error);
+	MADVerifiedRowAccessSetTestInterlock(nil);
+	NSString *lateOverrideReason = MADSmokeErrorReason(error);
+	NSData *lateOverrideDocAfter = [NSData dataWithContentsOfFile:lateOverrideDocPath];
+	id lateOverrideParamsAfter = [lateOverrideDoc valueForKey:@"parameterValues"];
+	if (lateOverrideCopyOK == NO || lateOverrideConn == nil || lateOverrideFired != 1 ||
+		!lateOverrideDoc.headlessDocument.hasSessionConnectionOverrides ||
+		lateOverrideExported || error == nil ||
+		![lateOverrideReason isEqualToString:@"session_source_override_evidence_unavailable"] ||
+		![[NSString stringWithContentsOfFile:lateOverrideSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || [lateOverrideContext[@"provider"] callCount] != 1 ||
+		![lateOverrideDocBefore isEqualToData:lateOverrideDocAfter] ||
+		!((lateOverrideParamsBefore == nil && lateOverrideParamsAfter == nil) || [lateOverrideParamsBefore isEqual:lateOverrideParamsAfter])) {
+		fprintf(stderr, "FAIL: verified export: late session override was not refused at commit (copy=%d fired=%ld installed=%d exported=%d reason=%s calls=%ld err=%s)\n",
+				lateOverrideCopyOK, (long)lateOverrideFired, lateOverrideDoc.headlessDocument.hasSessionConnectionOverrides,
+				lateOverrideExported, lateOverrideReason.UTF8String, (long)[lateOverrideContext[@"provider"] callCount],
+				MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(lateOverrideContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: session-override-commit refusal reason=%s fired=%ld docBytesSame=1 paramsSame=1 providerCalls=1\n",
+			lateOverrideReason.UTF8String, (long)lateOverrideFired);
+	NSString *lateOverrideAbsentPath = [root stringByAppendingPathComponent:@"late-override-absent.csv"];
+	error = nil;
+	BOOL lateOverrideAbsentExported = MADSmokePerformCapturedReviewedExport(lateOverrideViewer, lateOverrideReview, @"csv", lateOverrideAbsentPath, &error);
+	if (lateOverrideAbsentExported || error == nil ||
+		[[NSFileManager defaultManager] fileExistsAtPath:lateOverrideAbsentPath] ||
+		![MADSmokeErrorReason(error) isEqualToString:@"session_source_override_evidence_unavailable"] ||
+		[lateOverrideContext[@"provider"] callCount] != 1 || MADSmokeDirectoryHasExportStaging(root)) {
+		fprintf(stderr, "FAIL: verified export: late-override refusal created an absent output or changed provider calls: %s\n",
+				MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(lateOverrideContext);
+		return 1;
+	}
+	MADVerifiedResultDelivery *lateOverrideDelivery = [lateOverrideContext[@"provider"] deliveries].firstObject;
+	MADVerifiedResult *lateOverrideHandle = [lateOverrideContext[@"provider"] handles].firstObject;
+	MADSmokeCloseProvisionedContext(lateOverrideContext);
+	if (!MADSmokeProviderTeardownClean(lateOverrideContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: late session-override teardown leaked delivery/handle state\n");
+		return 1;
+	}
+	(void)lateOverrideDelivery; (void)lateOverrideHandle;
+	NSDictionary *cleanControlContext = MADSmokeProvisionedContext(root, @"CleanOverrideControl", mad, messages, repoRoot, trusted, @[], &error);
+	if (cleanControlContext == nil) {
+		fprintf(stderr, "FAIL: verified export: clean override control setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADMacDocument *cleanControlDoc = cleanControlContext[@"document"];
+	MADMacViewerViewController *cleanControlViewer = cleanControlContext[@"viewer"];
+	cleanControlDoc.selectedQuery = cleanControlContext[@"rootQuery"];
+	error = nil;
+	MADMacReviewedExport *cleanControlReview = MADSmokeCaptureReviewedExport(cleanControlViewer, &error);
+	NSString *cleanControlPath = [root stringByAppendingPathComponent:@"clean-override-control.csv"];
+	if (cleanControlReview == nil || cleanControlDoc.headlessDocument.hasSessionConnectionOverrides ||
+		!MADSmokePerformCapturedReviewedExport(cleanControlViewer, cleanControlReview, @"csv", cleanControlPath, &error) ||
+		![[NSData dataWithContentsOfFile:cleanControlPath] isEqualToData:MADSmokeExpectedCSV(cleanControlContext[@"report"], @"0")] ||
+		[cleanControlContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: newly opened clean control could not export: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(cleanControlContext);
+		return 1;
+	}
+	MADSmokeCloseProvisionedContext(cleanControlContext);
+	printf("PASS: verified export: session source overrides installed after binding are refused at use and commit by D3C compatibility with exact reason, sentinels preserved, no provider calls; clean controls still export\n");
+
+	// --- In-flight verification cancellation stops the bounded scan without poisoning the handle ---
+	NSDictionary *cancelBarrierContext = MADSmokeProvisionedContext(root, @"InflightCancel", mad, messages, repoRoot, trusted, @[], &error);
+	if (cancelBarrierContext == nil) {
+		fprintf(stderr, "FAIL: verified export: in-flight cancellation fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADMacDocument *cancelBarrierDoc = cancelBarrierContext[@"document"];
+	MADMacViewerViewController *cancelBarrierViewer = cancelBarrierContext[@"viewer"];
+	RptqQuery *cancelBarrierRoot = cancelBarrierContext[@"rootQuery"];
+	cancelBarrierDoc.selectedQuery = cancelBarrierRoot;
+	error = nil;
+	MADMacReviewedExport *cancelBarrierReview = MADSmokeCaptureReviewedExport(cancelBarrierViewer, &error);
+	if (cancelBarrierReview == nil || cancelBarrierReview.selectionKind != MADMacReviewedExportSelectionKindVerified) {
+		fprintf(stderr, "FAIL: verified export: in-flight cancellation capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(cancelBarrierContext);
+		return 1;
+	}
+	MADVerifiedResult *cancelBarrierHandle = [cancelBarrierContext[@"provider"] handles].firstObject;
+	uint64_t cancelBytesBefore = cancelBarrierHandle.totalRowBytesVerified;
+	__block volatile int cancelIssued = 0;
+	__block volatile int cancelTokenFound = 0;
+	__block volatile int cancelRequestedMain = 0;
+	__block volatile int cancelBarrierOnMain = -1;
+	__block volatile int cancelHashedAfter = 0;
+	dispatch_semaphore_t cancelSem = dispatch_semaphore_create(0);
+	MADMacViewerViewController *cancelBlockViewer = cancelBarrierViewer;
+	MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+		if ([stage isEqualToString:@"row_open_before_hash"] && __atomic_load_n(&cancelIssued, __ATOMIC_ACQUIRE) == 0) {
+			__atomic_store_n(&cancelIssued, 1, __ATOMIC_RELEASE);
+			__atomic_store_n(&cancelBarrierOnMain, [NSThread isMainThread] ? 1 : 0, __ATOMIC_RELEASE);
+			dispatch_async(dispatch_get_main_queue(), ^{
+				MADReportExportCancellation *token = [cancelBlockViewer valueForKey:@"activeVerifiedExportCancellation"];
+				__atomic_store_n(&cancelTokenFound, token != nil ? 1 : 0, __ATOMIC_RELEASE);
+				[token cancel];
+				__atomic_store_n(&cancelRequestedMain, 1, __ATOMIC_RELEASE);
+				dispatch_semaphore_signal(cancelSem);
+			});
+			dispatch_semaphore_wait(cancelSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+		} else if ([stage isEqualToString:@"row_hashed_before_store"]) {
+			if (__atomic_load_n(&cancelRequestedMain, __ATOMIC_ACQUIRE) != 0) {
+				__atomic_store_n(&cancelHashedAfter, 1, __ATOMIC_RELEASE);
+			}
+		}
+	});
+	NSString *cancelBarrierSentinel = [root stringByAppendingPathComponent:@"inflight-cancel-sentinel.csv"];
+	[@"pre-existing destination sentinel\n" writeToFile:cancelBarrierSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	error = nil;
+	BOOL cancelBarrierExported = MADSmokePerformCapturedReviewedExport(cancelBarrierViewer, cancelBarrierReview, @"csv", cancelBarrierSentinel, &error);
+	MADVerifiedResultSetTestInterlock(nil);
+	NSString *cancelBarrierReason = MADSmokeErrorReason(error);
+	uint64_t cancelBytesAfter = cancelBarrierHandle.totalRowBytesVerified;
+	if (!__atomic_load_n(&cancelIssued, __ATOMIC_ACQUIRE) || __atomic_load_n(&cancelBarrierOnMain, __ATOMIC_ACQUIRE) != 0 ||
+		!__atomic_load_n(&cancelTokenFound, __ATOMIC_ACQUIRE) || !__atomic_load_n(&cancelRequestedMain, __ATOMIC_ACQUIRE) ||
+		__atomic_load_n(&cancelHashedAfter, __ATOMIC_ACQUIRE) != 0 ||
+		cancelBarrierExported || error == nil || ![cancelBarrierReason isEqualToString:@"cancelled"] ||
+		![[NSString stringWithContentsOfFile:cancelBarrierSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || cancelBytesAfter != cancelBytesBefore ||
+		cancelBarrierHandle.isClosed || cancelBarrierHandle.isInvalidated || !cancelBarrierHandle.hasActivePins ||
+		[cancelBarrierContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: in-flight cancellation did not stop the scan cleanly (barrier=%d onMain=%d token=%d cancelled=%d hashedAfter=%d exported=%d reason=%s bytes=%llu->%llu closed=%d invalid=%d calls=%ld err=%s)\n",
+				__atomic_load_n(&cancelIssued, __ATOMIC_ACQUIRE), __atomic_load_n(&cancelBarrierOnMain, __ATOMIC_ACQUIRE),
+				__atomic_load_n(&cancelTokenFound, __ATOMIC_ACQUIRE), __atomic_load_n(&cancelRequestedMain, __ATOMIC_ACQUIRE),
+				__atomic_load_n(&cancelHashedAfter, __ATOMIC_ACQUIRE), cancelBarrierExported, cancelBarrierReason.UTF8String,
+				(unsigned long long)cancelBytesBefore, (unsigned long long)cancelBytesAfter,
+				cancelBarrierHandle.isClosed, cancelBarrierHandle.isInvalidated,
+				(long)[cancelBarrierContext[@"provider"] callCount], MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(cancelBarrierContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: in-flight-cancel scanStopped=1 barrierOnMainThread=%d rowBytes=%llu->%llu handleInvalidated=%d providerCalls=1 reason=%s\n",
+			__atomic_load_n(&cancelBarrierOnMain, __ATOMIC_ACQUIRE),
+			(unsigned long long)cancelBytesBefore, (unsigned long long)cancelBytesAfter,
+			cancelBarrierHandle.isInvalidated, cancelBarrierReason.UTF8String);
+	NSString *cancelBarrierRetryPath = [root stringByAppendingPathComponent:@"inflight-cancel-retry.csv"];
+	error = nil;
+	if (!MADSmokePerformCapturedReviewedExport(cancelBarrierViewer, cancelBarrierReview, @"csv", cancelBarrierRetryPath, &error) ||
+		![[NSData dataWithContentsOfFile:cancelBarrierRetryPath] isEqualToData:MADSmokeExpectedCSV(cancelBarrierContext[@"report"], @"0")] ||
+		cancelBarrierHandle.totalRowBytesVerified <= cancelBytesBefore ||
+		[cancelBarrierContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: retry after in-flight cancellation did not succeed exact A: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(cancelBarrierContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: in-flight-cancel retry rowBytes=%llu providerCalls=1 exported=exact-A\n",
+			(unsigned long long)cancelBarrierHandle.totalRowBytesVerified);
+	MADSmokeCloseProvisionedContext(cancelBarrierContext);
+	if (!MADSmokeProviderTeardownClean(cancelBarrierContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: in-flight cancellation teardown leaked handle state\n");
+		return 1;
+	}
+	printf("PASS: verified export: cancelling an in-flight fresh verification stops the scan without invalidating the handle; exact A retry succeeds; sentinel and staging clean\n");
+
+	// --- Detached viewer during in-flight verification: late callback must not write ---
+	NSDictionary *detachContext = MADSmokeProvisionedContext(root, @"DetachInflight", mad, messages, repoRoot, trusted, @[], &error);
+	if (detachContext == nil) {
+		fprintf(stderr, "FAIL: verified export: detach fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADMacDocument *detachDoc = detachContext[@"document"];
+	MADMacViewerViewController *detachViewer = detachContext[@"viewer"];
+	detachDoc.selectedQuery = detachContext[@"rootQuery"];
+	error = nil;
+	MADMacReviewedExport *detachReview = MADSmokeCaptureReviewedExport(detachViewer, &error);
+	if (detachReview == nil || detachReview.selectionKind != MADMacReviewedExportSelectionKindVerified) {
+		fprintf(stderr, "FAIL: verified export: detach capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(detachContext);
+		return 1;
+	}
+	__block volatile int detachBarrier = 0;
+	__block volatile int detachDone = 0;
+	dispatch_semaphore_t detachSem = dispatch_semaphore_create(0);
+	MADMacViewerViewController *detachBlockViewer = detachViewer;
+	MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+		if ([stage isEqualToString:@"row_open_before_hash"] && __atomic_load_n(&detachBarrier, __ATOMIC_ACQUIRE) == 0) {
+			__atomic_store_n(&detachBarrier, 1, __ATOMIC_RELEASE);
+			dispatch_async(dispatch_get_main_queue(), ^{
+				detachBlockViewer.document = nil;
+				__atomic_store_n(&detachDone, 1, __ATOMIC_RELEASE);
+				dispatch_semaphore_signal(detachSem);
+			});
+			dispatch_semaphore_wait(detachSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+		}
+	});
+	NSString *detachSentinel = [root stringByAppendingPathComponent:@"detach-sentinel.csv"];
+	[@"pre-existing destination sentinel\n" writeToFile:detachSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	error = nil;
+	BOOL detachExported = MADSmokePerformCapturedReviewedExport(detachViewer, detachReview, @"csv", detachSentinel, &error);
+	MADVerifiedResultSetTestInterlock(nil);
+	NSString *detachReason = MADSmokeErrorReason(error);
+	MADVerifiedResult *detachHandle = [detachContext[@"provider"] handles].firstObject;
+	if (!__atomic_load_n(&detachBarrier, __ATOMIC_ACQUIRE) || !__atomic_load_n(&detachDone, __ATOMIC_ACQUIRE) ||
+		detachExported || error == nil || ![detachReason isEqualToString:@"document_changed"] ||
+		![[NSString stringWithContentsOfFile:detachSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || detachHandle.isClosed || detachHandle.isInvalidated ||
+		[detachContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: detached review late callback wrote output or failed at wrong stage (barrier=%d detached=%d exported=%d reason=%s invalid=%d err=%s)\n",
+				__atomic_load_n(&detachBarrier, __ATOMIC_ACQUIRE), __atomic_load_n(&detachDone, __ATOMIC_ACQUIRE),
+				detachExported, detachReason.UTF8String, detachHandle.isInvalidated, MADSmokeDescribeError(error).UTF8String);
+		detachViewer.document = detachDoc;
+		MADSmokeCloseProvisionedContext(detachContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: detached-late-callback refusal reason=%s destinationWritten=0 handleInvalidated=0\n", detachReason.UTF8String);
+	detachViewer.document = detachDoc;
+	NSString *detachRetryPath = [root stringByAppendingPathComponent:@"detach-retry.csv"];
+	error = nil;
+	if (!MADSmokePerformCapturedReviewedExport(detachViewer, detachReview, @"csv", detachRetryPath, &error) ||
+		![[NSData dataWithContentsOfFile:detachRetryPath] isEqualToData:MADSmokeExpectedCSV(detachContext[@"report"], @"0")] ||
+		[detachContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: restored viewer could not export the detached review: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(detachContext);
+		return 1;
+	}
+	MADSmokeCloseProvisionedContext(detachContext);
+	if (!MADSmokeProviderTeardownClean(detachContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: detach teardown leaked handle state\n");
+		return 1;
+	}
+	printf("PASS: verified export: a late verification callback for a detached viewer refuses without writing; restored review exports exact A\n");
+
+	// --- Superseded in-flight verification: old completion must not write ---
+	NSDictionary *supersedeContext = MADSmokeProvisionedContext(root, @"SupersedeInflight", mad, messages, repoRoot, trusted, @[], &error);
+	if (supersedeContext == nil) {
+		fprintf(stderr, "FAIL: verified export: supersede fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADMacDocument *supersedeDoc = supersedeContext[@"document"];
+	MADMacViewerViewController *supersedeViewer = supersedeContext[@"viewer"];
+	supersedeDoc.selectedQuery = supersedeContext[@"rootQuery"];
+	error = nil;
+	MADMacReviewedExport *supersedeReview1 = MADSmokeCaptureReviewedExport(supersedeViewer, &error);
+	MADMacReviewedExport *supersedeReview2 = MADSmokeCaptureReviewedExport(supersedeViewer, &error);
+	if (supersedeReview1 == nil || supersedeReview2 == nil ||
+		supersedeReview1.selectionKind != MADMacReviewedExportSelectionKindVerified ||
+		supersedeReview2.selectionKind != MADMacReviewedExportSelectionKindVerified ||
+		[supersedeContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: supersede captures failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(supersedeContext);
+		return 1;
+	}
+	__block volatile int supersedeFirstBlocked = 0;
+	dispatch_semaphore_t supersedeRelease = dispatch_semaphore_create(0);
+	MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+		if (![stage isEqualToString:@"row_open_before_hash"]) return;
+		int expected = 0;
+		if (__atomic_compare_exchange_n(&supersedeFirstBlocked, &expected, 1, NO, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+			dispatch_semaphore_wait(supersedeRelease, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+		}
+	});
+	NSString *supersedeSentinel = [root stringByAppendingPathComponent:@"supersede-sentinel.csv"];
+	NSString *supersedeSecondPath = [root stringByAppendingPathComponent:@"supersede-second.csv"];
+	[@"pre-existing destination sentinel\n" writeToFile:supersedeSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	__block BOOL supersedeDone1 = NO, supersedeDone2 = NO;
+	__block BOOL supersedeExported1 = NO, supersedeExported2 = NO;
+	__block NSError *supersedeError1 = nil, *supersedeError2 = nil;
+	[supersedeViewer performReviewedExportForReview:supersedeReview1 format:@"csv" toURL:[NSURL fileURLWithPath:supersedeSentinel]
+										 completion:^(BOOL exported, NSError * _Nullable err) {
+		supersedeExported1 = exported;
+		supersedeError1 = err;
+		supersedeDone1 = YES;
+	}];
+	NSDate *supersedeWait = [NSDate dateWithTimeIntervalSinceNow:10.0];
+	while (__atomic_load_n(&supersedeFirstBlocked, __ATOMIC_ACQUIRE) == 0 && supersedeWait.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+	}
+	BOOL supersedeBlocked = (__atomic_load_n(&supersedeFirstBlocked, __ATOMIC_ACQUIRE) == 1);
+	[supersedeViewer performReviewedExportForReview:supersedeReview2 format:@"csv" toURL:[NSURL fileURLWithPath:supersedeSecondPath]
+										 completion:^(BOOL exported, NSError * _Nullable err) {
+		supersedeExported2 = exported;
+		supersedeError2 = err;
+		supersedeDone2 = YES;
+	}];
+	dispatch_semaphore_signal(supersedeRelease);
+	MADSmokePumpUntil(^BOOL{ return supersedeDone1 && supersedeDone2; }, 60.0);
+	MADVerifiedResultSetTestInterlock(nil);
+	NSString *supersedeReason1 = MADSmokeErrorReason(supersedeError1);
+	NSData *supersedeData2 = [NSData dataWithContentsOfFile:supersedeSecondPath];
+	MADVerifiedResult *supersedeHandle = [supersedeContext[@"provider"] handles].firstObject;
+	if (!supersedeBlocked || !supersedeDone1 || !supersedeDone2 ||
+		supersedeExported1 || supersedeError1 == nil || ![supersedeReason1 isEqualToString:@"cancelled"] ||
+		!supersedeExported2 || supersedeError2 != nil ||
+		supersedeData2 == nil || ![supersedeData2 isEqualToData:MADSmokeExpectedCSV(supersedeContext[@"report"], @"0")] ||
+		![[NSString stringWithContentsOfFile:supersedeSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || supersedeHandle.isClosed || supersedeHandle.isInvalidated ||
+		[supersedeContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: superseded review wrote output or failed (blocked=%d done=%d/%d exported=%d/%d reason1=%s invalid=%d calls=%ld err1=%s err2=%s)\n",
+				supersedeBlocked, supersedeDone1, supersedeDone2, supersedeExported1, supersedeExported2,
+				supersedeReason1.UTF8String, supersedeHandle.isInvalidated,
+				(long)[supersedeContext[@"provider"] callCount], MADSmokeDescribeError(supersedeError1).UTF8String,
+				MADSmokeDescribeError(supersedeError2).UTF8String);
+		MADSmokeCloseProvisionedContext(supersedeContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: superseded-review outcome1=refused reason1=%s outcome2=exact-A destination1Written=0\n",
+			supersedeReason1.UTF8String);
+	MADSmokeCloseProvisionedContext(supersedeContext);
+	if (!MADSmokeProviderTeardownClean(supersedeContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: supersede teardown leaked handle state\n");
+		return 1;
+	}
+	printf("PASS: verified export: a superseded in-flight review refuses without writing while the newer review exports exact A; handle remains usable and teardown is clean\n");
+
+	// --- Parameter, query, document-byte and paper changes after capture refuse ---
+	NSDictionary *contextChangeContext = MADSmokeProvisionedContext(root, @"ContextChange", mad, messages, repoRoot, trusted, @[], &error);
+	if (contextChangeContext == nil) {
+		fprintf(stderr, "FAIL: verified export: context-change fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADMacDocument *contextChangeDoc = contextChangeContext[@"document"];
+	MADMacViewerViewController *contextChangeViewer = contextChangeContext[@"viewer"];
+	RptqQuery *contextChangeRoot = contextChangeContext[@"rootQuery"];
+	contextChangeDoc.selectedQuery = contextChangeRoot;
+	error = nil;
+	MADMacReviewedExport *contextChangeReview = MADSmokeCaptureReviewedExport(contextChangeViewer, &error);
+	if (contextChangeReview == nil || contextChangeReview.selectionKind != MADMacReviewedExportSelectionKindVerified) {
+		fprintf(stderr, "FAIL: verified export: context-change capture failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(contextChangeContext);
+		return 1;
+	}
+	NSString *contextChangeSentinel = [root stringByAppendingPathComponent:@"context-change-sentinel.csv"];
+	[@"pre-existing destination sentinel\n" writeToFile:contextChangeSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	NSDictionary *bytesChangeContext = MADSmokeProvisionedContext(root, @"DocumentBytesChange", mad, messages, repoRoot, trusted, @[], &error);
+	if (bytesChangeContext == nil) {
+		fprintf(stderr, "FAIL: verified export: document-bytes fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADMacDocument *bytesChangeDoc = bytesChangeContext[@"document"];
+	MADMacViewerViewController *bytesChangeViewer = bytesChangeContext[@"viewer"];
+	bytesChangeDoc.selectedQuery = bytesChangeContext[@"rootQuery"];
+	error = nil;
+	MADMacReviewedExport *bytesChangeReview = MADSmokeCaptureReviewedExport(bytesChangeViewer, &error);
+	NSString *bytesChangeDocPath = bytesChangeContext[@"fixture"][@"documentPath"];
+	NSData *bytesChangeOriginalBytes = [NSData dataWithContentsOfFile:bytesChangeDocPath];
+	NSMutableData *modifiedDocBytes = [bytesChangeOriginalBytes mutableCopy];
+	[modifiedDocBytes appendBytes:"x" length:1];
+	BOOL wroteModifiedBytes = [modifiedDocBytes writeToFile:bytesChangeDocPath atomically:YES];
+	NSString *bytesChangeSentinel = [root stringByAppendingPathComponent:@"bytes-change-sentinel.csv"];
+	[@"pre-existing destination sentinel\n" writeToFile:bytesChangeSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	error = nil;
+	BOOL bytesExported = MADSmokePerformCapturedReviewedExport(bytesChangeViewer, bytesChangeReview, @"csv", bytesChangeSentinel, &error);
+	NSString *bytesReason = MADSmokeErrorReason(error);
+	if (bytesChangeReview == nil || !wroteModifiedBytes || bytesExported || error == nil ||
+		![bytesReason isEqualToString:@"document_bytes_changed"] ||
+		![[NSString stringWithContentsOfFile:bytesChangeSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || [bytesChangeContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: changed document bytes were not refused (wrote=%d exported=%d reason=%s err=%s)\n",
+				wroteModifiedBytes, bytesExported, bytesReason.UTF8String, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(bytesChangeContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: document-bytes-change refusal reason=%s\n", bytesReason.UTF8String);
+	MADSmokeCloseProvisionedContext(bytesChangeContext);
+	if (bytesChangeOriginalBytes != nil) [bytesChangeOriginalBytes writeToFile:bytesChangeDocPath atomically:YES];
+	contextChangeDoc.parameterValues = @{ @"minimum": @1 };
+	error = nil;
+	BOOL parameterExported = MADSmokePerformCapturedReviewedExport(contextChangeViewer, contextChangeReview, @"csv", contextChangeSentinel, &error);
+	NSString *parameterReason = MADSmokeErrorReason(error);
+	NSString *parameterAbsentPath = [root stringByAppendingPathComponent:@"context-change-absent.csv"];
+	error = nil;
+	BOOL parameterAbsentExported = MADSmokePerformCapturedReviewedExport(contextChangeViewer, contextChangeReview, @"csv", parameterAbsentPath, &error);
+	NSString *parameterAbsentReason = MADSmokeErrorReason(error);
+	if (parameterExported || error == nil || ![parameterReason isEqualToString:@"parameters_changed"] ||
+		parameterAbsentExported || [[NSFileManager defaultManager] fileExistsAtPath:parameterAbsentPath] ||
+		![parameterAbsentReason isEqualToString:@"parameters_changed"] ||
+		![[NSString stringWithContentsOfFile:contextChangeSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || [contextChangeContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: changed parameters were not refused (exported=%d reason=%s absentExported=%d reason=%s err=%s)\n",
+				parameterExported, parameterReason.UTF8String, parameterAbsentExported,
+				parameterAbsentReason.UTF8String, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(contextChangeContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: parameter-change refusal reason=%s absentOutput=0\n", parameterReason.UTF8String);
+	MADSmokeCloseProvisionedContext(contextChangeContext);
+
+	NSDictionary *queryChangeContext = MADSmokeProvisionedContext(root, @"QueryChange", mad, messages, repoRoot, trusted, @[], &error);
+	if (queryChangeContext == nil) {
+		fprintf(stderr, "FAIL: verified export: query-change fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADMacDocument *queryChangeDoc = queryChangeContext[@"document"];
+	MADMacViewerViewController *queryChangeViewer = queryChangeContext[@"viewer"];
+	RptqQuery *queryChangeRoot = queryChangeContext[@"rootQuery"];
+	queryChangeDoc.selectedQuery = queryChangeRoot;
+	error = nil;
+	MADMacReviewedExport *queryChangeReview = MADSmokeCaptureReviewedExport(queryChangeViewer, &error);
+	NSString *queryChangeSentinel = [root stringByAppendingPathComponent:@"query-change-sentinel.csv"];
+	[@"pre-existing destination sentinel\n" writeToFile:queryChangeSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	[queryChangeDoc renameQuery:queryChangeRoot to:@"Changed After Review"];
+	error = nil;
+	BOOL queryExported = MADSmokePerformCapturedReviewedExport(queryChangeViewer, queryChangeReview, @"csv", queryChangeSentinel, &error);
+	NSString *queryReason = MADSmokeErrorReason(error);
+	if (queryChangeReview == nil || queryExported || error == nil || ![queryReason isEqualToString:@"query_changed"] ||
+		![[NSString stringWithContentsOfFile:queryChangeSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || [queryChangeContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: renamed query was not refused (exported=%d reason=%s err=%s)\n",
+				queryExported, queryReason.UTF8String, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(queryChangeContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: query-change refusal reason=%s\n", queryReason.UTF8String);
+	MADSmokeCloseProvisionedContext(queryChangeContext);
+
+	NSDictionary *paperChangeContext = MADSmokeProvisionedContext(root, @"PaperChange", mad, messages, repoRoot, trusted, @[], &error);
+	if (paperChangeContext == nil) {
+		fprintf(stderr, "FAIL: verified export: paper-change fixture setup failed: %s\n", MADSmokeDescribeError(error).UTF8String);
+		return 1;
+	}
+	MADMacDocument *paperChangeDoc = paperChangeContext[@"document"];
+	MADMacViewerViewController *paperChangeViewer = paperChangeContext[@"viewer"];
+	paperChangeDoc.selectedQuery = paperChangeContext[@"rootQuery"];
+	error = nil;
+	MADMacReviewedExport *paperChangeReview = MADSmokeCaptureReviewedExport(paperChangeViewer, &error);
+	MTPaperType paperOriginal = paperChangeDoc.headlessDocument.paper.paperType;
+	MTPaperType paperOther = (paperOriginal == MTPaperTypeA4) ? MTPaperTypeLetter : MTPaperTypeA4;
+	[paperChangeDoc.headlessDocument setPaperType:paperOther];
+	NSString *paperChangeSentinel = [root stringByAppendingPathComponent:@"paper-change-sentinel.csv"];
+	[@"pre-existing destination sentinel\n" writeToFile:paperChangeSentinel atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	error = nil;
+	BOOL paperExported = MADSmokePerformCapturedReviewedExport(paperChangeViewer, paperChangeReview, @"csv", paperChangeSentinel, &error);
+	NSString *paperReason = MADSmokeErrorReason(error);
+	if (paperChangeReview == nil || paperExported || error == nil || ![paperReason isEqualToString:@"paper_changed"] ||
+		error.code != 5 || [error.domain isEqualToString:@"com.everydayapps.mad.viewer"] == NO ||
+		![[NSString stringWithContentsOfFile:paperChangeSentinel encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"pre-existing destination sentinel\n"] ||
+		MADSmokeDirectoryHasExportStaging(root) || [paperChangeContext[@"provider"] callCount] != 1) {
+		fprintf(stderr, "FAIL: verified export: changed active paper was not refused (exported=%d reason=%s err=%s)\n",
+				paperExported, paperReason.UTF8String, MADSmokeDescribeError(error).UTF8String);
+		MADSmokeCloseProvisionedContext(paperChangeContext);
+		return 1;
+	}
+	fprintf(stderr, "STAGE: paper-change refusal reason=%s code=5\n", paperReason.UTF8String);
+	MADSmokeCloseProvisionedContext(paperChangeContext);
+	printf("PASS: verified export: changed document bytes, parameters, query definition and active paper after capture refuse with exact reasons; sentinels and staging clean\n");
 
 	printf("PASS: verified export: composed root/selected/sibling CSV matched the independent SQLite oracle byte-for-byte, root JSON matched independently, rendered verified export refused preserving the destination, ordinary v3 refusal held, teardown released handle/leases/pins; work %s\n",
 		   root.UTF8String);
