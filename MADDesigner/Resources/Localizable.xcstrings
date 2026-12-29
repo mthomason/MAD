@@ -38358,6 +38358,90 @@
         }
       }
     },
+    "The current effective sources could not be captured.": {
+      "comment": "Export refusal when the current effective source context snapshot cannot be captured.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die aktuell wirksamen Quellen konnten nicht erfasst werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The current effective sources could not be captured."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron capturar las fuentes efectivas actuales."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在有効なソースを取得できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível capturar as fontes efetivas atuais."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法捕获当前生效的源。"
+          }
+        }
+      }
+    },
+    "The current effective sources no longer match the reviewed result.": {
+      "comment": "Export refusal when the effective source context no longer matches the reviewed verified result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die aktuell wirksamen Quellen stimmen nicht mehr mit dem überprüften Ergebnis überein."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The current effective sources no longer match the reviewed result."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las fuentes efectivas actuales ya no coinciden con el resultado revisado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在有効なソースはレビュー済みの結果と一致しなくなりました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As fontes efetivas atuais não correspondem mais ao resultado revisado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前生效的源不再与已审阅的结果匹配。"
+          }
+        }
+      }
+    },
     "The database driver reported no error.": {
       "comment": "Failure reason when the SQL validation probe fails without a driver error.",
       "extractionState": "manual",
@@ -38570,6 +38654,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "文档缓存目录不可用；无法将 AppKit 缓存与 CLI 发布内容隔离。"
+          }
+        }
+      }
+    },
+    "The document changed after its verified result was provisioned.": {
+      "comment": "Export refusal when the document bytes no longer match the trusted verified delivery fingerprint.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Dokument wurde geändert, nachdem sein verifiziertes Ergebnis bereitgestellt wurde."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The document changed after its verified result was provisioned."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El documento cambió después de que se aprovisionara su resultado verificado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検証済み結果のプロビジョニング後にドキュメントが変更されました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O documento foi alterado após o provisionamento do resultado verificado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在配置已验证结果之后，文档发生了更改。"
           }
         }
       }
@@ -39248,6 +39374,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法写入导出文件。"
+          }
+        }
+      }
+    },
+    "The export was superseded; review the result again before exporting.": {
+      "comment": "Export refusal when a newer action replaced the pending export.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Export wurde ersetzt; überprüfen Sie das Ergebnis vor dem Exportieren erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The export was superseded; review the result again before exporting."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La exportación fue reemplazada; revise el resultado de nuevo antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エクスポートは置き換えられました。エクスポートする前に結果を再度確認してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A exportação foi substituída; revise o resultado novamente antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出已被取代；请在导出前重新审阅结果。"
           }
         }
       }

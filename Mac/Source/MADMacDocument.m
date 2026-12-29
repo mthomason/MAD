@@ -202,6 +202,9 @@ static NSError *MADMacReviewedErrorAddingReason(NSError *error, NSString *reason
 - (void)retireVerifiedDeliveryWithReason:(nullable NSString *)reason closeOnly:(BOOL)closeOnly;
 - (BOOL)isVerifiedSelectionCurrentForQuery:(nullable RptqQuery *)query
 									  error:(NSError * _Nullable __autoreleasing *)error;
+- (BOOL)isVerifiedSelectionCurrentForQuery:(nullable RptqQuery *)query
+			 precomputedDocumentDigest:(nullable NSString *)precomputedDigest
+									  error:(NSError * _Nullable __autoreleasing *)error;
 - (NSError *)verifiedExportErrorWithCode:(NSInteger)code underlying:(nullable NSError *)underlying;
 - (nullable NSError *)verifiedSourceContextRefusalForCapturedSnapshot:(nullable MADExecutionSourceContextSnapshot *)capturedSnapshot;
 - (NSError *)reviewedExportRefusalWithCode:(NSInteger)code reason:(NSString *)reason message:(NSString *)message underlying:(nullable NSError *)underlying;
@@ -3213,7 +3216,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		NSString *token = @"source_context_evidence_unavailable";
 		NSError *detail = captureError ?: [NSError errorWithDomain:MADExecutionDefinitionErrorDomain
 															  code:MADExecutionDefinitionErrorSourceContextIncompatible
-														  userInfo:@{ NSLocalizedDescriptionKey: @"The current effective sources could not be captured.",
+														  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"The current effective sources could not be captured.", @"Export refusal when the current effective source context snapshot cannot be captured."),
 																	  MADReceiptV3ReasonErrorKey: token }];
 		NSError *wrapped = [self verifiedExportErrorWithCode:24 underlying:detail];
 		return MADMacReviewedErrorAddingReason(wrapped, token);
@@ -3522,7 +3525,7 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 					@"Export refusal after a query edit made the result stale.") underlying:nil];
 		}
 		NSError *stale = nil;
-		if (![self isVerifiedSelectionCurrentForQuery:query error:&stale]) {
+		if (![self isVerifiedSelectionCurrentForQuery:query precomputedDocumentDigest:currentDigest error:&stale]) {
 			return stale ?: [self reviewedExportRefusalWithCode:24 reason:@"verified_delivery_unavailable"
 				message:NSLocalizedString(@"The verified result is no longer available. Reopen the report before exporting.",
 					@"Export refusal when a provisioned verified result was retired by refresh, save, edit or close.") underlying:nil];
@@ -4005,6 +4008,12 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 
 - (BOOL)isVerifiedSelectionCurrentForQuery:(nullable RptqQuery *)query
 									  error:(NSError * _Nullable __autoreleasing *)error {
+	return [self isVerifiedSelectionCurrentForQuery:query precomputedDocumentDigest:nil error:error];
+}
+
+- (BOOL)isVerifiedSelectionCurrentForQuery:(nullable RptqQuery *)query
+			 precomputedDocumentDigest:(nullable NSString *)precomputedDigest
+									  error:(NSError * _Nullable __autoreleasing *)error {
 	MADHeadlessDocument *doc = _headlessDocument;
 	RptqQuery *node = query ?: self.selectedQuery;
 	if (doc == nil || node == nil) {
@@ -4069,7 +4078,8 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 		return NO;
 	}
 	if (self.verifiedSourceDigest.length > 0 && self.fileURL != nil) {
-		NSString *currentDigest = MADMacDocumentDigest(self.fileURL);
+		NSString *currentDigest = precomputedDigest;
+		if (currentDigest == nil) currentDigest = MADMacDocumentDigest(self.fileURL);
 		if (currentDigest == nil || ![currentDigest isEqualToString:self.verifiedSourceDigest]) {
 			if (error != NULL) {
 				*error = [NSError errorWithDomain: @"MADMacDocument" code: 22 userInfo: @{

@@ -8544,6 +8544,10 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 			invoiceReview.queryIdentifier.UTF8String, invoiceReview.verifiedPublicationId.UTF8String,
 			invoiceReview.verifiedGeneration.UTF8String);
 	MADSmokeCloseProvisionedContext(selectionContext);
+	if (!MADSmokeProviderTeardownClean(selectionContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: selection teardown leaked handle state\n");
+		return 1;
+	}
 	printf("PASS: verified export: a changed selection exports the captured reviewed selection only, never the new selection\n");
 
 	// --- A successful refresh retires the verified delivery ---
@@ -8592,6 +8596,10 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 		return 1;
 	}
 	MADSmokeCloseProvisionedContext(refreshContext);
+	if (!MADSmokeProviderTeardownClean(refreshContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: refresh teardown leaked handle state\n");
+		return 1;
+	}
 	printf("PASS: verified export: a successful refresh retires the verified delivery and refuses the earlier reviewed result\n");
 
 	// --- A failed refresh preserves the pinned original where the existing contract permits it ---
@@ -8658,6 +8666,10 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 		return 1;
 	}
 	MADSmokeCloseProvisionedContext(failedRefreshContext);
+	if (!MADSmokeProviderTeardownClean(failedRefreshContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: failed-refresh teardown leaked handle state\n");
+		return 1;
+	}
 	printf("PASS: verified export: a failed refresh preserves the explicitly pinned verified original offline\n");
 
 	// --- Close and Save As invalidate the verified delivery; a second document is unaffected ---
@@ -9336,6 +9348,7 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 		return 1;
 	}
 	fprintf(stderr, "STAGE: replaced-headless refusal reason=%s\n", replacedHeadlessReason.UTF8String);
+
 	NSString *viewChangeControlPath = [root stringByAppendingPathComponent:@"view-change-control.csv"];
 	error = nil;
 	if (!MADSmokePerformCapturedReviewedExport(viewChangeViewer, viewChangeReview, @"csv", viewChangeControlPath, &error) ||
@@ -9346,6 +9359,10 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 		return 1;
 	}
 	MADSmokeCloseProvisionedContext(viewChangeContext);
+	if (!MADSmokeProviderTeardownClean(viewChangeContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: viewer-change teardown leaked handle state\n");
+		return 1;
+	}
 	printf("PASS: verified export: detached, foreign-viewer and replaced-document reviews refuse with document_changed and no output; the restored review still exports exact A\n");
 
 	// --- Session source override installed after binding refuses at use and at commit ---
@@ -9447,6 +9464,10 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 		return 1;
 	}
 	MADSmokeCloseProvisionedContext(overrideContext);
+	if (!MADSmokeProviderTeardownClean(overrideContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: session-override use teardown leaked handle state\n");
+		return 1;
+	}
 
 	NSDictionary *lateOverrideContext = MADSmokeProvisionedContext(root, @"LateSessionOverride", mad, messages, repoRoot, trusted, @[], &error);
 	if (lateOverrideContext == nil) {
@@ -9544,6 +9565,10 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 		return 1;
 	}
 	MADSmokeCloseProvisionedContext(cleanControlContext);
+	if (!MADSmokeProviderTeardownClean(cleanControlContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: clean control teardown leaked handle state\n");
+		return 1;
+	}
 	printf("PASS: verified export: session source overrides installed after binding are refused at use and commit by D3C compatibility with exact reason, sentinels preserved, no provider calls; clean controls still export\n");
 
 	// --- In-flight verification cancellation stops the bounded scan without poisoning the handle ---
@@ -9838,6 +9863,10 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	}
 	fprintf(stderr, "STAGE: document-bytes-change refusal reason=%s\n", bytesReason.UTF8String);
 	MADSmokeCloseProvisionedContext(bytesChangeContext);
+	if (!MADSmokeProviderTeardownClean(bytesChangeContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: document-bytes teardown leaked handle state\n");
+		return 1;
+	}
 	if (bytesChangeOriginalBytes != nil) [bytesChangeOriginalBytes writeToFile:bytesChangeDocPath atomically:YES];
 	contextChangeDoc.parameterValues = @{ @"minimum": @1 };
 	error = nil;
@@ -9860,6 +9889,10 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	}
 	fprintf(stderr, "STAGE: parameter-change refusal reason=%s absentOutput=0\n", parameterReason.UTF8String);
 	MADSmokeCloseProvisionedContext(contextChangeContext);
+	if (!MADSmokeProviderTeardownClean(contextChangeContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: parameter-change teardown leaked handle state\n");
+		return 1;
+	}
 
 	NSDictionary *queryChangeContext = MADSmokeProvisionedContext(root, @"QueryChange", mad, messages, repoRoot, trusted, @[], &error);
 	if (queryChangeContext == nil) {
@@ -9888,6 +9921,10 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	}
 	fprintf(stderr, "STAGE: query-change refusal reason=%s\n", queryReason.UTF8String);
 	MADSmokeCloseProvisionedContext(queryChangeContext);
+	if (!MADSmokeProviderTeardownClean(queryChangeContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: query-change teardown leaked handle state\n");
+		return 1;
+	}
 
 	NSDictionary *paperChangeContext = MADSmokeProvisionedContext(root, @"PaperChange", mad, messages, repoRoot, trusted, @[], &error);
 	if (paperChangeContext == nil) {
@@ -9918,6 +9955,10 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	}
 	fprintf(stderr, "STAGE: paper-change refusal reason=%s code=5\n", paperReason.UTF8String);
 	MADSmokeCloseProvisionedContext(paperChangeContext);
+	if (!MADSmokeProviderTeardownClean(paperChangeContext[@"provider"])) {
+		fprintf(stderr, "FAIL: verified export: paper-change teardown leaked handle state\n");
+		return 1;
+	}
 	printf("PASS: verified export: changed document bytes, parameters, query definition and active paper after capture refuse with exact reasons; sentinels and staging clean\n");
 
 	printf("PASS: verified export: composed root/selected/sibling CSV matched the independent SQLite oracle byte-for-byte, root JSON matched independently, rendered verified export refused preserving the destination, ordinary v3 refusal held, teardown released handle/leases/pins; work %s\n",
