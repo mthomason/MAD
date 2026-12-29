@@ -292,6 +292,52 @@ static void testExecutionDefinitionProjectionFixedVectorsAndExclusions(void) {
 				 "rebinding a reachable leaf to another stored database changes the projection digest: %s",
 				 MADVRUTF8(error));
 	}
+
+	// Stored driver metadata must be explicit enough to identify a driver
+	// deterministically: a textual databaseDriverType alone (no credential
+	// driverID and no numeric enum) is unavailable evidence with a machine reason,
+	// never an unrestricted SQLite fallback. Restoring the explicit metadata
+	// restores the identical projection.
+	NSString *metadataDirectory = MADEDTNewDirectory();
+	error = nil;
+	MADHeadlessDocument *metadataDocument = MADEDTCreateClassicDocument(
+		metadataDirectory, @"MissingDriverMetadata.mad", @[@"entry_id", @"label", @"note"],
+		@[@"entry_id", @"label"], @"Metadata", &error);
+	MAD_PASS(metadataDocument != nil, "driver metadata fixture authored: %s", MADVRUTF8(error));
+	if (metadataDocument != nil) {
+		RptqDatabase *metadataDatabase = metadataDocument.activeDocumentModel.hasDatabaseSchemas.anyObject;
+		RptqDatabaseCredentals *metadataCredential = metadataDatabase.ownedByUser;
+		MADExecutionDefinitionSnapshot *completeSnapshot =
+			[MADExecutionDefinitionSnapshot snapshotForDocument:metadataDocument error:&error];
+		MAD_PASS(completeSnapshot != nil && completeSnapshot.digest.length == 64,
+				 "complete stored driver metadata captures the definition: %s", MADVRUTF8(error));
+		NSString *savedDriverID = metadataCredential.driverID;
+		int16_t savedEnum = metadataDatabase.databaseDriverTypeEnum;
+		NSString *savedText = metadataDatabase.databaseDriverType;
+		metadataCredential.driverID = nil;
+		metadataDatabase.databaseDriverTypeEnum = MADDatabaseTypeUnknown;
+		metadataDatabase.databaseDriverType = @"Sqlite 3";
+		NSError *metadataError = nil;
+		MADExecutionDefinitionSnapshot *missingSnapshot =
+			[MADExecutionDefinitionSnapshot snapshotForDocument:metadataDocument error:&metadataError];
+		MAD_PASS(missingSnapshot == nil &&
+				 metadataError != nil &&
+				 [metadataError.domain isEqualToString:MADExecutionDefinitionErrorDomain] &&
+				 metadataError.code == MADExecutionDefinitionErrorUnsupportedDocument &&
+				 [metadataError.userInfo[MADExecutionDefinitionReasonErrorKey]
+						isEqualToString:@"driver_identifier_unavailable"],
+				 "missing credential driverID and enum refuses deterministically: %s",
+				 MADVRUTF8(metadataError));
+		metadataCredential.driverID = savedDriverID;
+		metadataDatabase.databaseDriverTypeEnum = savedEnum;
+		metadataDatabase.databaseDriverType = savedText;
+		MADExecutionDefinitionSnapshot *restoredSnapshot =
+			[MADExecutionDefinitionSnapshot snapshotForDocument:metadataDocument error:&error];
+		MAD_PASS(restoredSnapshot != nil && completeSnapshot != nil &&
+				 [restoredSnapshot.digest isEqualToString:completeSnapshot.digest],
+				 "restoring explicit driver metadata restores the identical definition digest: %s",
+				 MADVRUTF8(error));
+	}
 }
 
 @interface MADEDTParameterCatalog : NSObject <MADQLSourceCatalog>
