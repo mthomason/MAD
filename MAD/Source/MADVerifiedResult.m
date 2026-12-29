@@ -17,6 +17,7 @@
 #import "MADReceiptV3Internal.h"
 
 #import <MAD/MADPublication.h>
+#import <MAD/MADReportExporting.h>
 #import <MAD/MADReportExportSource.h>
 
 #import <MADFoundation/MADPrivateStorage.h>
@@ -822,6 +823,16 @@ static NSString *MADVerifiedHexStringFromDigest(NSData *digest) {
 
 static BOOL MADVerifiedCancellationRequested(BOOL (^ _Nullable cancellation)(void)) {
 	return cancellation != NULL && cancellation();
+}
+
+/// Operation-scoped cancellation on the calling thread: an export operation
+/// installs its MADReportExportCancellation token around a verified-result
+/// observation.  Unlike the handle's open-time callback, cancelling this token
+/// stops only the current operation and never invalidates the handle or its
+/// previously verified entries, so unrelated operations remain usable.
+static BOOL MADVerifiedOperationCancellationRequested(void) {
+	if ([MADReportExportCancellation currentCancellation] == nil) return NO;
+	return [MADReportExportCancellation isCurrentCancelled];
 }
 
 static NSError *MADVerifiedCancelledError(void) {
@@ -1675,7 +1686,12 @@ static void MADVerifiedActionScopeEnd(MADVerifiedPendingActions *actions) {
 														 fresh:(BOOL)fresh
 										 structuralObservation:(MADDataTableStructuralObservation * _Nullable * _Nullable)outObservation
 													  failure:(NSError * _Nullable __autoreleasing * _Nullable)outFailure
-													  class:(MADVerifiedFailureClass *)outClass;
+													  class:(MADVerifiedFailureClass *)outClass
+									  operationCancellation:(nullable BOOL (^)(void))operationCancellation;
+- (BOOL)verifyEntryState:(MADVerifiedEntryState *)state
+				   fresh:(BOOL)fresh
+	   operationCancellation:(nullable BOOL (^)(void))operationCancellation
+				   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 - (void)recordStructuralObservation:(MADDataTableStructuralObservation *)tableObservation
 						  forState:(MADVerifiedEntryState *)state
 							 error:(NSError *)classifiedError
@@ -3251,7 +3267,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		return nil;
 	}
 	if (!state.rowContentVerified || fresh) {
-		if (![self verifyEntryState:state fresh:fresh error:error]) return nil;
+		if (![self verifyEntryState:state fresh:fresh operationCancellation:nil error:error]) return nil;
 	} else if (![self revalidateEntryState:state fresh:NO error:error]) {
 		return nil;
 	}
@@ -3287,6 +3303,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 
 - (BOOL)verifyEntryState:(MADVerifiedEntryState *)state
 				   fresh:(BOOL)fresh
+	   operationCancellation:(nullable BOOL (^)(void))operationCancellation
 				   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	if (state == nil) {
 		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"entry_not_found",
@@ -3307,6 +3324,13 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		}
 		NSError *handleFailure = [_failureError copy];
 		BOOL (^cancellation)(void) = _cancellation;
+		BOOL (^effectiveCancellation)(void) = cancellation;
+		if (operationCancellation != NULL) {
+			effectiveCancellation = ^BOOL{
+				return MADVerifiedCancellationRequested(cancellation) ||
+					MADVerifiedCancellationRequested(operationCancellation);
+			};
+		}
 		BOOL hasOpenVerifiedDescriptor = (state.rowAdapter == MADVerifiedResultAdapterDescriptorPath)
 			? (state.rowFD >= 0)
 			: (state.rowAdapter == MADVerifiedResultAdapterPrivateSnapshot ? (state.snapshotFD >= 0) : NO);
@@ -3327,6 +3351,10 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			NSError *cancelled = MADVerifiedCancelledError();
 			[self markHandleCancelledWithError:cancelled actions:actions];
 			if (error != NULL) *error = cancelled;
+			return NO;
+		}
+		if (MADVerifiedCancellationRequested(operationCancellation)) {
+			if (error != NULL) *error = MADVerifiedCancelledError();
 			return NO;
 		}
 		if (entryInvalid) {
@@ -3355,14 +3383,16 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			MADReceiptV3MapObservation *observation = nil;
 			uint64_t mapBytes = 0;
 			NSError *mapError = nil;
-			if (!MADVerifiedVerifyMapFile(mapURL, receiptEntry, cancellation, &mapData, &observation, &mapBytes, &mapError)) {
+			if (!MADVerifiedVerifyMapFile(mapURL, receiptEntry, effectiveCancellation, &mapData, &observation, &mapBytes, &mapError)) {
 				[self releaseMapBytes:declaredMapBytes];
 				if (mapError == nil) {
 					mapError = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"column_map_verify_failed",
 						@"The retained column map could not be verified.", state.generation, nil);
 				}
 				if (MADVerifiedErrorIsCancellation(mapError)) {
-					[self markHandleCancelledWithError:mapError actions:actions];
+					if (MADVerifiedCancellationRequested(cancellation)) {
+						[self markHandleCancelledWithError:mapError actions:actions];
+					}
 				} else {
 					NSError *classified = nil;
 					MADVerifiedFailureClass cls = MADVerifiedClassifyFailure(mapError, nil, state.generation, &classified);
@@ -3371,7 +3401,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 					if (cls == MADVerifiedFailureClassConfirmedDamage) {
 						[self markEntryInvalid:state error:classified actions:actions];
 					} else if (cls == MADVerifiedFailureClassCancelled) {
-						[self markHandleCancelledWithError:classified actions:actions];
+						if (MADVerifiedCancellationRequested(cancellation)) {
+							[self markHandleCancelledWithError:classified actions:actions];
+						}
 					}
 					// IO/resource/unsupported refusals remain retryable; the
 					// caller records them as Unavailable without damage.
@@ -3471,7 +3503,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				uint64_t observed = 0;
 				NSError *hashError = nil;
 				if (!MADVerifiedHashDescriptor(sourceFD, receiptEntry.integrity.rowFileBytes, receiptEntry.integrity.rowFileSha256,
-											   cancellation, &observed, &hashError)) {
+											   effectiveCancellation, &observed, &hashError)) {
 					MADVerifiedCloseFD(&sourceFD);
 					[claim releaseClaim];
 					state.readerClaim = nil;
@@ -3480,7 +3512,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 							@"The verified row database could not be hashed to the recorded length.", state.generation, nil);
 					}
 					if (MADVerifiedErrorIsCancellation(hashError)) {
-						[self markHandleCancelledWithError:hashError actions:actions];
+						if (MADVerifiedCancellationRequested(cancellation)) {
+							[self markHandleCancelledWithError:hashError actions:actions];
+						}
 					} else if (MADVerifiedErrorHasResourceCause(hashError)) {
 						// I/O or resource failure while hashing is not corruption and
 						// leaves the entry retryable.
@@ -3576,7 +3610,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 					NSError *local = nil;
 					BOOL okCopy = MADVerifiedCopyAndHashToSnapshot(sourceFD, receiptEntry.integrity.rowFileBytes,
 																   receiptEntry.integrity.rowFileSha256, temporaryURL,
-																   cancellation, &copied, &local);
+																   effectiveCancellation, &copied, &local);
 					if (!okCopy && writerError != NULL) *writerError = local;
 					return okCopy;
 				}];
@@ -3590,7 +3624,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 							@"The verified snapshot could not be created.", state.generation, nil);
 					}
 					if (MADVerifiedErrorIsCancellation(copyError)) {
-						[self markHandleCancelledWithError:copyError actions:actions];
+						if (MADVerifiedCancellationRequested(cancellation)) {
+							[self markHandleCancelledWithError:copyError actions:actions];
+						}
 					}
 					if (error != NULL) *error = copyError;
 					return NO;
@@ -3630,7 +3666,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				}
 				NSError *snapshotHashError = nil;
 				if (!MADVerifiedHashDescriptor(snapshotFD, receiptEntry.integrity.rowFileBytes,
-											   receiptEntry.integrity.rowFileSha256, cancellation, NULL, &snapshotHashError)) {
+											   receiptEntry.integrity.rowFileSha256, effectiveCancellation, NULL, &snapshotHashError)) {
 					MADVerifiedCloseFD(&snapshotFD);
 					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
 					[claim releaseClaim];
@@ -3640,7 +3676,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 							@"The verified snapshot could not be hashed.", state.generation, nil);
 					}
 					if (MADVerifiedErrorIsCancellation(snapshotHashError)) {
-						[self markHandleCancelledWithError:snapshotHashError actions:actions];
+						if (MADVerifiedCancellationRequested(cancellation)) {
+							[self markHandleCancelledWithError:snapshotHashError actions:actions];
+						}
 					} else if (MADVerifiedErrorHasResourceCause(snapshotHashError)) {
 						// Resource/I/O failures while verifying the snapshot are not
 						// corruption and leave the entry retryable.
@@ -3664,13 +3702,15 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 					if (error != NULL) *error = changed;
 					return NO;
 				}
-				if (MADVerifiedCancellationRequested(cancellation)) {
+				if (MADVerifiedCancellationRequested(effectiveCancellation)) {
 					MADVerifiedCloseFD(&snapshotFD);
 					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
 					[claim releaseClaim];
 					state.readerClaim = nil;
 					NSError *cancelled = MADVerifiedCancelledError();
-					[self markHandleCancelledWithError:cancelled actions:actions];
+					if (MADVerifiedCancellationRequested(cancellation)) {
+						[self markHandleCancelledWithError:cancelled actions:actions];
+					}
 					if (error != NULL) *error = cancelled;
 					return NO;
 				}
@@ -3763,7 +3803,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 	}
 	[_lock unlock];
 	for (MADVerifiedEntryState *state in states) {
-		if (![self verifyEntryState:state fresh:YES error:error]) return NO;
+		if (![self verifyEntryState:state fresh:YES operationCancellation:nil error:error]) return NO;
 	}
 	return YES;
 }
@@ -3772,7 +3812,8 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 														 fresh:(BOOL)fresh
 										 structuralObservation:(MADDataTableStructuralObservation * _Nullable * _Nullable)outObservation
 													  failure:(NSError * _Nullable __autoreleasing * _Nullable)outFailure
-													  class:(MADVerifiedFailureClass *)outClass {
+													  class:(MADVerifiedFailureClass *)outClass
+									  operationCancellation:(nullable BOOL (^)(void))operationCancellation {
 	if (outObservation != NULL) *outObservation = nil;
 	if (outFailure != NULL) *outFailure = nil;
 	if (outClass != NULL) *outClass = MADVerifiedFailureClassNone;
@@ -3823,8 +3864,13 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		if (outClass != NULL) *outClass = MADVerifiedFailureClassCancelled;
 		return nil;
 	}
+	if (MADVerifiedCancellationRequested(operationCancellation)) {
+		if (outFailure != NULL) *outFailure = MADVerifiedCancelledError();
+		if (outClass != NULL) *outClass = MADVerifiedFailureClassCancelled;
+		return nil;
+	}
 	NSError *verifyError = nil;
-	if (![self verifyEntryState:state fresh:fresh error:&verifyError]) {
+	if (![self verifyEntryState:state fresh:fresh operationCancellation:operationCancellation error:&verifyError]) {
 		if (verifyError == nil) {
 			verifyError = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"entry_verification_failed",
 				@"The verified result entry could not be verified.", generation, nil);
@@ -3932,7 +3978,8 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 															  fresh:fresh
 											  structuralObservation:NULL
 														   failure:&failure
-															 class:&cls];
+															 class:&cls
+											 operationCancellation:nil];
 	if (table == nil) {
 		if (error != NULL) *error = failure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_not_usable",
 			@"The verified result entry is no longer usable.", state.generation, nil);
@@ -4130,6 +4177,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 	BOOL handleLive = !_closed && !_closing && !_invalidated;
 	NSError *handleFailure = [_failureError copy];
 	BOOL (^cancellation)(void) = _cancellation;
+	BOOL (^operationCancellation)(void) = ^{ return MADVerifiedOperationCancellationRequested(); };
 	NSArray<NSString *> *defaultSelected = _selectedOrderedQueryIdentifiers ?: @[];
 	NSDictionary<NSString *, MADVerifiedEntryState *> *entriesByQuery = _entriesByQueryIdentifier ?: @{};
 	[_lock unlock];
@@ -4221,6 +4269,18 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		MADVerifiedPopWorkAccount();
 		return observation;
 	}
+	if (MADVerifiedCancellationRequested(operationCancellation)) {
+		[self completeObservation:observation
+			 requestedIdentifiers:requested
+				   entryFailures:@{}
+				  requestFailure:MADVerifiedCancelledError()
+				  invalidRequest:NO
+				  selectionOwned:YES
+					workAccount:workAccount
+						 failure:error];
+		MADVerifiedPopWorkAccount();
+		return observation;
+	}
 	if (operation == MADVerifiedResultOperationInspectMetadata) {
 		[self completeObservation:observation
 			 requestedIdentifiers:requested
@@ -4258,6 +4318,10 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			entryFailures[identifier] = cancelled;
 			continue;
 		}
+		if (MADVerifiedCancellationRequested(operationCancellation)) {
+			entryFailures[identifier] = MADVerifiedCancelledError();
+			continue;
+		}
 		if (stateInvalid) {
 			entryFailures[identifier] = stateInvalidError ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_invalid",
 				@"The verified result entry is no longer valid.", state.generation, nil);
@@ -4286,7 +4350,8 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 																 fresh:freshContent
 												 structuralObservation:&tableObservation
 															  failure:&loadFailure
-																class:&loadClass];
+																class:&loadClass
+																operationCancellation:operationCancellation];
 		if (table != nil) {
 			// Inspections and the engine observation expose no rows; close the
 			// temporary table so its lease balances immediately.
@@ -4895,7 +4960,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				openError = MADVerifiedCancelledError();
 				break;
 			}
-			if (![handle verifyEntryState:state fresh:NO error:&openError]) break;
+			if (![handle verifyEntryState:state fresh:NO operationCancellation:nil error:&openError]) break;
 		}
 	}
 	// Revalidate before exposing the handle: selected descriptors must still match

@@ -69,7 +69,9 @@ typedef NS_OPTIONS(NSUInteger, MADReportExportOptions) {
 
 /// Installs a token as the current thread's operation-scoped cancellation for
 /// the duration of one export.  A nil token is ignored.  Tokens nest; every
-/// push must be paired with a pop.
+/// push must be paired with a pop.  Verified-result observations also poll the
+/// installed token between bounded reads; cancelling it stops that observation
+/// without invalidating the verified-result handle.
 + (void)pushCurrentCancellation:(nullable MADReportExportCancellation *)cancellation;
 + (void)popCurrentCancellation;
 

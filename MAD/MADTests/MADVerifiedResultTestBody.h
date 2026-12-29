@@ -11,6 +11,7 @@
 #import <MAD/MADVerifiedResult.h>
 #import <MAD/MADPublication.h>
 #import <MAD/MADPublicationReceipt.h>
+#import <MAD/MADReportExporting.h>
 #import <MAD/MADReportExportSource.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADStreamingSHA256.h>
@@ -8397,6 +8398,77 @@ static void testVerifiedAvailabilityCancellationContentionAndResourceBoundaries(
 
 #pragma mark - Shared test list and runner
 
+// Operation-scoped export cancellation on an observation stops the bounded
+// read without invalidating the handle, leaving unrelated operations and a
+// later retry usable.  The handle's open-time callback keeps its invalidating
+// semantics (covered by the cancellation test above).
+static void testVerifiedObservationOperationScopedCancellation(void) {
+	NSError *error = nil;
+	NSURL *directory = MADVRNewNamespace(@"operation-cancellation");
+	MAD_PASS(directory != nil, "operation-cancellation namespace created");
+	if (directory == nil) return;
+	MADVRPublication *pub = MADVRStandardPublication(@"c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1",
+													 @"c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2", MADVRStandardRowsA());
+	MAD_PASS([pub writeAllToDirectory:directory error:&error], "operation-cancellation publication written: %s", MADVRUTF8(error));
+	MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																			evidence:MADVRLiteralEvidence(@[])
+																			 options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+																		cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "operation-cancellation metadata-only handle opens: %s", MADVRUTF8(error));
+	if (handle != nil) {
+		MADReportExportCancellation *token = [[MADReportExportCancellation alloc] init];
+		__block BOOL cancelledDuringHash = NO;
+		MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+			if ([stage isEqualToString:@"row_open_before_hash"]) {
+				cancelledDuringHash = YES;
+				[token cancel];
+			}
+		});
+		[MADReportExportCancellation pushCurrentCancellation:token];
+		NSError *cancelError = nil;
+		MADVerifiedResultObservation *cancelled = [handle observeOperation:MADVerifiedResultOperationConsumeRows
+														  queryIdentifiers:@[@"0"]
+															 freshContent:YES
+																	error:&cancelError];
+		[MADReportExportCancellation popCurrentCancellation];
+		MADVerifiedResultSetTestInterlock(nil);
+		MAD_PASS(cancelledDuringHash && cancelled != nil,
+				 "operation-scoped token cancelled during fresh content verification");
+		MAD_PASS(cancelled.cancelled && !cancelled.mayConsumeRows &&
+				 cancelled.failureError != nil &&
+				 [MADVRFailureCategory(cancelled.failureError) isEqualToString:@"cancelled"] &&
+				 cancelError != nil,
+				 "cancelled observation reports cancellation without rows: %s", MADVRUTF8(cancelled.failureError));
+		MAD_PASS(cancelled.rowBytesHashedDuringObservation == 0 &&
+				 handle.totalRowBytesVerified == 0,
+				 "cancelled hash does not count completed row work");
+		MAD_PASS(!handle.isClosed && !handle.isInvalidated && handle.hasActivePins,
+				 "operation-scoped cancellation leaves the handle live with its pins intact");
+		MAD_PASS([handle entryForQueryIdentifier:@"0"].structureState != MADVerifiedResultStructureStateInvalid &&
+				 handle.activeLeaseCount == 0,
+				 "operation-scoped cancellation does not mark the entry damaged or leak leases");
+		error = nil;
+		MADVerifiedResultObservation *metadata = [handle observeOperation:MADVerifiedResultOperationInspectMetadata
+														 queryIdentifiers:@[@"0"]
+															freshContent:NO
+																   error:&error];
+		MAD_PASS(metadata != nil && error == nil && metadata.metadataValidated && !metadata.cancelled,
+				 "unrelated metadata observation on the same handle stays usable: %s", MADVRUTF8(error));
+		error = nil;
+		MADVerifiedResultObservation *retry = [handle observeOperation:MADVerifiedResultOperationConsumeRows
+													  queryIdentifiers:@[@"0"]
+														 freshContent:YES
+																error:&error];
+		MAD_PASS(retry != nil && error == nil && retry.mayConsumeRows && !retry.cancelled &&
+				 retry.failureError == nil,
+				 "fresh consumption retry after operation cancellation succeeds: %s", MADVRUTF8(error));
+		MAD_PASS([handle closeWithError:NULL] && !handle.hasActivePins &&
+				 handle.activeLeaseCount == 0,
+				 "operation-cancellation handle closes cleanly");
+	}
+	MADVRRemoveDirectory(directory);
+}
+
 #define MAD_VR_FOR_EACH_TEST(X) \
 	X(testVerifiedBasicVerifiedReadZeroRowAndAdapters) \
 	X(testVerifiedReplacementAfterDigestBeforeFirstOpen) \
@@ -8417,6 +8489,7 @@ static void testVerifiedAvailabilityCancellationContentionAndResourceBoundaries(
 	X(testVerifiedAvailabilityObservationAndCountProvenance) \
 	X(testVerifiedAvailabilitySelectionEvidenceAndBoundaries) \
 	X(testVerifiedAvailabilityCancellationContentionAndResourceBoundaries) \
+	X(testVerifiedObservationOperationScopedCancellation) \
 	X(testOptInVerifiedResultBenchmark)
 
 #define MAD_VR_DECLARE_TEST(name) static void name(void);

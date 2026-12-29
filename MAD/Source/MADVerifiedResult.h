@@ -445,6 +445,11 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultVerificationDepth) {
 /// consuming operation must be chosen to obtain `mayConsumeRows == YES`.
 /// `freshContent:YES` re-hashes selected row bytes and re-observes structure;
 /// `NO` reuses a current verified epoch without whole-file hashing.
+/// An operation-scoped `MADReportExportCancellation` token installed on the
+/// calling thread (an export operation's token) cancels this observation
+/// between bounded reads without invalidating the handle or its previously
+/// verified entries; the cancelled view reports `cancelled` and retry remains
+/// allowed.  The open-time cancellation callback still invalidates the handle.
 - (MADVerifiedResultObservation *)observeOperation:(MADVerifiedResultOperation)operation
 								  queryIdentifiers:(nullable NSArray<NSString *> *)queryIdentifiers
 									 freshContent:(BOOL)freshContent
