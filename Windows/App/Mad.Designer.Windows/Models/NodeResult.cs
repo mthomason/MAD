@@ -23,7 +23,8 @@ public sealed record NodeResult(
     string? Generation = null,
     string? PublishedAt = null,
     string? ValueEncoding = null,
-    string? VerificationStructure = null)
+    string? VerificationStructure = null,
+    bool HasVerificationMetadata = false)
 {
     public static NodeResult Parse(JsonElement root, bool summary = false)
     {
@@ -41,16 +42,24 @@ public sealed record NodeResult(
         string? generation = root.TryGetProperty("generation", out var g) && g.ValueKind == JsonValueKind.String ? g.GetString() : null;
         string? publishedAt = root.TryGetProperty("publishedAt", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
         string? verificationStructure = null;
+        bool hasVerificationMetadata = false;
         if (root.TryGetProperty("verification", out var verificationEl))
         {
             if (verificationEl.ValueKind != JsonValueKind.Object)
                 throw new FormatException("The node-result verification must be an object.");
-            if (verificationEl.TryGetProperty("structure", out var structureEl))
+            hasVerificationMetadata = true;
+            static string RequireVerificationString(JsonElement verification, string member)
             {
-                if (structureEl.ValueKind != JsonValueKind.String)
-                    throw new FormatException("The node-result verification structure must be a string.");
-                verificationStructure = structureEl.GetString();
+                if (!verification.TryGetProperty(member, out var value) ||
+                    value.ValueKind != JsonValueKind.String ||
+                    string.IsNullOrWhiteSpace(value.GetString()))
+                    throw new FormatException(
+                        $"The node-result verification requires a non-empty string {member}.");
+                return value.GetString()!;
             }
+            verificationStructure = RequireVerificationString(verificationEl, "structure");
+            _ = RequireVerificationString(verificationEl, "rows");
+            _ = RequireVerificationString(verificationEl, "content");
         }
         string? valueEncoding = root.TryGetProperty("valueEncoding", out var ve) && ve.ValueKind == JsonValueKind.String
             ? ve.GetString() : null;
@@ -169,7 +178,8 @@ public sealed record NodeResult(
                 throw new FormatException("Exact node-result row count does not match rowCount.");
         }
 
-        return new NodeResult(query, name, rowCount, columns, rows, generation, publishedAt, valueEncoding, verificationStructure);
+        return new NodeResult(query, name, rowCount, columns, rows, generation, publishedAt, valueEncoding, verificationStructure,
+            hasVerificationMetadata);
     }
 
     public DataTable ToDataTable()

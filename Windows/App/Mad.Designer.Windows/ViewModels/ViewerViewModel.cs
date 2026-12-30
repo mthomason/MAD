@@ -111,6 +111,10 @@ public sealed class ViewerViewModel : ObservableObject
     /// applied, so a test can change the selection at a deterministic point.</summary>
     internal Func<Task>? AfterNodeResultForTesting { get; set; }
 
+    /// <summary>Test seam: supplies the parsed node-result response so loader eligibility can
+    /// be exercised against synthetic metadata without adding another engine protocol.</summary>
+    internal Func<Task<NodeResult>>? SavedNodeResultForTesting { get; set; }
+
     /// <summary>Test seam: awaited after the reviewed identity is re-checked and
     /// before the engine export call.</summary>
     internal Func<Task>? BeforeExportForTesting { get; set; }
@@ -132,8 +136,10 @@ public sealed class ViewerViewModel : ObservableObject
         PreviousPageCommand = new RelayCommand(GoToPreviousPage, () => CanGoPrevious);
         NextPageCommand = new RelayCommand(GoToNextPage, () => CanGoNext);
         RefreshCommand = new AsyncRelayCommand(RefreshCoreAsync, () => HasDocument && _refresh != null && !_isExporting);
-        ExportCommand = new AsyncRelayCommand(ExportToChosenPathAsync, () => HasDocument && !_isExporting);
-        PrintCommand = new RelayCommand(() => _ = PrintAsync(), () => HasDocument && !_isExporting);
+        ExportCommand = new AsyncRelayCommand(ExportToChosenPathAsync,
+            () => HasDocument && !_isExporting && !_hasInvalidSavedResult);
+        PrintCommand = new RelayCommand(() => _ = PrintAsync(),
+            () => HasDocument && !_isExporting && !_hasInvalidSavedResult);
     }
 
     /// <summary>Raised when the user asks to print; the view prints the preview through the
@@ -490,7 +496,7 @@ public sealed class ViewerViewModel : ObservableObject
             {
                 SetNodeRows(node);
             }
-            _hasInvalidSavedResult = false;
+            SetInvalidSavedResult(false);
         }
         catch (Exception exception)
         {
@@ -520,7 +526,9 @@ public sealed class ViewerViewModel : ObservableObject
         NodeResult node;
         try
         {
-            node = await _engine.NodeResultAsync(handle, queryId);
+            node = SavedNodeResultForTesting != null
+                ? await SavedNodeResultForTesting()
+                : await _engine.NodeResultAsync(handle, queryId);
             if (AfterNodeResultForTesting != null) await AfterNodeResultForTesting();
         }
         catch (Exception)
@@ -531,29 +539,72 @@ public sealed class ViewerViewModel : ObservableObject
         }
         if (!Current()) return ViewerSavedResultState.None;
 
-        bool verified = node.VerificationStructure != null
-            ? node.VerificationStructure == "verified"
-            // Older engines in the pinned compatibility contract predate the additive
-            // verification member; their published generation is still the only
-            // non-null generation on a fresh open.
-            : node.Generation != null && Guid.TryParseExact(node.Generation, "D", out _);
+        bool verified;
+        if (node.HasVerificationMetadata)
+        {
+            string? structure = node.VerificationStructure;
+            if (string.IsNullOrWhiteSpace(structure))
+            {
+                MarkSavedResultInvalid();
+                return ViewerSavedResultState.Invalid;
+            }
+            switch (structure)
+            {
+                case "verified":
+                    if (!IsUsableGeneration(node.Generation))
+                    {
+                        // A verified label without a usable generation cannot be rendered
+                        // with a reviewed-generation binding; refuse it rather than calling
+                        // export without a generation.
+                        MarkSavedResultInvalid();
+                        return ViewerSavedResultState.Invalid;
+                    }
+                    verified = true;
+                    break;
+                case "none":
+                case "session":
+                case "legacy":
+                    verified = false;
+                    break;
+                case "invalid":
+                case "unavailable":
+                default:
+                    // Known invalid/unavailable and unsupported structures stay explicit
+                    // refusals rather than falling back to first-use or legacy eligibility.
+                    MarkSavedResultInvalid();
+                    return ViewerSavedResultState.Invalid;
+            }
+        }
+        else
+        {
+            if (node.VerificationStructure != null)
+            {
+                MarkSavedResultInvalid();
+                return ViewerSavedResultState.Invalid;
+            }
+            // The pinned older engine contract has no verification member. Its published
+            // generation is accepted only when it is a usable UUID generation.
+            verified = IsUsableGeneration(node.Generation);
+        }
         if (!verified) return ViewerSavedResultState.None;
 
+        string generation = node.Generation!;
         try
         {
             if (hasLayout)
             {
-                string html = await _engine.ExportAsync(handle, "html", queryId, node.Generation);
+                string html = await _engine.ExportAsync(handle, "html", queryId, generation);
                 if (!Current()) return ViewerSavedResultState.None;
-                SetGeneration(node.Generation, node.PublishedAt);
+                SetGeneration(generation, node.PublishedAt);
                 SetRenderedHtml(html, node.RowCount, fresh: false);
             }
             else
             {
-                SetGeneration(node.Generation, node.PublishedAt);
+                if (!Current()) return ViewerSavedResultState.None;
+                SetGeneration(generation, node.PublishedAt);
                 SetNodeRows(node, fresh: false);
             }
-            _hasInvalidSavedResult = false;
+            SetInvalidSavedResult(false);
             return ViewerSavedResultState.Shown;
         }
         catch (Exception)
@@ -564,15 +615,28 @@ public sealed class ViewerViewModel : ObservableObject
         }
     }
 
+    private static bool IsUsableGeneration(string? generation)
+        => !string.IsNullOrWhiteSpace(generation) && Guid.TryParseExact(generation, "D", out _);
+
+    private void SetInvalidSavedResult(bool invalid)
+    {
+        if (_hasInvalidSavedResult == invalid) return;
+        _hasInvalidSavedResult = invalid;
+        RaiseCommandsChanged();
+    }
+
+    private void RefuseInvalidSavedResult()
+        => SetStatus(Localizer.Get("Viewer.SavedResultInvalid"), ViewerStatusKind.Error);
+
     private void MarkSavedResultInvalid()
     {
-        _hasInvalidSavedResult = true;
+        SetInvalidSavedResult(true);
         SetGeneration(null, null);
         PreviewHtml = null;
         SetNodeRows(null);
         PageCount = 0;
         CurrentPage = 0;
-        SetStatus(Localizer.Get("Viewer.SavedResultInvalid"), ViewerStatusKind.Error);
+        RefuseInvalidSavedResult();
     }
 
     private bool IsCurrent(int handle, long queryId, long epoch)
@@ -600,6 +664,12 @@ public sealed class ViewerViewModel : ObservableObject
     /// <c>data</c> field.</summary>
     public Task ExportAsync(string outPath)
     {
+        if (!HasDocument) return Task.CompletedTask;
+        if (_hasInvalidSavedResult)
+        {
+            RefuseInvalidSavedResult();
+            return Task.CompletedTask;
+        }
         ExportIdentity? identity = CaptureExportIdentity();
         return identity is null ? Task.CompletedTask : ExportCoreAsync(outPath, identity.Value);
     }
@@ -613,6 +683,11 @@ public sealed class ViewerViewModel : ObservableObject
 
     private async Task ExportCoreAsync(string outPath, ExportIdentity identity)
     {
+        if (_hasInvalidSavedResult)
+        {
+            RefuseInvalidSavedResult();
+            return;
+        }
         if (!IsCurrent(identity.Handle, identity.QueryId, identity.Epoch))
         {
             ReportStaleExport();
@@ -737,6 +812,12 @@ public sealed class ViewerViewModel : ObservableObject
 
     private async Task ExportToChosenPathAsync()
     {
+        if (!HasDocument) return;
+        if (_hasInvalidSavedResult)
+        {
+            RefuseInvalidSavedResult();
+            return;
+        }
         ExportIdentity? identity = CaptureExportIdentity();
         if (identity is null) return;
         ViewerExportFormat format = identity.Value.Format;
@@ -769,6 +850,11 @@ public sealed class ViewerViewModel : ObservableObject
     private async Task PrintAsync()
     {
         if (!HasDocument) return;
+        if (_hasInvalidSavedResult)
+        {
+            RefuseInvalidSavedResult();
+            return;
+        }
         int handle = _handle;
         long queryId = _queryId;
         long epoch = _renderEpoch;
