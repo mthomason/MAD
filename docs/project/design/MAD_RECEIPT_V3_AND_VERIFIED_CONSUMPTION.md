@@ -1985,7 +1985,17 @@ approves extensions.
 - Cancellation: verification polls cancellation between bounded reads (1 MiB
   chunk); stops without touching files even when holding no lock; discards
   partial state; cleans staging; preserves destination/previous generation.
-  Cancellation after receipt commit handled per §4.4.
+  Cancellation after receipt commit handled per §4.4.  An export operation's
+  thread-local `MADReportExportCancellation` token (R1.0D3D correction,
+  `517b7ffcd`) also cancels a verified-result observation between bounded
+  reads without invalidating the handle or previously verified entries;
+  unrelated operations and retries remain usable.  Repeated fresh hashes on an
+  already-open descriptor/private snapshot also poll the operation token
+  (`baa894b58`): operation-only cancellation stops between bounded chunks
+  without invalidating the handle, marking the entry, or changing the prior
+  valid observation/epoch; only the open-time callback keeps its invalidating
+  semantics.  The handle's open-time cancellation callback keeps its existing
+  invalidating semantics.
 - Process interruption: verification is read-only and leaves existing
   pin/lease/staging rules; crashed candidate cleanup via leases; committed
   receipt authority reconciled on restart.
@@ -2142,8 +2152,9 @@ SQL equivalence prover is in scope.
 
 ### 7.5 R1.0D3C internal implementation progress (2026-12-29)
 
-On branch `feat/r10d3c-result-compatibility` (base PR #154 merge `d6867762b`,
-review-ready; not merged), the shared engine implements
+Merged in PR #155 at `02ac9a19b9716fcf7ab14a6dfd10dca9c5b93cf2` (base PR #154
+merge `d6867762b`; tested source `c95fa847b5e2fd54c55e3b9d306453f74f5fea2d`):
+the shared engine implements
 `MAD-EXECUTION-DEFINITION-V1` in
 `MAD/Source/MADExecutionDefinition.{h,m}` for classic single-query/composed
 graphs and MADQL stored programs, with deterministic canonical binary encoding,
@@ -2189,10 +2200,92 @@ or omitted required nodes refuse without output/provider contact. Internal v3
 result/export age checks use `executedAt`; `publishedAt` remains the actual
 publication time, and ordinary v1/v2 age behavior remains publication-time
 based. `BUG-084` was reproduced through the real save API; the classic
-stale-restamp and unsupported-receipt write defects are fixed on this branch
-while the entry remains open pending merge and MADQL same-path authoring
-reachability. No persistent format, public response field, v3 writer/public
-activation or native UI is changed; owner decisions in §11 remain pending.
+stale-restamp and unsupported-receipt write defects were fixed in PR #155
+(merged at `02ac9a19b`), while the entry remains open pending remaining MADQL
+same-path authoring reachability. `BUG-087` and `BUG-088` (owning-database
+identity and coherent preview evidence/session override refusal) were corrected
+and merged with PR #155 and archived in `BUGS_FIXED.md`. No persistent format,
+public response field, v3 writer/public activation or native UI is changed;
+owner decisions in §11 remain pending.
+
+### 7.6 R1.0D3D internal implementation progress (2026-12-29)
+
+On branch `feat/r10d3d-native-selection-export` (base merged PR #155
+`02ac9a19b9716fcf7ab14a6dfd10dca9c5b93cf2`; review-ready; not merged), the
+shared verified-result delivery binding/observation/consumption class extracted
+from the CLI (`MAD/Source/MADVerifiedResultDelivery.{h,m}`) is reused by the
+macOS AppKit document/Viewer export path through a test-only provider. The
+selected documented query/node, publication, generation, effective parameters,
+document fingerprint and context remain bound through fresh whole-entry
+verification and the final staged destination replacement; data exporters
+consume the engine-owned verified export source and preserve schema/order/
+scale, while rendered formats refuse without fallback. Ordinary macOS
+`exportToURL` now forwards the selected query (refusing non-root selections for
+root-only exporters) and ordinary node-scoped export preserves declared schema
+scale (`MADReportExportSource`); `BUG-091` and `BUG-092` record those defects.
+The UIKit `MADocument` export-eligibility path and
+`MADViewerController+PrintingAndExport` handoff were exercised with a test spy
+to refuse unsupported/corrupt publications before PDF sharing or print; no iOS
+CSV UI is added. Windows continues to use the existing `serve` reviewed-
+generation guard verified with the native engine; WPF and the public protocol
+are unchanged. Public receipt v3 consumption/writing, v3 writer activation,
+native verification presentation/recovery, derived layout identity and
+historical snapshots remain inactive; `BUG-073`/`BUG-079`/`BUG-080` remain
+open and `BUG-089`/`BUG-090` were fixed on this branch (`1e940f149` separates
+the row-semantics fingerprint from the captured definition digest so UX.3
+incomplete-layout previews and D3C verified/restamp checks both hold;
+`63d6ddbc3` declares explicit fixture driver metadata, with missing metadata
+still refusing `driver_identifier_unavailable`). `BUG-093` records the
+pre-existing actual-resolver SQLite fallback for missing driverID. Synthetic
+v3 publications/evidence remain test-only; the shipping applications and
+`mad` still refuse v3.
+
+**PR #156 correction (2026-12-29, code/test commits `517b7ffcd`,
+`fe239b5ac`, `4dd9f1833`; shared/Apple suites tested at `fe239b5ac`, native
+macOS smoke rerun after `4dd9f1833`, which reuses the validated document digest
+and localizes the source-context refusals):** the reviewed identity is now
+captured at save-panel open by shared production capture code
+(`MADMacReviewedExport`): document/owner lifetime, namespace, query, actual
+ordinary or verified selection kind, result/publication/generation, effective
+parameters, store/source context and paper guards.  Agreement is required at
+acceptance, on return from async verification and immediately before
+replacement; acceptance never resolves a provider and never infers review from
+nil ordinary results (`BUG-094`).  Session-source compatibility is rechecked
+for existing deliveries at bind, use and commit using
+`MADExecutionCompatibility evaluateCapturedSourceContext:currentSourceContext:`
+so a session connection override installed after binding refuses with
+`session_source_override_evidence_unavailable` without ordinary fallback
+(`BUG-095`).  Export timing pushes the Viewer's operation-scoped
+`MADReportExportCancellation` around background fresh verification so
+cancellation stops the bounded scan without invalidating the handle/entry;
+detached, cancelled or superseded completions do not write (`BUG-096`).
+Per-operation export cleanup closes only its source connections/fallback table
+in `@finally`; the engine delivery, handle, pins, leases and snapshot remain
+owned by the document until close or retirement.  Native verification stays
+off the main thread; the existing exporter/writer streaming, final
+revalidation and atomic replacement remain on the main thread (measured on a
+3,500-row fixture: background verify 0.53–0.60 ms, main-thread export phase
+85.8–135.0 ms, cancellation latency 1.4–2.5 ms; see correction evidence).
+
+**PR #156 second review correction (2026-12-29, code/test commit `baa894b58`):**
+verified review selection is now an explicit, engine-metadata-backed operation
+(`MADMacDocument -selectVerifiedResultForReviewForQuery:owner:publicationId:generation:error:`),
+which resolves the delivery, validates the requested publication/generation
+entry via `metadataViewForQueryIdentifier:error:`, and binds live owner, query,
+delivery/handle, provider, publication and generation; attaching a provider,
+resolving a delivery or requesting export never establishes selection.
+Capture, readiness, display freshness, the document helper, Viewer direct
+export and legacy verification use one authoritative selection decision: an
+explicit verified selection when present, otherwise an ordinary result only
+when no verified delivery is provisioned; a provisioned verified result with no
+selection refuses `reviewed_selection_missing` with no ordinary fallback and no
+B write (`BUG-094`).  Warm repeated row hashing threads operation cancellation
+through `revalidateEntryStateLocked` and skips structural/epoch recording for
+operation-only cancellation, preserving prior valid observations and unrelated
+entries while the open-time callback remains invalidating (`BUG-096`); a
+test-only follow-up (`8f2ffca`) additionally verifies absent-destination and
+sentinel/staging cleanup for warm cancellation on descriptor and private
+snapshot.
 
 ---
 

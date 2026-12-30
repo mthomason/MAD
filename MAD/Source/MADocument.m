@@ -155,6 +155,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, copy, nullable) NSString *resultExecutionDefinitionDigest;
 @property (nonatomic, copy, nullable) NSString *resultExpectedDiskDigest;
 @property (nonatomic, copy, nullable) NSString *resultRowSemanticsSnapshot;
+@property (nonatomic, copy, nullable) NSString *resultRowSemanticsFingerprint;
 @property (nonatomic, copy, nullable) NSString *refreshExpectedRowSemanticsSnapshot;
 @property (nonatomic, assign) NSUInteger publicationParameterRevision;
 @property (nonatomic, assign) BOOL previewStateCacheValid;
@@ -163,6 +164,8 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, assign) NSUInteger previewStateParameterRevision;
 @property (nonatomic, assign) NSUInteger previewStateResultIdentifierHash;
 @property (nonatomic, assign) BOOL previewStateSnapshotMatches;
+@property (nonatomic, assign) BOOL previewStateDefinitionAvailable;
+@property (nonatomic, assign) BOOL previewStateDefinitionMatches;
 @property (nonatomic, assign) BOOL previewStateFieldsIncomplete;
 @property (nonatomic, copy, nullable) NSURL *sessionCacheDirectory;
 @property (nonatomic, copy, nullable) NSURL *ownedSessionCacheDirectory;
@@ -206,10 +209,14 @@ static NSString * _Nullable MADocumentExecutionDefinitionDigest(MADocument *docu
 	return snapshot.digest;
 }
 
+static NSString *MADocumentRowSemanticsFingerprintForDocument(MADocument *document) {
+	if (document == nil) return @"";
+	return MADPublicationRowSemanticsFingerprint(document, [document publicationParameterValues]) ?: @"";
+}
+
 static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	if (document == nil) return @"";
-	NSString *fingerprint = MADPublicationRowSemanticsFingerprint(document,
-		[document publicationParameterValues]);
+	NSString *fingerprint = MADocumentRowSemanticsFingerprintForDocument(document);
 	NSString *definitionDigest = MADocumentExecutionDefinitionDigest(document);
 	if (fingerprint.length == 0 || definitionDigest.length != 64) return @"";
 	return [NSString stringWithFormat:@"MAD-ROW-SEMANTICS-SNAPSHOT-V3\n%@\n%@", fingerprint, definitionDigest];
@@ -308,6 +315,8 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	self.resultQueryChangeRevision = context != nil ? context.queryChangeRevision : 0;
 	self.resultExecutionDefinitionDigest = MADocumentExecutionDefinitionDigest(self);
 	self.resultRowSemanticsSnapshot = self.currentResult != nil ? MADocumentRowSemanticsSnapshot(self) : nil;
+	self.resultRowSemanticsFingerprint = self.currentResult != nil
+		? MADocumentRowSemanticsFingerprintForDocument(self) : nil;
 	self.previewStateCacheValid = NO;
 	self.resultVerified = (self.execution.publicationLoadState == MADDocumentPublicationLoadStateVerified &&
 						   self.currentResult != nil &&
@@ -404,16 +413,28 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 			return;
 		}
 		BOOL matches = NO;
+		BOOL definitionAvailable = NO;
+		BOOL definitionMatches = NO;
 		BOOL incomplete = NO;
 		if (result != nil) {
-			NSString *stored = self.resultRowSemanticsSnapshot;
-			if (stored.length > 0) {
-				NSString *current = MADocumentRowSemanticsSnapshot(self);
-				matches = current.length > 0 && [current isEqualToString:stored];
-			}
+			// Preview/stale eligibility follows query, source and parameter row
+			// semantics; execution-definition identity is tracked separately so a
+			// layout-only field reference can still produce the UX.3 incomplete
+			// design preview while exact definition identity blocks restamp/export.
+			NSString *storedFingerprint = self.resultRowSemanticsFingerprint;
+			NSString *currentFingerprint = MADocumentRowSemanticsFingerprintForDocument(self);
+			matches = storedFingerprint.length > 0 && currentFingerprint.length > 0 &&
+				[currentFingerprint isEqualToString:storedFingerprint];
+			NSString *storedDefinition = self.resultExecutionDefinitionDigest;
+			NSString *currentDefinition = MADocumentExecutionDefinitionDigest(self);
+			definitionAvailable = storedDefinition.length == 64 && currentDefinition.length == 64;
+			definitionMatches = definitionAvailable &&
+				[currentDefinition isEqualToString:storedDefinition];
 			incomplete = [self computeFieldsIncompleteForResult:result];
 		}
 		self.previewStateSnapshotMatches = matches;
+		self.previewStateDefinitionAvailable = definitionAvailable;
+		self.previewStateDefinitionMatches = definitionMatches;
 		self.previewStateFieldsIncomplete = incomplete;
 		self.previewStateChangeRevision = changeRevision;
 		self.previewStateQueryRevision = queryRevision;
@@ -441,8 +462,15 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	// A query, parameter or source change after the refresh makes the installed
 	// rows describe a definition or binding that no longer exists.  The rows may
 	// still be previewed under a clearly labelled previous/design state, but they
-	// are never verified for the changed query.
-	return _resultVerified && !self.isCurrentResultStaleForQueryChange;
+	// are never verified for the changed query.  An incomplete layout that adds
+	// only missing materialized fields keeps the prior verified rows under the
+	// UX.3 design-preview contract; export still refuses incomplete and the
+	// exact execution-definition identity still gates legacy restamp.
+	if (!_resultVerified || self.isCurrentResultStaleForQueryChange) return NO;
+	if (self.currentResult == nil) return NO;
+	[self updatePreviewStateIfNeeded];
+	if (self.previewStateDefinitionMatches) return YES;
+	return self.previewStateDefinitionAvailable && self.previewStateFieldsIncomplete;
 }
 
 - (BOOL)canDesignPreviewCurrentResult {
@@ -560,6 +588,19 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 											userInfo:@{ NSLocalizedDescriptionKey:
 			NSLocalizedString(@"The report layout uses fields that are not in the current result. Refresh the report before printing or exporting.",
 				@"Export refusal when a newly placed label references a field absent from the materialized rows.") }];
+		return NO;
+	}
+	// A definition change that keeps the layout complete (for example a field
+	// binding that drops a materialized column, or a filter/source change that
+	// did not advance the store's query revision) still invalidates the rows.
+	// Incomplete-layout design previews return ResultIncomplete above.
+	[self updatePreviewStateIfNeeded];
+	if (!self.previewStateDefinitionMatches) {
+		if (error) *error = [NSError errorWithDomain:MADocumentErrorDomain
+												code:MADocumentErrorResultStale
+											userInfo:@{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The query changed after this result was refreshed. Refresh the report before printing or exporting.",
+				@"Export refusal after a query edit made the result stale.") }];
 		return NO;
 	}
 	NSError *verifyError = nil;
@@ -692,6 +733,7 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	self.resultQueryChangeRevision = expectedQueryRevision;
 	self.resultRowSemanticsSnapshot = self.refreshExpectedRowSemanticsSnapshot
 		?: MADocumentRowSemanticsSnapshot(self);
+	self.resultRowSemanticsFingerprint = MADocumentRowSemanticsFingerprintForDocument(self);
 	self.previewStateCacheValid = NO;
 	self.resultVerified = NO;
 	self.resultExecutionDefinitionDigest = MADocumentExecutionDefinitionDigest(self);

@@ -31,6 +31,11 @@
 #import <MAD/RptqStoreContext.h>
 #import <MADFoundation/MADSHA256.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
+#import <MAD/MADQLDocumentAuthoring.h>
+#import <MAD/MADQLStatement.h>
+#import <MAD/MADQLBinding.h>
+#import <MAD/MADQLSource.h>
+#import <MAD/MADQLCheck.h>
 
 #if defined(__APPLE__)
 #import <sqlite3.h>
@@ -287,6 +292,134 @@ static void testExecutionDefinitionProjectionFixedVectorsAndExclusions(void) {
 				 "rebinding a reachable leaf to another stored database changes the projection digest: %s",
 				 MADVRUTF8(error));
 	}
+
+	// Stored driver metadata must be explicit enough to identify a driver
+	// deterministically: a textual databaseDriverType alone (no credential
+	// driverID and no numeric enum) is unavailable evidence with a machine reason,
+	// never an unrestricted SQLite fallback. Restoring the explicit metadata
+	// restores the identical projection.
+	NSString *metadataDirectory = MADEDTNewDirectory();
+	error = nil;
+	MADHeadlessDocument *metadataDocument = MADEDTCreateClassicDocument(
+		metadataDirectory, @"MissingDriverMetadata.mad", @[@"entry_id", @"label", @"note"],
+		@[@"entry_id", @"label"], @"Metadata", &error);
+	MAD_PASS(metadataDocument != nil, "driver metadata fixture authored: %s", MADVRUTF8(error));
+	if (metadataDocument != nil) {
+		RptqDatabase *metadataDatabase = metadataDocument.activeDocumentModel.hasDatabaseSchemas.anyObject;
+		RptqDatabaseCredentals *metadataCredential = metadataDatabase.ownedByUser;
+		MADExecutionDefinitionSnapshot *completeSnapshot =
+			[MADExecutionDefinitionSnapshot snapshotForDocument:metadataDocument error:&error];
+		MAD_PASS(completeSnapshot != nil && completeSnapshot.digest.length == 64,
+				 "complete stored driver metadata captures the definition: %s", MADVRUTF8(error));
+		NSString *savedDriverID = metadataCredential.driverID;
+		int16_t savedEnum = metadataDatabase.databaseDriverTypeEnum;
+		NSString *savedText = metadataDatabase.databaseDriverType;
+		metadataCredential.driverID = nil;
+		metadataDatabase.databaseDriverTypeEnum = MADDatabaseTypeUnknown;
+		metadataDatabase.databaseDriverType = @"Sqlite 3";
+		NSError *metadataError = nil;
+		MADExecutionDefinitionSnapshot *missingSnapshot =
+			[MADExecutionDefinitionSnapshot snapshotForDocument:metadataDocument error:&metadataError];
+		MAD_PASS(missingSnapshot == nil &&
+				 metadataError != nil &&
+				 [metadataError.domain isEqualToString:MADExecutionDefinitionErrorDomain] &&
+				 metadataError.code == MADExecutionDefinitionErrorUnsupportedDocument &&
+				 [metadataError.userInfo[MADExecutionDefinitionReasonErrorKey]
+						isEqualToString:@"driver_identifier_unavailable"],
+				 "missing credential driverID and enum refuses deterministically: %s",
+				 MADVRUTF8(metadataError));
+		metadataCredential.driverID = savedDriverID;
+		metadataDatabase.databaseDriverTypeEnum = savedEnum;
+		metadataDatabase.databaseDriverType = savedText;
+		MADExecutionDefinitionSnapshot *restoredSnapshot =
+			[MADExecutionDefinitionSnapshot snapshotForDocument:metadataDocument error:&error];
+		MAD_PASS(restoredSnapshot != nil && completeSnapshot != nil &&
+				 [restoredSnapshot.digest isEqualToString:completeSnapshot.digest],
+				 "restoring explicit driver metadata restores the identical definition digest: %s",
+				 MADVRUTF8(error));
+	}
+}
+
+@interface MADEDTParameterCatalog : NSObject <MADQLSourceCatalog>
+@property (nonatomic, copy) NSArray<MADQLTableInfo *> *tables;
+@end
+
+@implementation MADEDTParameterCatalog
+- (nullable NSArray<MADQLTableInfo *> *)tablesForSourceNamed:(NSString *) __unused name
+													  error:(NSError * _Nullable __autoreleasing *) __unused error {
+	return self.tables;
+}
+@end
+
+/// Builds a genuinely parameterized MADQL document over a sibling SQLite
+/// source.  Its stored program declares `PARAMETER minimum INTEGER`, so the
+/// engine projection reports parameterDeclared YES and a real declaration
+/// digest; no refresh or execution is needed for definition/provenance facts.
+static MADHeadlessDocument * _Nullable MADEDTCreateParameterizedDocument(NSString *directory,
+																		 NSString *fileName,
+																		 NSError * _Nullable * _Nullable outError) {
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"param.sqlite3"]];
+	NSString *ddl = @"CREATE TABLE ledger(entry_id INTEGER PRIMARY KEY, amount INTEGER);"
+		"INSERT INTO ledger VALUES (1, 10); INSERT INTO ledger VALUES (2, 20);";
+	if (!MADEDTExecSQL(sourceURL, ddl)) {
+		if (outError != NULL) *outError = [NSError errorWithDomain:@"MADEDT" code:10
+														  userInfo:@{ NSLocalizedDescriptionKey: @"parameter source setup failed" }];
+		return nil;
+	}
+	MADQLSourceSchemaField *idField = [[MADQLSourceSchemaField alloc] init];
+	idField.name = @"entry_id"; idField.typeName = @"Integer"; idField.primaryKey = YES;
+	MADQLSourceSchemaField *amountField = [[MADQLSourceSchemaField alloc] init];
+	amountField.name = @"amount"; amountField.typeName = @"Integer";
+	MADQLSourceSchemaTable *table = [[MADQLSourceSchemaTable alloc] init];
+	table.nameComponents = @[ @"ledger" ];
+	table.fields = @[ idField, amountField ];
+	MADQLSourceSchema *schema = [[MADQLSourceSchema alloc] init];
+	schema.tables = @[ table ];
+	MADQLSourceDescriptor *descriptor = [[MADQLSourceDescriptor alloc] initWithLogicalName:@"ledger"
+																				driverToken:@"sqlite3"
+																					   host:nil
+																					   port:0
+																				   database:nil
+																				   instance:nil
+																				   filePath:sourceURL.path];
+	NSDictionary<NSString *, MADQLSourceDescriptor *> *descriptors = @{ @"ledger": descriptor };
+	NSDictionary<NSString *, MADQLSourceSchema *> *schemas = @{ @"ledger": schema };
+	MADQLTableInfo *tableInfo = [[MADQLTableInfo alloc] initWithName:@"ledger"
+															  fields:@[
+		[[MADQLFieldInfo alloc] initWithName:@"entry_id" typeName:@"Integer"
+										kind:MADQueryValueKindForTypeName(@"Integer")],
+		[[MADQLFieldInfo alloc] initWithName:@"amount" typeName:@"Integer"
+										kind:MADQueryValueKindForTypeName(@"Integer")],
+	]];
+	MADEDTParameterCatalog *catalog = [[MADEDTParameterCatalog alloc] init];
+	catalog.tables = @[ tableInfo ];
+	NSString *programText =
+		@"PARAMETER minimum INTEGER;\n"
+		@"SELECT l.entry_id AS entry_id, l.amount AS amount FROM ledger AS l "
+		@"WHERE l.entry_id >= :minimum ORDER BY l.entry_id ASC;\n";
+	MADQLStatementParseResult *structure = MADQLParseStatement(programText);
+	MADQLStatementParseResult *bindingParse = MADQLParseStatement(programText);
+	if (!structure.succeeded || structure.statement == nil ||
+		!bindingParse.succeeded || bindingParse.statement == nil) {
+		if (outError != NULL) *outError = [NSError errorWithDomain:@"MADEDT" code:11
+														  userInfo:@{ NSLocalizedDescriptionKey: @"parameter program parse failed" }];
+		return nil;
+	}
+	MADQLBoundStatement *bound = [MADQLBinder bindStatement:bindingParse.statement
+												  bindings:descriptors
+												   catalog:catalog];
+	if (!bound.succeeded) {
+		if (outError != NULL) *outError = [NSError errorWithDomain:@"MADEDT" code:12
+														  userInfo:@{ NSLocalizedDescriptionKey: @"parameter program bind failed" }];
+		return nil;
+	}
+	NSURL *documentURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:fileName]];
+	return [MADQLDocumentAuthoring createDocumentAtURL:documentURL
+											   program:structure.statement
+										boundStatement:bound
+										   descriptors:descriptors
+											   schemas:schemas
+												 error:outError];
 }
 
 static NSString * const MADEDTContextKeyId =
@@ -661,6 +794,89 @@ static void testExecutionCompatibilityAndPreviewEligibility(void) {
 			 "declared parameters without a value fingerprint are incomplete provenance");
 	MADEDTExpectPromotionRefused(declaredMissing, document, document.fileURL, publicationId, publicationDate,
 								 @"declared parameters missing the required fingerprint");
+
+	// A genuinely parameterized definition: matching declaration and a valid
+	// value fingerprint succeed; changing only the fingerprint to missing
+	// refuses for the missing-fingerprint reason while the declaration still
+	// matches the captured definition (the previous classic control combined a
+	// contradicting declaration with a missing fingerprint and could refuse
+	// before reaching the intended check).
+	NSString *parameterDirectory = MADEDTNewDirectory();
+	error = nil;
+	MADHeadlessDocument *parameterized = MADEDTCreateParameterizedDocument(parameterDirectory, @"Param.mad", &error);
+	MAD_PASS(parameterized != nil, "parameterized MADQL document authored: %s", MADVRUTF8(error));
+	if (parameterized != nil) {
+		MADExecutionDefinitionSnapshot *parameterizedDefinition =
+			[MADExecutionDefinitionSnapshot snapshotForDocument:parameterized error:&error];
+		MADExecutionSourceContextSnapshot *parameterizedSource =
+			[MADExecutionSourceContextSnapshot snapshotForDocument:parameterized
+													   documentURL:parameterized.fileURL
+															 error:&error];
+		MAD_PASS(parameterizedDefinition != nil && parameterizedDefinition.parameterDeclared &&
+				 parameterizedDefinition.parameterDeclarationDigest.length == 64,
+				 "parameterized definition declares parameters with a SHA-256 declaration digest: %s", MADVRUTF8(error));
+		MAD_PASS(parameterizedSource != nil && parameterizedSource.sourceFacts.count == 1,
+				 "parameterized source context observes one source: %s", MADVRUTF8(error));
+		if (parameterizedDefinition != nil && parameterizedSource != nil) {
+			NSArray<MADReceiptV3Source *> *parameterSources = @[ MADEDTSource() ];
+			MADReceiptV3Fingerprint *validFingerprint = [[MADReceiptV3Fingerprint alloc]
+				initWithScheme:@"MAD-PARAM-VALUES-V1"
+					 algorithm:@"hmac-sha256"
+						 keyId:MADEDTContextKeyId
+						digest:MADEDTSourceDigest];
+			MADExecutionProvenance *parameterProvenance =
+				[MADExecutionProvenance provenanceForDocument:parameterized
+												  documentURL:parameterized.fileURL
+									 documentRevisionSha256:revisionA
+									  executionIdentifier:executionId
+											  executedAt:executedAt
+								   executionContextKeyId:MADEDTContextKeyId
+								executionContextBinding:MADEDTContextBinding
+										expectedSources:parameterSources
+									  parameterDeclared:@YES
+							 parameterDeclarationDigest:parameterizedDefinition.parameterDeclarationDigest
+							 parameterValueFingerprint:validFingerprint
+											 error:&error];
+			MAD_PASS(parameterProvenance != nil && parameterProvenance.completeForPublication,
+					 "matching parameter declaration with a valid fingerprint is complete provenance: %s", MADVRUTF8(error));
+			error = nil;
+			MADExecutionPreviewPromotionPlan *parameterPlan =
+				MADExecutionPreviewPromotionCreate(parameterProvenance, parameterized, parameterized.fileURL,
+												   publicationId, publicationDate, &error);
+			MAD_PASS(parameterPlan != nil && error == nil,
+					 "matching declaration and valid fingerprint produce a preview promotion plan: %s", MADVRUTF8(error));
+			MADExecutionProvenance *missingFingerprint =
+				[MADExecutionProvenance provenanceForDocument:parameterized
+												  documentURL:parameterized.fileURL
+									 documentRevisionSha256:revisionA
+									  executionIdentifier:executionId
+											  executedAt:executedAt
+								   executionContextKeyId:MADEDTContextKeyId
+								executionContextBinding:MADEDTContextBinding
+										expectedSources:parameterSources
+									  parameterDeclared:@YES
+							 parameterDeclarationDigest:parameterizedDefinition.parameterDeclarationDigest
+							 parameterValueFingerprint:nil
+											 error:&error];
+			MAD_PASS(missingFingerprint != nil && !missingFingerprint.completeForPublication,
+					 "matching declaration with the value fingerprint missing is incomplete provenance");
+			MAD_PASS(parameterProvenance.parameterDeclarationDigest != nil &&
+					 [parameterProvenance.parameterDeclarationDigest isEqualToString:
+						missingFingerprint.parameterDeclarationDigest] &&
+					 [parameterProvenance.executionContextKeyId isEqualToString:missingFingerprint.executionContextKeyId] &&
+					 [parameterProvenance.executionContextBinding isEqualToString:missingFingerprint.executionContextBinding] &&
+					 [parameterProvenance.definitionSnapshot.digest isEqualToString:
+						missingFingerprint.definitionSnapshot.digest],
+					 "only the value fingerprint differs between the successful and refused parameter provenance");
+			error = nil;
+			MADExecutionPreviewPromotionPlan *missingFingerprintPlan =
+				MADExecutionPreviewPromotionCreate(missingFingerprint, parameterized, parameterized.fileURL,
+												   publicationId, publicationDate, &error);
+			MAD_PASS(missingFingerprintPlan == nil &&
+					 [error.userInfo[MADExecutionDefinitionReasonErrorKey] isEqualToString:@"missing_execution_provenance"],
+					 "missing value fingerprint alone refuses preview promotion: %s", MADVRUTF8(error));
+		}
+	}
 
 	// A session-only source override replaces the effective endpoint for this
 	// process while stored configuration and transport settings stay fixed.  The

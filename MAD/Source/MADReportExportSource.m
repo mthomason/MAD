@@ -747,6 +747,18 @@ static BOOL MADReportSchemaTypeCompatibleWithColumnType(MADDataType declaredType
 			}
 		}
 	}
+	// Node-scoped exports resolve each published column identifier to its
+	// declared schema field, so declared decimal scale and metadata apply to a
+	// selected node exactly as they do to the root (the alias-keyed map above
+	// spells names without the logical column identifier's quoting).
+	NSDictionary<NSString *, RptqDatabaseSchemaField *> *declared =
+		[self declaredSchemaFieldsForQueryIdentifier: query.identifier document: document];
+	if (declared.count > 0) {
+		for (NSString *columnKey in columnKeys) {
+			RptqDatabaseSchemaField *field = declared[columnKey];
+			if (field != nil) fields[columnKey] = field;
+		}
+	}
 
 	source.columnKeys = columnKeys;
 	source.schemaFields = fields;

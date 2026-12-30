@@ -527,6 +527,27 @@
 	[[NSFileManager defaultManager] removeItemAtURL:directory error:NULL];
 }
 
+- (void)testLegacyLondonDriverMetadataCapturesExecutionDefinition {
+	NSURL *directory = [self newTestDirectory];
+	NSURL *sampleURL = [[NSBundle bundleForClass:[self class]] URLForResource:@"London" withExtension:@"mad"];
+	XCTAssertNotNil(sampleURL, @"London.mad was not copied into the test bundle.");
+	NSURL *documentURL = [directory URLByAppendingPathComponent:@"London.mad"];
+	NSError *error = nil;
+	MADocument *document = [[MADocument alloc] initWithFileURL:documentURL];
+	XCTAssertTrue([document readFromURL:sampleURL error:&error],
+				  @"opening the legacy document failed: %@", error);
+	RptqDatabase *database = (RptqDatabase *)[[document.storeContext objectsForEntity:@"RptqDatabase"] firstObject];
+	XCTAssertNotNil(database);
+	RptqDatabaseCredentals *credential = database.ownedByUser;
+	NSString *metadata = [NSString stringWithFormat:@"driverType=%@ enum=%d driverID=%@",
+		database.databaseDriverType, (int)database.databaseDriverTypeEnum, credential.driverID];
+	MADExecutionDefinitionSnapshot *snapshot = [MADExecutionDefinitionSnapshot snapshotForDocument:document error:&error];
+	XCTAssertNotNil(snapshot, @"legacy London definition snapshot failed (%@): %@", metadata, error);
+	XCTAssertEqual(snapshot.digest.length, (NSUInteger)64);
+	[document closeWithCompletionHandler:nil];
+	[[NSFileManager defaultManager] removeItemAtURL:directory error:NULL];
+}
+
 // A document reconnects through -updateDatabaseWithConnection: (the connection
 // editor and the refresh's apply path both use it).  The cached mainQuery must
 // pick up the new dialect; otherwise a compile after the change still speaks the

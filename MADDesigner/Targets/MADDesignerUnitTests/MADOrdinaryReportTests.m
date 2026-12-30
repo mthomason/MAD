@@ -15,6 +15,7 @@
 #import <MAD/MADPublication.h>
 #import <MAD/MADPublicationReceipt.h>
 #import <MAD/MADocumentResult.h>
+#import <MAD/MADExecutionDefinition.h>
 #import <MAD/RptqQueryTable+Extras.h>
 #import <MAD/RptqQueryPredicate.h>
 #import <MAD/RptqQueryGroup.h>
@@ -24,6 +25,11 @@
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADPrivateStorage.h>
+#import <MAD/MADActivityItemProviderPdf.h>
+#import "MADViewerController.h"
+#import "MADViewerController_Private.h"
+#import "MADViewerController+PrintingAndExport.h"
 
 @interface MADOperationRefresh (MADOrdinaryTestCommitHook)
 - (BOOL)commitStagedPublicationWithError:(NSError * _Nullable * _Nullable)error;
@@ -140,6 +146,59 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	}];
 }
 
+@interface MADViewerController (MADTestExportEligibility)
+- (BOOL)verifyResultForExportWithTitle:(NSString *)title;
+@end
+
+/// Test spy placed at the verification-failure handoff so invalid/unsupported
+/// results prove they stop before any PDF share sheet or print presentation.
+@interface MADTestExportSpyViewerController : MADViewerController
+@property (nonatomic) NSInteger refusalCount;
+@property (nonatomic, strong, nullable) NSError *lastRefusalError;
+@property (nonatomic) NSInteger alertCount;
+@property (nonatomic) NSInteger presentedCount;
+@property (nonatomic) NSInteger pdfProviderRequestCount;
+@end
+
+@implementation MADTestExportSpyViewerController
+
+- (MADActivityItemProviderPdf *)activityItemProviderPdf {
+	self.pdfProviderRequestCount += 1;
+	return [super activityItemProviderPdf];
+}
+
+- (void)presentVerificationFailureWithTitle:(NSString *) __unused title
+									 error:(nullable NSError *)error
+								  fallback:(nullable NSString *) __unused fallback {
+	self.refusalCount += 1;
+	self.lastRefusalError = error;
+}
+
+- (void)presentAlertWithTitle:(NSString *) __unused title message:(nullable NSString *) __unused message {
+	self.alertCount += 1;
+}
+
+- (void)presentViewController:(UIViewController *) __unused viewController
+					 animated:(BOOL) __unused flag
+				   completion:(nullable void (^)(void))completion {
+	self.presentedCount += 1;
+	if (completion) completion();
+}
+
+@end
+
+/// Spy activity item provider that selects a non-print activity without a
+/// share sheet, so the PDF handoff refusal is observed before output.
+@interface MADTestSpyActivityItemProviderPdf : MADActivityItemProviderPdf
+@property (nonatomic, copy, nullable) UIActivityType spiedActivityType;
+@end
+
+@implementation MADTestSpyActivityItemProviderPdf
+- (nullable UIActivityType)activityType {
+	return self.spiedActivityType ?: UIActivityTypeCopyToPasteboard;
+}
+@end
+
 @implementation MADOrdinaryReportTests
 
 - (void)setUp {
@@ -239,9 +298,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 
 	RptqObject *database = [context insertObjectForEntity:@"RptqDatabase" identifier:10];
 	[database setValue:@"Sqlite 3" forKey:@"databaseDriverType"];
+	[database setValue:@(MADDatabaseTypeSqlite3) forKey:@"databaseDriverTypeEnum"];
 	RptqObject *credential = [context insertObjectForEntity:@"RptqDatabaseCredentals" identifier:0];
 	[credential setValue:sourceURL.lastPathComponent forKey:@"dbname"];
 	[credential setValue:sourceURL.path forKey:@"host"];
+	[credential setValue:[MADDatabaseConnection Identifier:MADDatabaseTypeSqlite3] forKey:@"driverID"];
 	[database setValue:credential forKey:@"ownedByUser"];
 
 	NSArray<NSString *> *fieldNames = @[@"id", @"name", @"amount"];
@@ -1573,6 +1634,110 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertTrue([texts containsObject:@"1"], @"id value 1 missing: %@", texts);
 	XCTAssertTrue([texts containsObject:@"2"], @"id value 2 missing: %@", texts);
 	[self closeDocument:document];
+}
+
+#pragma mark - R1.0D3D verified export eligibility
+
+- (void)testUnsupportedOrInvalidPublicationRefusesExportBeforePdfSharePrintHandoff {
+	NSArray<NSDictionary<NSString *, id> *> *variants = @[
+		@{
+			@"name": @"v3",
+			@"data": [NSJSONSerialization dataWithJSONObject:@{
+				@"version": @3,
+				@"publication": @{ @"state": @"committed" },
+				@"generation": @"UNSUPPORTED-V3-GENERATION",
+			} options:0 error:NULL],
+		},
+		@{
+			@"name": @"corrupt",
+			@"data": [@"{not-json" dataUsingEncoding:NSUTF8StringEncoding],
+		},
+	];
+	for (NSDictionary<NSString *, id> *variant in variants) {
+		NSString *directory = [self newTemporaryDirectory];
+		NSError *error = nil;
+		NSString *path = [self buildItemsReportInDirectory:directory rowCount:2 error:&error];
+		XCTAssertNotNil(path, @"%@: build failed: %@", variant[@"name"], error);
+		if (path == nil) continue;
+		NSURL *madURL = [NSURL fileURLWithPath:path];
+		MADocument *seed = [[MADocument alloc] initWithFileURL:madURL];
+		XCTAssertTrue([self openDocument:seed error:&error], @"%@: open failed: %@", variant[@"name"], error);
+		XCTAssertTrue([self runRefreshChainForDocument:seed errors:NULL], @"%@: refresh failed", variant[@"name"]);
+		NSString *generation = seed.currentResult.identifier;
+		[self closeDocument:seed];
+
+		// Reopen the published report: the previous cached page is verified and
+		// exportable in the ordinary workflow before an unsupported publication
+		// replaces the receipt underneath it.
+		MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+		XCTAssertTrue([self openDocument:document error:&error], @"%@: reopen failed: %@", variant[@"name"], error);
+		MADDataResult *priorResult = document.currentResult;
+		XCTAssertNotNil(priorResult, @"%@: previous cached page missing", variant[@"name"]);
+		XCTAssertEqualObjects(priorResult.identifier, generation);
+		XCTAssertTrue([document verifyCurrentResultForExportWithError:&error],
+					  @"%@: verified cached page must be exportable in the ordinary workflow: %@", variant[@"name"], error);
+		MADTestExportSpyViewerController *viewer = [[MADTestExportSpyViewerController alloc] init];
+		viewer.document = document;
+		XCTAssertTrue([viewer verifyResultForExportWithTitle:@"Export"],
+					  @"%@: ordinary viewer eligibility must accept the verified cached page", variant[@"name"]);
+		XCTAssertEqual(viewer.refusalCount, (NSInteger)0);
+
+		NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
+		NSURL *receiptURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
+		XCTAssertTrue([MADPrivateStorage writePrivateData:(NSData *)variant[@"data"] toURL:receiptURL error:&error],
+					  @"%@: receipt replacement failed: %@", variant[@"name"], error);
+
+		XCTAssertEqual(document.currentResult, priorResult,
+					   @"%@: the previous cached page remains displayed in memory", variant[@"name"]);
+		NSError *verifyError = nil;
+		XCTAssertFalse([document verifyCurrentResultForExportWithError:&verifyError],
+					   @"%@: unsupported/corrupt publication must refuse export", variant[@"name"]);
+		XCTAssertNotNil(verifyError, @"%@: refusal must explain why", variant[@"name"]);
+		XCTAssertEqual(verifyError.code, (NSInteger)MADocumentErrorResultNotVerified,
+					   @"%@: refusal is a verification failure: %@", variant[@"name"], verifyError);
+
+		NSURL *previewURL = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:@"preview.pdf"];
+		NSData *sentinel = [@"preview sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+		[sentinel writeToURL:previewURL options:NSDataWritingAtomic error:NULL];
+
+		viewer.refusalCount = 0;
+		viewer.lastRefusalError = nil;
+		viewer.presentedCount = 0;
+		viewer.pdfProviderRequestCount = 0;
+		[viewer activity:nil];
+		XCTAssertEqual(viewer.refusalCount, (NSInteger)1,
+					   @"%@: PDF sharing must refuse at the verification handoff", variant[@"name"]);
+		XCTAssertNotNil(viewer.lastRefusalError);
+		XCTAssertEqual(viewer.presentedCount, (NSInteger)0,
+					   @"%@: no share sheet may be presented for an unsupported result", variant[@"name"]);
+		XCTAssertEqual(viewer.pdfProviderRequestCount, (NSInteger)0,
+					   @"%@: no PDF share item may be requested for an unsupported result", variant[@"name"]);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL:previewURL], sentinel,
+							  @"%@: PDF sharing did not touch preview.pdf", variant[@"name"]);
+
+		MADTestSpyActivityItemProviderPdf *provider =
+			[[MADTestSpyActivityItemProviderPdf alloc] initWithPlaceholderItem:[NSURL fileURLWithPath:@"placeholder"]];
+		provider.document = document;
+		provider.spiedActivityType = UIActivityTypeCopyToPasteboard;
+		XCTAssertNil(provider.item, @"%@: the PDF item provider must refuse before writing output", variant[@"name"]);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL:previewURL], sentinel,
+							  @"%@: refused PDF item preserved preview.pdf", variant[@"name"]);
+
+		viewer.refusalCount = 0;
+		viewer.alertCount = 0;
+		viewer.presentedCount = 0;
+		[viewer showPrintDialog];
+		[self pumpUntil:^BOOL{ return viewer.refusalCount > 0; } timeout:2.0];
+		XCTAssertEqual(viewer.refusalCount, (NSInteger)1,
+					   @"%@: print must refuse at the verification handoff", variant[@"name"]);
+		XCTAssertEqual(viewer.alertCount, (NSInteger)0);
+		XCTAssertEqual(viewer.presentedCount, (NSInteger)0,
+					   @"%@: no print presentation may occur for an unsupported result", variant[@"name"]);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL:previewURL], sentinel,
+							  @"%@: print refusal did not touch preview.pdf", variant[@"name"]);
+		[[NSFileManager defaultManager] removeItemAtURL:previewURL error:NULL];
+		[self closeDocument:document];
+	}
 }
 
 @end

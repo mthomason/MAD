@@ -1,6 +1,6 @@
 # ADR-0005 — Immutable execution provenance, separate execution/publication time and presentation-only edits
 
-- **Status:** Accepted — architectural direction; receipt v3 provenance metadata representation/validation implemented in R1.0D2A (in review); D3C shared execution-definition/source-context compatibility, provenance/eligibility and guarded restamp are review-ready on branch `feat/r10d3c-result-compatibility` (not merged); public writer/save/promotion activation proposed
+- **Status:** Accepted — architectural direction; receipt v3 provenance metadata representation/validation implemented in R1.0D2A (merged PR #146 at `8a3ae9103`); D3C shared execution-definition/source-context compatibility, provenance/eligibility and guarded restamp merged in PR #155 at `02ac9a19b`; public writer/save/promotion activation proposed
 - **Decision date:** Not recorded separately; direction recorded in the 2026-12-27 revision 3 specification
 - **Recorded:** 2026-12-27
 - **Owner / approval basis:** Engineering Director direction in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §0.1 items 6–7 and §7; implementation remains proposed

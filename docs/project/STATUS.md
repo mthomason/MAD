@@ -280,49 +280,101 @@ cooperative cancellation/test synchronization).
   open. Verification and paired performance evidence are in the PR and private
   review.
 
-## Candidates for upcoming work
-
-- **R1.0D3C result compatibility on save/reuse (review-ready on branch
-  `feat/r10d3c-result-compatibility`; base PR #154 merge `d6867762b`; not
-  merged).** Adds the shared deterministic
+- **R1.0D3C result compatibility on save/reuse (merged in PR #155 at
+  `02ac9a19b9716fcf7ab14a6dfd10dca9c5b93cf2`; base PR #154 merge
+  `d6867762b`; parent `cdbb26d00`; tested source
+  `c95fa847b5e2fd54c55e3b9d306453f74f5fea2d`).** Adds the shared deterministic
   `MAD-EXECUTION-DEFINITION-V1` projection (`MAD/Source/MADExecutionDefinition.h`
   and `.m`) for classic, MADQL and composed documents, an effective
   `MAD-EXECUTION-SOURCE-CONTEXT-V1` observation using real SQLite relative
   resolution and MADQL source descriptors, compatibility decisions over
   immutable captured execution provenance, and preview-promotion eligibility
   preserving original execution identity/time without a writer. The shipping
-  UIKit `MADocument` same-path save path now requires a matching captured
+  UIKit `MADocument` same-path save path requires a matching captured
   execution-definition digest before legacy restamp, validates the complete
   candidate legacy receipt before replacement, and never writes v3, unknown or
   malformed receipts; `BUG-084` was reproduced and its demonstrated classic
   field-binding stale-restamp and v3/unknown/malformed temporary-write defects
-  are fixed on this branch (entry remains open pending merge and remaining
-  MADQL same-path authoring reachability). Internal v3 result/export age checks
-  use `executedAt` while preserving actual `publishedAt`; ordinary v1/v2 age
+  were fixed in PR #155 while the entry remains open pending remaining MADQL
+  same-path authoring reachability. Internal v3 result/export age checks use
+  `executedAt` while preserving actual `publishedAt`; ordinary v1/v2 age
   behavior remains publication-time based. Public v3 consumption/writing,
   native presentation, layout identity, historical snapshots and D4 activation
   remain inactive/owner decisions; synthetic v3 facts/evidence are provisioned
   only by the extended test-only harness. Compatibility review: no persistent
   format or public response-shape change; projection encoding is deterministic
   across Apple/Linux/Windows with fixed independent vectors; unknown/unprovable
-  definitions refuse reuse. PR #155 review corrections (tested source
-  `c95fa847b5e2fd54c55e3b9d306453f74f5fea2d`, source commits `a2854e2ee`,
-  `016157f30`, `c95fa847b`; later commits documentation-only) also validate
-  non-string `generation`/`definitionSha256` JSON values before restamp
-  comparison so a presentation-only save persists without raising or
-  verifying stale rows, enforce coherent preview evidence (ordered source
-  drivers/key id, declaration agreement and required fingerprint, session
-  source override refusal) with an offline control, and include each
-  classic/composed query's stable owning database identifier in the internal
-  projection (independent fixed vector updated) so rebinding a reachable leaf
-  changes identity and old rows cannot be authorized. `BUG-084` remains open
-  pending merge; `BUG-087`/`BUG-088` record the corrected internal projection
-  and preview-evidence defects as open pending merge. Verification spans iOS
-  Simulator, native macOS suites and native macOS CLI D3C/D3B process suites
-  (prior local gap closed), Linux Debug/ASan/clean full gate, and the
+  definitions refuse reuse. PR #155 review corrections validate non-string
+  `generation`/`definitionSha256` JSON values before restamp comparison,
+  enforce coherent preview evidence/session source override refusal, and
+  include each classic/composed query's stable owning database identifier in
+  the internal projection. `BUG-087` and `BUG-088` were fixed and archived in
+  `BUGS_FIXED.md`; merged/app-fixture findings `BUG-089` and `BUG-090` are
+  fixed on the D3D branch (`1e940f149`, `63d6ddbc3`; complete
+  `MADDesignerUnitTests` target 179 tests, 164 passed, 15 skipped, 0 failed)
+  and remain recorded in `BUGS.md` pending merge; `BUG-093` records the
+  pre-existing actual-resolver SQLite fallback for missing credential
+  driverID. Verification spans iOS Simulator, native macOS suites and native macOS CLI
+  D3C/D3B process suites, Linux Debug/ASan/clean full gate, and the
   provenance-checked native Windows source build with shared and process
   suites; details and raw evidence are in the PR and private correction
   review.
+
+## Candidates for upcoming work
+
+- **R1.0D3D native selection and verified data export (review-ready on branch
+  `feat/r10d3d-native-selection-export`; PR #156; base merged PR #155
+  `02ac9a19b`; corrections `517b7ffcd`, `fe239b5ac`, `4dd9f1833`, `baa894b58`,
+  `8f2ffca` test-only; not merged).** Extracts
+  shared `MADVerifiedResultDelivery` from the CLI for reuse by the macOS AppKit
+  document/Viewer export path behind a test-only provider; keeps the reviewed
+  identity captured at save-panel open (document/owner lifetime, namespace,
+  query, actual ordinary or verified selection kind, result/publication/
+  generation, effective parameters, store/source context and paper guards)
+  bound through fresh verification and final staged destination replacement;
+  data exporters consume the engine-owned verified source and rendered formats
+  refuse without fallback. The PR #156 correction fixes `BUG-094` (review
+  identity binding and late detached/superseded callbacks), `BUG-095` (D3C
+  session-source compatibility rechecked for existing deliveries at bind, use
+  and commit, exact `session_source_override_evidence_unavailable` refusal) and
+  `BUG-096` (operation-scoped `MADReportExportCancellation` stops in-flight
+  verified observation scans without invalidating the handle; per-operation
+  source cleanup is distinct from document-owned delivery/handle lifetime).
+  The second review correction (`baa894b58`) makes verified review selection
+  explicit and engine-metadata-backed (`selectVerifiedResultForReviewForQuery`)
+  rather than inferred from provider availability/delivery existence, uses one
+  authoritative selection decision across capture/readiness/display/direct
+  helpers/legacy paths (`reviewed_selection_missing` refusal when unselected),
+  and threads operation cancellation through warm repeated hashes without
+  invalidating prior valid observations or unrelated entries. Corrects the
+  ordinary macOS document-helper selected-node root fallback
+  (`BUG-091`) and node-scoped ordinary export decimal scale (`BUG-092`);
+  exercises the UIKit `MADocument` export-eligibility/PDF-share/print refusal
+  boundary for unsupported/corrupt publications without adding iOS CSV UI;
+  preserves the Windows `serve` reviewed-generation boundary; no public v3
+  activation, writer, WPF change or native verification presentation is
+  introduced. `BUG-089`/`BUG-090` are fixed on this branch (preview/definition
+  separation and explicit fixture driver metadata; complete iOS unit target
+  green) and `BUG-093` records the separate pre-existing resolver fallback;
+  `BUG-073`/`BUG-079`/`BUG-080` remain open. Verification at `baa894b58`:
+  native macOS full smoke 81 PASS assertions/0 FAIL (all prior assertions and
+  correction-1 controls retained; final head docs-only rerun green); iOS six
+  engine suites 275/0; complete iOS `MADDesignerUnitTests` target 179 total
+  (164 passed, 0 failed, 15 skipped, one suite-identifier invocation);
+  macOS six suites 259/0; native macOS D3B 205/0 and D3C 141/0; Linux Debug
+  and ASan shared 24 tests/1,515 checks plus D3B 205/0 and D3C 141/0; clean
+  Linux full gate 138/138 at `baa894b58` (build 5951, dirty=false); Windows
+  source-matched fresh build OK (138 executables) at hash-verified
+  `baa894b58`, engine smoke + six unit suites and D3B 205/0/D3C 141/0 green,
+  normal build without harness exposes no harness (third-party dependency
+  outputs reused; MAD engine/tests/CLI compiled fresh); native measurement
+  retained from `fe239b5ac` on a 3,500-row fixture (background verify
+  0.53–0.60 ms, main-thread completion/export phase 85.8–135.0 ms, cancel
+  latency 1.4–2.5 ms; streaming output remains on the main thread; no new
+  broad timing campaign for `baa894b58`, whose warm cancellation stop is
+  proven deterministically at the second 1 MiB chunk boundary). Correction
+  evidence and prior performance/acceptance evidence are in the PR and private
+  correction reviews.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in
@@ -384,11 +436,13 @@ cooperative cancellation/test synchronization).
   `d6867762b` (base `0c090a379`; reviewed head `db36ca439`; tested source
   ancestor `cb0ab5f7e`; public v3 receipt reading and writing still inactive,
   test-only harness provisioning); R1.0D3C shared execution-definition/
-  compatibility/provenance and save/restamp guard review-ready on branch
-  `feat/r10d3c-result-compatibility` (base `d6867762b`; not merged; tested
-  correction source `c95fa847b`; public v3 reading/writing and native
-  consumption still inactive); R1.0D3 remaining
-  native consumption and public activation prerequisites;
+  compatibility/provenance and save/restamp guard merged in PR #155 at
+  `02ac9a19b` (base `d6867762b`; tested correction source `c95fa847b`; public
+  v3 reading/writing and native activation still inactive); R1.0D3D native
+  selection and verified data export review-ready on
+  `feat/r10d3d-native-selection-export` (base `02ac9a19b`; internal/test-only
+  provider, no public v3 activation); R1.0D3 remaining native consumption and
+  public activation prerequisites;
   R1.0D4 gated writer/commit activation; R1.0D5 derived layout identity and
   safe withdrawal; R1.0D publication content integrity implementation
   (`BUG-073`, `BUG-079`, `BUG-080`); R1.0E pinned verification and durability/
