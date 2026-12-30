@@ -209,6 +209,7 @@ public sealed class MadEngineClientTests
 		client.Start();
 
 		int handle = client.Open(London);
+		client.CallOk("refresh", Dict("handle", handle));
 		string outPath = Path.Combine(Path.GetTempPath(), $"mad-serve-pdf-{Guid.NewGuid():N}.pdf");
 		try
 		{
