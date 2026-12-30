@@ -961,6 +961,22 @@ static BOOL MADMacAppKitOwnsDirectory(MADHeadlessDocument *document, NSString *d
 		[record[@"generation"] isEqualToString:manifestGeneration];
 }
 
+// A damaged receipt cannot prove which generation it belongs to. If the app's
+// owner record names this namespace and publication markers remain, keep using
+// it so validation reports the damaged publication instead of treating it as a
+// foreign CLI cache and exposing an empty or older namespace. A readable
+// generation that differs from the owner record still indicates another writer.
+static BOOL MADMacAppKitOwnsDirectoryOrDamagedPublication(MADHeadlessDocument *document,
+														 NSString *directoryToken,
+														 NSURL *directory) {
+	if (MADMacAppKitOwnsDirectory(document, directoryToken, directory)) return YES;
+	if (document == nil || directory == nil) return NO;
+	NSDictionary *record = MADMacReadAppKitOwnerRecord(document);
+	if (![record[@"directory"] isEqualToString:directoryToken]) return NO;
+	if (!MADMacDirectoryHasPublicationMarkers(directory)) return NO;
+	return MADMacManifestGenerationAtDirectory(directory).length == 0;
+}
+
 static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 											NSURL *sharedDirectory,
 											NSURL *cacheDirectory,
@@ -1080,7 +1096,7 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 	NSURL *isolated = [shared URLByAppendingPathComponent:@"mac-designer" isDirectory:YES];
 	// Prefer the app's own namespace when it holds the app's verified publication.
 	if (MADMacDirectoryHasPublicationMarkers(isolated) &&
-		MADMacAppKitOwnsDirectory(document, @"mac-designer", isolated)) {
+		MADMacAppKitOwnsDirectoryOrDamagedPublication(document, @"mac-designer", isolated)) {
 		NSURL *directory = MADMacDocumentIsolatedCacheDirectory(document, error);
 		if (directory == nil) return NO;
 		document.sessionCacheDirectory = directory;
@@ -1095,7 +1111,7 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 	if (!hasCLI) return YES;
 	// A receipt written by this app into the shared cache remains the app's own
 	// publication; a receipt written by the CLI/serve stays isolated.
-	if (MADMacAppKitOwnsDirectory(document, @"shared", shared)) return YES;
+	if (MADMacAppKitOwnsDirectoryOrDamagedPublication(document, @"shared", shared)) return YES;
 	NSURL *directory = MADMacDocumentIsolatedCacheDirectory(document, error);
 	if (directory == nil) return NO;
 	document.sessionCacheDirectory = directory;
