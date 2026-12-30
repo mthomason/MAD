@@ -94,6 +94,7 @@ static NSString *MADReportExporterCSVField(NSString *value) {
 				 toURL:(NSURL *)url
 			   options:(MADReportExportOptions)options
 				 error:(NSError * _Nullable __autoreleasing *)error {
+	if (![MADReportExportSource validateExportEligibilityForDocument: document query: query error: error]) return NO;
 	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document query: query error: error];
 	if (source == nil) return NO;
 	return [self exportDocument: document query: query exportSource: source toURL: url options: options error: error];

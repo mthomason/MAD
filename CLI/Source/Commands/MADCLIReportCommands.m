@@ -3835,7 +3835,7 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 																		error: &sourceError];
 	if (source == nil) {
 		NSString *fallback = ([sourceError.domain isEqualToString: @"MADReportExport"] &&
-							  sourceError.code == 3) ? @"E_NO_RESULT" : @"E_QUERY";
+							  (sourceError.code == 3 || sourceError.code == MADReportExportErrorNoEligibleResult)) ? @"E_NO_RESULT" : @"E_QUERY";
 		return MADCLIOutcomeForFailure(sourceError, fallback, @"read");
 	}
 	return MADCLIResultDeliverPrepared(context, node, source, source.result.identifier,

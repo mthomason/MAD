@@ -28,6 +28,25 @@ NS_ASSUME_NONNULL_BEGIN
 
 @class MADDataResult, MADDataTableFast, RptqDatabase, RptqQuery, RptqDatabaseSchemaField;
 
+/// Stable machine reason for an export refusal, carried in an NSError's userInfo
+/// under `MADReportExportReasonErrorKey`.  Callers (the serve protocol, the CLI
+/// and native apps) map these tokens to their own localized diagnostics rather
+/// than matching a whole incidental English message.
+FOUNDATION_EXPORT NSString * const MADReportExportReasonErrorKey;
+/// The report root has no eligible execution result (never refreshed, or a
+/// clean first use).  Recovery: refresh the report, then export the reviewed
+/// result.
+FOUNDATION_EXPORT NSString * const MADReportExportReasonNotRefreshed;
+/// A selected non-root node has no committed result.  Recovery: refresh the
+/// report and select the node again.
+FOUNDATION_EXPORT NSString * const MADReportExportReasonNodeNotRefreshed;
+/// The requested format cannot export a non-root node (for example json-report).
+FOUNDATION_EXPORT NSString * const MADReportExportReasonNodeUnsupported;
+
+/// Error code in the `MADReportExport` domain for a direct result export with no
+/// eligible execution result (`+errorForNoResult`).
+FOUNDATION_EXPORT const NSInteger MADReportExportErrorNoEligibleResult;
+
 /// A forward-only reader over one slice of a source's rows.  Each call returns
 /// one row keyed by column key, or nil at the end (no error) or on a read
 /// failure (error set).  The slice's offset and limit are applied by the
@@ -92,6 +111,31 @@ NS_ASSUME_NONNULL_BEGIN
 /// result (it has not been refreshed).  Shared so the data exporters and the render
 /// exporters refuse an unrefreshed node the same way.
 + (NSError *)errorForUnrefreshedNode:(RptqQuery *)query;
+
+/// The refusal a direct result export returns when the report root has never
+/// successfully executed (or its table has no established result schema).  A
+/// successful zero-row execution is eligible: its `currentResult` exists, so it
+/// exports normally.  The localized message carries explicit Refresh guidance.
++ (NSError *)errorForNoResult;
+
+/// Positive evidence that `document` has an exportable result for `query`:
+/// a committed or loaded report-root result (`currentResult`, including an
+/// in-memory session result and a supported legacy cache result), the selected
+/// non-root node's retained result, or an in-memory result table with an
+/// established column schema (a synthetic or legacy document without a
+/// result object).  A never-executed document has none of these.
++ (BOOL)documentHasEligibleResult:(id <MADDocumentDataProtocol>)document
+							query:(nullable RptqQuery *)query;
+
+/// Validates that a direct result export may run for `document` and `query`.
+/// Returns YES when `documentHasEligibleResult:query:` holds, and NO with the
+/// node refusal (`node_not_refreshed`), the preserved publication-damage error,
+/// or the no-result refusal (`not_refreshed`) otherwise.  An explicit verified
+/// export source does not consult this check: its rows were already verified
+/// by the delivery boundary.
++ (BOOL)validateExportEligibilityForDocument:(id <MADDocumentDataProtocol>)document
+									   query:(nullable RptqQuery *)query
+									   error:(NSError * _Nullable __autoreleasing *)error;
 
 /// Declared schema fields for one query's published projection, keyed by the
 /// logical result column identifiers that query writes.  `queryIdentifier` 0

@@ -3058,6 +3058,160 @@ static NSString *MADReportExporterSHA256(NSData *data) {
 	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath: result.rowDatabaseURL.path]);
 }
 
+
+- (void)testExportEligibilityRefusesCleanFirstUseAndExportsZeroAndPopulatedResults {
+	MADHeadlessDocument *document = MADReportExporterNewPublicationDocument();
+	XCTAssertNotNil(document, @"the London fixture could not be copied and opened");
+	if (document == nil) return;
+	XCTAssertNil(document.currentResult, @"a never-executed report has no result");
+	XCTAssertEqual(document.dataTable.numberOfColumns, (NSUInteger)0, @"no result schema yet");
+	XCTAssertFalse([MADReportExportSource documentHasEligibleResult: document query: nil]);
+	NSError *sourceError = nil;
+	MADReportExportSource *shaped = [MADReportExportSource sourceWithDocument: document error: &sourceError];
+	XCTAssertNotNil(shaped, @"%s", sourceError.description.UTF8String);
+	XCTAssertEqual(shaped.numberOfRows, (NSUInteger)0);
+	XCTAssertGreaterThan(shaped.columnKeys.count, (NSUInteger)0);
+	XCTAssertFalse([MADReportExportSource validateExportEligibilityForDocument: document query: nil error: &sourceError]);
+	XCTAssertEqualObjects(sourceError.domain, @"MADReportExport");
+	XCTAssertEqual(sourceError.code, MADReportExportErrorNoEligibleResult);
+	XCTAssertEqualObjects(sourceError.userInfo[MADReportExportReasonErrorKey], MADReportExportReasonNotRefreshed);
+
+	NSArray<NSString *> *formats = @[ @"csv", @"tsv", @"text", @"json", @"json-report", @"html", @"html-flow", @"pdf" ];
+	NSString *directory = MADTestTextTemporaryDirectory();
+	NSData *sentinel = [@"existing destination bytes\n" dataUsingEncoding: NSUTF8StringEncoding];
+	for (NSString *format in formats) {
+		Class<MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		XCTAssertNotNil(exporterClass, @"%@ is registered", format);
+		XCTAssertTrue([exporterClass isAvailable], @"%@ is available", format);
+		NSURL *destination = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"never-%@.out", format]]];
+		[sentinel writeToURL: destination options: NSDataWritingAtomic error: NULL];
+		NSError *error = nil;
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		BOOL exported = [exporter exportDocument: document toURL: destination
+										 options: MADReportExportOptionsNone error: &error];
+		XCTAssertFalse(exported, @"%@ refuses a never-executed report", format);
+		XCTAssertEqualObjects(error.domain, @"MADReportExport", @"%@", format);
+		XCTAssertEqual(error.code, MADReportExportErrorNoEligibleResult, @"%@", format);
+		XCTAssertEqualObjects(error.userInfo[MADReportExportReasonErrorKey], MADReportExportReasonNotRefreshed, @"%@", format);
+		XCTAssertNotEqual([error.localizedDescription rangeOfString: @"Refresh the report"
+														   options: NSCaseInsensitiveSearch].location, NSNotFound, @"%@", format);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL: destination], sentinel, @"%@", format);
+		for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL]) {
+			XCTAssertFalse([name hasPrefix: @".mad-export-"] || [name hasPrefix: @".mad-pdf-"],
+						   @"%@ refusal leaves no staging file: %@", format, name);
+		}
+	}
+	for (NSString *format in @[ @"json", @"json-report" ]) {
+		Class<MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		NSURL *destination = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"never-exact-%@.out", format]]];
+		[sentinel writeToURL: destination options: NSDataWritingAtomic error: NULL];
+		NSError *error = nil;
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		XCTAssertFalse([exporter exportDocument: document toURL: destination
+										 options: MADReportExportOptionsExactValues error: &error],
+					   @"%@ exact refuses a never-executed report", format);
+		XCTAssertEqual(error.code, MADReportExportErrorNoEligibleResult, @"%@", format);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL: destination], sentinel, @"%@", format);
+	}
+
+	RptqQueryPredicate *predicate = MADReportExporterAddImpossiblePredicate(document);
+	XCTAssertNotNil(predicate);
+	NSError *refreshError = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &refreshError), @"%@", refreshError);
+	XCTAssertNotNil(document.currentResult);
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)0);
+	XCTAssertTrue([MADReportExportSource documentHasEligibleResult: document query: nil]);
+	for (NSString *format in formats) {
+		Class<MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		NSURL *destination = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"zero-%@.out", format]]];
+		NSError *error = nil;
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		BOOL exported = [exporter exportDocument: document toURL: destination
+										 options: MADReportExportOptionsNone error: &error];
+		XCTAssertTrue(exported, @"%@ exports a zero-row result: %@", format, error);
+		NSData *data = [NSData dataWithContentsOfURL: destination];
+		XCTAssertGreaterThan(data.length, (NSUInteger)0, @"%@", format);
+		XCTAssertNotEqualObjects(data, sentinel, @"%@", format);
+	}
+	for (NSString *format in @[ @"json", @"json-report" ]) {
+		Class<MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		NSURL *destination = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"zero-exact-%@.out", format]]];
+		NSError *error = nil;
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		BOOL exported = [exporter exportDocument: document toURL: destination
+										 options: MADReportExportOptionsExactValues error: &error];
+		NSDictionary *object = exported ? [NSJSONSerialization JSONObjectWithData:
+			[NSData dataWithContentsOfURL: destination] options: 0 error: NULL] : nil;
+		XCTAssertTrue(exported, @"%@ exact zero-row export: %@", format, error);
+		XCTAssertEqualObjects(object[@"format"], @"mad.report/2", @"%@", format);
+		XCTAssertEqual([object[@"rows"] count], (NSUInteger)0, @"%@", format);
+		XCTAssertGreaterThan([object[@"columns"] count], (NSUInteger)0, @"%@", format);
+	}
+	NSString *zeroCSV = [[NSString alloc] initWithData: [NSData dataWithContentsOfFile:
+		[directory stringByAppendingPathComponent: @"zero-csv.out"]] encoding: NSUTF8StringEncoding];
+	XCTAssertTrue([zeroCSV rangeOfString: @"\"Customer0\""].location != NSNotFound, @"zero-row CSV header");
+	XCTAssertEqual([[zeroCSV componentsSeparatedByString: @"\r\n"] count], (NSUInteger)2, @"zero-row CSV rows");
+	NSString *zeroText = [[NSString alloc] initWithData: [NSData dataWithContentsOfFile:
+		[directory stringByAppendingPathComponent: @"zero-text.out"]] encoding: NSUTF8StringEncoding];
+	XCTAssertTrue([zeroText rangeOfString: @"0 rows"].location != NSNotFound, @"zero-row text table");
+	NSDictionary *zeroJSON = [NSJSONSerialization JSONObjectWithData:
+		[NSData dataWithContentsOfURL: [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"zero-json.out"]]]
+		options: 0 error: NULL];
+	XCTAssertEqualObjects(zeroJSON[@"query"][@"rowCount"], @0);
+	XCTAssertEqual([zeroJSON[@"rows"] count], (NSUInteger)0);
+	XCTAssertGreaterThan([zeroJSON[@"columns"] count], (NSUInteger)0);
+	NSDictionary *zeroReport = [NSJSONSerialization JSONObjectWithData:
+		[NSData dataWithContentsOfURL: [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"zero-json-report.out"]]]
+		options: 0 error: NULL];
+	XCTAssertEqual([zeroReport[@"rows"] count], (NSUInteger)0);
+	XCTAssertGreaterThan([zeroReport[@"report"][@"pages"] count], (NSUInteger)0);
+	NSString *zeroHTML = [[NSString alloc] initWithData: [NSData dataWithContentsOfFile:
+		[directory stringByAppendingPathComponent: @"zero-html.out"]] encoding: NSUTF8StringEncoding];
+	XCTAssertTrue([zeroHTML hasPrefix: @"<!doctype html>"], @"zero-row HTML");
+	XCTAssertNotEqual([zeroHTML rangeOfString: @"<div class=\"page\""].location, NSNotFound);
+	NSData *zeroPDF = [NSData dataWithContentsOfFile: [directory stringByAppendingPathComponent: @"zero-pdf.out"]];
+	XCTAssertTrue(zeroPDF.length > 8 && [[[NSString alloc] initWithData: [zeroPDF subdataWithRange: NSMakeRange(0, 5)]
+																 encoding: NSISOLatin1StringEncoding] isEqualToString: @"%PDF-"],
+				  @"zero-row PDF");
+
+	MADReportExporterRemovePredicate(document, predicate);
+	refreshError = nil;
+	XCTAssertTrue(MADReportExporterRefreshDocument(document, &refreshError), @"%@", refreshError);
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)76);
+	NSURL *populatedJSONURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"populated-json.out"]];
+	NSError *error = nil;
+	XCTAssertTrue([[[MADReportExporterJSON alloc] init] exportDocument: document toURL: populatedJSONURL
+															  options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSDictionary *populatedJSON = [NSJSONSerialization JSONObjectWithData: [NSData dataWithContentsOfURL: populatedJSONURL]
+																  options: 0 error: NULL];
+	XCTAssertEqualObjects(populatedJSON[@"query"][@"rowCount"], @76);
+	XCTAssertEqual([populatedJSON[@"rows"] count], (NSUInteger)76);
+	NSURL *populatedReportURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"populated-json-report.out"]];
+	XCTAssertTrue([[[MADReportExporterJSONReport alloc] init] exportDocument: document toURL: populatedReportURL
+																	options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSDictionary *populatedReport = [NSJSONSerialization JSONObjectWithData: [NSData dataWithContentsOfURL: populatedReportURL]
+																	 options: 0 error: NULL];
+	XCTAssertEqual([populatedReport[@"report"][@"pages"] count], (NSUInteger)5);
+	NSURL *populatedHTMLURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"populated-html.out"]];
+	XCTAssertTrue([[[MADReportExporterHTML alloc] init] exportDocument: document toURL: populatedHTMLURL
+															   options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSString *populatedHTML = [[NSString alloc] initWithData: [NSData dataWithContentsOfURL: populatedHTMLURL]
+													encoding: NSUTF8StringEncoding];
+	XCTAssertNotEqual([populatedHTML rangeOfString: @"data-kind=\"LabelDynamic\""].location, NSNotFound);
+	NSURL *populatedPDFURL = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"populated-pdf.out"]];
+	XCTAssertTrue([[[MADReportExporterPDF alloc] init] exportDocument: document toURL: populatedPDFURL
+															  options: MADReportExportOptionsNone error: &error], @"%@", error);
+	NSData *populatedPDF = [NSData dataWithContentsOfURL: populatedPDFURL];
+	XCTAssertTrue(populatedPDF.length > 8 && [[[NSString alloc] initWithData: [populatedPDF subdataWithRange: NSMakeRange(0, 5)]
+																		encoding: NSISOLatin1StringEncoding] isEqualToString: @"%PDF-"],
+				  @"populated PDF");
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+}
+
 - (void)testFailedPublicationLeavesTheLastResultUsable {
 	MADFailingPublicationDocument *document = MADReportExporterNewPublicationDocument();
 	XCTAssertNotNil(document);

@@ -167,6 +167,7 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 				 toURL:(NSURL *)url
 			   options:(MADReportExportOptions)options
 				 error:(NSError * _Nullable __autoreleasing *)error {
+	if (![MADReportExportSource validateExportEligibilityForDocument: document query: nil error: error]) return NO;
 	// Build the root source here, not through the query variant: a subclass that
 	// overrides the query variant (json-report) must not re-enter this method.
 	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document error: error];
@@ -179,6 +180,7 @@ static const NSUInteger MADReportJSONSinkFlushThreshold = 262144;
 				 toURL:(NSURL *)url
 			   options:(MADReportExportOptions)options
 				 error:(NSError * _Nullable __autoreleasing *)error {
+	if (![MADReportExportSource validateExportEligibilityForDocument: document query: query error: error]) return NO;
 	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document query: query error: error];
 	if (source == nil) return NO;
 	return [self writeJSONWithSource: source toURL: url options: options error: error];

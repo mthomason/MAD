@@ -95,7 +95,8 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 	// the root's rows for a non-root query.  Error rather than silently do that.
 	if (error != NULL) {
 		*error = [NSError errorWithDomain: @"MADReportExport" code: 3 userInfo: @{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"json-report cannot export a specific node.", @"Error when json-report is asked for a non-root node.") }];
+			NSLocalizedDescriptionKey: NSLocalizedString(@"json-report cannot export a specific node.", @"Error when json-report is asked for a non-root node."),
+			MADReportExportReasonErrorKey: MADReportExportReasonNodeUnsupported }];
 	}
 	return NO;
 }

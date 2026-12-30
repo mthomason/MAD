@@ -5439,6 +5439,271 @@ static void testLayoutCacheUnrecoverableFailurePreservesDestination(void) {
 	MADLayoutCacheUnrecoverableTestRun();
 }
 
+#pragma mark - Export eligibility contract
+
+static NSString *MADExporterReadText(NSURL *url) {
+	NSData *data = [NSData dataWithContentsOfURL: url];
+	if (data == nil) return nil;
+	return [[[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding] autorelease];
+}
+
+static NSString *MADExporterBytePrefix(NSData *data) {
+	if (data.length < 5) return nil;
+	return [[[NSString alloc] initWithData: [data subdataWithRange: NSMakeRange(0, 5)]
+								  encoding: NSISOLatin1StringEncoding] autorelease];
+}
+
+static BOOL MADExporterDirectoryHasStagingFiles(NSURL *directory) {
+	for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory.path error: NULL]) {
+		if ([name hasPrefix: @".mad-export-"] || [name hasPrefix: @".mad-pdf-"]) return YES;
+	}
+	return NO;
+}
+
+// The approved export contract: a report that never executed has no exportable
+// result, a successful zero-row result exports normally, and a populated result
+// keeps its values and structure.  A synthetic/legacy in-memory table with an
+// established schema remains eligible (covered by the streaming slice tests).
+static void testExportEligibilityContract(void) {
+	MAD_NEED(MADExporterFixtureIsThere(), @"CLI/Fixtures/London.portable.mad is missing (it is checked in)");
+	MADExporterInstallSampleDatabase();
+	NSString *documentDirectory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath: documentDirectory
+							  withIntermediateDirectories: YES attributes: NULL error: NULL];
+	NSString *documentName = [NSString stringWithFormat: @"eligibility-%@.mad", [[NSUUID UUID] UUIDString]];
+	NSURL *documentURL = [NSURL fileURLWithPath: [documentDirectory stringByAppendingPathComponent: documentName]];
+	NSError *openError = nil;
+	if (![[NSFileManager defaultManager] copyItemAtURL: [NSURL fileURLWithPath: MADExporterFixturePath()]
+												 toURL: documentURL error: &openError]) {
+		MAD_PASS(NO, "could not copy the London fixture: %s",
+				 openError != nil ? [[openError description] UTF8String] : "no error");
+		return;
+	}
+	MADHeadlessDocument *document = [MADHeadlessDocument documentWithContentsOfURL: documentURL error: &openError];
+	MAD_NEED(document != nil, @"could not open the London fixture copy");
+	MAD_PASS(document.currentResult == nil, "a never-executed report has no result");
+	MAD_PASS_EQUAL(@(document.dataTable.numberOfColumns), @((NSUInteger)0),
+				   "a never-executed report has no result schema");
+	MAD_PASS(![MADReportExportSource documentHasEligibleResult: document query: nil],
+			 "there is no positive evidence of an execution");
+	NSError *sourceError = nil;
+	MADReportExportSource *shaped = [MADReportExportSource sourceWithDocument: document error: &sourceError];
+	MAD_PASS(shaped != nil && shaped.numberOfRows == 0 && shaped.columnKeys.count > 0 && sourceError == nil,
+			 "first-use metadata discovery still describes the report's columns");
+	MAD_PASS(![MADReportExportSource validateExportEligibilityForDocument: document query: nil error: &sourceError],
+			 "direct export eligibility refuses before execution");
+	MAD_PASS_EQUAL(@(sourceError.code), @(MADReportExportErrorNoEligibleResult),
+				   "the eligibility refusal uses the no-result code");
+	MAD_PASS_EQUAL(sourceError.userInfo[MADReportExportReasonErrorKey], MADReportExportReasonNotRefreshed,
+				   "the eligibility refusal carries the stable not_refreshed reason");
+
+	NSArray<NSString *> *formats = @[ @"csv", @"tsv", @"text", @"json", @"json-report", @"html", @"html-flow", @"pdf" ];
+	for (NSString *format in formats) {
+		Class<MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		MAD_PASS(exporterClass != Nil && [exporterClass isAvailable], "%s exporter is registered and available",
+				 [format UTF8String]);
+	}
+	NSURL *outputDirectory = [MADExporterOutputURL(@"placeholder") URLByDeletingLastPathComponent];
+	NSData *sentinel = [@"existing destination bytes\n" dataUsingEncoding: NSUTF8StringEncoding];
+	for (NSString *format in formats) {
+		Class<MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		if (exporterClass == Nil || ![exporterClass isAvailable]) continue;
+		NSURL *destination = [outputDirectory URLByAppendingPathComponent:
+			[NSString stringWithFormat: @"never-%@.out", format]];
+		[sentinel writeToURL: destination options: NSDataWritingAtomic error: NULL];
+		NSError *error = nil;
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		BOOL exported = [exporter exportDocument: document toURL: destination
+										 options: MADReportExportOptionsNone error: &error];
+		MAD_PASS(!exported, "%s refuses a never-executed report", [format UTF8String]);
+		MAD_PASS_EQUAL(error.domain, @"MADReportExport", "%s refusal domain", [format UTF8String]);
+		MAD_PASS_EQUAL(@(error.code), @(MADReportExportErrorNoEligibleResult), "%s refusal code", [format UTF8String]);
+		MAD_PASS_EQUAL(error.userInfo[MADReportExportReasonErrorKey], MADReportExportReasonNotRefreshed,
+					   "%s refusal reason", [format UTF8String]);
+		MAD_PASS([error.localizedDescription rangeOfString: @"Refresh the report"
+												   options: NSCaseInsensitiveSearch].location != NSNotFound,
+				 "%s refusal gives refresh guidance", [format UTF8String]);
+		MAD_PASS_EQUAL([NSData dataWithContentsOfURL: destination], sentinel,
+					   "%s refusal preserves the existing destination", [format UTF8String]);
+		MAD_PASS(!MADExporterDirectoryHasStagingFiles(outputDirectory),
+				 "%s refusal leaves no staging file", [format UTF8String]);
+		[exporter release];
+	}
+	for (NSString *format in @[ @"json", @"json-report" ]) {
+		Class<MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		NSURL *destination = [outputDirectory URLByAppendingPathComponent:
+			[NSString stringWithFormat: @"never-exact-%@.out", format]];
+		[sentinel writeToURL: destination options: NSDataWritingAtomic error: NULL];
+		NSError *error = nil;
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		BOOL exported = [exporter exportDocument: document toURL: destination
+										 options: MADReportExportOptionsExactValues error: &error];
+		MAD_PASS(!exported && error.code == MADReportExportErrorNoEligibleResult &&
+				 [error.userInfo[MADReportExportReasonErrorKey] isEqualToString: MADReportExportReasonNotRefreshed],
+				 "%s exact mode refuses a never-executed report", [format UTF8String]);
+		MAD_PASS_EQUAL([NSData dataWithContentsOfURL: destination], sentinel,
+					   "%s exact refusal preserves the destination", [format UTF8String]);
+		[exporter release];
+	}
+
+	// A successful zero-row execution is a real result: every format exports.
+	RptqQueryPredicate *predicate = MADExporterAddImpossiblePredicate(document);
+	MAD_NEED(predicate != nil, @"the London fixture has an integer field for a zero-row predicate");
+	NSError *refreshError = nil;
+	MAD_PASS(MADExporterRefreshDocument(document, &refreshError), "zero-row refresh publishes: %s",
+			 refreshError != nil ? [[refreshError description] UTF8String] : "ok");
+	MAD_PASS(document.currentResult != nil && document.currentResult.numberOfRows == 0,
+			 "zero-row execution publishes an empty result");
+	MAD_PASS([MADReportExportSource documentHasEligibleResult: document query: nil],
+			 "a zero-row result is eligible for export");
+	for (NSString *format in formats) {
+		Class<MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		if (exporterClass == Nil || ![exporterClass isAvailable]) continue;
+		NSURL *destination = [outputDirectory URLByAppendingPathComponent:
+			[NSString stringWithFormat: @"zero-%@.out", format]];
+		NSError *error = nil;
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		BOOL exported = [exporter exportDocument: document toURL: destination
+										 options: MADReportExportOptionsNone error: &error];
+		MAD_PASS(exported && error == nil, "%s exports a zero-row result: %s", [format UTF8String],
+				 error != nil ? [[error description] UTF8String] : "ok");
+		NSData *data = [NSData dataWithContentsOfURL: destination];
+		MAD_PASS(data.length > 0 && ![data isEqualToData: sentinel],
+				 "%s zero-row output replaced the destination with content", [format UTF8String]);
+		[exporter release];
+	}
+	for (NSString *format in @[ @"json", @"json-report" ]) {
+		Class<MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		NSURL *destination = [outputDirectory URLByAppendingPathComponent:
+			[NSString stringWithFormat: @"zero-exact-%@.out", format]];
+		NSError *error = nil;
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		BOOL exported = [exporter exportDocument: document toURL: destination
+										 options: MADReportExportOptionsExactValues error: &error];
+		NSDictionary *object = exported ? [NSJSONSerialization JSONObjectWithData: [NSData dataWithContentsOfURL: destination]
+																		  options: 0 error: NULL] : nil;
+		MAD_PASS(exported && [object isKindOfClass: [NSDictionary class]] &&
+				 [object[@"format"] isEqualToString: @"mad.report/2"] &&
+				 [object[@"rows"] count] == 0 && [object[@"columns"] count] > 0,
+				 "%s exact mode exports a zero-row result as mad.report/2", [format UTF8String]);
+		[exporter release];
+	}
+
+	NSString *zeroCSV = MADExporterReadText([outputDirectory URLByAppendingPathComponent: @"zero-csv.out"]);
+	MAD_PASS(zeroCSV != nil && [zeroCSV rangeOfString: @"\"Customer0\""].location != NSNotFound &&
+			 [zeroCSV rangeOfString: @"London"].location == NSNotFound,
+			 "zero-row CSV keeps the projected header and has no detail rows");
+	NSUInteger zeroCSVLines = [[zeroCSV componentsSeparatedByString: @"\r\n"] count];
+	MAD_PASS(zeroCSVLines == 2, "zero-row CSV is one header line and a trailing break (got %lu lines)",
+			 (unsigned long)zeroCSVLines);
+	NSString *zeroTSV = MADExporterReadText([outputDirectory URLByAppendingPathComponent: @"zero-tsv.out"]);
+	MAD_PASS(zeroTSV != nil && [zeroTSV rangeOfString: @"Customer0"].location != NSNotFound &&
+			 [zeroTSV rangeOfString: @"London"].location == NSNotFound,
+			 "zero-row TSV keeps the header and has no detail rows");
+	NSString *zeroText = MADExporterReadText([outputDirectory URLByAppendingPathComponent: @"zero-text.out"]);
+	MAD_PASS(zeroText != nil && [zeroText rangeOfString: @"0 rows"].location != NSNotFound &&
+			 [zeroText rangeOfString: @"21 columns"].location != NSNotFound,
+			 "zero-row text table reports 0 rows and its columns");
+	NSDictionary *zeroJSON = [NSJSONSerialization JSONObjectWithData:
+		[NSData dataWithContentsOfURL: [outputDirectory URLByAppendingPathComponent: @"zero-json.out"]]
+		options: 0 error: NULL];
+	MAD_PASS([zeroJSON isKindOfClass: [NSDictionary class]] &&
+			 [zeroJSON[@"query"][@"rowCount"] isEqual: @0] &&
+			 [zeroJSON[@"rows"] count] == 0 && [zeroJSON[@"columns"] count] > 0,
+			 "zero-row JSON reports rowCount 0, empty rows and the projected columns");
+	NSDictionary *zeroReport = [NSJSONSerialization JSONObjectWithData:
+		[NSData dataWithContentsOfURL: [outputDirectory URLByAppendingPathComponent: @"zero-json-report.out"]]
+		options: 0 error: NULL];
+	MAD_PASS([zeroReport isKindOfClass: [NSDictionary class]] &&
+			 [zeroReport[@"query"][@"rowCount"] isEqual: @0] &&
+			 [zeroReport[@"rows"] count] == 0 &&
+			 [zeroReport[@"report"][@"pages"] isKindOfClass: [NSArray class]] &&
+			 [zeroReport[@"report"][@"pages"] count] > 0,
+			 "zero-row json-report keeps its rows shape and rendered pages");
+	NSString *zeroHTML = MADExporterReadText([outputDirectory URLByAppendingPathComponent: @"zero-html.out"]);
+	MAD_PASS([zeroHTML hasPrefix: @"<!doctype html>"] &&
+			 [zeroHTML rangeOfString: @"<div class=\"page\""].location != NSNotFound &&
+			 [zeroHTML rangeOfString: @"Sales Report"].location != NSNotFound,
+			 "zero-row HTML keeps its page layout and static text");
+	NSString *zeroFlow = MADExporterReadText([outputDirectory URLByAppendingPathComponent: @"zero-html-flow.out"]);
+	MAD_PASS([zeroFlow rangeOfString: @"<section data-type=\"ReportHeader\""].location != NSNotFound &&
+			 [zeroFlow rangeOfString: @"Blue Rythm Fantasy"].location == NSNotFound,
+			 "zero-row html-flow keeps its sections and has no detail data");
+	NSData *zeroPDF = [NSData dataWithContentsOfURL: [outputDirectory URLByAppendingPathComponent: @"zero-pdf.out"]];
+	MAD_PASS(zeroPDF.length > 8 && [MADExporterBytePrefix(zeroPDF) isEqualToString: @"%PDF-"],
+			 "zero-row PDF is a PDF document");
+
+	// A populated result exports with its actual values and structure.
+	MADExporterRemovePredicate(document, predicate);
+	refreshError = nil;
+	MAD_PASS(MADExporterRefreshDocument(document, &refreshError), "populated refresh publishes: %s",
+			 refreshError != nil ? [[refreshError description] UTF8String] : "ok");
+	MAD_PASS(document.currentResult != nil && document.currentResult.numberOfRows == 76,
+			 "populated execution publishes all rows");
+	for (NSString *format in formats) {
+		Class<MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		if (exporterClass == Nil || ![exporterClass isAvailable]) continue;
+		NSURL *destination = [outputDirectory URLByAppendingPathComponent:
+			[NSString stringWithFormat: @"populated-%@.out", format]];
+		NSError *error = nil;
+		id<MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		BOOL exported = [exporter exportDocument: document toURL: destination
+										 options: MADReportExportOptionsNone error: &error];
+		MAD_PASS(exported && error == nil, "%s exports a populated result: %s", [format UTF8String],
+				 error != nil ? [[error description] UTF8String] : "ok");
+		[exporter release];
+	}
+	NSDictionary *populatedJSON = [NSJSONSerialization JSONObjectWithData:
+		[NSData dataWithContentsOfURL: [outputDirectory URLByAppendingPathComponent: @"populated-json.out"]]
+		options: 0 error: NULL];
+	MAD_PASS([populatedJSON isKindOfClass: [NSDictionary class]] &&
+			 [populatedJSON[@"query"][@"rowCount"] isEqual: @76] &&
+			 [populatedJSON[@"rows"] count] == 76,
+			 "populated JSON keeps the 76 rows and its declared rowCount");
+	NSDictionary *populatedReport = [NSJSONSerialization JSONObjectWithData:
+		[NSData dataWithContentsOfURL: [outputDirectory URLByAppendingPathComponent: @"populated-json-report.out"]]
+		options: 0 error: NULL];
+	MAD_PASS([populatedReport isKindOfClass: [NSDictionary class]] &&
+			 [populatedReport[@"rows"] count] == 76 &&
+			 [populatedReport[@"report"][@"pages"] count] == 5,
+			 "populated json-report keeps its rows and five rendered pages");
+	NSString *populatedCSV = MADExporterReadText([outputDirectory URLByAppendingPathComponent: @"populated-csv.out"]);
+	MAD_PASS(populatedCSV != nil && [[populatedCSV componentsSeparatedByString: @"\r\n"] count] == 78 &&
+			 [populatedCSV rangeOfString: @"London"].location != NSNotFound,
+			 "populated CSV keeps its header and 76 data rows");
+	NSString *populatedTSV = MADExporterReadText([outputDirectory URLByAppendingPathComponent: @"populated-tsv.out"]);
+	MAD_PASS(populatedTSV != nil && [populatedTSV rangeOfString: @"London"].location != NSNotFound,
+			 "populated TSV keeps its data");
+	NSString *populatedText = MADExporterReadText([outputDirectory URLByAppendingPathComponent: @"populated-text.out"]);
+	MAD_PASS(populatedText != nil && [populatedText rangeOfString: @"76 rows"].location != NSNotFound,
+			 "populated text table reports 76 rows");
+	NSString *populatedHTML = MADExporterReadText([outputDirectory URLByAppendingPathComponent: @"populated-html.out"]);
+	MAD_PASS([populatedHTML hasPrefix: @"<!doctype html>"] &&
+			 [populatedHTML rangeOfString: @"data-kind=\"LabelDynamic\""].location != NSNotFound &&
+			 [populatedHTML rangeOfString: @"Sales Report"].location != NSNotFound,
+			 "populated HTML keeps rendered dynamic lines and static text");
+	NSString *populatedFlow = MADExporterReadText([outputDirectory URLByAppendingPathComponent: @"populated-html-flow.out"]);
+	MAD_PASS([populatedFlow rangeOfString: @"Blue Rythm Fantasy"].location != NSNotFound,
+			 "populated html-flow keeps the row data");
+	NSData *populatedPDF = [NSData dataWithContentsOfURL: [outputDirectory URLByAppendingPathComponent: @"populated-pdf.out"]];
+	MAD_PASS([MADExporterBytePrefix(populatedPDF) isEqualToString: @"%PDF-"],
+			 "populated PDF is a PDF document");
+	{
+		NSURL *exactURL = [outputDirectory URLByAppendingPathComponent: @"populated-exact-json.out"];
+		NSError *error = nil;
+		id<MADReportExporting> exporter = [[MADReportExporterJSON alloc] init];
+		BOOL exported = [exporter exportDocument: document toURL: exactURL
+										 options: MADReportExportOptionsExactValues error: &error];
+		NSDictionary *object = exported ? [NSJSONSerialization JSONObjectWithData: [NSData dataWithContentsOfURL: exactURL]
+																		  options: 0 error: NULL] : nil;
+		MAD_PASS(exported && [object[@"format"] isEqualToString: @"mad.report/2"] && [object[@"rows"] count] == 76,
+				 "populated exact JSON exports mad.report/2 with its 76 rows");
+		[exporter release];
+	}
+	[[NSFileManager defaultManager] removeItemAtPath: outputDirectory.path error: NULL];
+	[[NSFileManager defaultManager] removeItemAtPath: documentDirectory error: NULL];
+}
+
 MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testTheFormatsAreRegistered),
 	MAD_TEST(testTheRenderSideFormatsRegisterHere),
@@ -5505,4 +5770,5 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testFormatterPageIndexBuilderSnapshotsMembershipAndTotals),
 	MAD_TEST(testLayoutCacheIdentityInvalidatesAndReusesByDependency),
 	MAD_TEST(testLayoutCacheCorruptionRecoversOfflineAndMatchesCleanOutput),
-	MAD_TEST(testLayoutCacheUnrecoverableFailurePreservesDestination));
+	MAD_TEST(testLayoutCacheUnrecoverableFailurePreservesDestination),
+	MAD_TEST(testExportEligibilityContract));
