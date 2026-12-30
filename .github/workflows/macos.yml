@@ -52,6 +52,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        id: checkout
         with:
           fetch-depth: 0
 
@@ -68,6 +69,7 @@ jobs:
           df -h /
 
       - name: Test the build counter
+        id: build_counter
         run: python3 -I scripts/dev/build_counter_test.py
 
       - name: Restore the third-party static libraries
@@ -86,6 +88,7 @@ jobs:
       # Seed the recipe's media cache first, with retries and the GCC mirror as
       # a fallback, so a transient outage does not fail the whole gate.
       - name: Seed the autoconf config files
+        id: seed_autoconf
         if: steps.libs-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -104,11 +107,13 @@ jobs:
           done
 
       - name: Build the third-party static libraries
+        id: build_libraries
         run: ./Compressor/build.sh --all --platforms ios,simulator,macosx
 
       # Save before the suites, so a failing run still leaves the expensive
       # artifacts for the next attempt.  A hit needs no second upload.
       - name: Save the third-party static libraries
+        id: save_libs
         if: steps.libs-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
@@ -116,9 +121,11 @@ jobs:
           key: compressor-${{ runner.os }}-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('Compressor/matrix.conf', 'Compressor/lib/**') }}
 
       - name: Drop the recipe scratch trees and sources
+        id: drop_sources
         run: rm -rf Compressor/build Compressor/media
 
       - name: Choose an available iPhone simulator
+        id: choose_simulator
         run: |
           set -euo pipefail
           udid="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ { print $2; exit }')"
@@ -131,22 +138,30 @@ jobs:
           echo "MAD_DERIVED_DATA=${RUNNER_TEMP}/DerivedData" >> "${GITHUB_ENV}"
 
       - name: Run the MADBarcodes suite
+        id: madbarcodes
         run: |
           set -euo pipefail
+          # Mark this step's start so the failure summary only reads result
+          # bundles produced by this step.
+          : > "${RUNNER_TEMP}/mad-step-madbarcodes.started"
           xcodebuild test -workspace Reports.xcworkspace -scheme MADBarcodes \
             -destination "platform=iOS Simulator,id=${MAD_SIMULATOR_UDID}" \
             -derivedDataPath "${MAD_DERIVED_DATA}"
 
       - name: Run the MAD suite
+        id: mad
         run: |
           set -euo pipefail
+          : > "${RUNNER_TEMP}/mad-step-mad.started"
           xcodebuild test -workspace Reports.xcworkspace -scheme MAD \
             -destination "platform=iOS Simulator,id=${MAD_SIMULATOR_UDID}" \
             -derivedDataPath "${MAD_DERIVED_DATA}"
 
       - name: Run the MADExplorer suite
+        id: madexplorer
         run: |
           set -euo pipefail
+          : > "${RUNNER_TEMP}/mad-step-madexplorer.started"
           # MADExplorer is UIKit-only, so Linux cannot port its suite; this is the
           # only gate that covers it.
           xcodebuild test -workspace Reports.xcworkspace -scheme MADExplorer \
@@ -154,6 +169,7 @@ jobs:
             -derivedDataPath "${MAD_DERIVED_DATA}"
 
       - name: Build the iOS app
+        id: build_ios_app
         run: |
           set -euo pipefail
           xcodebuild build -workspace Reports.xcworkspace -scheme 'MAD Designer' \
@@ -161,8 +177,10 @@ jobs:
             -derivedDataPath "${MAD_DERIVED_DATA}"
 
       - name: Run the app's unit tests
+        id: designer_unit_tests
         run: |
           set -euo pipefail
+          : > "${RUNNER_TEMP}/mad-step-designer_unit_tests.started"
           # -only-testing keeps the intentionally empty UI-test target out; see
           # docs/developers/build/macos.md for why it asserts nothing.
           xcodebuild test -workspace Reports.xcworkspace -scheme 'MAD Designer' \
@@ -171,9 +189,11 @@ jobs:
             -only-testing:MADDesignerUnitTests
 
       - name: Build and smoke-test the macOS app
+        id: macos_smoke
         run: ./Mac/build.sh --smoke-test
 
       - name: Build and test the native command line
+        id: native_cli
         run: |
           set -euo pipefail
           ./Mac/build.sh --cli --no-frameworks
@@ -185,10 +205,277 @@ jobs:
           python3 -I CLI/Tests/run-modern-payroll-tests.py --mad "${PWD}/Mac/build/mad-cli/mad"
           python3 -I CLI/Tests/contract-conformance.py "${PWD}/Mac/build/mad-cli/mad"
 
+      # MAD_DERIVED_DATA is set only by the simulator step; without the guard an
+      # earlier failure would make the path /Logs/Test.
       - name: Upload test results
-        if: failure()
+        id: upload_results
+        if: failure() && env.MAD_DERIVED_DATA != ''
         uses: actions/upload-artifact@v7
         with:
           name: macos-test-results
           path: ${{ env.MAD_DERIVED_DATA }}/Logs/Test
           if-no-files-found: ignore
+
+      # Failure-only job summary inside the job: a job that is never assigned a
+      # runner executes no steps and therefore produces no summary.  Only fixed
+      # step labels, GitHub's own step outcomes, and bounded, sanitized excerpts
+      # from this step's result bundle are written here.
+      - name: Summarize the verification failure
+        if: failure()
+        env:
+          STEP_CHECKOUT: ${{ steps.checkout.outcome }}
+          STEP_TOOLCHAIN: ${{ steps.toolchain.outcome }}
+          STEP_BUILD_COUNTER: ${{ steps.build_counter.outcome }}
+          STEP_LIBS_CACHE: ${{ steps.libs-cache.outcome }}
+          STEP_SEED_AUTOCONF: ${{ steps.seed_autoconf.outcome }}
+          STEP_BUILD_LIBRARIES: ${{ steps.build_libraries.outcome }}
+          STEP_SAVE_LIBS: ${{ steps.save_libs.outcome }}
+          STEP_DROP_SOURCES: ${{ steps.drop_sources.outcome }}
+          STEP_CHOOSE_SIMULATOR: ${{ steps.choose_simulator.outcome }}
+          STEP_MADBARCODES: ${{ steps.madbarcodes.outcome }}
+          STEP_MAD: ${{ steps.mad.outcome }}
+          STEP_MADEXPLORER: ${{ steps.madexplorer.outcome }}
+          STEP_BUILD_IOS_APP: ${{ steps.build_ios_app.outcome }}
+          STEP_DESIGNER_UNIT_TESTS: ${{ steps.designer_unit_tests.outcome }}
+          STEP_MACOS_SMOKE: ${{ steps.macos_smoke.outcome }}
+          STEP_NATIVE_CLI: ${{ steps.native_cli.outcome }}
+          STEP_UPLOAD_RESULTS: ${{ steps.upload_results.outcome }}
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          # Fixed workflow order, fixed labels.  A scheme is present only for
+          # the xcodebuild test steps, whose result bundles are inspected.
+          STEPS = (
+              ("checkout", "STEP_CHECKOUT", "Check out the repository", None),
+              ("toolchain", "STEP_TOOLCHAIN", "Show the toolchain", None),
+              ("build_counter", "STEP_BUILD_COUNTER", "Test the build counter", None),
+              ("libs-cache", "STEP_LIBS_CACHE", "Restore the third-party static libraries", None),
+              ("seed_autoconf", "STEP_SEED_AUTOCONF", "Seed the autoconf config files", None),
+              ("build_libraries", "STEP_BUILD_LIBRARIES", "Build the third-party static libraries", None),
+              ("save_libs", "STEP_SAVE_LIBS", "Save the third-party static libraries", None),
+              ("drop_sources", "STEP_DROP_SOURCES", "Drop the recipe scratch trees and sources", None),
+              ("choose_simulator", "STEP_CHOOSE_SIMULATOR", "Choose an available iPhone simulator", None),
+              ("madbarcodes", "STEP_MADBARCODES", "Run the MADBarcodes suite", "MADBarcodes"),
+              ("mad", "STEP_MAD", "Run the MAD suite", "MAD"),
+              ("madexplorer", "STEP_MADEXPLORER", "Run the MADExplorer suite", "MADExplorer"),
+              ("build_ios_app", "STEP_BUILD_IOS_APP", "Build the iOS app", None),
+              ("designer_unit_tests", "STEP_DESIGNER_UNIT_TESTS", "Run the app's unit tests", "MAD Designer"),
+              ("macos_smoke", "STEP_MACOS_SMOKE", "Build and smoke-test the macOS app", None),
+              ("native_cli", "STEP_NATIVE_CLI", "Build and test the native command line", None),
+              ("upload_results", "STEP_UPLOAD_RESULTS", "Upload test results", None),
+          )
+
+          IDENTIFIER = re.compile(r"^[A-Za-z0-9_./:()\[\],+ -]{1,200}$")
+          PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+          SECRET = re.compile(
+              r"(?i)(\b(?:password|passwd|passphrase|secret|token|api[_-]?key|authorization)\b"
+              r"\s*(?:[:=]|is|to)\s*)\S+"
+          )
+          BEARER = re.compile(r"(?i)\bBearer\s+\S+")
+          URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"`]+")
+          ABS_PATH = re.compile(
+              r"(?<![A-Za-z0-9_])/(?:Users|private|var|tmp|Volumes|Applications|Library|opt|usr|etc|System|dev|home|github)(?:/[^\s'\"`,;:)\]]*)?"
+          )
+          HOME_PATH = re.compile(r"(?<![A-Za-z0-9_])~[^\s'\"`,;:)\]]*")
+          WIN_PATH = re.compile(r"\b[A-Za-z]:\\[^\s'\"`,;:)\]]*")
+          MAX_JSON_BYTES = 4 * 1024 * 1024
+
+
+          def sanitize(value, limit):
+              if not isinstance(value, str):
+                  return None
+              if PRIVATE_KEY.search(value):
+                  return None
+              text = value.replace("\r", " ").replace("\n", " ")
+              text = URL.sub("[url]", text)
+              text = ABS_PATH.sub("[path]", text)
+              text = HOME_PATH.sub("[path]", text)
+              text = WIN_PATH.sub("[path]", text)
+              text = BEARER.sub("Bearer [redacted]", text)
+              text = SECRET.sub(r"\1[redacted]", text)
+              text = "".join(ch if 0x20 <= ord(ch) <= 0x7e else " " for ch in text)
+              text = text.replace("`", "'").replace("<", "(").replace(">", ")")
+              text = re.sub(r"\s+", " ", text).strip()
+              if not text:
+                  return None
+              if len(text) > limit:
+                  suffix = " [truncated]"
+                  text = text[: limit - len(suffix)].rstrip() + suffix
+              return text
+
+
+          def clean_identifier(value):
+              if not isinstance(value, str) or not IDENTIFIER.fullmatch(value):
+                  return None
+              return value
+
+
+          def xcresult_json(bundle, *args):
+              command = ["xcrun", "xcresulttool", "get", *args, "--path", str(bundle), "--compact"]
+              try:
+                  completed = subprocess.run(
+                      command,
+                      stdout=subprocess.PIPE,
+                      stderr=subprocess.DEVNULL,
+                      timeout=60,
+                      check=False,
+                  )
+              except (OSError, subprocess.SubprocessError):
+                  return None
+              if completed.returncode != 0 or len(completed.stdout) > MAX_JSON_BYTES:
+                  return None
+              try:
+                  data = json.loads(completed.stdout.decode("utf-8", "replace"))
+              except ValueError:
+                  return None
+              return data if isinstance(data, dict) else None
+
+
+          def find_bundle(scheme, marker):
+              if marker is None or not marker.is_file():
+                  return None
+              try:
+                  marker_ns = marker.stat().st_mtime_ns
+              except OSError:
+                  return None
+              derived = os.environ.get("MAD_DERIVED_DATA", "")
+              if not derived or not os.path.isabs(derived):
+                  return None
+              logs = Path(derived) / "Logs" / "Test"
+              try:
+                  if not logs.is_dir():
+                      return None
+                  prefix = "Test-%s-" % scheme
+                  candidates = []
+                  for entry in logs.iterdir():
+                      if not (entry.name.startswith(prefix) and entry.name.endswith(".xcresult")):
+                          continue
+                      try:
+                          if entry.is_dir():
+                              modified = entry.stat().st_mtime_ns
+                              if modified >= marker_ns:
+                                  candidates.append((modified, entry))
+                      except OSError:
+                          continue
+              except OSError:
+                  return None
+              if not candidates:
+                  return None
+              return max(candidates, key=lambda item: item[0])[1]
+
+
+          def detail_lines(sid, scheme):
+              runner_temp = os.environ.get("RUNNER_TEMP", "")
+              marker = None
+              if runner_temp and os.path.isabs(runner_temp):
+                  marker = Path(runner_temp) / ("mad-step-%s.started" % sid)
+              bundle = find_bundle(scheme, marker)
+              if bundle is None:
+                  return ["- **Test detail:** no result bundle from this step was found, so no failing test or build error is reported here."]
+              summary = xcresult_json(bundle, "test-results", "summary")
+              if summary is None:
+                  return ["- **Test detail:** this step's result bundle could not be read by xcresulttool; see the step log."]
+              result = summary.get("result")
+              if result not in ("Passed", "Failed", "Skipped", "Expected Failure", "unknown"):
+                  result = "unknown"
+              failures = summary.get("testFailures")
+              if isinstance(failures, list) and failures:
+                  entry = failures[0] if isinstance(failures[0], dict) else {}
+                  identifier = clean_identifier(entry.get("testIdentifierString"))
+                  if identifier is not None:
+                      lines = ["- **First failing test:** `%s`" % identifier]
+                  else:
+                      lines = ["- **First failing test:** identifier omitted (not safely printable)"]
+                  raw_reason = entry.get("failureText")
+                  reason = sanitize(raw_reason, 220)
+                  if reason is not None:
+                      lines.append("- **Reason:** `%s`" % reason)
+                  elif isinstance(raw_reason, str) and raw_reason.strip():
+                      lines.append("- **Reason:** omitted (not safely printable)")
+                  else:
+                      lines.append("- **Reason:** not recorded in the result bundle")
+                  return lines
+              if result == "Passed":
+                  return ["- **Test detail:** this step's result bundle reports Passed; the failed step is not a failing test."]
+              build = xcresult_json(bundle, "build-results")
+              if isinstance(build, dict):
+                  status = build.get("status")
+                  errors = build.get("errors")
+                  first_error = None
+                  if isinstance(errors, list):
+                      for item in errors:
+                          if isinstance(item, dict) and item.get("issueType") == "Error":
+                              first_error = item
+                              break
+                      if first_error is None:
+                          for item in errors:
+                              if isinstance(item, dict):
+                                  first_error = item
+                                  break
+                  if status == "failed":
+                      lines = ["- **Build phase:** the build failed before tests could run."]
+                      message = sanitize(first_error.get("message"), 220) if first_error else None
+                      if message is not None:
+                          lines.append("- **Reason:** `%s`" % message)
+                      elif first_error is not None and isinstance(first_error.get("message"), str) and first_error.get("message").strip():
+                          lines.append("- **Reason:** omitted (not safely printable)")
+                      else:
+                          lines.append("- **Reason:** no error detail is available in the result bundle")
+                      return lines
+              return ["- **Test detail:** this step's result bundle reports %s with no failing test recorded; see the step log." % result]
+
+
+          def build_lines():
+              lines = ["## macOS verification failed", ""]
+              attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+              run_id = os.environ.get("GITHUB_RUN_ID", "")
+              if re.fullmatch(r"[0-9]{1,12}", attempt):
+                  if re.fullmatch(r"[0-9]{1,24}", run_id):
+                      lines.append("- **Run attempt:** %s (run ID %s)" % (attempt, run_id))
+                  else:
+                      lines.append("- **Run attempt:** %s" % attempt)
+              else:
+                  lines.append("- **Run attempt:** unknown")
+              failed = None
+              for sid, env_name, label, scheme in STEPS:
+                  if os.environ.get(env_name) == "failure":
+                      failed = (sid, label, scheme)
+                      break
+              if failed is None:
+                  lines.append("- **Earliest failed step:** not identified from step outcomes; see the job log.")
+                  return lines
+              sid, label, scheme = failed
+              lines.append("- **Earliest failed step:** %s" % label)
+              if scheme is not None:
+                  lines.extend(detail_lines(sid, scheme))
+              lines.append('- **Where to look:** the "%s" step log in this run.' % label)
+              return lines
+
+
+          def write_summary(lines):
+              content = "\n".join(lines) + "\n"
+              path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+              if path:
+                  try:
+                      with open(path, "a", encoding="utf-8") as handle:
+                          handle.write(content)
+                      return
+                  except OSError:
+                      pass
+              print(content, end="")
+
+
+          try:
+              write_summary(build_lines())
+          except Exception:
+              write_summary([
+                  "## macOS verification failed",
+                  "",
+                  "- **Earliest failed step:** summary unavailable; see the job log.",
+              ])
+          PY
