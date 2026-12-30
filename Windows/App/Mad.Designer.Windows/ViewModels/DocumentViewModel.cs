@@ -54,6 +54,7 @@ public sealed class DocumentViewModel : ObservableObject
     private Task? _nodeReloadTask;
     private bool _suppressSelectionReload;
     private bool _hasRefreshed;
+    private bool _showingSavedResult;
     private bool _isDirty;
     private bool _hasSessionResult;
     private bool _isResultStale;
@@ -407,10 +408,14 @@ public sealed class DocumentViewModel : ObservableObject
 
         // Re-render the newly selected node from its retained result, if the document has
         // ever published one. The decision uses the selected node's own layout, the same
-        // expression RefreshAsync uses.
+        // expression RefreshAsync uses. A result opened from the saved publication stays
+        // cache-only and must not apply the Viewer's paper to the document.
         if (_hasRefreshed)
         {
-            await Viewer.RenderAsync(Designer.Elements.Count > 0);
+            if (_showingSavedResult)
+                await Viewer.LoadSavedResultAsync(Designer.Elements.Count > 0);
+            else
+                await Viewer.RenderAsync(Designer.Elements.Count > 0);
         }
     }
 
@@ -528,6 +533,9 @@ public sealed class DocumentViewModel : ObservableObject
         int previousHandle = _handle;
         _handle = open.Handle;
         _recoveryEpoch++;
+        int loadHandle = open.Handle;
+        int loadEpoch = _recoveryEpoch;
+        bool CurrentLoad() => _handle == loadHandle && _recoveryEpoch == loadEpoch;
         _automaticSavePaused = false;
         _automaticSaveBlockedByRecovery = false;
         _automaticSavePauseReason = null;
@@ -589,7 +597,9 @@ public sealed class DocumentViewModel : ObservableObject
             _suppressSelectionReload = false;
         }
         await Designer.LoadAsync(_handle, selected);
-        await Viewer.LoadAsync(_handle, selected, RefreshAsync, ApplyPaperSizeAsync);
+        int documentPaper = Designer.Model.PaperSize;
+        await Viewer.LoadAsync(_handle, selected, RefreshAsync, ApplyPaperSizeAsync, documentPaper);
+        if (!CurrentLoad()) return;
         // The initial selection is the report root (the Result, or a Standard Report's single
         // query), so json-report stays available and the caption follows the node's kind.
         Viewer.IsNodeReportRoot = !IsComposed || IsRootSelected;
@@ -598,6 +608,22 @@ public sealed class DocumentViewModel : ObservableObject
         DataView = null;
         RowCount = 0;
         _hasRefreshed = false;
+        _showingSavedResult = false;
+        // Show the last successfully published compatible result when one is available
+        // locally. This is a cache-only read through node-result; it never contacts the
+        // source, changes the document or substitutes an older generation. A damaged
+        // publication stays an explicit refusal instead of becoming a first-use prompt.
+        if (!IsDirty)
+        {
+            ViewerSavedResultState savedState = await Viewer.LoadSavedResultAsync(Designer.Elements.Count > 0);
+            if (!CurrentLoad()) return;
+            if (savedState == ViewerSavedResultState.Shown)
+            {
+                _hasRefreshed = true;
+                _showingSavedResult = true;
+                IsPublished = !IsResultStale;
+            }
+        }
         StartStatePolling();
         StatusText = Localizer.Format("Document.Opened", FileName);
         if (previousHandle >= 0 && previousHandle != open.Handle)
@@ -662,6 +688,7 @@ public sealed class DocumentViewModel : ObservableObject
             await Viewer.RenderAsync(Designer.Elements.Count > 0);
             if (!Current()) return false;
             _hasRefreshed = true;
+            _showingSavedResult = false;
 
             StatusText = Localizer.Format("Document.RenderedRows", RowCount.ToString("N0", CultureInfo.CurrentCulture));
             return true;

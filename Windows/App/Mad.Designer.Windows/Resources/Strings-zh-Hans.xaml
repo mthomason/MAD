@@ -42,6 +42,7 @@
   <sys:String x:Key="Viewer.NodeRows">正在显示 {0} 行。</sys:String>
   <sys:String x:Key="Viewer.NodeRows.Name">报表行</sys:String>
   <sys:String x:Key="Viewer.NodeNotRefreshed">此报表尚未刷新。</sys:String>
+  <sys:String x:Key="Viewer.SavedResultInvalid">无法验证保存的结果。请刷新报表以重新生成。</sys:String>
   <sys:String x:Key="Viewer.JsonReportUnavailable">源不支持完整 JSON 报表。</sys:String>
   <sys:String x:Key="Viewer.Status">已渲染 {0}，数据来自 {1}。</sys:String>
   <sys:String x:Key="Viewer.Pages.One">1 页</sys:String>

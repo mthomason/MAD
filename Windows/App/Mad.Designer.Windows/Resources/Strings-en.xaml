@@ -42,6 +42,7 @@
   <sys:String x:Key="Viewer.NodeRows">Showing {0} rows.</sys:String>
   <sys:String x:Key="Viewer.NodeRows.Name">Report rows</sys:String>
   <sys:String x:Key="Viewer.NodeNotRefreshed">This report has not been refreshed yet.</sys:String>
+  <sys:String x:Key="Viewer.SavedResultInvalid">The saved result could not be verified. Refresh the report to rebuild it.</sys:String>
   <sys:String x:Key="Viewer.JsonReportUnavailable">The full JSON report is not available for a source.</sys:String>
   <sys:String x:Key="Viewer.Status">Rendered {0} from {1}.</sys:String>
   <sys:String x:Key="Viewer.Pages.One">1 page</sys:String>

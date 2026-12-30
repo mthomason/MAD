@@ -42,6 +42,7 @@
   <sys:String x:Key="Viewer.NodeRows">Mostrando {0} linhas.</sys:String>
   <sys:String x:Key="Viewer.NodeRows.Name">Linhas do relatório</sys:String>
   <sys:String x:Key="Viewer.NodeNotRefreshed">Este relatório ainda não foi atualizado.</sys:String>
+  <sys:String x:Key="Viewer.SavedResultInvalid">Não foi possível verificar o resultado salvo. Atualize o relatório para recriá-lo.</sys:String>
   <sys:String x:Key="Viewer.JsonReportUnavailable">O relatório JSON completo não está disponível para uma fonte.</sys:String>
   <sys:String x:Key="Viewer.Status">Renderizado {0} de {1}.</sys:String>
   <sys:String x:Key="Viewer.Pages.One">1 página</sys:String>

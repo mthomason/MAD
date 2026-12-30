@@ -19,6 +19,14 @@ public enum ViewerStatusKind
     Error,
 }
 
+/// <summary>What loading the saved publication into the Viewer on open found.</summary>
+internal enum ViewerSavedResultState
+{
+    None,
+    Shown,
+    Invalid,
+}
+
 /// <summary>One selectable paper size, with the engine's <c>MTPaperType</c> value.</summary>
 public sealed record PaperOption(int Type, string DisplayName, string ShortName);
 
@@ -92,7 +100,12 @@ public sealed class ViewerViewModel : ObservableObject
     private string? _generation;
     private string? _publishedAt;
     private bool _isExporting;
+    private bool _hasInvalidSavedResult;
     private long _renderEpoch;
+
+    /// <summary>True while the open document's saved publication is known to be unusable;
+    /// the Viewer keeps its refusal status rather than relabelling it as a first use.</summary>
+    internal bool HasInvalidSavedResult => _hasInvalidSavedResult;
 
     /// <summary>Test seam: awaited after a node's result is read and before it is
     /// applied, so a test can change the selection at a deterministic point.</summary>
@@ -153,7 +166,10 @@ public sealed class ViewerViewModel : ObservableObject
         CurrentPage = 0;
         SetNodeRows(null);
         SetGeneration(null, null);
-        SetStatus(NotYetRefreshedText, ViewerStatusKind.Neutral);
+        if (_hasInvalidSavedResult)
+            SetStatus(Localizer.Get("Viewer.SavedResultInvalid"), ViewerStatusKind.Error);
+        else
+            SetStatus(NotYetRefreshedText, ViewerStatusKind.Neutral);
     }
 
     public AsyncRelayCommand RefreshCommand { get; }
@@ -346,17 +362,25 @@ public sealed class ViewerViewModel : ObservableObject
     /// document's live-data refresh (which calls back into <see cref="RenderAsync"/>) and
     /// answers whether it succeeded; <paramref name="setPaperSize"/> lets the document apply
     /// the paper through its own path (so the Designer's snapshot stays in step).</summary>
-    public Task LoadAsync(int handle, long queryId, Func<Task<bool>> refresh, Func<int, Task>? setPaperSize = null)
+    public Task LoadAsync(int handle, long queryId, Func<Task<bool>> refresh, Func<int, Task>? setPaperSize = null,
+        int initialPaperSize = 0)
     {
         _renderEpoch++;
         _handle = handle;
         _queryId = queryId;
         _refresh = refresh;
         _setPaperSize = setPaperSize;
+        _hasInvalidSavedResult = false;
 
-        SelectedPaperIndex = 0;
+        int paperIndex = initialPaperSize switch
+        {
+            (int)PaperSize.A4 => 2,
+            (int)PaperSize.Legal => 1,
+            _ => 0,
+        };
+        SelectedPaperIndex = paperIndex;
         SelectedFormatIndex = 0;
-        RenderedPaperType = (int)PaperSize.Letter;
+        RenderedPaperType = PaperOptions[paperIndex].Type;
         PageCount = 0;
         CurrentPage = 0;
         RowCount = 0;
@@ -372,7 +396,7 @@ public sealed class ViewerViewModel : ObservableObject
 
     /// <summary>Presents an already-produced HTML facsimile and its row count. Public so the
     /// render step and tests share the same path the engine export feeds.</summary>
-    public void SetRenderedHtml(string html, int rowCount)
+    public void SetRenderedHtml(string html, int rowCount, bool fresh = true)
     {
         // Clear any row-grid state first, so the HTML preview's property change is not
         // suppressed by IsRowGrid still being true from a previously selected node.
@@ -381,12 +405,12 @@ public sealed class ViewerViewModel : ObservableObject
         PreviewHtml = html;
         PageCount = CountPages(html);
         CurrentPage = PageCount > 0 ? 1 : 0;
-        SetStatus(StatusMessage(PageCount, rowCount), ViewerStatusKind.Success);
+        SetStatus(StatusMessage(PageCount, rowCount), fresh ? ViewerStatusKind.Success : ViewerStatusKind.Neutral);
     }
 
     /// <summary>Shows a layout-less node as a row grid: its columns and rows become a bound
     /// <see cref="DataView"/> and the HTML preview is hidden.</summary>
-    public void SetNodeRows(NodeResult? node)
+    public void SetNodeRows(NodeResult? node, bool fresh = true)
     {
         if (node == null)
         {
@@ -401,7 +425,8 @@ public sealed class ViewerViewModel : ObservableObject
         PreviewHtml = null;
         PageCount = 0;
         CurrentPage = 0;
-        SetStatus(Localizer.Format("Viewer.NodeRows", node.RowCount.ToString("N0", CultureInfo.CurrentCulture)), ViewerStatusKind.Success);
+        SetStatus(Localizer.Format("Viewer.NodeRows", node.RowCount.ToString("N0", CultureInfo.CurrentCulture)),
+            fresh ? ViewerStatusKind.Success : ViewerStatusKind.Neutral);
     }
 
     /// <summary>Renders the selected node for the Viewer's paper: a node with elements renders
@@ -465,6 +490,7 @@ public sealed class ViewerViewModel : ObservableObject
             {
                 SetNodeRows(node);
             }
+            _hasInvalidSavedResult = false;
         }
         catch (Exception exception)
         {
@@ -476,6 +502,77 @@ public sealed class ViewerViewModel : ObservableObject
             CurrentPage = 0;
             SetStatus(exception.Message, ViewerStatusKind.Error);
         }
+    }
+
+    /// <summary>Shows the last successfully published result available locally, without
+    /// contacting a source or changing the document's paper.  Reads the selected node through
+    /// the existing <c>node-result</c> command; only a verified generation is rendered.
+    /// A damaged or incompatible publication leaves an explicit refusal, never a first-use
+    /// prompt or a fallback to the stable map or an older generation.</summary>
+    internal async Task<ViewerSavedResultState> LoadSavedResultAsync(bool hasLayout)
+    {
+        if (!HasDocument) return ViewerSavedResultState.None;
+        int handle = _handle;
+        long queryId = _queryId;
+        long epoch = _renderEpoch;
+
+        bool Current() => IsCurrent(handle, queryId, epoch);
+        NodeResult node;
+        try
+        {
+            node = await _engine.NodeResultAsync(handle, queryId);
+            if (AfterNodeResultForTesting != null) await AfterNodeResultForTesting();
+        }
+        catch (Exception)
+        {
+            if (!Current()) return ViewerSavedResultState.None;
+            MarkSavedResultInvalid();
+            return ViewerSavedResultState.Invalid;
+        }
+        if (!Current()) return ViewerSavedResultState.None;
+
+        bool verified = node.VerificationStructure != null
+            ? node.VerificationStructure == "verified"
+            // Older engines in the pinned compatibility contract predate the additive
+            // verification member; their published generation is still the only
+            // non-null generation on a fresh open.
+            : node.Generation != null && Guid.TryParseExact(node.Generation, "D", out _);
+        if (!verified) return ViewerSavedResultState.None;
+
+        try
+        {
+            if (hasLayout)
+            {
+                string html = await _engine.ExportAsync(handle, "html", queryId, node.Generation);
+                if (!Current()) return ViewerSavedResultState.None;
+                SetGeneration(node.Generation, node.PublishedAt);
+                SetRenderedHtml(html, node.RowCount, fresh: false);
+            }
+            else
+            {
+                SetGeneration(node.Generation, node.PublishedAt);
+                SetNodeRows(node, fresh: false);
+            }
+            _hasInvalidSavedResult = false;
+            return ViewerSavedResultState.Shown;
+        }
+        catch (Exception)
+        {
+            if (!Current()) return ViewerSavedResultState.None;
+            MarkSavedResultInvalid();
+            return ViewerSavedResultState.Invalid;
+        }
+    }
+
+    private void MarkSavedResultInvalid()
+    {
+        _hasInvalidSavedResult = true;
+        SetGeneration(null, null);
+        PreviewHtml = null;
+        SetNodeRows(null);
+        PageCount = 0;
+        CurrentPage = 0;
+        SetStatus(Localizer.Get("Viewer.SavedResultInvalid"), ViewerStatusKind.Error);
     }
 
     private bool IsCurrent(int handle, long queryId, long epoch)

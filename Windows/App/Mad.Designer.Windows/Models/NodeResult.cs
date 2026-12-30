@@ -22,7 +22,8 @@ public sealed record NodeResult(
     IReadOnlyList<IReadOnlyList<object?>> Rows,
     string? Generation = null,
     string? PublishedAt = null,
-    string? ValueEncoding = null)
+    string? ValueEncoding = null,
+    string? VerificationStructure = null)
 {
     public static NodeResult Parse(JsonElement root, bool summary = false)
     {
@@ -39,6 +40,18 @@ public sealed record NodeResult(
         int rowCount = root.TryGetProperty("rowCount", out var rc) && rc.ValueKind == JsonValueKind.Number ? rc.GetInt32() : 0;
         string? generation = root.TryGetProperty("generation", out var g) && g.ValueKind == JsonValueKind.String ? g.GetString() : null;
         string? publishedAt = root.TryGetProperty("publishedAt", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        string? verificationStructure = null;
+        if (root.TryGetProperty("verification", out var verificationEl))
+        {
+            if (verificationEl.ValueKind != JsonValueKind.Object)
+                throw new FormatException("The node-result verification must be an object.");
+            if (verificationEl.TryGetProperty("structure", out var structureEl))
+            {
+                if (structureEl.ValueKind != JsonValueKind.String)
+                    throw new FormatException("The node-result verification structure must be a string.");
+                verificationStructure = structureEl.GetString();
+            }
+        }
         string? valueEncoding = root.TryGetProperty("valueEncoding", out var ve) && ve.ValueKind == JsonValueKind.String
             ? ve.GetString() : null;
         if (root.TryGetProperty("valueEncoding", out var veRaw) && veRaw.ValueKind != JsonValueKind.String)
@@ -156,7 +169,7 @@ public sealed record NodeResult(
                 throw new FormatException("Exact node-result row count does not match rowCount.");
         }
 
-        return new NodeResult(query, name, rowCount, columns, rows, generation, publishedAt, valueEncoding);
+        return new NodeResult(query, name, rowCount, columns, rows, generation, publishedAt, valueEncoding, verificationStructure);
     }
 
     public DataTable ToDataTable()

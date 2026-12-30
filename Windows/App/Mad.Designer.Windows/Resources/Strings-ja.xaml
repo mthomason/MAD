@@ -42,6 +42,7 @@
   <sys:String x:Key="Viewer.NodeRows">{0} 行を表示しています。</sys:String>
   <sys:String x:Key="Viewer.NodeRows.Name">レポートの行</sys:String>
   <sys:String x:Key="Viewer.NodeNotRefreshed">このレポートはまだ更新されていません。</sys:String>
+  <sys:String x:Key="Viewer.SavedResultInvalid">保存された結果を検証できませんでした。レポートを更新して再作成してください。</sys:String>
   <sys:String x:Key="Viewer.JsonReportUnavailable">JSON 完全レポートはソースには使用できません。</sys:String>
   <sys:String x:Key="Viewer.Status">{0} を {1} からレンダリングしました。</sys:String>
   <sys:String x:Key="Viewer.Pages.One">1 ページ</sys:String>

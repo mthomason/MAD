@@ -181,5 +181,37 @@ public sealed class ProtocolParsingTests
 
         Assert.Equal("82B760F2-080E-FE0E-5AB3-A6B23B26A315", result.Generation);
         Assert.Equal("2026-12-13T22:58:40Z", result.PublishedAt);
+        Assert.Null(result.VerificationStructure);
+    }
+
+    [Fact]
+    public void NodeResult_ReadsTheVerificationStructure()
+    {
+        string json = """
+            {
+              "query": 1,
+              "name": "Result",
+              "rowCount": 0,
+              "columns": [],
+              "rows": [],
+              "generation": "82B760F2-080E-FE0E-5AB3-A6B23B26A315",
+              "publishedAt": "2026-12-13T22:58:40Z",
+              "verification": { "structure": "verified", "rows": "read", "content": "not-checked" }
+            }
+            """;
+
+        using JsonDocument document = JsonDocument.Parse(json);
+        NodeResult result = NodeResult.Parse(document.RootElement);
+
+        Assert.Equal("verified", result.VerificationStructure);
+        Assert.Equal(0, result.RowCount);
+    }
+
+    [Theory]
+    [InlineData("""{ "query": 1, "name": "n", "rowCount": 0, "columns": [], "rows": [], "verification": "verified" }""")]
+    [InlineData("""{ "query": 1, "name": "n", "rowCount": 0, "columns": [], "rows": [], "verification": { "structure": 1 } }""")]
+    public void NodeResult_RejectsMalformedVerification(string json)
+    {
+        Assert.Throws<FormatException>(() => NodeResult.Parse(JsonDocument.Parse(json).RootElement));
     }
 }
