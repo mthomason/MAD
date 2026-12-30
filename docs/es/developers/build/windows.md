@@ -141,6 +141,13 @@ listo para CMake con razones de exclusión), y `build.ps1` las lee
 para que los dos no puedan divergir; una compilación CMake real puede consumirlas sin cambios una vez que
 aterrice el soporte de Objective-C para Windows de CMake.
 
+### 3.1 Comprobaciones rápidas en la estación de trabajo y el motor de CI fijado
+
+El trabajo hospedado de Windows ejecuta las suites .NET contra el activo de motor fijado en `.github/workflows/windows.yml`; no compila el motor. Los cambios de comportamiento del motor llegan a ese trabajo solo cuando se actualiza la fijación (véase `docs/project/build/DEVELOPER.md`, «The Windows engine asset»). Use dos comprobaciones complementarias:
+
+* **Comprobación dirigida de código fuente recién compilado**: para un cambio que toque el motor, la CLI, `serve`, la semántica de exportación/caché/actualización o las expectativas de prueba de Windows, compile el motor desde el commit exacto (`pwsh -File .\Windows\Engine\build.ps1 -SkipToolchain -NoTest`) y ejecute las suites enfocadas (`dotnet test Windows\App\Mad.Designer.Windows.Tests\Mad.Designer.Windows.Tests.csproj --filter "FullyQualifiedName~CompositionNodeReportsTests|FullyQualifiedName~ViewerOpenResultTests"`). Reutilice `--no-build` solo cuando el ensamblado de pruebas esté actualizado; una compilación obsoleta no es evidencia. Demuestre la identidad de la fuente con `mad.exe version --json` (`sourceCommit` igual a HEAD y `sourceDirty` false); cuando una compilación no tiene `.git`, compare hashes de las fuentes del motor en lugar de afirmar identidad. Con un motor reutilizable y pruebas compiladas, la ejecución dirigida tarda segundos; la compilación limpia del motor es la parte costosa, así que recompile solo cuando cambien las fuentes del motor o las entradas de compilación.
+* **Comparación completa de fuente recién compilada**: en hitos del motor (por ejemplo, antes de actualizar el activo fijado), ejecute ambas suites .NET completas (`dotnet test Windows\App\Mad.Designer.Windows.slnx` y `dotnet test Windows\Client\Mad.Client.Tests`) contra la compilación de fuente nueva y registre cualquier divergencia respecto de los resultados del motor fijado.
+
 ---
 
 ## 4. Qué compila, y los shims de Windows
@@ -473,6 +480,8 @@ hacen los verbos de un solo disparo, así que un documento versionado puede ejec
 para la sesión. `write` ahora serializa el documento de la sesión en vivo en lugar de reabrir
 `sourceURL`, así que una conexión aplicada en la sesión se persiste. El fin de archivo en la entrada
 estándar es un cierre limpio, igual que `shutdown`.
+
+**Elegibilidad de exportación y motivos de rechazo.** `export` requiere un resultado de ejecución elegible. Un informe que nunca se ha ejecutado correctamente se rechaza con `error.code` 5, `reason: "not_refreshed"` e indicaciones prácticas para actualizar antes de escribir datos o reemplazar un destino; una ejecución correcta con cero filas se exporta normalmente con su esquema, encabezados, representación vacía y diseño aplicable. Un nodo no raíz sin resultado retenido se rechaza con `reason: "node_not_refreshed"`; `json-report` en un nodo no raíz mantiene la restricción de nodo `reason: "node_unsupported"` antes de cualquier comprobación de resultado ausente. `export` directo nunca actualiza de forma implícita y nunca abre una fuente ni solicita credenciales.
 
 Los métodos `query-model`/`add-table`/…/`apply-sql` son la extensión del espacio de trabajo Query de la Fase 6b.
 El contrato original de `serve` exponía la consulta solo como su `sql` generado,

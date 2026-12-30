@@ -140,6 +140,13 @@ vivem em `Engine/cmake/<Name>Sources.cmake` (o inventário canônico, pronto par
 e `build.ps1` as lê de volta para que as duas não possam divergir; uma compilação CMake real pode consumi-las sem mudança
 quando o suporte a Objective-C do CMake no Windows chegar.
 
+### 3.1 Verificações rápidas na estação de trabalho e o motor CI fixado
+
+O trabalho hospedado do Windows executa as suítes .NET contra o ativo de motor fixado em `.github/workflows/windows.yml`; ele não compila o motor. Mudanças de comportamento do motor chegam a esse trabalho somente quando o pin é atualizado (veja `docs/project/build/DEVELOPER.md`, "The Windows engine asset"). Use duas verificações complementares:
+
+* **Verificação direcionada de fonte nova** — para uma mudança que toque o motor, CLI, `serve`, semântica de exportação/cache/atualização ou expectativas de teste do Windows, compile o motor do commit exato (`pwsh -File .\Windows\Engine\build.ps1 -SkipToolchain -NoTest`) e execute as suítes focadas (`dotnet test Windows\App\Mad.Designer.Windows.Tests\Mad.Designer.Windows.Tests.csproj --filter "FullyQualifiedName~CompositionNodeReportsTests|FullyQualifiedName~ViewerOpenResultTests"`). Reutilize `--no-build` apenas quando o assembly de teste estiver atual; uma compilação antiga não é evidência. Prove a identidade da fonte com `mad.exe version --json` (`sourceCommit` igual ao HEAD e `sourceDirty` false); quando uma compilação não tem `.git`, compare hashes das fontes do motor em vez de alegar identidade. Com um motor reutilizável e testes compilados, a execução direcionada leva segundos; a compilação limpa do motor é a parte cara, então reconstrua apenas quando a fonte do motor ou as entradas de compilação mudarem.
+* **Comparação completa de fonte nova** — em marcos do motor (por exemplo, antes de atualizar o ativo fixado), execute as duas suítes .NET completas (`dotnet test Windows\App\Mad.Designer.Windows.slnx` e `dotnet test Windows\Client\Mad.Client.Tests`) contra a compilação nova da fonte e registre qualquer divergência em relação aos resultados do motor fixado.
+
 ---
 
 ## 4. O que compila, e as cunhas do Windows
@@ -470,6 +477,8 @@ para a sessão. `write` agora serializa o documento da sessão ativa em vez de r
 `sourceURL`, então uma conexão aplicada na sessão é persistida. O fim de arquivo na entrada padrão
 é um encerramento limpo, assim como `shutdown`.
 
+
+**Elegibilidade de exportação e motivos de recusa.** `export` exige um resultado de execução elegível. Um relatório que nunca foi executado com sucesso recusa com `error.code` 5, `reason: "not_refreshed"` e orientação acionável para atualizar antes de gravar dados ou substituir um destino; uma execução bem-sucedida com zero linhas é exportada normalmente com seu esquema, cabeçalhos, representação vazia e layout aplicável. Um nó não raiz sem resultado retido recusa com `reason: "node_not_refreshed"`; `json-report` em um nó não raiz mantém a restrição de nó `reason: "node_unsupported"` antes de qualquer verificação de resultado ausente. `export` direto nunca atualiza implicitamente e nunca abre uma fonte nem solicita credenciais.
 Os métodos `query-model`/`add-table`/…/`apply-sql` são a extensão da área de trabalho Query da Fase 6b.
 O contrato original de `serve` expunha a consulta apenas como seu `sql` gerado,
 que o Mac deriva mutando os objetos `RptqQuery` em processo; o aplicativo WPF não tem

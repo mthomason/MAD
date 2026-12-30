@@ -5,8 +5,7 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-30. **Integrated master at this date:** `250eb7e92`
-(PR #161 merged CI diagnostics at `250eb7e92`; PR #160 merged designer test reliability at `be8681ffb`; PR #159 merged Compressor lock ownership at `8000e7099`; PR #158 merged the TSV report exporter at `5a3a61d36`; PR #156 merged R1.0D3D native selection and verified data export at `4d6bb8bc1`; PR #152 merged the maintainer wishlist views/refresh and continuity notes at `0c090a379` from reviewed head `d1fd29af8`; PR #151 merged the R1.0D3A internal shared verified-result availability observation and consumption work at `bfae2a299`; PR #148 merged the R1.0D2B internal verified-result ownership and SQLite connection work at `301be271e`; PR #150 merged an unrelated issue-chooser configuration at `6412be583`; PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
+**Snapshot date:** 2026-12-30. **Integrated master at this date:** `db55984a4` (PR #162 merged R1.0D3E at `db55984a4`; PR #161 merged CI diagnostics at `250eb7e92`; PR #160 merged designer test reliability at `be8681ffb`; PR #159 merged Compressor lock ownership at `8000e7099`; PR #158 merged the TSV report exporter at `5a3a61d36`; PR #156 merged R1.0D3D native selection and verified data export at `4d6bb8bc1`; PR #152 merged the maintainer wishlist views/refresh and continuity notes at `0c090a379` from reviewed head `d1fd29af8`; PR #151 merged the R1.0D3A internal shared verified-result availability observation and consumption work at `bfae2a299`; PR #148 merged the R1.0D2B internal verified-result ownership and SQLite connection work at `301be271e`; PR #150 merged an unrelated issue-chooser configuration at `6412be583`; PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
 R1.0D1.5 Architecture Decision Records and independent receipt
 conformance fixtures; PR #143 merged R1.0D1 shared streaming SHA-256 and
 revision-3 design clarifications; PR #142 merged the R1.0C
@@ -400,7 +399,28 @@ cooperative cancellation/test synchronization).
   result is introduced; UI-104 remains partial and UI-114 proposed. A
   pre-existing source-built Windows engine/test divergence found during
   verification is recorded as `BUG-100` (unrelated to the branch changes).
-  Branch work is not merged; evidence is in the PR and private review.
+  Merged in PR #162 at `db55984a4`; branch evidence is in the PR and private review.
+
+- **Export correctness and Windows alignment (review-ready on branch
+  `fix/export-correctness-contract`; base merged master `db55984a4`; PR open,
+  not merged).** Direct result exports now require positive evidence of an
+  eligible execution across all registered data and rendered formats: a report
+  that has never executed refuses with stable `not_refreshed` /
+  `node_not_refreshed` reasons and localized Refresh guidance before writing a
+  payload or replacing a destination; a successful zero-row execution exports
+  normally with its schema, headers, empty representation and layout; populated
+  results, reviewed generations, legacy caches, session previews and verified
+  delivery are unchanged; `json-report` on a non-root node keeps
+  `node_unsupported`. `serve export` carries the additive structured `reason`
+  and the Windows client exposes `MadEngineException.Reason`; direct exports
+  and refusals never open a source or request credentials. `BUG-101` records the
+  newly confirmed silent-empty defect and `BUG-100` its branch fix; the two
+  Windows BUG-100 tests now assert the stable refusal before refresh, real
+  output after explicit refresh, the child restriction before and after
+  refresh, a genuine zero-row control and a source-access trace control. The
+  Windows CI engine pin is refreshed to a tested CI-only prerelease built from a
+  clean commit on this branch; no persistent format, D4 writer/receipt
+  activation, legacy policy change or new CI infrastructure is introduced.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in
@@ -467,9 +487,12 @@ cooperative cancellation/test synchronization).
   v3 reading/writing and native activation still inactive); R1.0D3D native
   selection and verified data export merged in PR #156 at `4d6bb8bc1`
   (base `02ac9a19b`; internal/test-only provider, no public v3 activation); R1.0D3E open the last successful local
-  result review-ready on `feat/r10d3e-open-last-successful` (base `250eb7e92`;
-  existing verified cache rendering on all native viewers, no public v3
-  activation); R1.0D3 remaining native consumption and
+  result merged in PR #162 at `db55984a4` (base `250eb7e92`; existing verified
+  cache rendering on all native viewers, no public v3 activation);
+  export correctness and Windows alignment review-ready on
+  `fix/export-correctness-contract` (base `db55984a4`; deterministic direct
+  result-export eligibility and refreshed CI engine pin); R1.0D3 remaining
+  native consumption and
   public activation prerequisites;
   R1.0D4 gated writer/commit activation; R1.0D5 derived layout identity and
   safe withdrawal; R1.0D publication content integrity implementation

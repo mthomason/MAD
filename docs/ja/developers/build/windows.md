@@ -80,6 +80,13 @@ _EMIT_STL_ERROR(STL1000, "Unexpected compiler version, expected Clang 22 or newe
 
 **決定 — `build.ps1`はCMakeを通さずClangを直接駆動する。** Windows上のCMakeのObjective-C言語サポートは、このレシピが必要とする組み合わせ（GNUドライバの`clang`が`x86_64-pc-windows-msvc`をターゲット）で壊れています。そのObjective-CリンクプローブはGNU-ldフラグ（`--out-implib`、`-nostdlib`、`-nostartfiles`）を`lld-link`に渡し、`-l`ですでに接頭されたライブラリ名に`.lib`を追加するため、リンクが失敗します（`undefined symbol: $_OBJC_CLASS_NSObject`、およびObjCメタデータのセクションGCエラー）。証明済みレシピは直接の`clang`呼び出し——実現可能性フェーズの`compile-mad.sh` / `link-and-run.sh`——であり、`build.ps1`はそのレシピを掃除して冪等にしたものです。フレームワークごとのソースリストは依然として`Engine/cmake/<Name>Sources.cmake`（正規のCMake対応インベントリで、除外理由付き）にあり、`build.ps1`はそれを読み戻すため両者はドリフトできません。CMakeのWindows Objective-Cサポートが着地すれば、実際のCMakeビルドがそれらを変更なしで消費できます。
 
+### 3.1 高速なワークステーション確認と固定されたCIエンジン
+
+ホストされたWindowsジョブは`.github/workflows/windows.yml`で固定されたエンジンアセットに対して.NETスイートを実行し、エンジンをコンパイルしません。エンジンの動作変更がそのジョブに届くのは、固定を更新したときだけです（`docs/project/build/DEVELOPER.md`の「The Windows engine asset」を参照）。補完的な2つの確認を使用します。
+
+* **対象を絞った新ソース確認** — エンジン、CLI、`serve`、エクスポート/キャッシュ/更新セマンティクス、またはWindowsテストの期待に触れる変更では、正確なコミットからエンジンをビルドし（`pwsh -File .\Windows\Engine\build.ps1 -SkipToolchain -NoTest`）、対象スイートを実行します（`dotnet test Windows\App\Mad.Designer.Windows.Tests\Mad.Designer.Windows.Tests.csproj --filter "FullyQualifiedName~CompositionNodeReportsTests|FullyQualifiedName~ViewerOpenResultTests"`）。`--no-build`はテストアセンブリが最新である場合にのみ再利用します。古いビルドは証拠になりません。`mad.exe version --json`でソース同一性を証明します（`sourceCommit`がHEADに等しく、`sourceDirty`がfalse）。`.git`のないビルドでは、同一性を主張するのではなくエンジンソースのハッシュを比較します。再利用可能なエンジンとビルド済みテストがあれば対象実行は数秒です。高コストなのはクリーンなエンジンビルドであり、エンジンソースまたはビルド入力が変更された場合にのみ再ビルドします。
+* **完全な新ソース比較** — エンジンのマイルストーン（固定アセットを更新する前など）では、新ソースビルドに対して両方の完全な.NETスイート（`dotnet test Windows\App\Mad.Designer.Windows.slnx`と`dotnet test Windows\Client\Mad.Client.Tests`）を実行し、固定エンジンの結果との差異を記録します。
+
 ---
 
 ## 4. 何がコンパイルされ、Windowsシムは何か
@@ -236,6 +243,8 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 接続メソッド（`create`、`test-connection`、`connection`、`apply-connection`）は`driver`トークン——`sqlite3` | `mysql` | `sqlserver` | `postgres`——とドライバ固有フィールドを取ります。SQLiteは`file`を、サーバードライバは`host`/`port`/`database`（SQL Serverは任意の`server`インスタンスも）を取り、加えて既存の`credentials`（`user:password`）文字列を取ります。それらはエンジンの`createDocumentAtURL:`、`MADDatabase`（connect/getTables/close）、`applyDatabaseConnection:`を再利用します——Macの接続ウィンドウが呼ぶのと同じ呼び出しです。
 
 `export`はエクスポートシーム（`MADReportExporting` / `MADReportExporterRegistry`）であり、新しいスキーマではありません。`format: "json"`は`mad export --format json`が書くのと正確に同じ`mad.report/1`バイト（`MADReportExporterJSON`——`columns`と`rows`）を返し、`format: "csv"`はRFC 4180バイトを返します。このビルドが生成できないフォーマット（例えばそのビルドにリンクされていないエクスポーター）はエクスポーターの理由とともに`error.code` 5で答えます。`describe`の`columns`は同じ`mad.report/1`列（`MADReportExportSource`）で、その`tables`は`mad schema`が出力する保存されたデータベーススキーマです。`open`は`host`/`port`/`database`を単発動詞と同じように適用するため、チェックインされたドキュメントをセッションのために別のサーバーに対して実行できます。`write`は今`sourceURL`を再オープンするのではなくライブセッションドキュメントをシリアライズするため、セッション内で適用された接続が永続化されます。標準入力のEOFはクリーンなシャットダウンで、`shutdown`も同様です。
+
+**エクスポートの適格性と拒否理由。** `export`は実行済みの適格な結果を必要とします。一度も成功して実行されていないレポートは、データを書き込んだり出力先を置き換えたりする前に、`error.code` 5、`reason: "not_refreshed"`、実行可能な更新ガイダンスで拒否します。成功した実行が0行を返す場合は、スキーマ、ヘッダー、空の表現、適用可能なレイアウトを保持して通常どおりエクスポートされます。保持された結果のない非ルートノードは`reason: "node_not_refreshed"`で拒否します。非ルートノードの`json-report`は、結果欠落のチェックより前にノード制限`reason: "node_unsupported"`を保持します。直接の`export`は暗黙的に更新せず、ソースを開かず、認証情報も要求しません。
 
 `query-model`/`add-table`/…/`apply-sql`メソッドはPhase 6bのQueryワークスペース拡張です。元の`serve`契約はクエリを生成された`sql`としてのみ公開し、Macは`RptqQuery`オブジェクトをインプロセスで変更してそれを導出します。WPFアプリにはそのようなインプロセスのハンドルがないため、これらのメソッドがそのギャップを閉じます。`query-model`は完全なクエリモデル——テーブル／フィールド／リンク／述語／グループとそのストア識別子、入力された`sqlSourceText`、ドライバトークン——を読み、すべての変更メソッドが同じ形で答えるため、クライアントはスナップショットをアトミックに置き換えます。変更はMacの`MADMacQueryViewController`が使うのと同じファクトリと`MADSQLQueryDocument`ヘルパーを呼び（`newQueryTableForSchemaTable:`、`newQueryLinksWithLeftField:`、`addQueryGroupWithQueryField:`、`removeGroupWitObjectID:`、……）、`validate-sql`/`apply-sql`は既存の`MADSQLParser` → `MADSQLStatementResolver` → `MADSQLQueryCompiler`パスを変更なしで実行します。`query`は今、全フィールドSQLを先に返し、アクティブフィールド選択にフォールバックします。Macの`generatedSQLString:`に一致するため、レポート要素のない新しいドキュメントでもSQLを生成します。
 

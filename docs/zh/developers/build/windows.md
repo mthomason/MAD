@@ -138,6 +138,13 @@ Objective-C 语言支持对此配方所需的组合是坏的
 CMake 就绪的清单，带排除原因），且 `build.ps1` 读回它们
 使两者不会漂移；一旦 CMake 的 Windows Objective-C 支持落地，真正的 CMake 构建可以原样消费它们。
  
+### 3.1 快速工作站检查与锁定的 CI 引擎
+
+托管的 Windows 作业针对 `.github/workflows/windows.yml` 中锁定的引擎资产运行 .NET 套件；它不会编译引擎。引擎行为变更只有刷新锁定后才会到达该作业（参见 `docs/project/build/DEVELOPER.md` 的“The Windows engine asset”）。使用两项互补检查：
+
+* **定向新源码检查** —— 涉及引擎、CLI、`serve`、导出/缓存/刷新语义或 Windows 测试预期的变更：从确切提交构建引擎（`pwsh -File .\Windows\Engine\build.ps1 -SkipToolchain -NoTest`），并运行聚焦套件（`dotnet test Windows\App\Mad.Designer.Windows.Tests\Mad.Designer.Windows.Tests.csproj --filter "FullyQualifiedName~CompositionNodeReportsTests|FullyQualifiedName~ViewerOpenResultTests"`）。仅当测试程序集是最新时复用 `--no-build`；过期构建不能作为证据。用 `mad.exe version --json` 证明源码身份（`sourceCommit` 等于 HEAD，`sourceDirty` 为 false）；没有 `.git` 的构建应比较引擎源码哈希，而不是声称身份。有了可复用的引擎和已构建测试，定向运行只需数秒；干净引擎构建才是昂贵部分，因此仅在引擎源码或构建输入变化时重建。
+* **完整新源码对比** —— 在引擎里程碑（例如更新锁定资产前），针对新源码构建运行两个完整的 .NET 套件（`dotnet test Windows\App\Mad.Designer.Windows.slnx` 和 `dotnet test Windows\Client\Mad.Client.Tests`），并记录与锁定引擎结果的任何差异。
+
 ---
 
 ## 4. 什么编译，以及 Windows shim
@@ -452,6 +459,8 @@ error:     { "id": <id|null>, "ok": false, "error": { "code": <int>, "message": 
 运行。`write` 现在序列化活动会话文档，而非重新打开
 `sourceURL`，因此会话中应用的连接会被持久化。标准输入上的
 文件结束是干净关闭，`shutdown` 也是。
+
+**导出资格与拒绝原因。** `export` 需要已执行的合格结果。从未成功执行的报表会在写入数据或替换目标之前以 `error.code` 5、`reason: "not_refreshed"` 和可操作的刷新指引拒绝；成功执行但返回零行会正常导出其架构、表头、空表示和渲染布局。没有保留结果的非根节点会以 `reason: "node_not_refreshed"` 拒绝；非根节点上的 `json-report` 会先保留节点限制 `reason: "node_unsupported"`，而不是报告缺少结果。直接 `export` 绝不会隐式刷新，也绝不会打开源或请求凭据。
 
 `query-model`/`add-table`/…/`apply-sql` 方法是 Phase 6b 的 Query 工作区
 扩展。原始 `serve` 契约只把查询作为其生成的 `sql` 暴露，
