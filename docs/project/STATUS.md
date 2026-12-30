@@ -323,24 +323,48 @@ cooperative cancellation/test synchronization).
 ## Candidates for upcoming work
 
 - **R1.0D3D native selection and verified data export (review-ready on branch
-  `feat/r10d3d-native-selection-export`; base merged PR #155 `02ac9a19b`; not
-  merged).** Extracts shared `MADVerifiedResultDelivery` from the CLI for reuse
-  by the macOS AppKit document/Viewer export path behind a test-only provider;
-  keeps the selected query/node, publication, generation, effective parameters,
-  document fingerprint and context bound through fresh verification and final
-  staged destination replacement; data exporters consume the engine-owned
-  verified source and rendered formats refuse without fallback. Corrects the
-  ordinary macOS document-helper selected-node root fallback (`BUG-091`) and
-  node-scoped ordinary export decimal scale (`BUG-092`); exercises the UIKit
-  `MADocument` export-eligibility/PDF-share/print refusal boundary for
-  unsupported/corrupt publications without adding iOS CSV UI; preserves the
-  Windows `serve` reviewed-generation boundary; no public v3 activation, writer,
-  WPF change or native verification presentation is introduced.
-  `BUG-089`/`BUG-090` are fixed on this branch (preview/definition separation
-  and explicit fixture driver metadata; complete iOS unit target green) and
-  `BUG-093` records the separate pre-existing resolver fallback; `BUG-073`/
-  `BUG-079`/`BUG-080` remain open. Verification/performance evidence is in the
-  PR and private review.
+  `feat/r10d3d-native-selection-export`; PR #156; base merged PR #155
+  `02ac9a19b`; correction `517b7ffcd`, `fe239b5ac`, `4dd9f1833`; not merged).**
+  Extracts
+  shared `MADVerifiedResultDelivery` from the CLI for reuse by the macOS AppKit
+  document/Viewer export path behind a test-only provider; keeps the reviewed
+  identity captured at save-panel open (document/owner lifetime, namespace,
+  query, actual ordinary or verified selection kind, result/publication/
+  generation, effective parameters, store/source context and paper guards)
+  bound through fresh verification and final staged destination replacement;
+  data exporters consume the engine-owned verified source and rendered formats
+  refuse without fallback. The PR #156 correction fixes `BUG-094` (review
+  identity binding and late detached/superseded callbacks), `BUG-095` (D3C
+  session-source compatibility rechecked for existing deliveries at bind, use
+  and commit, exact `session_source_override_evidence_unavailable` refusal) and
+  `BUG-096` (operation-scoped `MADReportExportCancellation` stops in-flight
+  verified observation scans without invalidating the handle; per-operation
+  source cleanup is distinct from document-owned delivery/handle lifetime).
+  Corrects the ordinary macOS document-helper selected-node root fallback
+  (`BUG-091`) and node-scoped ordinary export decimal scale (`BUG-092`);
+  exercises the UIKit `MADocument` export-eligibility/PDF-share/print refusal
+  boundary for unsupported/corrupt publications without adding iOS CSV UI;
+  preserves the Windows `serve` reviewed-generation boundary; no public v3
+  activation, writer, WPF change or native verification presentation is
+  introduced. `BUG-089`/`BUG-090` are fixed on this branch (preview/definition
+  separation and explicit fixture driver metadata; complete iOS unit target
+  green) and `BUG-093` records the separate pre-existing resolver fallback;
+  `BUG-073`/`BUG-079`/`BUG-080` remain open. Verification at `fe239b5ac`
+  (shared/Apple suites; `4dd9f1833` adds Mac digest reuse, localization and
+  teardown test assertions): native macOS smoke 79 PASS/0 FAIL at `fe239b5ac`
+  and rerun after `4dd9f1833`; iOS six engine suites 274/0; complete iOS
+  `MADDesignerUnitTests` target 179 total (164 passed, 0 failed, 15 skipped);
+  macOS six suites 258/0; native macOS D3B 205/0 and D3C 141/0; Linux Debug
+  and ASan shared 23 tests/1,486 checks plus D3B 205/0 and D3C 141/0; clean
+  Linux full gate 138/138 at `fe239b5ac` (build 5948, dirty=false); Windows
+  source-matched fresh build OK (138 executables, 0 failures) at hash-verified
+  `fe239b5ac`, engine smoke and six unit suites green, D3B 205/0, D3C 141/0,
+  normal build without harness exposes no harness (third-party dependency
+  outputs reused from prior snapshot); native measurement
+  on a 3,500-row fixture (background verify 0.53–0.60 ms, main-thread
+  completion/export phase 85.8–135.0 ms, cancel latency 1.4–2.5 ms; streaming
+  output remains on the main thread). Correction evidence and prior
+  performance/acceptance evidence are in the PR and private correction review.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in

@@ -1985,7 +1985,12 @@ approves extensions.
 - Cancellation: verification polls cancellation between bounded reads (1 MiB
   chunk); stops without touching files even when holding no lock; discards
   partial state; cleans staging; preserves destination/previous generation.
-  Cancellation after receipt commit handled per §4.4.
+  Cancellation after receipt commit handled per §4.4.  An export operation's
+  thread-local `MADReportExportCancellation` token (R1.0D3D correction,
+  `517b7ffcd`) also cancels a verified-result observation between bounded
+  reads without invalidating the handle or previously verified entries;
+  unrelated operations and retries remain usable.  The handle's open-time
+  cancellation callback keeps its existing invalidating semantics.
 - Process interruption: verification is read-only and leaves existing
   pin/lease/staging rules; crashed candidate cleanup via leases; committed
   receipt authority reconciled on restart.
@@ -2229,6 +2234,33 @@ still refusing `driver_identifier_unavailable`). `BUG-093` records the
 pre-existing actual-resolver SQLite fallback for missing driverID. Synthetic
 v3 publications/evidence remain test-only; the shipping applications and
 `mad` still refuse v3.
+
+**PR #156 correction (2026-12-29, code/test commits `517b7ffcd`,
+`fe239b5ac`, `4dd9f1833`; shared/Apple suites tested at `fe239b5ac`, native
+macOS smoke rerun after `4dd9f1833`, which reuses the validated document digest
+and localizes the source-context refusals):** the reviewed identity is now
+captured at save-panel open by shared production capture code
+(`MADMacReviewedExport`): document/owner lifetime, namespace, query, actual
+ordinary or verified selection kind, result/publication/generation, effective
+parameters, store/source context and paper guards.  Agreement is required at
+acceptance, on return from async verification and immediately before
+replacement; acceptance never resolves a provider and never infers review from
+nil ordinary results (`BUG-094`).  Session-source compatibility is rechecked
+for existing deliveries at bind, use and commit using
+`MADExecutionCompatibility evaluateCapturedSourceContext:currentSourceContext:`
+so a session connection override installed after binding refuses with
+`session_source_override_evidence_unavailable` without ordinary fallback
+(`BUG-095`).  Export timing pushes the Viewer's operation-scoped
+`MADReportExportCancellation` around background fresh verification so
+cancellation stops the bounded scan without invalidating the handle/entry;
+detached, cancelled or superseded completions do not write (`BUG-096`).
+Per-operation export cleanup closes only its source connections/fallback table
+in `@finally`; the engine delivery, handle, pins, leases and snapshot remain
+owned by the document until close or retirement.  Native verification stays
+off the main thread; the existing exporter/writer streaming, final
+revalidation and atomic replacement remain on the main thread (measured on a
+3,500-row fixture: background verify 0.53–0.60 ms, main-thread export phase
+85.8–135.0 ms, cancellation latency 1.4–2.5 ms; see correction evidence).
 
 ---
 
