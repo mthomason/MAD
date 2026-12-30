@@ -1856,6 +1856,16 @@ bundle's header search path.
 - The pinned cross-platform export digests went stale on the Apple side
 - BUG-008 — Linux CTest failure diagnostics lost the failing assertion behind interleaved output (fixed in merged PR #117; full text and test in [`BUGS_FIXED.md`](BUGS_FIXED.md))
 
+## Compressor build tooling
+
+### BUG-097 — Parallel Compressor ensure phases removed each other's build lock
+- **Component:** Compressor build driver (`Compressor/build.sh` ensure lock)
+- **Status:** Confirmed (reproduced on merged master `5a3a61d36`; fixed on `fix/compressor-lock-ownership`, pending merge)
+- **Where:** `Compressor/build.sh` (`acquire_lock`, `release_lock`, `main`).
+- **Evidence:** On master `5a3a61d36` (macOS verification job 163074522323, building the `MAD Designer` test target) parallel "Ensure Libraries" phases failed with `Compressor/build.sh: line 202: .../build/.ensure.lock.d/pid: No such file or directory` after one process's second cleanup removed a successor's lock directory. The permanent regression `python3 -I Compressor/tests/ensure_lock_test.py` drives the real `build.sh` CLI in a disposable fixture with bounded pausable `mkdir`/`cat`/`rm` shims: the baseline fails 4/8 (predecessor exit removes a successor before or after its pid write, a delayed contender removes a live replacement on an old dead pid, and an interrupted holder exits 1 instead of 143); the fix passes 8/8 including failure cleanup, waiting-process interruption with the holder's lock preserved, and a missing-pid lock that is never treated as abandoned.
+- **Impact:** Overlapping ensure phases could break each other's exclusive lock, fail a consuming target's build (for example MADPostgres while building the Designer tests), or run concurrent library maintenance against shared artifacts.
+- **Next decision / missing proof:** Keep the regression and move this entry to `BUGS_FIXED.md` after merge. The build lock now has one owner-checked EXIT cleanup path, serialized dead-owner breaking, and no age-based eviction; an abrupt termination between `mkdir` and the pid write or during a stale-lock claim still requires manual removal, as documented in `Compressor/build.sh`.
+
 ## Build wiring (Xcode references)
 
 Found while doing ROADMAP §2.1. These are project-file defects, not source defects:
