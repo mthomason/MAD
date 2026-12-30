@@ -85,6 +85,12 @@ jobs:
       - name: Check the translations
         run: python3 -I scripts/localization/check_translations.py
 
+      # Nine tests over disposable fixtures: no Apple SDK or container is
+      # needed, so the Compressor build-lock regression runs on the Ubuntu host
+      # before the expensive image builds and fails fast.
+      - name: Test the Compressor ensure lock
+        run: python3 -I -B Compressor/tests/ensure_lock_test.py
+
       - uses: docker/setup-buildx-action@v4
 
       - name: Build the toolchain stage (pinned by Linux/toolchain.conf; cached)
