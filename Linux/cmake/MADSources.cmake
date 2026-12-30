@@ -141,6 +141,7 @@ set(MAD_SOURCES
 	"${SOURCE_DIR}/MADQueryTest.m"
 	"${SOURCE_DIR}/MADDocumentRenderDataSource.m"
 	"${SOURCE_DIR}/MADReportExporterCSV.m"
+	"${SOURCE_DIR}/MADReportExporterTSV.m"
 	"${SOURCE_DIR}/MADReportExporterHTML.m"
 	"${SOURCE_DIR}/MADReportExporterHTMLFlow.m"
 	"${SOURCE_DIR}/MADReportExporterJSON.m"

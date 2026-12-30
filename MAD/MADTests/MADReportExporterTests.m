@@ -28,6 +28,7 @@
 #import <MAD/MADPageOptions.h>
 #import <MADCocoaExtensions/CGGeometry+Extras.h>
 #import <MAD/MADReportExporterCSV.h>
+#import <MAD/MADReportExporterTSV.h>
 #import <MAD/MADReportExporterHTML.h>
 #import <MAD/MADReportExporterHTMLFlow.h>
 #import <MAD/MADReportExporterJSON.h>
@@ -2583,9 +2584,11 @@ static void MADLayoutCacheUnrecoverableTestRun(void) {
 	// exporters has them" check, the way the driver registry's suite is.
 	NSArray <NSString *> *names = [MADReportExporterRegistry registeredFormatNames];
 	XCTAssertTrue([names containsObject: @"csv"]);
+	XCTAssertTrue([names containsObject: @"tsv"]);
 	XCTAssertTrue([names containsObject: @"json"]);
 	XCTAssertTrue([names containsObject: @"text"]);
 
+	XCTAssertEqual([MADReportExporterRegistry exporterClassForFormat: @"tsv"], [MADReportExporterTSV class]);
 	XCTAssertEqual([MADReportExporterRegistry exporterClassForFormat: @"csv"], [MADReportExporterCSV class]);
 	XCTAssertEqual([MADReportExporterRegistry exporterClassForFormat: @"json"], [MADReportExporterJSON class]);
 	XCTAssertEqual([MADReportExporterRegistry exporterClassForFormat: @"text"], [MADReportExporterText class]);
@@ -2890,6 +2893,55 @@ static NSString *MADReportExporterSHA256(NSData *data) {
 		[hex appendFormat: @"%02x", digest[index]];
 	}
 	return hex;
+}
+
+- (void)testTheTSVFieldQuoting {
+	XCTAssertEqualObjects([MADReportExporterTSV escapedField: @"plain, text"], @"plain, text");
+	XCTAssertEqualObjects([MADReportExporterTSV escapedField: @""], @"");
+	XCTAssertEqualObjects([MADReportExporterTSV escapedField: @"a\tb"], @"\"a\tb\"");
+	XCTAssertEqualObjects([MADReportExporterTSV escapedField: @"a\rb"], @"\"a\rb\"");
+	XCTAssertEqualObjects([MADReportExporterTSV escapedField: @"a\nb"], @"\"a\nb\"");
+	XCTAssertEqualObjects([MADReportExporterTSV escapedField: @"a\"b"], @"\"a\"\"b\"");
+}
+
+- (void)testTheTSVHeaderFollowsTheLondonQuery {
+	MADHeadlessDocument *document = MADReportExporterRefreshedDocument();
+	XCTSkipIf(document == nil, @"the London fixture could not be opened and refreshed");
+
+	NSString *errorDescription = nil;
+	NSData *data = MADReportExporterOutput([MADReportExporterTSV class], @"london.tsv", &errorDescription);
+	XCTAssertNotNil(data, @"%@", errorDescription);
+	if (data == nil) return;
+	NSString *tsv = [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding];
+	NSArray <NSString *> *lines = [tsv componentsSeparatedByString: @"\n"];
+	XCTAssertEqual(lines.count, (NSUInteger)78);
+	XCTAssertEqualObjects(lines.lastObject, @"");
+
+	// London keys contain literal quotes but no tabs or newlines.
+	NSMutableArray *keys = [NSMutableArray array];
+	for (NSString *field in [lines.firstObject componentsSeparatedByString: @"\t"]) {
+		XCTAssertTrue(field.length >= 2 && [field hasPrefix: @"\""] && [field hasSuffix: @"\""]);
+		if (field.length < 2) return;
+		NSString *key = [field substringWithRange: NSMakeRange(1, field.length - 2)];
+		[keys addObject: [key stringByReplacingOccurrencesOfString: @"\"\"" withString: @"\""]];
+	}
+	XCTAssertEqualObjects(keys, document.mainQuery.fieldKeys);
+}
+
+- (void)testTheTSVRowsPreserveSpecialCharactersAndEmptyFields {
+	NSString *directory = MADTestTextTemporaryDirectory();
+	MADTestExportDocument *document = MADTestTextExportDocument(directory, @[@"id", @"name", @"note"], @[
+		@{ @"id": @1, @"name": @"a\t\"b\"\r\n", @"note": [NSNull null] },
+		@{ @"id": @2, @"name": @"", @"note": @"c,d" },
+	], 2, nil);
+	NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: @"rows.tsv"]];
+	NSError *error = nil;
+	XCTAssertTrue([[[MADReportExporterTSV alloc] init] exportDocument: document toURL: url
+		options: MADReportExportOptionsNone error: &error], @"%@", error);
+	XCTAssertEqualObjects(MADTestTextStringFromData([NSData dataWithContentsOfURL: url]),
+		@"id\tname\tnote\n1\t\"a\t\"\"b\"\"\r\n\"\t\n2\t\tc,d\n");
+	[document.dataTable closeConnections];
+	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
 }
 
 - (void)testTheExportsMatchTheLinuxPinnedChecksums {
@@ -6589,7 +6641,7 @@ static MADOperationRefreshComposed *MADRefreshTestRunComposedSync(MADHeadlessDoc
 	table.readError = [NSError errorWithDomain: @"MADTest" code: 7
 									  userInfo: @{ NSLocalizedDescriptionKey: @"forced read failure" }];
 	NSData *previous = [@"previous export bytes\n" dataUsingEncoding: NSUTF8StringEncoding];
-	NSArray<Class<MADReportExporting>> *formats = @[ [MADReportExporterCSV class], [MADReportExporterJSON class], [MADReportExporterText class] ];
+	NSArray<Class<MADReportExporting>> *formats = @[ [MADReportExporterCSV class], [MADReportExporterTSV class], [MADReportExporterJSON class], [MADReportExporterText class] ];
 	for (Class<MADReportExporting> exporterClass in formats) {
 		NSString *name = [NSString stringWithFormat: @"failed-%@.out", [exporterClass formatName]];
 		NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: name]];
