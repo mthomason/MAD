@@ -57,6 +57,8 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include <fcntl.h>
+#include <stdatomic.h>
+#include <objc/runtime.h>
 #include <signal.h>
 #include <sqlite3.h>
 #include <sys/stat.h>
@@ -10687,6 +10689,344 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 	return 0;
 }
 
+
+#pragma mark - R1.0D3E open the last successful local result
+
+/// Counts real SQLite connection attempts so a cache-only open can be distinguished
+/// from an explicit refresh that resolves and opens the source database.
+static _Atomic NSUInteger MADSmokeOpenConnectCount = 0;
+
+@interface MADDatabaseSqlite3 (MADSmokeOpenProbe)
+- (id)madSmokeProbe_connectWithConnection:(MADDatabaseConnection *)connection
+								credentals:(nullable MADCredential *)credentals
+						   connectionError:(NSError * _Nullable __autoreleasing *)error;
+@end
+
+@implementation MADDatabaseSqlite3 (MADSmokeOpenProbe)
+
+- (id)madSmokeProbe_connectWithConnection:(MADDatabaseConnection *)connection
+								credentals:(nullable MADCredential *)credentals
+						   connectionError:(NSError * _Nullable __autoreleasing *)error {
+	atomic_fetch_add(&MADSmokeOpenConnectCount, 1);
+	return [self madSmokeProbe_connectWithConnection:connection credentals:credentals connectionError:error];
+}
+
+@end
+
+static void MADSmokeOpenProbeInstall(void) {
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		Method original = class_getInstanceMethod([MADDatabaseSqlite3 class],
+			@selector(connectWithConnection:credentals:connectionError:));
+		Method replacement = class_getInstanceMethod([MADDatabaseSqlite3 class],
+			@selector(madSmokeProbe_connectWithConnection:credentals:connectionError:));
+		if (original != NULL && replacement != NULL) {
+			method_exchangeImplementations(original, replacement);
+		}
+	});
+}
+
+static void MADSmokeOpenProbeReset(void) {
+	MADSmokeOpenProbeInstall();
+	atomic_store(&MADSmokeOpenConnectCount, 0);
+}
+
+static NSUInteger MADSmokeOpenProbeCount(void) {
+	return atomic_load(&MADSmokeOpenConnectCount);
+}
+
+static int MADSmokeOpenLastResultSuite(NSString *appPath, NSString *repoRoot) {
+	(void)appPath;
+	(void)repoRoot;
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-open-result-%@", NSUUID.UUID.UUIDString]];
+	if (![fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:NULL]) {
+		fprintf(stderr, "FAIL: open result: could not create work directory\n");
+		return 1;
+	}
+	[[NSUserDefaults standardUserDefaults] setBool:NO forKey:MADMacDocumentAutomaticSavePreferenceKey];
+	NSError *error = nil;
+	NSString *errText = nil;
+	NSLocale *en = [NSLocale localeWithLocaleIdentifier:@"en_US"];
+	#define OPEN_FAIL(code, ...) do { fprintf(stderr, __VA_ARGS__); [fm removeItemAtPath:root error:NULL]; return (code); } while (0)
+
+	// 1. Returning user: refresh A, close, take the source offline, reopen in a new
+	// document. The result appears without a query or source access, labelled as
+	// previous data, and stays exportable. Restore and refresh to B; reopen shows B.
+	NSString *dir1 = [root stringByAppendingPathComponent:@"returning"];
+	NSString *path1 = MADSmokeBuildItemsReport(dir1, 2, YES, &errText);
+	if (path1.length == 0) OPEN_FAIL(1, "FAIL: open result returning: fixture failed: %s\n", errText.UTF8String ?: "unknown");
+	NSURL *url1 = [NSURL fileURLWithPath:path1];
+	NSURL *source1 = [NSURL fileURLWithPath:[dir1 stringByAppendingPathComponent:@"items.sqlite3"]];
+	NSString *sourceAway1 = [source1.path stringByAppendingString:@".away"];
+	MADSmokeOpenProbeReset();
+	MADMacDocument *doc1 = [[MADMacDocument alloc] initWithContentsOfURL:url1
+																							ofType:@"com.everydayapps.mad" error:&error];
+	if (doc1 == nil) OPEN_FAIL(2, "FAIL: open result returning: open failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+	BOOL ok1 = NO;
+	if (!MADSmokePerformDocumentRefresh(doc1, &ok1, &error) || !ok1) {
+		OPEN_FAIL(3, "FAIL: open result returning: refresh A failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+	}
+	if (MADSmokeOpenProbeCount() == 0) {
+		OPEN_FAIL(4, "FAIL: open result returning: source access probe missed explicit refresh\n");
+	}
+	MADDataResult *resultA = [doc1 resultForQuery:doc1.selectedQuery];
+	if (resultA == nil || resultA.numberOfRows != 2) {
+		OPEN_FAIL(5, "FAIL: open result returning: refreshed A missing\n");
+	}
+	NSString *generationA = [resultA.identifier copy];
+	NSDate *publishedA = [doc1.headlessDocument refreshTelemetryForResult:resultA].publishedAt;
+	MADMacViewerViewController *viewer1 = [[MADMacViewerViewController alloc] initWithDocument:doc1];
+	(void)viewer1.view;
+	MADSmokeConfigureEnglishViewer(viewer1);
+	[viewer1 reloadPreview];
+	MADSmokePump(0.3);
+	NSUInteger pagesA = viewer1.pdfView.document.pageCount;
+	[doc1 updateChangeCount:NSChangeCleared];
+	[doc1 close];
+
+	if (![fm moveItemAtPath:source1.path toPath:sourceAway1 error:NULL]) {
+		OPEN_FAIL(6, "FAIL: open result returning: could not take source offline\n");
+	}
+	MADSmokeOpenProbeReset();
+	MADMacDocument *reopened1 = [[MADMacDocument alloc] initWithContentsOfURL:url1
+																								   ofType:@"com.everydayapps.mad" error:&error];
+	if (reopened1 == nil) OPEN_FAIL(7, "FAIL: open result returning: offline reopen failed: %s\n", error.localizedDescription.UTF8String ?: "unknown");
+	MADDataResult *resultReopened1 = [reopened1 resultForQuery:reopened1.selectedQuery];
+	if (resultReopened1 == nil || ![resultReopened1.identifier isEqualToString:generationA] ||
+		resultReopened1.numberOfRows != 2 || ![reopened1 isResultCurrentForQuery:reopened1.selectedQuery error:NULL]) {
+		OPEN_FAIL(8, "FAIL: open result returning: offline reopen did not load verified A (result=%p rows=%lu current=%d)\n",
+				  resultReopened1, (unsigned long)resultReopened1.numberOfRows,
+				  [reopened1 isResultCurrentForQuery:reopened1.selectedQuery error:NULL]);
+	}
+	if (MADSmokeOpenProbeCount() != 0) {
+		OPEN_FAIL(9, "FAIL: open result returning: cache-only open accessed the source (%lu)\n",
+				  (unsigned long)MADSmokeOpenProbeCount());
+	}
+	MADMacViewerViewController *viewerReopened1 = [[MADMacViewerViewController alloc] initWithDocument:reopened1];
+	(void)viewerReopened1.view;
+	MADSmokeConfigureEnglishViewer(viewerReopened1);
+	[viewerReopened1 reloadPreview];
+	MADSmokePump(0.4);
+	NSString *statusReopened1 = MADSmokeFormattedDate(publishedA, en);
+	NSString *expectedReopened1 = [MADMacViewerViewController statusMessageForPageCount:viewerReopened1.pdfView.document.pageCount
+																				rowCount:2 isFreshRefresh:NO refreshDate:publishedA locale:en bundle:nil];
+	NSString *emptyID1 = [viewerReopened1 valueForKey:@"emptyStateStateIdentifier"];
+	NSView *emptyView1 = [viewerReopened1 valueForKey:@"emptyStateView"];
+	if (resultReopened1 == nil || viewerReopened1.pdfView.document.pageCount != pagesA ||
+		![viewerReopened1.statusLabel.stringValue isEqualToString:expectedReopened1] ||
+		![viewerReopened1.statusLabel.stringValue containsString:statusReopened1] ||
+		![viewerReopened1.statusLabel.textColor isEqual:[NSColor secondaryLabelColor]] ||
+		!emptyView1.hidden || ![emptyID1 isEqualToString:@"zero-rows"] && emptyID1.length > 0) {
+		OPEN_FAIL(10, "FAIL: open result returning: reopen did not show previous A result (pages=%lu/%lu status='%s' expected='%s' empty=%s)\n",
+				  (unsigned long)viewerReopened1.pdfView.document.pageCount, (unsigned long)pagesA,
+				  viewerReopened1.statusLabel.stringValue.UTF8String, expectedReopened1.UTF8String,
+				  emptyID1.UTF8String ?: "nil");
+	}
+	if (MADSmokeOpenProbeCount() != 0) {
+		OPEN_FAIL(11, "FAIL: open result returning: offline preview accessed the source\n");
+	}
+	NSString *csvA = [root stringByAppendingPathComponent:@"offline-a.csv"];
+	error = nil;
+	if (![reopened1 exportToURL:[NSURL fileURLWithPath:csvA] format:@"csv" error:&error]) {
+		OPEN_FAIL(12, "FAIL: open result returning: offline export failed: %s\n",
+				  error.localizedDescription.UTF8String ?: "unknown");
+	}
+	NSString *csvTextA = [NSString stringWithContentsOfFile:csvA encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+	if (![csvTextA containsString:@"1.5"] || ![csvTextA containsString:@"3"] ||
+		MADSmokeOpenProbeCount() != 0) {
+		OPEN_FAIL(13, "FAIL: open result returning: offline export values or source access wrong (%s)\n", csvTextA.UTF8String);
+	}
+
+	if (![fm moveItemAtPath:sourceAway1 toPath:source1.path error:NULL] ||
+		!MADSmokeExecuteSQLite(source1, @[@"UPDATE items SET amount = 9.5 WHERE id = 1;"])) {
+		OPEN_FAIL(14, "FAIL: open result returning: could not prepare source B\n");
+	}
+	MADSmokeOpenProbeReset();
+	BOOL okB = NO;
+	error = nil;
+	if (!MADSmokePerformDocumentRefresh(reopened1, &okB, &error) || !okB) {
+		OPEN_FAIL(15, "FAIL: open result returning: explicit refresh to B failed: %s\n",
+				  error.localizedDescription.UTF8String ?: "unknown");
+	}
+	if (MADSmokeOpenProbeCount() == 0) {
+		OPEN_FAIL(16, "FAIL: open result returning: probe missed refresh to B\n");
+	}
+	MADDataResult *resultB = [reopened1 resultForQuery:reopened1.selectedQuery];
+	if (resultB == nil || [resultB.identifier isEqualToString:generationA] || resultB.numberOfRows != 2) {
+		OPEN_FAIL(17, "FAIL: open result returning: refresh to B did not replace A\n");
+	}
+	NSString *generationB = [resultB.identifier copy];
+	NSDate *publishedB = [reopened1.headlessDocument refreshTelemetryForResult:resultB].publishedAt;
+	[reopened1 updateChangeCount:NSChangeCleared];
+	[reopened1 close];
+	if (![fm moveItemAtPath:source1.path toPath:sourceAway1 error:NULL]) {
+		OPEN_FAIL(18, "FAIL: open result returning: could not take source offline after B\n");
+	}
+	MADSmokeOpenProbeReset();
+	MADMacDocument *reopenedB = [[MADMacDocument alloc] initWithContentsOfURL:url1
+																								  ofType:@"com.everydayapps.mad" error:&error];
+	if (reopenedB == nil) OPEN_FAIL(19, "FAIL: open result returning: reopen B failed\n");
+	MADDataResult *loadedB = [reopenedB resultForQuery:reopenedB.selectedQuery];
+	if (loadedB == nil || ![loadedB.identifier isEqualToString:generationB] ||
+		![reopenedB isResultCurrentForQuery:reopenedB.selectedQuery error:NULL] ||
+		MADSmokeOpenProbeCount() != 0) {
+		OPEN_FAIL(20, "FAIL: open result returning: cold reopen did not load B offline\n");
+	}
+	NSString *csvB = [root stringByAppendingPathComponent:@"offline-b.csv"];
+	error = nil;
+	if (![reopenedB exportToURL:[NSURL fileURLWithPath:csvB] format:@"csv" error:&error]) {
+		OPEN_FAIL(21, "FAIL: open result returning: B export failed: %s\n",
+				  error.localizedDescription.UTF8String ?: "unknown");
+	}
+	NSString *csvTextB = [NSString stringWithContentsOfFile:csvB encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+	if (![csvTextB containsString:@"9.5"] || [csvTextB containsString:@"1.5"]) {
+		OPEN_FAIL(22, "FAIL: open result returning: reopened B values were not B (%s)\n", csvTextB.UTF8String);
+	}
+	MADMacViewerViewController *viewerB = [[MADMacViewerViewController alloc] initWithDocument:reopenedB];
+	(void)viewerB.view;
+	MADSmokeConfigureEnglishViewer(viewerB);
+	[viewerB reloadPreview];
+	MADSmokePump(0.4);
+	NSString *expectedB = [MADMacViewerViewController statusMessageForPageCount:viewerB.pdfView.document.pageCount
+																		 rowCount:2 isFreshRefresh:NO refreshDate:publishedB locale:en bundle:nil];
+	if (![viewerB.statusLabel.stringValue isEqualToString:expectedB] ||
+		![viewerB.statusLabel.textColor isEqual:[NSColor secondaryLabelColor]]) {
+		OPEN_FAIL(23, "FAIL: open result returning: B reopen status '%s' expected '%s'\n",
+				  viewerB.statusLabel.stringValue.UTF8String, expectedB.UTF8String);
+	}
+	[reopenedB updateChangeCount:NSChangeCleared];
+	[reopenedB close];
+	(void)generationB;
+
+	// 2. Zero-row run after A: the empty run replaces A, reopens as a successful empty
+	// result with its own generation, and is never shown as a first-use prompt or A.
+	NSString *dir2 = [root stringByAppendingPathComponent:@"zero"];
+	NSString *path2 = MADSmokeBuildItemsReport(dir2, 2, YES, &errText);
+	if (path2.length == 0) OPEN_FAIL(30, "FAIL: open result zero: fixture failed\n");
+	NSURL *url2 = [NSURL fileURLWithPath:path2];
+	NSURL *source2 = [NSURL fileURLWithPath:[dir2 stringByAppendingPathComponent:@"items.sqlite3"]];
+	NSString *sourceAway2 = [source2.path stringByAppendingString:@".away"];
+	MADMacDocument *docZ = [[MADMacDocument alloc] initWithContentsOfURL:url2
+																							 ofType:@"com.everydayapps.mad" error:&error];
+	if (docZ == nil) OPEN_FAIL(31, "FAIL: open result zero: open failed\n");
+	BOOL okZ = NO;
+	if (!MADSmokePerformDocumentRefresh(docZ, &okZ, &error) || !okZ) OPEN_FAIL(32, "FAIL: open result zero: refresh A failed\n");
+	MADDataResult *resultZA = [docZ resultForQuery:docZ.selectedQuery];
+	if (resultZA == nil || resultZA.numberOfRows != 2) OPEN_FAIL(33, "FAIL: open result zero: A missing\n");
+	NSString *generationZA = [resultZA.identifier copy];
+	if (!MADSmokeExecuteSQLite(source2, @[@"DELETE FROM items;"])) OPEN_FAIL(34, "FAIL: open result zero: could not empty source\n");
+	BOOL okZero = NO;
+	error = nil;
+	if (!MADSmokePerformDocumentRefresh(docZ, &okZero, &error) || !okZero) OPEN_FAIL(35, "FAIL: open result zero: zero refresh failed\n");
+	MADDataResult *resultZB = [docZ resultForQuery:docZ.selectedQuery];
+	if (resultZB == nil || resultZB.numberOfRows != 0 || [resultZB.identifier isEqualToString:generationZA]) {
+		OPEN_FAIL(36, "FAIL: open result zero: empty run did not replace A\n");
+	}
+	NSString *generationZB = [resultZB.identifier copy];
+	[docZ updateChangeCount:NSChangeCleared];
+	[docZ close];
+	if (![fm moveItemAtPath:source2.path toPath:sourceAway2 error:NULL]) OPEN_FAIL(37, "FAIL: open result zero: offline move failed\n");
+	MADMacDocument *reopenZ = [[MADMacDocument alloc] initWithContentsOfURL:url2
+																							   ofType:@"com.everydayapps.mad" error:&error];
+	if (reopenZ == nil) OPEN_FAIL(38, "FAIL: open result zero: reopen failed\n");
+	MADDataResult *loadedZ = [reopenZ resultForQuery:reopenZ.selectedQuery];
+	if (loadedZ == nil || loadedZ.numberOfRows != 0 || ![loadedZ.identifier isEqualToString:generationZB] ||
+		![reopenZ isResultCurrentForQuery:reopenZ.selectedQuery error:NULL]) {
+		OPEN_FAIL(39, "FAIL: open result zero: reopen did not load empty B (rows=%lu)\n", (unsigned long)loadedZ.numberOfRows);
+	}
+	MADMacViewerViewController *viewerZ = [[MADMacViewerViewController alloc] initWithDocument:reopenZ];
+	(void)viewerZ.view;
+	MADSmokeConfigureEnglishViewer(viewerZ);
+	[viewerZ reloadPreview];
+	MADSmokePump(0.4);
+	NSString *emptyZID = [viewerZ valueForKey:@"emptyStateStateIdentifier"];
+	NSView *emptyZView = [viewerZ valueForKey:@"emptyStateView"];
+	NSDate *publishedZ = [reopenZ.headlessDocument refreshTelemetryForResult:loadedZ].publishedAt;
+	NSString *expectedZ = [MADMacViewerViewController statusMessageForPageCount:viewerZ.pdfView.document.pageCount
+																		 rowCount:0 isFreshRefresh:NO refreshDate:publishedZ locale:en bundle:nil];
+	BOOL zeroShown = (viewerZ.pdfView.document.pageCount == 0 && !emptyZView.hidden &&
+					  [emptyZID isEqualToString:@"zero-rows"] &&
+					  [viewerZ.statusLabel.textColor isEqual:[NSColor secondaryLabelColor]]) ||
+					 (viewerZ.pdfView.document.pageCount > 0 && emptyZView.hidden);
+	if (!zeroShown || ![viewerZ.statusLabel.stringValue isEqualToString:expectedZ] ||
+		![viewerZ.statusLabel.textColor isEqual:[NSColor secondaryLabelColor]]) {
+		OPEN_FAIL(40, "FAIL: open result zero: empty reopen state wrong (pages=%lu status='%s' empty=%s)\n",
+				  (unsigned long)viewerZ.pdfView.document.pageCount, viewerZ.statusLabel.stringValue.UTF8String,
+				  emptyZID.UTF8String ?: "nil");
+	}
+	[reopenZ updateChangeCount:NSChangeCleared];
+	[reopenZ close];
+
+	// 3. Damaged saved receipt: reopen keeps the established verification warning and
+	// refuses export; restoring the source and refreshing rebuilds the publication.
+	NSString *dir3 = [root stringByAppendingPathComponent:@"damaged"];
+	NSString *path3 = MADSmokeBuildItemsReport(dir3, 2, YES, &errText);
+	if (path3.length == 0) OPEN_FAIL(50, "FAIL: open result damaged: fixture failed\n");
+	NSURL *url3 = [NSURL fileURLWithPath:path3];
+	NSURL *source3 = [NSURL fileURLWithPath:[dir3 stringByAppendingPathComponent:@"items.sqlite3"]];
+	NSString *sourceAway3 = [source3.path stringByAppendingString:@".away"];
+	MADMacDocument *docD = [[MADMacDocument alloc] initWithContentsOfURL:url3
+																							 ofType:@"com.everydayapps.mad" error:&error];
+	if (docD == nil) OPEN_FAIL(51, "FAIL: open result damaged: open failed\n");
+	BOOL okD = NO;
+	if (!MADSmokePerformDocumentRefresh(docD, &okD, &error) || !okD) OPEN_FAIL(52, "FAIL: open result damaged: refresh failed\n");
+	MADDataResult *resultD = [docD resultForQuery:docD.selectedQuery];
+	NSURL *cacheD = docD.headlessDocument.urlDataTableCache.URLByDeletingLastPathComponent;
+	NSString *generationD = [resultD.identifier copy];
+	[docD updateChangeCount:NSChangeCleared];
+	[docD close];
+	NSURL *manifestD = [cacheD URLByAppendingPathComponent:@"generation.json"];
+	if (![[@"{" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:manifestD options:NSDataWritingAtomic error:NULL]) {
+		OPEN_FAIL(53, "FAIL: open result damaged: could not damage receipt\n");
+	}
+	if (![fm moveItemAtPath:source3.path toPath:sourceAway3 error:NULL]) OPEN_FAIL(54, "FAIL: open result damaged: offline move failed\n");
+	MADMacDocument *damagedDoc = [[MADMacDocument alloc] initWithContentsOfURL:url3
+																									ofType:@"com.everydayapps.mad" error:&error];
+	if (damagedDoc == nil) OPEN_FAIL(55, "FAIL: open result damaged: damaged reopen failed to open\n");
+	if ([damagedDoc isResultCurrentForQuery:damagedDoc.selectedQuery error:NULL]) {
+		OPEN_FAIL(56, "FAIL: open result damaged: damaged publication reported current\n");
+	}
+	MADMacViewerViewController *damagedViewer = [[MADMacViewerViewController alloc] initWithDocument:damagedDoc];
+	(void)damagedViewer.view;
+	MADSmokeConfigureEnglishViewer(damagedViewer);
+	[damagedViewer reloadPreview];
+	if (![damagedViewer.statusLabel.stringValue containsString:@"verification failed"] ||
+		![damagedViewer.statusLabel.textColor isEqual:[NSColor systemOrangeColor]]) {
+		OPEN_FAIL(57, "FAIL: open result damaged: verification warning missing ('%s')\n",
+				  damagedViewer.statusLabel.stringValue.UTF8String);
+	}
+	NSString *sentinelD = [root stringByAppendingPathComponent:@"damaged-sentinel.csv"];
+	[@"existing destination" writeToFile:sentinelD atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+	error = nil;
+	MADDataResult *damagedResult = [damagedDoc resultForQuery:damagedDoc.selectedQuery];
+	if ([damagedViewer exportReviewedQuery:damagedDoc.selectedQuery reviewedResult:damagedResult
+								   format:@"csv" toURL:[NSURL fileURLWithPath:sentinelD] error:&error] ||
+		![[NSString stringWithContentsOfFile:sentinelD encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"existing destination"]) {
+		OPEN_FAIL(58, "FAIL: open result damaged: damaged result exported or sentinel changed\n");
+	}
+	if (![fm moveItemAtPath:sourceAway3 toPath:source3.path error:NULL]) OPEN_FAIL(59, "FAIL: open result damaged: restore failed\n");
+	BOOL okRecover = NO;
+	error = nil;
+	if (!MADSmokePerformDocumentRefresh(damagedDoc, &okRecover, &error) || !okRecover) {
+		OPEN_FAIL(60, "FAIL: open result damaged: recovery refresh failed: %s\n",
+				  error.localizedDescription.UTF8String ?: "unknown");
+	}
+	MADDataResult *recovered = [damagedDoc resultForQuery:damagedDoc.selectedQuery];
+	if (recovered == nil || recovered.numberOfRows != 2 || [recovered.identifier isEqualToString:generationD] ||
+		![damagedDoc isResultCurrentForQuery:damagedDoc.selectedQuery error:NULL]) {
+		OPEN_FAIL(61, "FAIL: open result damaged: refresh did not rebuild a verified result\n");
+	}
+	[damagedDoc updateChangeCount:NSChangeCleared];
+	[damagedDoc close];
+
+	fprintf(stderr, "PASS: open last result: ordinary offline reopen shows A with no source access, explicit refresh probe observes B and reopen shows B, zero-row run reopens as successful empty, damaged receipt warns and refuses export then refreshes\n");
+	#undef OPEN_FAIL
+	[fm removeItemAtPath:root error:NULL];
+	return 0;
+}
+
 int main(int argc, const char * argv[]) {
 	sRetainedPanels = [[NSMutableArray alloc] init];
 	@autoreleasepool {
@@ -10792,6 +11132,9 @@ int main(int argc, const char * argv[]) {
 		}
 		if (only != NULL && strcmp(only, "correction") == 0) {
 			return MADSmokeCorrectionSuite(appPath, repoRoot);
+		}
+		if (only != NULL && strcmp(only, "open-result") == 0) {
+			return MADSmokeOpenLastResultSuite(appPath, repoRoot);
 		}
 
 		// Install chinook.sqlite3 in Application Support
@@ -13662,6 +14005,9 @@ int main(int argc, const char * argv[]) {
 
 		int correctionResult = MADSmokeCorrectionSuite(salesAppPath, recoveryRepoRoot);
 		if (correctionResult != 0) return correctionResult;
+
+		int openLastResult = MADSmokeOpenLastResultSuite(salesAppPath, recoveryRepoRoot);
+		if (openLastResult != 0) return openLastResult;
 
 	return 0;
 }

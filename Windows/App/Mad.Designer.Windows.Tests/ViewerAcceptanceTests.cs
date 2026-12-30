@@ -22,25 +22,42 @@ public sealed class ViewerAcceptanceTests
     [Fact]
     public async Task Refresh_RendersTheLondonReport()
     {
-        await using var engine = new EngineService();
-        var document = new DocumentViewModel(engine);
+        // Use a unique copy so this first-use assertion does not depend on whether
+        // a previous run published the default fixture's cache: opening now shows
+        // a verified saved result when one exists.
+        string directory = Path.Combine(Path.GetTempPath(), $"mad-viewer-london-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string documentPath = Path.Combine(directory, "London.portable.mad");
+        string chinook = Path.Combine(MadPathResolver.RepoRoot(), "MADDesigner", "Resources",
+            "Assets", "Samples.xcassets", "Data", "chinook.dataset", "chinook.sqlite3");
+        try
+        {
+            File.Copy(MadPathResolver.DefaultDocument(), documentPath);
+            File.Copy(chinook, Path.Combine(directory, "chinook.sqlite3"));
+            await using var engine = new EngineService();
+            var document = new DocumentViewModel(engine);
 
-        await document.OpenAsync(MadPathResolver.DefaultDocument());
-        Assert.Equal(0, document.Viewer.PageCount);
-        Assert.Equal(ViewerStatusKind.Neutral, document.Viewer.StatusKind);
-        Assert.Equal(ViewerViewModel.NotYetRefreshedText, document.Viewer.StatusText);
+            await document.OpenAsync(documentPath);
+            Assert.Equal(0, document.Viewer.PageCount);
+            Assert.Equal(ViewerStatusKind.Neutral, document.Viewer.StatusKind);
+            Assert.Equal(ViewerViewModel.NotYetRefreshedText, document.Viewer.StatusText);
 
-        await document.RefreshAsync();
+            await document.RefreshAsync();
 
-        Assert.Equal(5, document.Viewer.PageCount);
-        Assert.Equal(76, document.Viewer.RowCount);
-        Assert.Equal("Rendered 5 pages from 76 report rows.", document.Viewer.StatusText);
-        Assert.Equal(ViewerStatusKind.Success, document.Viewer.StatusKind);
-        Assert.Equal("Page 1 of 5", document.Viewer.PageLabel);
-        Assert.NotNull(document.Viewer.PreviewHtml);
-        AssertPageSize(document.Viewer.PreviewHtml!, 612.0, 792.0);
+            Assert.Equal(5, document.Viewer.PageCount);
+            Assert.Equal(76, document.Viewer.RowCount);
+            Assert.Equal("Rendered 5 pages from 76 report rows.", document.Viewer.StatusText);
+            Assert.Equal(ViewerStatusKind.Success, document.Viewer.StatusKind);
+            Assert.Equal("Page 1 of 5", document.Viewer.PageLabel);
+            Assert.NotNull(document.Viewer.PreviewHtml);
+            AssertPageSize(document.Viewer.PreviewHtml!, 612.0, 792.0);
 
-        await engine.ShutdownAsync();
+            await engine.ShutdownAsync();
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); } catch { /* test cleanup */ }
+        }
     }
 
     [Fact]

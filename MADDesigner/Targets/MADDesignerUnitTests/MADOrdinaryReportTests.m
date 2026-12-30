@@ -41,6 +41,10 @@
 - (void)captureCommittedResultIdentity;
 @end
 
+@interface MADViewerController (MADOrdinaryTestLoadState)
++ (NSString *)refreshRequiredMessageForLoadState:(MADDocumentPublicationLoadState)state;
+@end
+
 /// Representation classes whose headers are not part of the app test bundle's
 /// public framework surface; the page walk returns them and exposes these methods.
 @interface NSObject (MADOrdinaryRepresentationWalk)
@@ -1267,6 +1271,206 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	}
 }
 
+// A successful empty refresh is a real result: a later cold open must show it
+// (zero rows, fresh generation and publication time) rather than treating the
+// report as first use or reviving the earlier non-empty generation.
+- (void)testVerifiedEmptyResultReopensOfflineAfterPriorNonEmptyGeneration {
+	NSString *directory = [self newTemporaryDirectory];
+	NSError *error = nil;
+	NSString *path = [self buildItemsReportInDirectory:directory rowCount:2 error:&error];
+	XCTAssertNotNil(path, @"fixture failed: %@", error);
+	NSURL *madURL = [NSURL fileURLWithPath:path];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
+	NSArray<NSError *> *errors = nil;
+	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"first refresh failed: %@", errors.firstObject);
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)2);
+	NSString *generationA = document.currentResult.identifier;
+	XCTAssertTrue([self executeSQLiteAtURL:sourceURL statements:@[@"DELETE FROM items;"] error:&error],
+				  @"could not empty source: %@", error);
+	errors = nil;
+	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"empty refresh failed: %@", errors.firstObject);
+	XCTAssertTrue(document.resultVerified);
+	XCTAssertNotNil(document.currentResult);
+	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)0);
+	NSString *generationZ = document.currentResult.identifier;
+	XCTAssertNotEqualObjects(generationZ, generationA, @"empty refresh did not publish a new generation");
+	NSDate *published = [document publishedAtForResult:document.currentResult];
+	XCTAssertNotNil(published, @"empty publication has no timestamp");
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
+	NSString *archiveDigestBeforeOpen = MADPublicationFileSHA256(madURL);
+	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtURL:sourceURL
+														 toURL:[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.offline.sqlite3"]]
+														 error:NULL]);
+	MADocument *reopened = [[MADocument alloc] initWithFileURL:madURL];
+	{
+		BOOL opened = [self openDocument:reopened error:&error];
+		XCTAssertTrue(opened, @"offline reopen failed: %@", error);
+		if (!opened) return;
+	}
+	XCTAssertEqual(reopened.publicationLoadState, MADDocumentPublicationLoadStateVerified);
+	XCTAssertNil(reopened.publicationLoadError);
+	XCTAssertTrue(reopened.resultVerified);
+	XCTAssertNotNil(reopened.currentResult);
+	XCTAssertEqual(reopened.currentResult.numberOfRows, (NSUInteger)0);
+	XCTAssertEqualObjects(reopened.currentResult.identifier, generationZ);
+	NSDate *reopenedPublished = [reopened publishedAtForResult:reopened.currentResult];
+	XCTAssertNotNil(reopenedPublished, @"offline reopen lost the empty publication timestamp");
+	XCTAssertEqualWithAccuracy(reopenedPublished.timeIntervalSince1970, published.timeIntervalSince1970, 1.0);
+	NSError *exportError = nil;
+	XCTAssertTrue([reopened verifyCurrentResultForExportWithError:&exportError],
+				  @"verified empty offline result refused export: %@", exportError);
+	XCTAssertEqualObjects(MADPublicationFileSHA256(madURL), archiveDigestBeforeOpen,
+						  @"offline reopen modified the portable document");
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:reopened error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
+}
+
+// Returning-user journey: a verified A reopens offline from a cold document,
+// explicit refresh publishes B after the source changes, and a later offline
+// reopen shows B with no saved-data definition change.
+- (void)testOfflineReopenShowsSavedAThenExplicitRefreshPublishesB {
+	NSString *directory = [self newTemporaryDirectory];
+	NSError *error = nil;
+	NSString *path = [self buildItemsReportInDirectory:directory rowCount:2 error:&error];
+	XCTAssertNotNil(path, @"fixture failed: %@", error);
+	NSURL *madURL = [NSURL fileURLWithPath:path];
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
+	NSURL *offlineURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.offline.sqlite3"]];
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
+	NSArray<NSError *> *errors = nil;
+	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh A failed: %@", errors.firstObject);
+	XCTAssertTrue(document.resultVerified);
+	MADDataResult *resultA = document.currentResult;
+	NSString *generationA = resultA.identifier;
+	NSDate *publishedA = [document publishedAtForResult:resultA];
+	NSString *amountKeyA = [self columnKeyContaining:@"amount" forResult:resultA];
+	XCTAssertNotNil(amountKeyA);
+	XCTAssertEqualObjects([self valueAtRow:0 column:amountKeyA forResult:resultA], @1.5);
+	NSString *archiveDigest = MADPublicationFileSHA256(madURL);
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
+
+	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtURL:sourceURL toURL:offlineURL error:NULL]);
+	MADocument *reopened = [[MADocument alloc] initWithFileURL:madURL];
+	{
+		BOOL opened = [self openDocument:reopened error:&error];
+		XCTAssertTrue(opened, @"offline reopen A failed: %@", error);
+		if (!opened) return;
+	}
+	XCTAssertEqual(reopened.publicationLoadState, MADDocumentPublicationLoadStateVerified);
+	XCTAssertNil(reopened.publicationLoadError);
+	XCTAssertTrue(reopened.resultVerified);
+	XCTAssertEqualObjects(reopened.currentResult.identifier, generationA);
+	XCTAssertEqualWithAccuracy([reopened publishedAtForResult:reopened.currentResult].timeIntervalSince1970,
+							   publishedA.timeIntervalSince1970, 1.0);
+	NSString *amountKeyReopened = [self columnKeyContaining:@"amount" forResult:reopened.currentResult];
+	XCTAssertNotNil(amountKeyReopened);
+	XCTAssertEqualObjects([self valueAtRow:0 column:amountKeyReopened forResult:reopened.currentResult], @1.5);
+	XCTAssertEqualObjects(MADPublicationFileSHA256(madURL), archiveDigest, @"offline open changed document bytes");
+
+	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtURL:offlineURL toURL:sourceURL error:NULL]);
+	XCTAssertTrue([self executeSQLiteAtURL:sourceURL statements:@[@"UPDATE items SET amount = 9.5 WHERE id = 1;"] error:&error],
+				  @"could not change source to B: %@", error);
+	errors = nil;
+	XCTAssertTrue([self runRefreshChainForDocument:reopened errors:&errors], @"refresh B failed: %@", errors.firstObject);
+	XCTAssertTrue(reopened.resultVerified);
+	XCTAssertNotEqualObjects(reopened.currentResult.identifier, generationA);
+	NSString *generationB = reopened.currentResult.identifier;
+	NSDate *publishedB = [reopened publishedAtForResult:reopened.currentResult];
+	NSString *amountKeyB = [self columnKeyContaining:@"amount" forResult:reopened.currentResult];
+	XCTAssertEqualObjects([self valueAtRow:0 column:amountKeyB forResult:reopened.currentResult], @9.5);
+	NSString *archiveDigestAfterRefresh = MADPublicationFileSHA256(madURL);
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:reopened error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
+
+	XCTAssertEqualObjects(MADPublicationFileSHA256(madURL), archiveDigestAfterRefresh,
+						  @"publication refresh changed the portable document");
+	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtURL:sourceURL toURL:offlineURL error:NULL]);
+	MADocument *reopenedB = [[MADocument alloc] initWithFileURL:madURL];
+	{
+		BOOL opened = [self openDocument:reopenedB error:&error];
+		XCTAssertTrue(opened, @"offline reopen B failed: %@", error);
+		if (!opened) return;
+	}
+	XCTAssertEqual(reopenedB.publicationLoadState, MADDocumentPublicationLoadStateVerified);
+	XCTAssertTrue(reopenedB.resultVerified);
+	XCTAssertEqualObjects(reopenedB.currentResult.identifier, generationB);
+	XCTAssertEqualWithAccuracy([reopenedB publishedAtForResult:reopenedB.currentResult].timeIntervalSince1970,
+							   publishedB.timeIntervalSince1970, 1.0);
+	NSString *amountKeyB2 = [self columnKeyContaining:@"amount" forResult:reopenedB.currentResult];
+	XCTAssertEqualObjects([self valueAtRow:0 column:amountKeyB2 forResult:reopenedB.currentResult], @9.5);
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:reopenedB error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
+}
+
+// On first use the real UIKit Viewer shows the localized Refresh-required
+// guidance and keeps Refresh reachable without starting a query.
+- (void)testFirstUseViewerShowsRefreshGuidanceWithoutStartingQuery {
+	NSString *directory = [self newTemporaryDirectory];
+	NSError *error = nil;
+	NSString *path = [self buildItemsReportInDirectory:directory rowCount:2 error:&error];
+	XCTAssertNotNil(path, @"fixture failed: %@", error);
+	NSURL *madURL = [NSURL fileURLWithPath:path];
+	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
+	XCTAssertEqual(document.publicationLoadState, MADDocumentPublicationLoadStateMissing);
+	XCTAssertNil(document.currentResult);
+	MADViewerController *viewer = [MADViewerController newViewerController:document];
+	[viewer loadViewIfNeeded];
+	[viewer viewDidAppear:NO];
+	[self pumpUntil:^BOOL{ return viewer.labelStatus != nil; } timeout:1.0];
+	XCTAssertNotNil(viewer.labelStatus);
+	XCTAssertEqualObjects(viewer.labelStatus.attributedText.string,
+						  [MADViewerController refreshRequiredMessageForLoadState:MADDocumentPublicationLoadStateMissing]);
+	XCTAssertTrue(viewer.barButtonItemRefresh.enabled, @"Refresh is not reachable in the first-use Viewer state");
+	XCTAssertNil(viewer.activeRefreshOperation, @"appearing on first use started a query");
+	XCTAssertNil(viewer.activeReloadOperation, @"appearing on first use started a render operation");
+	XCTAssertNil(document.currentResult, @"appearing on first use materialized a result");
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
+}
+
 - (void)testSamePathSaveRestampKeepsResultVerifiedAndTimestamp {
 	NSString *directory = [self newTemporaryDirectory];
 	NSError *error = nil;
@@ -1291,6 +1495,44 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertTrue(saved, @"same-path save failed");
 	NSString *digestAfter = MADPublicationFileSHA256(madURL);
 	XCTAssertNotEqualObjects(digestBefore, digestAfter, @"the save did not change the archive bytes");
+	// Ordinary Save stores the portable definition only: no materialized rows or
+	// private cache publication may be embedded in the .mad container.
+	NSString *extractionPath = [self newTemporaryDirectory];
+	NSURL *extractionURL = [NSURL fileURLWithPath:[extractionPath stringByAppendingPathComponent:@"extracted"] isDirectory:YES];
+	MADArchiveManager *reader = [[MADArchiveManager alloc] initWithFileWrapperURL:extractionURL archiveURL:madURL];
+	NSError *extractError = nil;
+	XCTAssertTrue([reader unarchiveWithError:&extractError], @"saved archive could not be inspected: %@", extractError);
+	NSMutableArray<NSString *> *savedMembers = [NSMutableArray array];
+	NSDirectoryEnumerator<NSURL *> *savedEnumerator = [[NSFileManager defaultManager] enumeratorAtURL:extractionURL
+																		includingPropertiesForKeys:@[NSURLIsRegularFileKey]
+																						   options:0 errorHandler:nil];
+	for (NSURL *item in savedEnumerator) {
+		NSNumber *regular = nil;
+		[item getResourceValue:&regular forKey:NSURLIsRegularFileKey error:NULL];
+		if (regular.boolValue) [savedMembers addObject:item.path];
+	}
+	NSString *savedStorePath = nil;
+	for (NSString *member in savedMembers) {
+		if ([member.lastPathComponent isEqualToString:@"store.sqlite"] &&
+			[member containsString:@"/StoreContent/"]) {
+			savedStorePath = member;
+		} else if (![member.lastPathComponent isEqualToString:@"meta.plist"]) {
+			XCTFail(@"unexpected portable archive member: %@", member);
+		}
+	}
+	XCTAssertNotNil(savedStorePath, @"portable archive has no StoreContent/store.sqlite: %@", savedMembers);
+	NSData *savedStoreData = savedStorePath != nil ? [NSData dataWithContentsOfFile:savedStorePath] : nil;
+	XCTAssertNotNil(savedStoreData);
+	for (NSString *member in savedMembers) {
+		NSData *memberData = [NSData dataWithContentsOfFile:member];
+		XCTAssertNotNil(memberData);
+		for (NSString *rowValue in @[@"item-00001", @"item-00002"]) {
+			NSData *needle = [rowValue dataUsingEncoding:NSUTF8StringEncoding];
+			XCTAssertEqual([memberData rangeOfData:needle options:0 range:NSMakeRange(0, memberData.length)].location,
+						   (NSUInteger)NSNotFound, @"portable save member %@ embedded materialized row value %@",
+						   member.lastPathComponent, rowValue);
+		}
+	}
 	XCTAssertTrue(document.resultVerified, @"same-path save invalidated the verified result");
 	NSDictionary *manifest = nil;
 	XCTAssertEqual(MADPublicationReadReceiptWithParameters(document, nil, &manifest, &error), MADPublicationReceiptStateValid, @"%@", error);

@@ -42,6 +42,7 @@
   <sys:String x:Key="Viewer.NodeRows">{0} Zeilen werden angezeigt.</sys:String>
   <sys:String x:Key="Viewer.NodeRows.Name">Berichtszeilen</sys:String>
   <sys:String x:Key="Viewer.NodeNotRefreshed">Dieser Bericht wurde noch nicht aktualisiert.</sys:String>
+  <sys:String x:Key="Viewer.SavedResultInvalid">Das gespeicherte Ergebnis konnte nicht überprüft werden. Aktualisieren Sie den Bericht, um es neu zu erstellen.</sys:String>
   <sys:String x:Key="Viewer.JsonReportUnavailable">Der vollständige JSON-Bericht ist für eine Quelle nicht verfügbar.</sys:String>
   <sys:String x:Key="Viewer.Status">{0} aus {1} gerendert.</sys:String>
   <sys:String x:Key="Viewer.Pages.One">1 Seite</sys:String>

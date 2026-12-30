@@ -42,6 +42,7 @@
   <sys:String x:Key="Viewer.NodeRows">Mostrando {0} filas.</sys:String>
   <sys:String x:Key="Viewer.NodeRows.Name">Filas del informe</sys:String>
   <sys:String x:Key="Viewer.NodeNotRefreshed">Este informe aún no se ha actualizado.</sys:String>
+  <sys:String x:Key="Viewer.SavedResultInvalid">No se pudo verificar el resultado guardado. Actualice el informe para volver a generarlo.</sys:String>
   <sys:String x:Key="Viewer.JsonReportUnavailable">El informe JSON completo no está disponible para un origen.</sys:String>
   <sys:String x:Key="Viewer.Status">Se generó {0} a partir de {1}.</sys:String>
   <sys:String x:Key="Viewer.Pages.One">1 página</sys:String>
