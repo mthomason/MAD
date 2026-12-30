@@ -194,10 +194,11 @@ build_lib() {
 # several Xcode targets run ensure phases in parallel.  A lock whose recorded
 # owner pid is dead is broken by one contender at a time; a live owner is never
 # evicted (there is no age-based expiry).  A lock directory without a pid file
-# -- its owner is between mkdir and writing the pid -- is waited for, never
-# assumed abandoned.  Remaining limitation: an abrupt termination between
-# mkdir and the pid write, or between claiming a stale pid file and finishing
-# the break, leaves an ownerless directory that needs manual removal.
+# -- the owner is initializing, or release/stale recovery has claimed the pid
+# file -- is waited for, never assumed abandoned.  Remaining limitation: an
+# abrupt termination between mkdir and the pid write, or between moving the
+# pid file aside and finishing a release or stale-lock break, leaves an
+# ownerless directory that needs manual removal.
 LOCK_DIR="${BUILD_DIR}/.ensure.lock.d"
 LOCK_OWNED=""
 
@@ -226,7 +227,11 @@ acquire_lock() {
 				# Claim this exact pid file with an atomic rename so only one
 				# contender breaks it.  A live replacement may have acquired
 				# the directory after we read the old owner; re-read the
-				# claimed pid and put a live owner back untouched.
+				# claimed pid and put a live owner back untouched.  Both
+				# release_lock and this path remove the directory only while
+				# holding the moved pid file: the owner's release then fails
+				# its own rename and leaves the directory alone, so no
+				# successor can acquire it before this claim resolves.
 				claim="${LOCK_DIR}/pid.break.$$"
 				if mv "${LOCK_DIR}/pid" "${claim}" 2>/dev/null; then
 					moved="$(cat "${claim}" 2>/dev/null || true)"
@@ -246,13 +251,19 @@ acquire_lock() {
 release_lock() {
 	[[ "${LOCK_OWNED}" == "1" ]] || return 0
 	LOCK_OWNED=""
-	local owner
-	owner="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
-	# LOCK_OWNED is set immediately after mkdir and cleared here, so an empty
-	# owner is still our directory (an interrupted pid write or a transient
-	# stale-lock claim).  A different pid means this is no longer ours.
-	if [[ -z "${owner}" || "${owner}" == "$$" ]]; then
-		rm -rf "${LOCK_DIR}"
+	local claim="${LOCK_DIR}/pid.release.$$" moved
+	# Removing the directory requires holding an exclusive claim on the exact
+	# pid file, taken with the same atomic rename stale recovery uses.  A
+	# contender that already moved our pid file makes this mv fail, so we
+	# leave the directory for that claim to resolve instead of treating the
+	# missing pid as ours.  Restoration mirrors the stale path.
+	if mv "${LOCK_DIR}/pid" "${claim}" 2>/dev/null; then
+		moved="$(cat "${claim}" 2>/dev/null || true)"
+		if [[ "${moved}" == "$$" ]]; then
+			rm -rf "${LOCK_DIR}"
+		else
+			mv "${claim}" "${LOCK_DIR}/pid" 2>/dev/null || true
+		fi
 	fi
 }
 
