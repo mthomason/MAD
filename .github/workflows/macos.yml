@@ -218,8 +218,8 @@ jobs:
 
       # Failure-only job summary inside the job: a job that is never assigned a
       # runner executes no steps and therefore produces no summary.  Only fixed
-      # step labels, GitHub's own step outcomes, and bounded, sanitized excerpts
-      # from this step's result bundle are written here.
+      # step labels, GitHub's own step outcomes, fixed diagnostic sentences and a
+      # recognizable test identifier from this step's result bundle are written.
       - name: Summarize the verification failure
         if: failure()
         env:
@@ -245,11 +245,13 @@ jobs:
           import json
           import os
           import re
+          import select
           import subprocess
+          import time
           from pathlib import Path
 
-          # Fixed workflow order, fixed labels.  A scheme is present only for
-          # the xcodebuild test steps, whose result bundles are inspected.
+          # Fixed workflow order, fixed labels.  A scheme is present only for the
+          # xcodebuild test steps, whose own result bundles may be inspected.
           STEPS = (
               ("checkout", "STEP_CHECKOUT", "Check out the repository", None),
               ("toolchain", "STEP_TOOLCHAIN", "Show the toolchain", None),
@@ -270,70 +272,88 @@ jobs:
               ("upload_results", "STEP_UPLOAD_RESULTS", "Upload test results", None),
           )
 
-          IDENTIFIER = re.compile(r"^[A-Za-z0-9_./:()\[\],+ -]{1,200}$")
-          PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
-          SECRET = re.compile(
-              r"(?i)(\b(?:password|passwd|passphrase|secret|token|api[_-]?key|authorization)\b"
-              r"\s*(?:[:=]|is|to)\s*)\S+"
-          )
-          BEARER = re.compile(r"(?i)\bBearer\s+\S+")
-          URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"`]+")
-          ABS_PATH = re.compile(
-              r"(?<![A-Za-z0-9_])/(?:Users|private|var|tmp|Volumes|Applications|Library|opt|usr|etc|System|dev|home|github)(?:/[^\s'\"`,;:)\]]*)?"
-          )
-          HOME_PATH = re.compile(r"(?<![A-Za-z0-9_])~[^\s'\"`,;:)\]]*")
-          WIN_PATH = re.compile(r"\b[A-Za-z]:\\[^\s'\"`,;:)\]]*")
-          MAX_JSON_BYTES = 4 * 1024 * 1024
+          # Conservative allowlist: recognizable XCTest identifiers only
+          # (Suite/testMethod or Suite/testMethod()).  Paths, markup, whitespace and
+          # free-form strings are omitted.
+          IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}/[A-Za-z_][A-Za-z0-9_]{0,99}(?:\(\))?$")
+          REPORT_LIMIT_BYTES = 4 * 1024 * 1024
+          REPORT_TIMEOUT_SECONDS = 60
+          READ_CHUNK_BYTES = 65536
 
 
-          def sanitize(value, limit):
-              if not isinstance(value, str):
-                  return None
-              if PRIVATE_KEY.search(value):
-                  return None
-              text = value.replace("\r", " ").replace("\n", " ")
-              text = URL.sub("[url]", text)
-              text = ABS_PATH.sub("[path]", text)
-              text = HOME_PATH.sub("[path]", text)
-              text = WIN_PATH.sub("[path]", text)
-              text = BEARER.sub("Bearer [redacted]", text)
-              text = SECRET.sub(r"\1[redacted]", text)
-              text = "".join(ch if 0x20 <= ord(ch) <= 0x7e else " " for ch in text)
-              text = text.replace("`", "'").replace("<", "(").replace(">", ")")
-              text = re.sub(r"\s+", " ", text).strip()
-              if not text:
-                  return None
-              if len(text) > limit:
-                  suffix = " [truncated]"
-                  text = text[: limit - len(suffix)].rstrip() + suffix
-              return text
+          def read_bounded(command):
+              """Run command and read its stdout with a fixed byte limit and timeout.
 
-
-          def clean_identifier(value):
-              if not isinstance(value, str) or not IDENTIFIER.fullmatch(value):
-                  return None
-              return value
-
-
-          def xcresult_json(bundle, *args):
-              command = ["xcrun", "xcresulttool", "get", *args, "--path", str(bundle), "--compact"]
+              The child is killed on overflow, timeout or read error; no more than
+              REPORT_LIMIT_BYTES + 1 bytes are ever buffered.
+              """
               try:
-                  completed = subprocess.run(
+                  proc = subprocess.Popen(
                       command,
                       stdout=subprocess.PIPE,
                       stderr=subprocess.DEVNULL,
-                      timeout=60,
-                      check=False,
                   )
-              except (OSError, subprocess.SubprocessError):
-                  return None
-              if completed.returncode != 0 or len(completed.stdout) > MAX_JSON_BYTES:
-                  return None
+              except OSError:
+                  return "unreadable", None
+              chunks = []
+              total = 0
               try:
-                  data = json.loads(completed.stdout.decode("utf-8", "replace"))
-              except ValueError:
-                  return None
-              return data if isinstance(data, dict) else None
+                  fd = proc.stdout.fileno()
+                  os.set_blocking(fd, False)
+                  deadline = time.monotonic() + REPORT_TIMEOUT_SECONDS
+                  while True:
+                      remaining = deadline - time.monotonic()
+                      if remaining <= 0:
+                          proc.kill()
+                          return "unreadable", None
+                      ready, _, _ = select.select([fd], [], [], min(0.25, remaining))
+                      if not ready:
+                          if proc.poll() is not None:
+                              break
+                          continue
+                      try:
+                          chunk = os.read(fd, min(READ_CHUNK_BYTES, REPORT_LIMIT_BYTES - total + 1))
+                      except BlockingIOError:
+                          continue
+                      if not chunk:
+                          break
+                      total += len(chunk)
+                      if total > REPORT_LIMIT_BYTES:
+                          proc.kill()
+                          return "oversized", None
+                      chunks.append(chunk)
+                  try:
+                      proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+                      return "unreadable", None
+                  if proc.returncode != 0:
+                      return "unreadable", None
+                  return "ok", b"".join(chunks)
+              except (OSError, ValueError):
+                  proc.kill()
+                  return "unreadable", None
+              finally:
+                  if proc.stdout is not None:
+                      proc.stdout.close()
+                  if proc.poll() is None:
+                      proc.kill()
+                      proc.wait()
+
+
+          def xcresult_json(bundle, *args):
+              status, raw = read_bounded(
+                  ["xcrun", "xcresulttool", "get", *args, "--path", str(bundle), "--compact"]
+              )
+              if status != "ok":
+                  return status, None
+              try:
+                  data = json.loads(raw.decode("utf-8"))
+              except (UnicodeDecodeError, ValueError):
+                  return "malformed", None
+              if not isinstance(data, dict):
+                  return "malformed", None
+              return "ok", data
 
 
           def find_bundle(scheme, marker):
@@ -369,6 +389,12 @@ jobs:
               return max(candidates, key=lambda item: item[0])[1]
 
 
+          def safe_identifier(value):
+              if not isinstance(value, str) or not IDENTIFIER.fullmatch(value):
+                  return None
+              return value
+
+
           def detail_lines(sid, scheme):
               runner_temp = os.environ.get("RUNNER_TEMP", "")
               marker = None
@@ -376,58 +402,38 @@ jobs:
                   marker = Path(runner_temp) / ("mad-step-%s.started" % sid)
               bundle = find_bundle(scheme, marker)
               if bundle is None:
-                  return ["- **Test detail:** no result bundle from this step was found, so no failing test or build error is reported here."]
-              summary = xcresult_json(bundle, "test-results", "summary")
-              if summary is None:
-                  return ["- **Test detail:** this step's result bundle could not be read by xcresulttool; see the step log."]
+                  return ["- **Test detail:** no result bundle from this step was found; the failure occurred before or outside the test run."]
+              status, summary = xcresult_json(bundle, "test-results", "summary")
+              if status == "oversized":
+                  return ["- **Test detail:** this step's result bundle report exceeded the bounded read limit."]
+              if status != "ok":
+                  return ["- **Test detail:** this step's result bundle could not be read or was malformed."]
               result = summary.get("result")
-              if result not in ("Passed", "Failed", "Skipped", "Expected Failure", "unknown"):
-                  result = "unknown"
               failures = summary.get("testFailures")
               if isinstance(failures, list) and failures:
-                  entry = failures[0] if isinstance(failures[0], dict) else {}
-                  identifier = clean_identifier(entry.get("testIdentifierString"))
+                  lines = ["- **Failure category:** Test failure"]
+                  identifier = None
+                  if isinstance(failures[0], dict):
+                      identifier = safe_identifier(failures[0].get("testIdentifierString"))
                   if identifier is not None:
-                      lines = ["- **First failing test:** `%s`" % identifier]
+                      lines.append("- **First failing test:** `%s`" % identifier)
                   else:
-                      lines = ["- **First failing test:** identifier omitted (not safely printable)"]
-                  raw_reason = entry.get("failureText")
-                  reason = sanitize(raw_reason, 220)
-                  if reason is not None:
-                      lines.append("- **Reason:** `%s`" % reason)
-                  elif isinstance(raw_reason, str) and raw_reason.strip():
-                      lines.append("- **Reason:** omitted (not safely printable)")
-                  else:
-                      lines.append("- **Reason:** not recorded in the result bundle")
+                      lines.append("- **First failing test:** omitted (no recognizable safe identifier)")
                   return lines
               if result == "Passed":
                   return ["- **Test detail:** this step's result bundle reports Passed; the failed step is not a failing test."]
-              build = xcresult_json(bundle, "build-results")
-              if isinstance(build, dict):
-                  status = build.get("status")
-                  errors = build.get("errors")
-                  first_error = None
-                  if isinstance(errors, list):
-                      for item in errors:
-                          if isinstance(item, dict) and item.get("issueType") == "Error":
-                              first_error = item
-                              break
-                      if first_error is None:
-                          for item in errors:
-                              if isinstance(item, dict):
-                                  first_error = item
-                                  break
-                  if status == "failed":
-                      lines = ["- **Build phase:** the build failed before tests could run."]
-                      message = sanitize(first_error.get("message"), 220) if first_error else None
-                      if message is not None:
-                          lines.append("- **Reason:** `%s`" % message)
-                      elif first_error is not None and isinstance(first_error.get("message"), str) and first_error.get("message").strip():
-                          lines.append("- **Reason:** omitted (not safely printable)")
-                      else:
-                          lines.append("- **Reason:** no error detail is available in the result bundle")
-                      return lines
-              return ["- **Test detail:** this step's result bundle reports %s with no failing test recorded; see the step log." % result]
+              build_status, build = xcresult_json(bundle, "build-results")
+              if build_status == "oversized":
+                  return ["- **Test detail:** this step's build report exceeded the bounded read limit."]
+              if build_status == "ok" and build.get("status") == "failed":
+                  return ["- **Failure category:** Build failure before tests could run."]
+              if result == "Failed":
+                  return ["- **Failure category:** Test run failed without a recorded failing test."]
+              if result == "Skipped":
+                  return ["- **Test detail:** this step's result bundle reports Skipped; no failing test was recorded."]
+              if result == "Expected Failure":
+                  return ["- **Test detail:** this step's result bundle reports Expected Failure; no failing test was recorded."]
+              return ["- **Test detail:** this step's result bundle reports no recognized test failure; see the step log."]
 
 
           def build_lines():
