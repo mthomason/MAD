@@ -40,6 +40,7 @@
 #import <MAD/MADOperationRefreshInitalizeMainDataTable.h>
 #import <MAD/MADReportExporting.h>
 #import <MAD/MADReportExporterCSV.h>
+#import <MAD/MADReportExporterTSV.h>
 #import <MAD/MADReportExporterHTML.h>
 #import <MAD/MADReportExporterHTMLFlow.h>
 #import <MAD/MADReportExporterJSON.h>
@@ -521,6 +522,7 @@ static void testTheFormatsAreRegistered(void) {
 	NSArray <NSString *> *names = [MADReportExporterRegistry registeredFormatNames];
 	MAD_PASS([names containsObject: @"text"], "text is registered");
 	MAD_PASS([names containsObject: @"csv"], "csv is registered");
+	MAD_PASS([names containsObject: @"tsv"], "tsv is registered");
 	MAD_PASS([names containsObject: @"json"], "json is registered");
 
 	MAD_PASS([names containsObject: @"json-report"], "json-report is registered");
@@ -610,6 +612,18 @@ static void testTheCSVExportIsTheRowsAndTheColumnKeys(void) {
 	MAD_PASS([csv componentsSeparatedByString: @"\r\n"].count == 78, "76 rows and a header");
 	MAD_PASS_EQUAL(@(MADExporterChecksum(data)), @(0xFF1C607E7D2F3391ULL),
 				   "the csv export's bytes are the ones the Mac writes (see this file's header)");
+}
+
+static void testTheTSVExportIsTheRowsAndTheColumnKeys(void) {
+	MAD_EXPORTER_REQUIRE_FIXTURE();
+	NSData *data = MADExporterOutput([MADReportExporterTSV class], @"london.tsv");
+	MAD_PASS(data != nil, "the TSV export can be read");
+	if (data == nil) return;
+	NSString *tsv = [[[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding] autorelease];
+	MAD_PASS([tsv hasSuffix: @"\n"] && [tsv rangeOfString: @"\r"].location == NSNotFound, "LF endings");
+	MAD_PASS([tsv componentsSeparatedByString: @"\n"].count == 78, "76 rows, a header and a final LF");
+	MAD_PASS([tsv hasPrefix: @"\"\"\"Album0\"\".\"\"AlbumId\"\"\"\t"], "quoted column key followed by a tab");
+	MAD_PASS_EQUAL([MADReportExporterTSV escapedField: @"a\tb"], @"\"a\tb\"", "a tab quotes the field");
 }
 
 static void testTheJSONExportIsTheSchemaAndTheRows(void) {
@@ -7467,6 +7481,7 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testTextExportStreamsAcrossChunkBoundaries),
 	MAD_TEST(testTheTextExportIsATableOfTheRows),
 	MAD_TEST(testTheCSVExportIsTheRowsAndTheColumnKeys),
+	MAD_TEST(testTheTSVExportIsTheRowsAndTheColumnKeys),
 	MAD_TEST(testTheJSONExportIsTheSchemaAndTheRows),
 	MAD_TEST(testTheJSONReportAddsTheRenderedReport),
 	MAD_TEST(testTheHTMExportIsAFacsimileOfThePages),

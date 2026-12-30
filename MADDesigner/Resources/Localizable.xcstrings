@@ -59597,6 +59597,48 @@
         }
       }
     },
+    "The TSV export requires an export source.": {
+      "comment": "Error when the TSV exporter is called without an export source.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der TSV-Export erfordert eine Exportquelle."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The TSV export requires an export source."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La exportación TSV requiere una fuente de exportación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TSV エクスポートにはエクスポート ソースが必要です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A exportação TSV requer uma origem de exportação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TSV 导出需要导出源。"
+          }
+        }
+      }
+    },
     "The JSON export requires an export source.": {
       "comment": "Error when the JSON exporter is called without an export source.",
       "extractionState": "manual",

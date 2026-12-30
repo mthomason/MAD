@@ -428,12 +428,14 @@
 		4C0DB0A1000000000000F104 /* MADReportExportWriter.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F004 /* MADReportExportWriter.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C0DB0A1000000000000F105 /* MADReportExporterText.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F005 /* MADReportExporterText.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C0DB0A1000000000000F106 /* MADReportExporterCSV.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F006 /* MADReportExporterCSV.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		C91B5BB5AF684A6C903EDA1D /* MADReportExporterTSV.h in Headers */ = {isa = PBXBuildFile; fileRef = 120399D28005479690CACC02 /* MADReportExporterTSV.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C0DB0A1000000000000F107 /* MADReportExporterJSON.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F007 /* MADReportExporterJSON.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C0DB0A1000000000000F108 /* MADReportExporterRegistry.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F008 /* MADReportExporterRegistry.m */; };
 		4C0DB0A1000000000000F109 /* MADReportExportSource.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F009 /* MADReportExportSource.m */; };
 		4C0DB0A1000000000000F10A /* MADReportExportWriter.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F00A /* MADReportExportWriter.m */; };
 		4C0DB0A1000000000000F10B /* MADReportExporterText.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F00B /* MADReportExporterText.m */; };
 		4C0DB0A1000000000000F10C /* MADReportExporterCSV.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F00C /* MADReportExporterCSV.m */; };
+		DB2ADCC4FB254327A4170593 /* MADReportExporterTSV.m in Sources */ = {isa = PBXBuildFile; fileRef = B0A3A165CEBC47D990DEECE7 /* MADReportExporterTSV.m */; };
 		4C0DB0A1000000000000F10D /* MADReportExporterJSON.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F00D /* MADReportExporterJSON.m */; };
 	4C0DB0A1000000000000F10E /* MADReportExporterJSONReport.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F00E /* MADReportExporterJSONReport.h */; settings = {ATTRIBUTES = (Public, ); }; };
 	4C0DB0A1000000000000F10F /* MADReportExporterJSONReport.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000F00F /* MADReportExporterJSONReport.m */; };
@@ -1096,12 +1098,14 @@
 		4C0DB0A1000000000000F004 /* MADReportExportWriter.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADReportExportWriter.h; sourceTree = "<group>"; };
 		4C0DB0A1000000000000F005 /* MADReportExporterText.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADReportExporterText.h; sourceTree = "<group>"; };
 		4C0DB0A1000000000000F006 /* MADReportExporterCSV.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADReportExporterCSV.h; sourceTree = "<group>"; };
+		120399D28005479690CACC02 /* MADReportExporterTSV.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADReportExporterTSV.h; sourceTree = "<group>"; };
 		4C0DB0A1000000000000F007 /* MADReportExporterJSON.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADReportExporterJSON.h; sourceTree = "<group>"; };
 		4C0DB0A1000000000000F008 /* MADReportExporterRegistry.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADReportExporterRegistry.m; sourceTree = "<group>"; };
 		4C0DB0A1000000000000F009 /* MADReportExportSource.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADReportExportSource.m; sourceTree = "<group>"; };
 		4C0DB0A1000000000000F00A /* MADReportExportWriter.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADReportExportWriter.m; sourceTree = "<group>"; };
 		4C0DB0A1000000000000F00B /* MADReportExporterText.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADReportExporterText.m; sourceTree = "<group>"; };
 		4C0DB0A1000000000000F00C /* MADReportExporterCSV.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADReportExporterCSV.m; sourceTree = "<group>"; };
+		B0A3A165CEBC47D990DEECE7 /* MADReportExporterTSV.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADReportExporterTSV.m; sourceTree = "<group>"; };
 		4C0DB0A1000000000000F00D /* MADReportExporterJSON.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADReportExporterJSON.m; sourceTree = "<group>"; };
 	4C0DB0A1000000000000F00E /* MADReportExporterJSONReport.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADReportExporterJSONReport.h; sourceTree = "<group>"; };
 	4C0DB0A1000000000000F00F /* MADReportExporterJSONReport.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADReportExporterJSONReport.m; sourceTree = "<group>"; };
@@ -1730,12 +1734,14 @@
 				4C0DB0A1000000000000F004 /* MADReportExportWriter.h */,
 				4C0DB0A1000000000000F005 /* MADReportExporterText.h */,
 				4C0DB0A1000000000000F006 /* MADReportExporterCSV.h */,
+				120399D28005479690CACC02 /* MADReportExporterTSV.h */,
 				4C0DB0A1000000000000F007 /* MADReportExporterJSON.h */,
 				4C0DB0A1000000000000F008 /* MADReportExporterRegistry.m */,
 				4C0DB0A1000000000000F009 /* MADReportExportSource.m */,
 				4C0DB0A1000000000000F00A /* MADReportExportWriter.m */,
 				4C0DB0A1000000000000F00B /* MADReportExporterText.m */,
 				4C0DB0A1000000000000F00C /* MADReportExporterCSV.m */,
+				B0A3A165CEBC47D990DEECE7 /* MADReportExporterTSV.m */,
 				4C0DB0A1000000000000F00D /* MADReportExporterJSON.m */,
 				4C0DB0A1000000000000F00E /* MADReportExporterJSONReport.h */,
 				4C0DB0A1000000000000F00F /* MADReportExporterJSONReport.m */,
@@ -2358,6 +2364,7 @@
 				4C0DB0A1000000000000F104 /* MADReportExportWriter.h in Headers */,
 				4C0DB0A1000000000000F105 /* MADReportExporterText.h in Headers */,
 				4C0DB0A1000000000000F106 /* MADReportExporterCSV.h in Headers */,
+				C91B5BB5AF684A6C903EDA1D /* MADReportExporterTSV.h in Headers */,
 				4C0DB0A1000000000000F107 /* MADReportExporterJSON.h in Headers */,
 				4C0DB0A1000000000000F10E /* MADReportExporterJSONReport.h in Headers */,
 				4C0DB0A1000000000000F110 /* MADDocumentRenderProtocol.h in Headers */,
@@ -2634,6 +2641,7 @@
 				4C0DB0A1000000000000F10A /* MADReportExportWriter.m in Sources */,
 				4C0DB0A1000000000000F10B /* MADReportExporterText.m in Sources */,
 				4C0DB0A1000000000000F10C /* MADReportExporterCSV.m in Sources */,
+				DB2ADCC4FB254327A4170593 /* MADReportExporterTSV.m in Sources */,
 				4C0DB0A1000000000000F10D /* MADReportExporterJSON.m in Sources */,
 				4C0DB0A1000000000000F10F /* MADReportExporterJSONReport.m in Sources */,
 				4C0DB0A1000000000000F112 /* MADReportPageBuilder.m in Sources */,
