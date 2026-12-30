@@ -9272,6 +9272,71 @@ static int MADSmokeVerifiedExportSuite(NSString *appPath, NSString *repoRoot) {
 				(unsigned long long)warmRowFileSize.unsignedLongLongValue,
 				(unsigned long long)warmBytesBefore, (unsigned long long)warmBytesAfterCancel,
 				warmHandle.isInvalidated, warmCancelReason.UTF8String);
+		// Repeat the warm cancellation with an absent destination: no file may be created.
+		__atomic_store_n(&warmRehashStage, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&warmChunkPolls, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&warmColdOpenStage, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&warmCancelIssued, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&warmTokenFound, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&warmBarrierOnMain, -1, __ATOMIC_RELEASE);
+		dispatch_semaphore_t warmAbsentSem = dispatch_semaphore_create(0);
+		MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+			if ([stage isEqualToString:@"row_open_before_hash"]) {
+				__atomic_store_n(&warmColdOpenStage, 1, __ATOMIC_RELEASE);
+			} else if ([stage isEqualToString:@"row_rehash_before_hash"]) {
+				__atomic_add_fetch(&warmRehashStage, 1, __ATOMIC_RELEASE);
+			} else if ([stage isEqualToString:@"row_hash_chunk"]) {
+				int polls = __atomic_add_fetch(&warmChunkPolls, 1, __ATOMIC_RELEASE);
+				if (polls == 2 && __atomic_load_n(&warmCancelIssued, __ATOMIC_ACQUIRE) == 0) {
+					__atomic_store_n(&warmCancelIssued, 1, __ATOMIC_RELEASE);
+					__atomic_store_n(&warmBarrierOnMain, [NSThread isMainThread] ? 1 : 0, __ATOMIC_RELEASE);
+					dispatch_async(dispatch_get_main_queue(), ^{
+						MADReportExportCancellation *token = [warmBlockViewer valueForKey:@"activeVerifiedExportCancellation"];
+						__atomic_store_n(&warmTokenFound, token != nil ? 1 : 0, __ATOMIC_RELEASE);
+						[token cancel];
+						dispatch_semaphore_signal(warmAbsentSem);
+					});
+					dispatch_semaphore_wait(warmAbsentSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+				}
+			}
+		});
+		NSString *warmAbsentPath = [root stringByAppendingPathComponent:[NSString stringWithFormat:@"warm-%s-absent.csv", warmAdapterName]];
+		error = nil;
+		BOOL warmAbsentExported = MADSmokePerformCapturedReviewedExport(warmViewer, warmCancelReview, @"csv", warmAbsentPath, &error);
+		MADVerifiedResultSetTestInterlock(nil);
+		NSString *warmAbsentReason = MADSmokeErrorReason(error);
+		NSError *warmAbsentPriorError = nil;
+		BOOL warmAbsentPriorValid = [warmDelivery revalidateView:warmPriorRoot error:&warmAbsentPriorError] &&
+			[warmDelivery revalidateView:warmSiblingPrior error:NULL];
+		if (!__atomic_load_n(&warmCancelIssued, __ATOMIC_ACQUIRE) ||
+			__atomic_load_n(&warmBarrierOnMain, __ATOMIC_ACQUIRE) != 0 ||
+			!__atomic_load_n(&warmTokenFound, __ATOMIC_ACQUIRE) ||
+			__atomic_load_n(&warmRehashStage, __ATOMIC_ACQUIRE) != 1 ||
+			__atomic_load_n(&warmChunkPolls, __ATOMIC_ACQUIRE) != 2 ||
+			__atomic_load_n(&warmColdOpenStage, __ATOMIC_ACQUIRE) != 0 ||
+			warmAbsentExported || error == nil || ![warmAbsentReason isEqualToString:@"cancelled"] ||
+			[[NSFileManager defaultManager] fileExistsAtPath:warmAbsentPath] ||
+			MADSmokeDirectoryHasExportStaging(root) ||
+			warmHandle.totalRowBytesVerified != warmBytesAfterCancel ||
+			warmHandle.isClosed || warmHandle.isInvalidated || !warmAbsentPriorValid ||
+			warmProvider.callCount != 1) {
+			fprintf(stderr, "FAIL: verified export: warm-repeat %s absent-destination cancellation failed (issued=%d onMain=%d token=%d rehash=%d chunks=%d cold=%d exported=%d exists=%d reason=%s bytes=%llu priorValid=%d invalid=%d closed=%d calls=%ld err=%s)\n",
+					warmAdapterName, __atomic_load_n(&warmCancelIssued, __ATOMIC_ACQUIRE),
+					__atomic_load_n(&warmBarrierOnMain, __ATOMIC_ACQUIRE),
+					__atomic_load_n(&warmTokenFound, __ATOMIC_ACQUIRE),
+					__atomic_load_n(&warmRehashStage, __ATOMIC_ACQUIRE),
+					__atomic_load_n(&warmChunkPolls, __ATOMIC_ACQUIRE),
+					__atomic_load_n(&warmColdOpenStage, __ATOMIC_ACQUIRE),
+					warmAbsentExported, [[NSFileManager defaultManager] fileExistsAtPath:warmAbsentPath],
+					warmAbsentReason.UTF8String, (unsigned long long)warmHandle.totalRowBytesVerified,
+					warmAbsentPriorValid, warmHandle.isInvalidated, warmHandle.isClosed,
+					(long)warmProvider.callCount, MADSmokeDescribeError(error).UTF8String);
+			MADSmokeRestoreMovedSources(movedWarmSources);
+			MADSmokeCloseProvisionedContext(@{ @"windowController": warmWindow, @"document": warmDoc });
+			return 1;
+		}
+		fprintf(stderr, "STAGE: warm-repeat-cancel-absent adapter=%s rehashStage=1 chunkPolls=2 stoppedBeforeChunk=2 absentOutput=0 sentinelClean=1 stagingClean=1 priorValid=1 reason=%s\n",
+				warmAdapterName, warmAbsentReason.UTF8String);
 		NSString *warmRetryPath = [root stringByAppendingPathComponent:[NSString stringWithFormat:@"warm-%s-retry.csv", warmAdapterName]];
 		error = nil;
 		BOOL warmRetryExported = MADSmokePerformCapturedReviewedExport(warmViewer, warmCancelReview, @"csv", warmRetryPath, &error);
