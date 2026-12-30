@@ -109,10 +109,13 @@ done
 if [[ -n "${barrier}" && -n "${role}" && "${hits}" == "1" ]]; then
 \tprintf 'mkdir\\n' >> "${barrier}/${role}.mkdir.log"
 fi
-if [[ "${hits}" == "1" && "${LOCK_TEST_PAUSE_MKDIR_LOCK:-0}" == "1" ]]; then
+if [[ "${hits}" == "1" ]]; then
 \t/bin/mkdir "$@"
 \tstatus=$?
-\tif [[ "${status}" -eq 0 && -n "${barrier}" && ! -e "${barrier}/${role}.mkdir_paused" ]]; then
+\tif [[ -n "${barrier}" && -n "${role}" ]]; then
+\t\tprintf '%s\\n' "${status}" >> "${barrier}/${role}.mkdir.status"
+\tfi
+\tif [[ "${status}" -eq 0 && "${LOCK_TEST_PAUSE_MKDIR_LOCK:-0}" == "1" && -n "${barrier}" && ! -e "${barrier}/${role}.mkdir_paused" ]]; then
 \t\t: > "${barrier}/${role}.mkdir_paused"
 \t\t: > "${barrier}/${role}.mkdir_acquired"
 \t\tn=0
@@ -151,6 +154,24 @@ if [[ "${target}" == "${lockdir}/pid" && -n "${barrier}" && -n "${role}" ]]; the
 \t\t\tn=$((n + 1))
 \t\tdone
 \t\tif [[ ! -e "${barrier}/${role}.cat_resume" ]]; then
+\t\t\texit 99
+\t\tfi
+\tfi
+\texit "${status}"
+fi
+if [[ -n "${barrier}" && -n "${role}" && "${target}" == "${lockdir}"/pid.break.* ]]; then
+\tprintf 'claim\\n' >> "${barrier}/${role}.claim.log"
+\t/bin/cat "$@"
+\tstatus=$?
+\tif [[ "${LOCK_TEST_PAUSE_CLAIM_AFTER:-0}" == "1" && ! -e "${barrier}/${role}.claim_paused" ]]; then
+\t\t: > "${barrier}/${role}.claim_paused"
+\t\t: > "${barrier}/${role}.claim_done"
+\t\tn=0
+\t\twhile [[ ! -e "${barrier}/${role}.claim_resume" && "${n}" -lt 600 ]]; do
+\t\t\t/bin/sleep 0.05
+\t\t\tn=$((n + 1))
+\t\tdone
+\t\tif [[ ! -e "${barrier}/${role}.claim_resume" ]]; then
 \t\t\texit 99
 \t\tfi
 \tfi
@@ -366,9 +387,7 @@ class EnsureLockTest(unittest.TestCase):
 		def w2_acted():
 			if self.lines(self.barrier / "W2.cat.log") >= 2:
 				return True
-			if (self.barrier / "W2.recipe_started").exists():
-				return True
-			return self.lock_owner() != str(w1.pid)
+			return (self.barrier / "W2.recipe_started").exists()
 
 		self.wait_until(w2_acted, "W2 to act on the old dead PID")
 		self.assertTrue(self.lockdir.is_dir(), "W2 removed W1's live lock")
@@ -380,6 +399,82 @@ class EnsureLockTest(unittest.TestCase):
 		w1_result = self.finish(w1)
 		w2_result = self.finish(w2)
 		self.assertEqual(w1_result[0], 0, self.diagnostic("W1", w1, w1_result))
+		self.assertEqual(w2_result[0], 0, self.diagnostic("W2", w2, w2_result))
+		self.assertTrue((self.barrier / "W2.recipe_started").exists())
+		self.assertFalse((self.barrier / "overlap").exists(), "recipes overlapped")
+		self.assertFalse(self.lockdir.exists(), "final lock directory was not cleaned up")
+
+	# 4. A delayed contender that has claimed a live owner's pid file must not
+	# let the owner's release expose a successor, and later must not delete a
+	# successor that acquired after the stale directory was removed.
+	def test_claimed_pid_release_and_delayed_stale_removal(self):
+		sleeper = subprocess.Popen(["/bin/sleep", "30"])
+		dead_pid = sleeper.pid
+		sleeper.kill()
+		sleeper.wait()
+		self.lockdir.mkdir(parents=True)
+		(self.lockdir / "pid").write_text("%s\n" % dead_pid, encoding="utf-8")
+
+		w2 = self.start(
+			"W2",
+			LOCK_TEST_PAUSE_CAT_PID_AFTER="1",
+			LOCK_TEST_PAUSE_CLAIM_AFTER="1",
+			LOCK_TEST_PAUSE_RM_AFTER="1",
+		)
+		self.wait_file(self.barrier / "W2.cat_done")
+		self.assertEqual(self.lock_owner(), str(dead_pid))
+
+		w1 = self.start("W1", LOCK_TEST_HOLD="1")
+		self.wait_file(self.barrier / "W1.recipe_started")
+		self.assertEqual(self.lock_owner(), str(w1.pid))
+
+		# W2 moves W1's live pid file into its stale claim and pauses after
+		# reading it.
+		self.release("W2", "cat_resume")
+		self.wait_file(self.barrier / "W2.claim_done")
+		self.assertFalse((self.lockdir / "pid").exists(), "W2 did not claim the pid file")
+
+		# A third process starts while the claim is held; W1 then releases with
+		# its pid file missing.
+		b = self.start("B", LOCK_TEST_HOLD="1")
+		self.release("W1", "recipe_release")
+		w1_result = self.finish(w1)
+		self.assertEqual(w1_result[0], 0, self.diagnostic("W1", w1, w1_result))
+
+		# Wait until B has completed two lock attempts: failed twice when the
+		# claimed directory survives, or acquired on the second when the old
+		# release wrongly removed it.
+		self.wait_until(
+			lambda: self.lines(self.barrier / "B.mkdir.status") >= 2,
+			"B's second lock attempt",
+		)
+		self.release("W2", "claim_resume")
+		self.wait_file(self.barrier / "W2.rm_done")
+		self.wait_until(
+			lambda: (self.barrier / "B.recipe_started").exists() or b.poll() is not None,
+			"B to enter or exit after W2's stale removal",
+		)
+		if b.poll() is not None:
+			b_result = self.finish(b)
+			self.fail("B exited instead of holding the lock after W2 acted:\n%s" % self.diagnostic("B", b, b_result))
+
+		# B now owns the lock exclusively while W2 is paused after its removal.
+		self.assertTrue(self.lockdir.is_dir(), "B's lock directory is missing after W2's stale removal")
+		self.assertEqual(self.lock_owner(), str(b.pid))
+		self.assertFalse((self.barrier / "W2.recipe_started").exists())
+
+		# Resume W2: it must observe B's live pid and wait for B to release.
+		self.release("W2", "rm_resume")
+		self.wait_until(lambda: self.lines(self.barrier / "W2.cat.log") >= 2, "W2 to observe B's live lock")
+		self.assertTrue(self.lockdir.is_dir())
+		self.assertEqual(self.lock_owner(), str(b.pid), "W2 replaced B's live lock")
+		self.assertFalse((self.barrier / "W2.recipe_started").exists(), "W2 entered while B held the lock")
+		self.assertFalse((self.barrier / "overlap").exists(), "recipes overlapped")
+
+		self.release("B", "recipe_release")
+		b_result = self.finish(b)
+		w2_result = self.finish(w2)
+		self.assertEqual(b_result[0], 0, self.diagnostic("B", b, b_result))
 		self.assertEqual(w2_result[0], 0, self.diagnostic("W2", w2, w2_result))
 		self.assertTrue((self.barrier / "W2.recipe_started").exists())
 		self.assertFalse((self.barrier / "overlap").exists(), "recipes overlapped")
