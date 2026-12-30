@@ -5,8 +5,8 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-29. **Integrated master at this date:** `0c090a379`
-(PR #152 merged the maintainer wishlist views/refresh and continuity notes at `0c090a379` from reviewed head `d1fd29af8`; PR #151 merged the R1.0D3A internal shared verified-result availability observation and consumption work at `bfae2a299`; PR #148 merged the R1.0D2B internal verified-result ownership and SQLite connection work at `301be271e`; PR #150 merged an unrelated issue-chooser configuration at `6412be583`; PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
+**Snapshot date:** 2026-12-30. **Integrated master at this date:** `250eb7e92`
+(PR #161 merged CI diagnostics at `250eb7e92`; PR #160 merged designer test reliability at `be8681ffb`; PR #159 merged Compressor lock ownership at `8000e7099`; PR #158 merged the TSV report exporter at `5a3a61d36`; PR #156 merged R1.0D3D native selection and verified data export at `4d6bb8bc1`; PR #152 merged the maintainer wishlist views/refresh and continuity notes at `0c090a379` from reviewed head `d1fd29af8`; PR #151 merged the R1.0D3A internal shared verified-result availability observation and consumption work at `bfae2a299`; PR #148 merged the R1.0D2B internal verified-result ownership and SQLite connection work at `301be271e`; PR #150 merged an unrelated issue-chooser configuration at `6412be583`; PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
 R1.0D1.5 Architecture Decision Records and independent receipt
 conformance fixtures; PR #143 merged R1.0D1 shared streaming SHA-256 and
 revision-3 design clarifications; PR #142 merged the R1.0C
@@ -310,9 +310,9 @@ cooperative cancellation/test synchronization).
   include each classic/composed query's stable owning database identifier in
   the internal projection. `BUG-087` and `BUG-088` were fixed and archived in
   `BUGS_FIXED.md`; merged/app-fixture findings `BUG-089` and `BUG-090` are
-  fixed on the D3D branch (`1e940f149`, `63d6ddbc3`; complete
+  fixed on the merged D3D branch (`1e940f149`, `63d6ddbc3`; complete
   `MADDesignerUnitTests` target 179 tests, 164 passed, 15 skipped, 0 failed)
-  and remain recorded in `BUGS.md` pending merge; `BUG-093` records the
+  and remain recorded in `BUGS.md`; `BUG-093` records the
   pre-existing actual-resolver SQLite fallback for missing credential
   driverID. Verification spans iOS Simulator, native macOS suites and native macOS CLI
   D3C/D3B process suites, Linux Debug/ASan/clean full gate, and the
@@ -322,10 +322,10 @@ cooperative cancellation/test synchronization).
 
 ## Candidates for upcoming work
 
-- **R1.0D3D native selection and verified data export (review-ready on branch
-  `feat/r10d3d-native-selection-export`; PR #156; base merged PR #155
-  `02ac9a19b`; corrections `517b7ffcd`, `fe239b5ac`, `4dd9f1833`, `baa894b58`,
-  `8f2ffca` test-only; not merged).** Extracts
+- **R1.0D3D native selection and verified data export (merged in PR #156 at
+  `4d6bb8bc1`; base merged PR #155 `02ac9a19b`; reviewed head `5029b9704`;
+  branch `feat/r10d3d-native-selection-export`; corrections `517b7ffcd`,
+  `fe239b5ac`, `4dd9f1833`, `baa894b58`, `8f2ffca` test-only).** Extracts
   shared `MADVerifiedResultDelivery` from the CLI for reuse by the macOS AppKit
   document/Viewer export path behind a test-only provider; keeps the reviewed
   identity captured at save-panel open (document/owner lifetime, namespace,
@@ -375,6 +375,27 @@ cooperative cancellation/test synchronization).
   proven deterministically at the second 1 MiB chunk boundary). Correction
   evidence and prior performance/acceptance evidence are in the PR and private
   correction reviews.
+
+- **R1.0D3E open the last successful local result (review-ready on branch
+  `feat/r10d3e-open-last-successful`; base merged master `250eb7e92`; PR open,
+  not merged).** Windows WPF now loads the last verified local publication for
+  the selected node through the existing `serve` `node-result` and `export`
+  commands, shows its generation/publication time with a neutral cached status,
+  preserves first-use localized Refresh guidance when no result exists, and
+  gives a damaged or incompatible publication an explicit localized refusal
+  instead of first-use state; the additive `verification.structure` gates the
+  read with a generation-format fallback for the pinned engine. AppKit keeps
+  verified offline reopen and now treats a damaged app-owned shared cache as
+  its own publication so malformed receipts reach the established verification
+  warning and refusal instead of falling through to an empty namespace
+  (`BUG-099`). UIKit's verified open behavior is unchanged and gained
+  regression coverage for verified empty reopen, first-use Viewer guidance and
+  definition-only Save. No persistent format, public protocol, writer,
+  receipt-v3 activation, automatic refresh, cache sharing or portable saved
+  result is introduced; UI-104 remains partial and UI-114 proposed. A
+  pre-existing source-built Windows engine/test divergence found during
+  verification is recorded as `BUG-100` (unrelated to the branch changes).
+  Branch work is not merged; evidence is in the PR and private review.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in
@@ -439,9 +460,11 @@ cooperative cancellation/test synchronization).
   compatibility/provenance and save/restamp guard merged in PR #155 at
   `02ac9a19b` (base `d6867762b`; tested correction source `c95fa847b`; public
   v3 reading/writing and native activation still inactive); R1.0D3D native
-  selection and verified data export review-ready on
-  `feat/r10d3d-native-selection-export` (base `02ac9a19b`; internal/test-only
-  provider, no public v3 activation); R1.0D3 remaining native consumption and
+  selection and verified data export merged in PR #156 at `4d6bb8bc1`
+  (base `02ac9a19b`; internal/test-only provider, no public v3 activation); R1.0D3E open the last successful local
+  result review-ready on `feat/r10d3e-open-last-successful` (base `250eb7e92`;
+  existing verified cache rendering on all native viewers, no public v3
+  activation); R1.0D3 remaining native consumption and
   public activation prerequisites;
   R1.0D4 gated writer/commit activation; R1.0D5 derived layout identity and
   safe withdrawal; R1.0D publication content integrity implementation

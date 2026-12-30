@@ -225,13 +225,13 @@ and `TODO.md` is never edited by agents.
   identifier in the internal projection with an updated independent fixed
   vector; `BUG-087`/`BUG-088` were fixed and archived. Merged-D3C/app-fixture
   findings `BUG-089`/`BUG-090` were fixed on the D3D branch (`1e940f149`,
-  `63d6ddbc3`; complete iOS unit target green) and remain recorded pending
-  merge; `BUG-093` records the pre-existing resolver fallback. Details and
+  `63d6ddbc3`; complete iOS unit target green) and remain recorded in
+  `BUGS.md`; `BUG-093` records the pre-existing resolver fallback. Details and
   verification are in the PR and private review.
-- **R1.0D3D native selection and verified data export (review-ready on branch
-  `feat/r10d3d-native-selection-export`; PR #156; base merged PR #155
-  `02ac9a19b`; corrections `517b7ffcd`, `fe239b5ac`, `4dd9f1833`, `baa894b58`,
-  `8f2ffca` test-only; not merged).** Extracts
+- **R1.0D3D native selection and verified data export (merged in PR #156 at
+  `4d6bb8bc1`; base merged PR #155 `02ac9a19b`; reviewed head `5029b9704`;
+  branch `feat/r10d3d-native-selection-export`; corrections `517b7ffcd`,
+  `fe239b5ac`, `4dd9f1833`, `baa894b58`, `8f2ffca` test-only).** Extracts
   shared `MADVerifiedResultDelivery` from the CLI for the macOS AppKit
   document/Viewer export path behind a test-only provider, preserving the
   reviewed identity captured at save-panel open (document/owner lifetime,
@@ -267,6 +267,18 @@ and `TODO.md` is never edited by agents.
   hash-verified `baa894b58`; details and
   limitation/performance evidence are in the PR and private correction
   reviews.
+- **R1.0D3E open the last successful local result (review-ready on branch
+  `feat/r10d3e-open-last-successful`; base merged master `250eb7e92`; PR open,
+  not merged).** Extends Windows WPF cold open to display the last verified
+  local publication through existing `serve` `node-result`/`export`, with
+  neutral cached status, localized first-use Refresh guidance and explicit
+  refusal for damaged or incompatible publications; preserves offline reopen
+  and fixes AppKit's damaged app-owned cache classification (`BUG-099`).
+  UIKit adds regression coverage for verified empty reopen, first-use Viewer
+  guidance and definition-only Save. No persistent format, protocol, public
+  receipt-v3 activation, automatic refresh or cache sharing changes; UI-104
+  remains partial and UI-114 proposed. Branch work is not merged; verification
+  and private evidence are in the PR.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -291,9 +303,12 @@ and `TODO.md` is never edited by agents.
   execution-definition/compatibility/provenance and guarded save/restamp
   merged in PR #155 at `02ac9a19b` (base `d6867762b`; tested correction source
   `c95fa847b`; public v3 and native activation still inactive); R1.0D3D
-  native selection and verified data export review-ready on
-  `feat/r10d3d-native-selection-export` (base `02ac9a19b`; internal/test-only
-  provider, no public v3 activation); R1.0D3 remaining native consumption and
+  native selection and verified data export merged in PR #156 at
+  `4d6bb8bc1` (base `02ac9a19b`; internal/test-only
+  provider, no public v3 activation); R1.0D3E open the last successful local
+  result review-ready on `feat/r10d3e-open-last-successful` (base `250eb7e92`;
+  existing verified cache rendering on all native viewers, no public v3
+  activation); R1.0D3 remaining native consumption and
   public activation prerequisites; R1.0D4 gated
   writer/commit activation; R1.0D5 derived layout identity and safe withdrawal;
   R1.0D publication content integrity implementation (`BUG-073`, `BUG-079`,

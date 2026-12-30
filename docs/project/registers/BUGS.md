@@ -1469,6 +1469,15 @@ it skips rather than fails when no server is reachable.
 
 ## MAD Designer (app)
 
+### BUG-100 — Source-built Windows engine refuses export before first refresh, diverging from the pinned CI engine and two WPF tests
+- **Component:** Windows app test engine boundary (`EngineService.ExportAsync` through `serve`), compared with the pinned CI engine
+- **Status:** Confirmed (pre-existing baseline finding observed while verifying branch `feat/r10d3e-open-last-successful` at `cabd86598` on 2026-12-30; source-built engine from base `250eb7e92` snapshot; not introduced or fixed on the R1.0D3E branch)
+- **Where:** `Windows/App/Mad.Designer.Windows.Tests/CompositionNodeReportsTests.cs` `AStandardReportWithALayout_KeepsItsDocumentLayout` (line 183) and `JsonReport_IsUnavailableForASource_AndAvailableForAStandardReport`, calling `EngineService.ExportAsync` on a freshly created document before any refresh; engine/CLI/serve rendered-export refusal path.
+- **Evidence:** A fresh Windows engine build from the branch base source snapshot (`Windows/Engine/build.ps1 -SkipToolchain -NoTest`, MAD engine/CLI sources compiled from `250eb7e92`; third-party dependency outputs reused from the same pinned libraries) produced 386 passed / 2 failed / 0 skipped in the full `Mad.Designer.Windows.Tests` suite. Both failures are `Mad.Client.MadEngineException : The report rows could not be read completely. Refresh the report to rebuild it.: File does not exist.` from `serve export` before a first refresh. The same compiled test assembly passes all six `CompositionNodeReportsTests` against the pinned Windows CI engine `ci-windows-engine-f645c14d` (and all 388 tests when that engine is installed at `Windows/Engine/build/mad.exe`). The branch changed no CLI, `MAD`, `MADFoundation`, `MADSqlite3`, `serve` or `Windows/Engine` source; `EngineService.cs` is also unchanged.
+- **Reproducer:** Build the Windows engine from source (`Windows/Engine/build.ps1 -SkipToolchain -NoTest`), then run `dotnet test Windows/App/Mad.Designer.Windows.Tests/Mad.Designer.Windows.Tests.csproj --filter FullyQualifiedName~CompositionNodeReportsTests`. On the source-built engine the two named tests fail at the unrefreshed `ExportAsync` call; against `ci-windows-engine-f645c14d` they pass. The `invoices.sqlite` fixture is unique per test and copied from the checked-in fixture; no user data is involved.
+- **Impact:** The source-built Windows engine does not reproduce the shipping pinned-engine result for unrefreshed layout/JSON-report export, leaving the workstation app suite with two baseline failures that hosted Windows CI does not see. It does not affect D3E saved-result open (the new open-result tests pass against both the fresh source-built engine and the pinned engine).
+- **Next decision / missing proof:** Determine whether the stricter source-built `serve export` refusal is an intentional post-pinned engine change (then update the tests' expected contract) or an unintended regression since `f645c14d` (then fix it separately with the appropriate cache/rendered-export review). Not remediated in R1.0D3E.
+
 ### BUG-055 — Cleared error status still exposes a whitespace accessibility label on the iOS 26 simulator
 - **Component:** MAD Designer (UIKit) Viewer status label accessibility
 - **Status:** Confirmed (deterministic pre-existing failure on clean base `0b691ae3c42f97312f5087960ff26214c26c2c8f` and PR candidate; open, not introduced by PR #128)
@@ -1634,6 +1643,15 @@ bundle's header search path.
 * BUG-032 — fixed 2026-12-20: see [BUGS_FIXED.md](BUGS_FIXED.md) (MAD Designer (app)).
 
 ## Mac (AppKit application)
+
+### BUG-099 — AppKit misclassified a damaged app-owned publication as a foreign CLI cache and showed first-use state
+- **Component:** macOS AppKit cache namespace attribution and damaged-publication presentation (`MADMacDocument`)
+- **Status:** Confirmed (reproduced on branch `feat/r10d3e-open-last-successful` before the fix; fixed on that branch at `ace43984f`, pending merge)
+- **Where:** `Mac/Source/MADMacDocument.m` `configureIsolatedCacheForDocument:error:` (ownership checks against `MADMacAppKitOwnsDirectory`); new `MADMacAppKitOwnsDirectoryOrDamagedPublication` helper used for shared and `mac-designer` namespaces.
+- **Evidence:** On the pre-fix branch, the new `MAD_SMOKE_ONLY=open-result` smoke fixture refreshed an ordinary report, closed it, corrupted `generation.json` to `{`, moved the source offline, and reopened it. The legacy viewer showed first-use `Not yet refreshed. Click “Refresh” to query the database and render the report.` instead of the established verification warning because `MADMacManifestGenerationAtDirectory` returned `nil`, ownership failed, and the app treated the shared cache as a foreign CLI publication, switching to an empty private namespace. After the fix the same test reports `MADMacViewerViewController` verification failure/orange warning, refuses export while preserving destination bytes, and restores the verified result after explicit refresh plus source restoration.
+- **Reproducer:** Refresh an ordinary report in AppKit, close it, replace `generation.json` with `{`, remove the source, and reopen; observe the Viewer status before and after the fix. The regression is `MADSmokeOpenLastResultSuite` case 3 in `Mac/Tests/MADMacSmokeTest.m` (`MAD_SMOKE_ONLY=open-result`).
+- **Impact:** A damaged receipt in the app's own publication could be presented as a first run (or risk selecting another namespace) instead of the established invalid-result refusal; users would lose the actionable verification warning and could not rely on the damaged publication being rejected in place.
+- **Next decision / missing proof:** Keep the damaged-owned-namespace check limited to unreadable/missing manifest generation with the owner record naming that namespace; a readable different generation still isolates a foreign CLI publication. Move this entry to `BUGS_FIXED.md` after merge.
 
 ### BUG-012 — macOS designer cannot represent formula aggregate input and Duplicate rebinds it to the first query field
 - **Component:** macOS designer aggregate inspector, canvas label and duplication
