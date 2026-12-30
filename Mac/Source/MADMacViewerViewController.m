@@ -2027,12 +2027,25 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 			}
 			return NO;
 		}
-		return [_document exportVerifiedQuery:exportQuery
-									   format:formatName
-										toURL:url
-									  options:MADReportExportOptionsNone
-								 cancellation:nil
-										error:error];
+		NSError *captureError = nil;
+		MADMacReviewedExport *review = [_document captureReviewedExportForQuery:exportQuery
+																		 owner:self
+																	 paperType:self.renderedPaperType
+																		 error:&captureError];
+		if (review == nil) {
+			if (error != NULL) *error = captureError ?: [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The verified result is no longer available. Reopen the report before exporting.",
+					@"Export refusal when a provisioned verified result was retired by refresh, save, edit or close.") }];
+			return NO;
+		}
+		if (review.selectionKind != MADMacReviewedExportSelectionKindVerified) {
+			if (error != NULL) *error = [NSError errorWithDomain:@"MADMacDocument" code:22 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The result changed while the export panel was open; review the current result before exporting.",
+					@"Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed."),
+				MADMacReviewedExportReasonErrorKey: @"selection_kind_changed" }];
+			return NO;
+		}
+		return [_document exportVerifiedReviewSynchronously:review format:formatName toURL:url error:error];
 	}
 	return [self exportOrdinaryQuery:exportQuery format:formatName toURL:url error:error];
 }
@@ -2503,22 +2516,34 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 			NSLocalizedDescriptionKey: NSLocalizedString(@"A refresh is in progress. Wait for it to finish, then review the result before exporting.",
 														@"Export refusal while a refresh is still running.") }];
 	}
-	NSError *verifiedStateError = nil;
-	if (![_document resolveVerifiedDeliveryIfProvisionedWithError:&verifiedStateError]) {
-		return verifiedStateError ?: [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+	NSError *captureError = nil;
+	MADMacReviewedExport *review = [_document captureReviewedExportForQuery:_document.selectedQuery
+																	 owner:self
+																 paperType:self.renderedPaperType
+																	 error:&captureError];
+	if (review == nil) {
+		id reason = captureError.userInfo[MADMacReviewedExportReasonErrorKey];
+		if (result == nil && [reason isKindOfClass:[NSString class]] && [reason isEqualToString:@"no_result"]) {
+			return [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"This report has no result to export. Refresh the report, then export the result you review.",
+															@"Export refusal when no result exists yet; tells the user to refresh explicitly.") }];
+		}
+		return captureError ?: [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The displayed result cannot be exported. Refresh the report before exporting.",
 														@"Fallback export refusal when the reviewed result identity is unavailable.") }];
 	}
-	if (result == nil && ![_document isVerifiedDeliveryProvisioned]) {
+	if (review.selectionKind == MADMacReviewedExportSelectionKindVerified) return nil;
+	if (result == nil) {
 		return [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"This report has no result to export. Refresh the report, then export the result you review.",
 														@"Export refusal when no result exists yet; tells the user to refresh explicitly.") }];
 	}
-	NSError *freshnessError = nil;
-	if (![_document isReviewedResult:result currentForQuery:_document.selectedQuery error:&freshnessError]) {
-		return freshnessError ?: [NSError errorWithDomain:MADMacViewerErrorDomain code:MADMacViewerErrorExportFailed userInfo:@{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The displayed result cannot be exported. Refresh the report before exporting.",
-														@"Fallback export refusal when the reviewed result identity is unavailable.") }];
+	if (review.ordinaryResult == nil || result != review.ordinaryResult ||
+		![result.identifier isEqualToString:(review.ordinaryResultIdentifier ?: @"")]) {
+		return [NSError errorWithDomain:@"MADMacDocument" code:22 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The result changed while the export panel was open; review the current result before exporting.",
+				@"Export refusal when a refresh or another publisher replaced the reviewed result before the save panel completed."),
+			MADMacReviewedExportReasonErrorKey: @"result_changed" }];
 	}
 	return nil;
 }

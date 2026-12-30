@@ -116,12 +116,30 @@ typedef NS_ENUM(NSInteger, MADMacReviewedExportSelectionKind) {
 			   cancellation:(nullable MADReportExportCancellation *)cancellation
 					  error:(NSError * _Nullable __autoreleasing *)error;
 
+/// Deliberately selects a verified result as the result under review for a
+/// query and owner.  This is the only operation that establishes verified
+/// review selection: attaching a provider, resolving a delivery or requesting
+/// export never selects a verified result.  The method resolves the current
+/// verified delivery once, verifies the requested publication/generation entry
+/// through the shared engine (`metadataViewForQueryIdentifier:error:`),
+/// and binds the live owner, query, delivery/handle, provider, publication and
+/// generation.  Replaces any earlier selection.
+- (BOOL)selectVerifiedResultForReviewForQuery:(nullable RptqQuery *)query
+                                         owner:(nullable id)owner
+                                 publicationId:(nullable NSString *)publicationId
+                                    generation:(nullable NSString *)generation
+                                         error:(NSError * _Nullable __autoreleasing *)error;
+
 /// Captures the reviewed result identity at panel open.  Resolves verified
-/// delivery provisioning once (never at acceptance on behalf of the review),
-/// captures the actual selection kind and its identity (ordinary result or
-/// verified delivery/handle/publication/generation), namespace, effective
-/// parameters, store/source context, owner lifetime and paper type, and
-/// validates that the captured identity is currently exportable.
+/// delivery provisioning once (never at acceptance on behalf of the review) and
+/// uses the single authoritative selection decision: an explicit verified
+/// selection when one exists, otherwise an ordinary result only when no
+/// verified delivery is provisioned; a provisioned verified result with no
+/// deliberate selection refuses (`reviewed_selection_missing`).  Captures the
+/// actual selection kind and its identity (ordinary result or verified
+/// delivery/handle/publication/generation), namespace, effective parameters,
+/// store/source context, owner lifetime and paper type, and validates that the
+/// captured identity is currently exportable.
 - (nullable MADMacReviewedExport *)captureReviewedExportForQuery:(nullable RptqQuery *)query
                                                            owner:(nullable id)owner
                                                        paperType:(MTPaperType)paperType
@@ -138,8 +156,10 @@ typedef NS_ENUM(NSInteger, MADMacReviewedExportSelectionKind) {
 
 /// Test/legacy explicit snapshot used by the historical explicit-argument
 /// completion entry points.  Captures the current document state while keeping
-/// the caller-supplied query, result and paper values the review claims.  Not
-/// used by the production save panel.
+/// the caller-supplied query, result and paper values the review claims.  A nil
+/// ordinary result requires an explicit verified selection; it is never
+/// inferred from provider/delivery availability.  Not used by the production
+/// save panel.
 - (nullable MADMacReviewedExport *)legacyReviewedExportForQuery:(nullable RptqQuery *)query
                                                             owner:(nullable id)owner
                                                    ordinaryResult:(nullable MADDataResult *)ordinaryResult

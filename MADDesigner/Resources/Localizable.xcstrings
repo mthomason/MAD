@@ -1,6 +1,48 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "A verified result is available for this report, but no verified result has been selected for review. Review and select the verified result before exporting.": {
+      "comment": "Export refusal when a verified result is provisioned but no verified result has been selected for review.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Für diesen Bericht ist ein verifiziertes Ergebnis verfügbar, aber es wurde kein verifiziertes Ergebnis zur Überprüfung ausgewählt. Überprüfen und wählen Sie das verifizierte Ergebnis aus, bevor Sie exportieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A verified result is available for this report, but no verified result has been selected for review. Review and select the verified result before exporting."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hay un resultado verificado disponible para este informe, pero no se ha seleccionado ningún resultado verificado para revisarlo. Revise y seleccione el resultado verificado antes de exportar."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このレポートには検証済みの結果がありますが、確認用に検証済みの結果が選択されていません。エクスポートする前に、検証済みの結果を確認して選択してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Há um resultado verificado disponível para este relatório, mas nenhum resultado verificado foi selecionado para revisão. Revise e selecione o resultado verificado antes de exportar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此报告有可用的已验证结果，但尚未选择要审阅的已验证结果。导出前请审阅并选择已验证结果。"
+          }
+        }
+      }
+    },
     "\nFormatting page %@.": {
       "comment": "Defined as MADTextFormattingPage in MADDesigner/Source/MADLabelStatus.m.",
       "extractionState": "manual",

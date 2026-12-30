@@ -34,6 +34,7 @@ MAD_TEST_MAIN("MADVerifiedResultTests",
 			  MAD_TEST(testVerifiedAvailabilitySelectionEvidenceAndBoundaries),
 			  MAD_TEST(testVerifiedAvailabilityCancellationContentionAndResourceBoundaries),
 			  MAD_TEST(testVerifiedObservationOperationScopedCancellation),
+			  MAD_TEST(testVerifiedObservationWarmRehashOperationScopedCancellation),
 			  MAD_TEST(testExecutionDefinitionProjectionFixedVectorsAndExclusions),
 			  MAD_TEST(testExecutionCompatibilityAndPreviewEligibility),
 			  MAD_TEST(testOptInVerifiedResultBenchmark));
