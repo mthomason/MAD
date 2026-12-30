@@ -383,8 +383,13 @@ cooperative cancellation/test synchronization).
   commands, shows its generation/publication time with a neutral cached status,
   preserves first-use localized Refresh guidance when no result exists, and
   gives a damaged or incompatible publication an explicit localized refusal
-  instead of first-use state; the additive `verification.structure` gates the
-  read with a generation-format fallback for the pinned engine. AppKit keeps
+  instead of first-use state; while that refusal is active Export/Print
+  commands are unavailable and direct Export/Print paths refuse without
+  provider contact, output replacement, printing or publication until a
+  successful explicit Refresh. Verification metadata is parsed strictly:
+  a wholly absent member is accepted only for the pinned engine's usable UUID
+  generation, while incomplete/malformed/unsupported structures and verified
+  labels without a usable generation become explicit invalid refusals. AppKit keeps
   verified offline reopen and now treats a damaged app-owned shared cache as
   its own publication so malformed receipts reach the established verification
   warning and refusal instead of falling through to an empty namespace
