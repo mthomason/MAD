@@ -324,8 +324,8 @@ cooperative cancellation/test synchronization).
 
 - **R1.0D3D native selection and verified data export (review-ready on branch
   `feat/r10d3d-native-selection-export`; PR #156; base merged PR #155
-  `02ac9a19b`; correction `517b7ffcd`, `fe239b5ac`, `4dd9f1833`; not merged).**
-  Extracts
+  `02ac9a19b`; corrections `517b7ffcd`, `fe239b5ac`, `4dd9f1833`, `baa894b58`,
+  `8f2ffca` test-only; not merged).** Extracts
   shared `MADVerifiedResultDelivery` from the CLI for reuse by the macOS AppKit
   document/Viewer export path behind a test-only provider; keeps the reviewed
   identity captured at save-panel open (document/owner lifetime, namespace,
@@ -340,7 +340,14 @@ cooperative cancellation/test synchronization).
   `BUG-096` (operation-scoped `MADReportExportCancellation` stops in-flight
   verified observation scans without invalidating the handle; per-operation
   source cleanup is distinct from document-owned delivery/handle lifetime).
-  Corrects the ordinary macOS document-helper selected-node root fallback
+  The second review correction (`baa894b58`) makes verified review selection
+  explicit and engine-metadata-backed (`selectVerifiedResultForReviewForQuery`)
+  rather than inferred from provider availability/delivery existence, uses one
+  authoritative selection decision across capture/readiness/display/direct
+  helpers/legacy paths (`reviewed_selection_missing` refusal when unselected),
+  and threads operation cancellation through warm repeated hashes without
+  invalidating prior valid observations or unrelated entries. Corrects the
+  ordinary macOS document-helper selected-node root fallback
   (`BUG-091`) and node-scoped ordinary export decimal scale (`BUG-092`);
   exercises the UIKit `MADocument` export-eligibility/PDF-share/print refusal
   boundary for unsupported/corrupt publications without adding iOS CSV UI;
@@ -349,22 +356,25 @@ cooperative cancellation/test synchronization).
   introduced. `BUG-089`/`BUG-090` are fixed on this branch (preview/definition
   separation and explicit fixture driver metadata; complete iOS unit target
   green) and `BUG-093` records the separate pre-existing resolver fallback;
-  `BUG-073`/`BUG-079`/`BUG-080` remain open. Verification at `fe239b5ac`
-  (shared/Apple suites; `4dd9f1833` adds Mac digest reuse, localization and
-  teardown test assertions): native macOS smoke 79 PASS/0 FAIL at `fe239b5ac`
-  and rerun after `4dd9f1833`; iOS six engine suites 274/0; complete iOS
-  `MADDesignerUnitTests` target 179 total (164 passed, 0 failed, 15 skipped);
-  macOS six suites 258/0; native macOS D3B 205/0 and D3C 141/0; Linux Debug
-  and ASan shared 23 tests/1,486 checks plus D3B 205/0 and D3C 141/0; clean
-  Linux full gate 138/138 at `fe239b5ac` (build 5948, dirty=false); Windows
-  source-matched fresh build OK (138 executables, 0 failures) at hash-verified
-  `fe239b5ac`, engine smoke and six unit suites green, D3B 205/0, D3C 141/0,
+  `BUG-073`/`BUG-079`/`BUG-080` remain open. Verification at `baa894b58`:
+  native macOS full smoke 81 PASS assertions/0 FAIL (all prior assertions and
+  correction-1 controls retained; final head docs-only rerun green); iOS six
+  engine suites 275/0; complete iOS `MADDesignerUnitTests` target 179 total
+  (164 passed, 0 failed, 15 skipped, one suite-identifier invocation);
+  macOS six suites 259/0; native macOS D3B 205/0 and D3C 141/0; Linux Debug
+  and ASan shared 24 tests/1,515 checks plus D3B 205/0 and D3C 141/0; clean
+  Linux full gate 138/138 at `baa894b58` (build 5951, dirty=false); Windows
+  source-matched fresh build OK (138 executables) at hash-verified
+  `baa894b58`, engine smoke + six unit suites and D3B 205/0/D3C 141/0 green,
   normal build without harness exposes no harness (third-party dependency
-  outputs reused from prior snapshot); native measurement
-  on a 3,500-row fixture (background verify 0.53–0.60 ms, main-thread
-  completion/export phase 85.8–135.0 ms, cancel latency 1.4–2.5 ms; streaming
-  output remains on the main thread). Correction evidence and prior
-  performance/acceptance evidence are in the PR and private correction review.
+  outputs reused; MAD engine/tests/CLI compiled fresh); native measurement
+  retained from `fe239b5ac` on a 3,500-row fixture (background verify
+  0.53–0.60 ms, main-thread completion/export phase 85.8–135.0 ms, cancel
+  latency 1.4–2.5 ms; streaming output remains on the main thread; no new
+  broad timing campaign for `baa894b58`, whose warm cancellation stop is
+  proven deterministically at the second 1 MiB chunk boundary). Correction
+  evidence and prior performance/acceptance evidence are in the PR and private
+  correction reviews.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in

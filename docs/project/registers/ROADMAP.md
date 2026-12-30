@@ -230,8 +230,8 @@ and `TODO.md` is never edited by agents.
   verification are in the PR and private review.
 - **R1.0D3D native selection and verified data export (review-ready on branch
   `feat/r10d3d-native-selection-export`; PR #156; base merged PR #155
-  `02ac9a19b`; correction `517b7ffcd`, `fe239b5ac`, `4dd9f1833`; not merged).**
-  Extracts
+  `02ac9a19b`; corrections `517b7ffcd`, `fe239b5ac`, `4dd9f1833`, `baa894b58`,
+  `8f2ffca` test-only; not merged).** Extracts
   shared `MADVerifiedResultDelivery` from the CLI for the macOS AppKit
   document/Viewer export path behind a test-only provider, preserving the
   reviewed identity captured at save-panel open (document/owner lifetime,
@@ -244,16 +244,29 @@ and `TODO.md` is never edited by agents.
   (D3C session-source compatibility rechecked for existing deliveries at use
   and commit) and `BUG-096` (operation-scoped verified observation
   cancellation without handle invalidation; per-operation source cleanup
-  separate from document-owned delivery lifetime). Fixes ordinary macOS
-  document-helper node selection and node-scoped declared decimal scale
+  separate from document-owned delivery lifetime). The second review
+  correction (`baa894b58`) makes verified selection explicit/engine-backed
+  (never inferred from provider availability; `reviewed_selection_missing`
+  when unselected) with one authoritative selection decision across capture,
+  readiness, display, direct helpers and legacy paths, and stops warm repeated
+  hashes on operation cancellation without invalidating prior observations or
+  sibling entries. Fixes ordinary macOS document-helper node selection and
+  node-scoped declared decimal scale
   (`BUG-091`, `BUG-092`), exercises UIKit export-eligibility/PDF-share/print
   refusal without adding iOS CSV UI, and preserves the Windows `serve`
   reviewed-generation boundary. Public v3 activation, writer, native
   verification presentation and WPF changes remain inactive; `BUG-089`/
   `BUG-090` are fixed on this branch and `BUG-093` records the separate
   pre-existing resolver fallback; `BUG-073`/`BUG-079`/`BUG-080` remain open.
-  Details, verification and limitation/performance evidence are in the PR and
-  private correction review.
+  Verification at `baa894b58`: native macOS full smoke 81 PASS/0 FAIL, iOS six
+  suites 275/0, complete iOS unit target 179 total (164 pass/0 fail/15 skip),
+  macOS six suites 259/0, macOS D3B 205/0 and D3C 141/0, Linux Debug/ASan
+  shared 24/1,515 + D3B 205/0 + D3C 141/0, clean Linux full gate 138/138
+  (build 5951, dirty=false), Windows fresh build 138 executables + smoke/six
+  suites + D3B 205/0 + D3C 141/0 + normal harness-absent check green at
+  hash-verified `baa894b58`; details and
+  limitation/performance evidence are in the PR and private correction
+  reviews.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,

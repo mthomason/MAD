@@ -1989,8 +1989,13 @@ approves extensions.
   thread-local `MADReportExportCancellation` token (R1.0D3D correction,
   `517b7ffcd`) also cancels a verified-result observation between bounded
   reads without invalidating the handle or previously verified entries;
-  unrelated operations and retries remain usable.  The handle's open-time
-  cancellation callback keeps its existing invalidating semantics.
+  unrelated operations and retries remain usable.  Repeated fresh hashes on an
+  already-open descriptor/private snapshot also poll the operation token
+  (`baa894b58`): operation-only cancellation stops between bounded chunks
+  without invalidating the handle, marking the entry, or changing the prior
+  valid observation/epoch; only the open-time callback keeps its invalidating
+  semantics.  The handle's open-time cancellation callback keeps its existing
+  invalidating semantics.
 - Process interruption: verification is read-only and leaves existing
   pin/lease/staging rules; crashed candidate cleanup via leases; committed
   receipt authority reconciled on restart.
@@ -2261,6 +2266,26 @@ off the main thread; the existing exporter/writer streaming, final
 revalidation and atomic replacement remain on the main thread (measured on a
 3,500-row fixture: background verify 0.53–0.60 ms, main-thread export phase
 85.8–135.0 ms, cancellation latency 1.4–2.5 ms; see correction evidence).
+
+**PR #156 second review correction (2026-12-29, code/test commit `baa894b58`):**
+verified review selection is now an explicit, engine-metadata-backed operation
+(`MADMacDocument -selectVerifiedResultForReviewForQuery:owner:publicationId:generation:error:`),
+which resolves the delivery, validates the requested publication/generation
+entry via `metadataViewForQueryIdentifier:error:`, and binds live owner, query,
+delivery/handle, provider, publication and generation; attaching a provider,
+resolving a delivery or requesting export never establishes selection.
+Capture, readiness, display freshness, the document helper, Viewer direct
+export and legacy verification use one authoritative selection decision: an
+explicit verified selection when present, otherwise an ordinary result only
+when no verified delivery is provisioned; a provisioned verified result with no
+selection refuses `reviewed_selection_missing` with no ordinary fallback and no
+B write (`BUG-094`).  Warm repeated row hashing threads operation cancellation
+through `revalidateEntryStateLocked` and skips structural/epoch recording for
+operation-only cancellation, preserving prior valid observations and unrelated
+entries while the open-time callback remains invalidating (`BUG-096`); a
+test-only follow-up (`8f2ffca`) additionally verifies absent-destination and
+sentinel/staging cleanup for warm cancellation on descriptor and private
+snapshot.
 
 ---
 
