@@ -231,6 +231,7 @@ typedef NS_ENUM(NSInteger, MADOrdinaryReportTestWaitState) {
 @property (nonatomic, readonly) NSTimeInterval elapsed;
 - (void)completeWithSuccess:(BOOL)success;
 - (void)wait;
+- (MADOrdinaryReportTestCompletionOutcome)waitForResolutionWithTimeout:(NSTimeInterval)timeout;
 - (NSError *)failureErrorWithDocument:(MADocument *)document code:(NSInteger)code;
 @end
 
@@ -241,6 +242,8 @@ typedef NS_ENUM(NSInteger, MADOrdinaryReportTestWaitState) {
 	MADOrdinaryReportTestWaitState _state;
 	BOOL _completionSuccess;
 	double _resolvedTime;
+	BOOL _lateCompletionDelivered;
+	BOOL _lateCompletionSuccess;
 }
 
 @synthesize operation = _operation;
@@ -265,6 +268,9 @@ typedef NS_ENUM(NSInteger, MADOrdinaryReportTestWaitState) {
 		_completionSuccess = success;
 		_state = MADOrdinaryReportTestWaitStateCompleted;
 		_resolvedTime = now;
+	} else if (_state != MADOrdinaryReportTestWaitStateCompleted && !_lateCompletionDelivered) {
+		_lateCompletionDelivered = YES;
+		_lateCompletionSuccess = success;
 	}
 	[_lock unlock];
 }
@@ -285,6 +291,32 @@ typedef NS_ENUM(NSInteger, MADOrdinaryReportTestWaitState) {
 		}
 		[_lock unlock];
 		NSTimeInterval slice = MIN(0.01, MAX(0.001, _deadline - now));
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:slice]];
+	}
+}
+
+- (MADOrdinaryReportTestCompletionOutcome)waitForResolutionWithTimeout:(NSTimeInterval)timeout {
+	double waitDeadline = MADOrdinaryReportTestMonotonicSeconds() + MAX(0.0, timeout);
+	for (;;) {
+		double now = MADOrdinaryReportTestMonotonicSeconds();
+		[_lock lock];
+		if (_state == MADOrdinaryReportTestWaitStateCompleted) {
+			BOOL success = _completionSuccess;
+			[_lock unlock];
+			return success ? MADOrdinaryReportTestCompletionSucceeded : MADOrdinaryReportTestCompletionRejected;
+		}
+		if (_lateCompletionDelivered) {
+			BOOL success = _lateCompletionSuccess;
+			[_lock unlock];
+			return success ? MADOrdinaryReportTestCompletionSucceeded : MADOrdinaryReportTestCompletionRejected;
+		}
+		if (now >= waitDeadline) {
+			[_lock unlock];
+			return MADOrdinaryReportTestCompletionMissing;
+		}
+		[_lock unlock];
+		NSTimeInterval slice = MIN(0.01, MAX(0.001, waitDeadline - now));
 		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
 								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:slice]];
 	}
@@ -335,6 +367,147 @@ typedef NS_ENUM(NSInteger, MADOrdinaryReportTestWaitState) {
 
 @end
 
+/// Separates refresh eligibility from cleanup responsibility for one test
+/// document. Completion callbacks touch only this per-document object and its
+/// waiter, never the test case, so a late callback cannot mutate a later test's
+/// state. Cleanup responsibility survives failed/timed-out open and close
+/// operations; a late open completion after teardown abandonment requests one
+/// cleanup close only when no close is in flight or confirmed.
+@interface MADOrdinaryReportTestDocumentGuard : NSObject
+@property (nonatomic, readonly, strong) MADocument *document;
+- (instancetype)initWithDocument:(MADocument *)document;
+- (BOOL)isRefreshEligible;
+- (void)setRefreshEligible:(BOOL)refreshEligible;
+- (MADOrdinaryReportTestOperationWaiter *)beginOpenWithLimit:(NSTimeInterval)limit;
+- (MADOrdinaryReportTestOperationWaiter *)beginCloseWithLimit:(NSTimeInterval)limit;
+- (nullable MADOrdinaryReportTestOperationWaiter *)openWaiter;
+- (nullable MADOrdinaryReportTestOperationWaiter *)closeWaiter;
+- (BOOL)isCloseConfirmed;
+- (BOOL)isCloseInFlight;
+- (void)noteCleanupCloseAttempted;
+- (void)abandonCleanup;
+- (void)recordOpenCompletion:(BOOL)didOpen;
+- (void)recordCloseCompletion:(BOOL)didClose;
+@end
+
+@implementation MADOrdinaryReportTestDocumentGuard {
+	MADOrdinaryReportTestOperationWaiter *_openWaiter;
+	MADOrdinaryReportTestOperationWaiter *_closeWaiter;
+	BOOL _refreshEligible;
+	BOOL _openConfirmed;
+	BOOL _closeConfirmed;
+	BOOL _closeInFlight;
+	BOOL _cleanupAbandoned;
+	BOOL _cleanupCloseAttempted;
+}
+
+@synthesize document = _document;
+
+- (instancetype)initWithDocument:(MADocument *)document {
+	if (self = [super init]) {
+		_document = document;
+	}
+	return self;
+}
+
+- (BOOL)isRefreshEligible {
+	@synchronized (self) { return _refreshEligible; }
+}
+
+- (void)setRefreshEligible:(BOOL)refreshEligible {
+	@synchronized (self) { _refreshEligible = refreshEligible; }
+}
+
+- (MADOrdinaryReportTestOperationWaiter *)beginOpenWithLimit:(NSTimeInterval)limit {
+	MADOrdinaryReportTestOperationWaiter *waiter =
+		[[MADOrdinaryReportTestOperationWaiter alloc] initWithOperation:@"open" limit:limit];
+	@synchronized (self) {
+		_refreshEligible = NO;
+		_openWaiter = waiter;
+		_openConfirmed = NO;
+		if (!_closeInFlight) {
+			_closeWaiter = nil;
+			_closeConfirmed = NO;
+		}
+	}
+	return waiter;
+}
+
+- (MADOrdinaryReportTestOperationWaiter *)beginCloseWithLimit:(NSTimeInterval)limit {
+	MADOrdinaryReportTestOperationWaiter *waiter =
+		[[MADOrdinaryReportTestOperationWaiter alloc] initWithOperation:@"close" limit:limit];
+	@synchronized (self) {
+		_refreshEligible = NO;
+		_closeWaiter = waiter;
+		_closeConfirmed = NO;
+		_closeInFlight = YES;
+	}
+	return waiter;
+}
+
+- (nullable MADOrdinaryReportTestOperationWaiter *)openWaiter {
+	@synchronized (self) { return _openWaiter; }
+}
+
+- (nullable MADOrdinaryReportTestOperationWaiter *)closeWaiter {
+	@synchronized (self) { return _closeWaiter; }
+}
+
+- (BOOL)isCloseConfirmed {
+	@synchronized (self) { return _closeConfirmed; }
+}
+
+- (BOOL)isCloseInFlight {
+	@synchronized (self) { return _closeInFlight; }
+}
+
+- (void)noteCleanupCloseAttempted {
+	@synchronized (self) { _cleanupCloseAttempted = YES; }
+}
+
+- (nullable MADocument *)takeAbandonedCleanupDocument {
+	if (_openConfirmed && !_closeInFlight && !_closeConfirmed && !_cleanupCloseAttempted) {
+		_cleanupCloseAttempted = YES;
+		_closeInFlight = YES;
+		return _document;
+	}
+	return nil;
+}
+
+- (void)closeForAbandonedCleanup:(nullable MADocument *)document {
+	if (document == nil) return;
+	[document closeWithCompletionHandler:^(BOOL didClose) {
+		[self recordCloseCompletion:didClose];
+	}];
+}
+
+- (void)abandonCleanup {
+	MADocument *document = nil;
+	@synchronized (self) {
+		_cleanupAbandoned = YES;
+		document = [self takeAbandonedCleanupDocument];
+	}
+	[self closeForAbandonedCleanup:document];
+}
+
+- (void)recordOpenCompletion:(BOOL)didOpen {
+	MADocument *document = nil;
+	@synchronized (self) {
+		if (didOpen) _openConfirmed = YES;
+		if (_cleanupAbandoned) document = [self takeAbandonedCleanupDocument];
+	}
+	[self closeForAbandonedCleanup:document];
+}
+
+- (void)recordCloseCompletion:(BOOL)didClose {
+	@synchronized (self) {
+		_closeConfirmed = didClose;
+		_closeInFlight = NO;
+	}
+}
+
+@end
+
 typedef NS_ENUM(NSInteger, MADOrdinaryReportTestControlledMode) {
 	MADOrdinaryReportTestControlledModeSuccess = 0,
 	MADOrdinaryReportTestControlledModeFailure,
@@ -352,6 +525,7 @@ typedef NS_ENUM(NSInteger, MADOrdinaryReportTestControlledMode) {
 @property (nonatomic, assign) BOOL simulatedHasUnsavedChanges;
 @property (nonatomic, strong, nullable) NSError *simulatedPublicationLoadError;
 @property (nonatomic, copy, nullable) void (^closeRequestHook)(void);
+@property (nonatomic, copy, nullable) void (^closeCompletionHook)(void);
 @property (nonatomic, readonly) NSUInteger openRequestCount;
 @property (nonatomic, readonly) NSUInteger closeRequestCount;
 @property (nonatomic, readonly) NSUInteger openCompletionDeliveries;
@@ -427,12 +601,16 @@ typedef NS_ENUM(NSInteger, MADOrdinaryReportTestControlledMode) {
 			if (completionHandler) {
 				self.closeCompletionDeliveries += 1;
 				completionHandler(YES);
+				void (^completionHook)(void) = self.closeCompletionHook;
+				if (completionHook != nil) completionHook();
 			}
 			break;
 		case MADOrdinaryReportTestControlledModeFailure:
 			if (completionHandler) {
 				self.closeCompletionDeliveries += 1;
 				completionHandler(NO);
+				void (^completionHook)(void) = self.closeCompletionHook;
+				if (completionHook != nil) completionHook();
 			}
 			break;
 		case MADOrdinaryReportTestControlledModeDeferred:
@@ -455,6 +633,8 @@ typedef NS_ENUM(NSInteger, MADOrdinaryReportTestControlledMode) {
 	if (completion == nil) return;
 	self.closeCompletionDeliveries += 1;
 	completion(success);
+	void (^completionHook)(void) = self.closeCompletionHook;
+	if (completionHook != nil) completionHook();
 }
 
 @end
@@ -474,9 +654,11 @@ typedef NS_ENUM(NSInteger, MADOrdinaryReportTestControlledMode) {
 
 @end
 
+static const NSTimeInterval MADOrdinaryReportTestTeardownTimeout = 5.0;
+
 @interface MADOrdinaryReportTests : XCTestCase
 @property (nonatomic, strong) NSMutableArray<NSString *> *createdDirectories;
-@property (nonatomic, strong) NSMutableArray<MADocument *> *openedDocuments;
+@property (nonatomic, strong) NSMutableArray<MADOrdinaryReportTestDocumentGuard *> *documentGuards;
 @end
 
 static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSString *entity) {
@@ -546,19 +728,16 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 - (void)setUp {
 	[super setUp];
 	self.createdDirectories = [NSMutableArray array];
-	self.openedDocuments = [NSMutableArray array];
+	self.documentGuards = [NSMutableArray array];
 }
 
 - (void)tearDown {
-	// Best-effort teardown for a test that returned early while a document was
-	// still open. Never waits, so a stalled close cannot hang the suite.
-	for (MADocument *document in [self.openedDocuments copy]) {
-		[document closeWithCompletionHandler:NULL];
+	BOOL cleanupComplete = [self finishTestCleanupWithTimeout:MADOrdinaryReportTestTeardownTimeout];
+	if (!cleanupComplete) {
+		XCTFail(@"test teardown cleanup did not complete within %.3f s; temporary directories retained",
+				MADOrdinaryReportTestTeardownTimeout);
 	}
-	self.openedDocuments = nil;
-	for (NSString *directory in self.createdDirectories) {
-		[[NSFileManager defaultManager] removeItemAtPath:directory error:NULL];
-	}
+	self.documentGuards = nil;
 	self.createdDirectories = nil;
 	[super tearDown];
 }
@@ -734,26 +913,34 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	return condition();
 }
 
+- (MADOrdinaryReportTestDocumentGuard *)guardForDocument:(MADocument *)document {
+	for (MADOrdinaryReportTestDocumentGuard *guard in self.documentGuards) {
+		if (guard.document == document) return guard;
+	}
+	MADOrdinaryReportTestDocumentGuard *guard =
+		[[MADOrdinaryReportTestDocumentGuard alloc] initWithDocument:document];
+	[self.documentGuards addObject:guard];
+	return guard;
+}
+
 - (BOOL)openDocument:(MADocument *)document error:(NSError **)outError {
 	return [self openDocument:document timeout:15.0 error:outError];
 }
 
 - (BOOL)openDocument:(MADocument *)document timeout:(NSTimeInterval)timeout error:(NSError **)outError {
-	MADOrdinaryReportTestOperationWaiter *waiter =
-		[[MADOrdinaryReportTestOperationWaiter alloc] initWithOperation:@"open" limit:timeout];
+	MADOrdinaryReportTestDocumentGuard *guard = [self guardForDocument:document];
+	MADOrdinaryReportTestOperationWaiter *waiter = [guard beginOpenWithLimit:timeout];
 	[document openWithCompletionHandler:^(BOOL didOpen) {
 		[waiter completeWithSuccess:didOpen];
+		[guard recordOpenCompletion:didOpen];
 	}];
 	[waiter wait];
 	MADOrdinaryReportTestCompletionOutcome outcome = waiter.outcome;
 	if (outcome == MADOrdinaryReportTestCompletionSucceeded) {
-		if ([self.openedDocuments indexOfObjectIdenticalTo:document] == NSNotFound) {
-			[self.openedDocuments addObject:document];
-		}
+		[guard setRefreshEligible:YES];
 		if (outError) *outError = nil;
 		return YES;
 	}
-	[self.openedDocuments removeObjectIdenticalTo:document];
 	NSInteger code = outcome == MADOrdinaryReportTestCompletionRejected
 		? MADOrdinaryReportTestErrorOpenRejected
 		: MADOrdinaryReportTestErrorOpenTimedOut;
@@ -780,7 +967,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 }
 
 - (BOOL)canStartRefreshForDocument:(MADocument *)document {
-	return document != nil && [self.openedDocuments indexOfObjectIdenticalTo:document] != NSNotFound;
+	if (document == nil) return NO;
+	for (MADOrdinaryReportTestDocumentGuard *guard in self.documentGuards) {
+		if (guard.document == document) return [guard isRefreshEligible];
+	}
+	return NO;
 }
 
 - (nullable MADOperationQueue *)startRefreshChainForDocument:(MADocument *)document
@@ -819,11 +1010,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 }
 
 - (BOOL)closeDocument:(MADocument *)document timeout:(NSTimeInterval)timeout error:(NSError **)outError {
-	[self.openedDocuments removeObjectIdenticalTo:document];
-	MADOrdinaryReportTestOperationWaiter *waiter =
-		[[MADOrdinaryReportTestOperationWaiter alloc] initWithOperation:@"close" limit:timeout];
+	MADOrdinaryReportTestDocumentGuard *guard = [self guardForDocument:document];
+	MADOrdinaryReportTestOperationWaiter *waiter = [guard beginCloseWithLimit:timeout];
 	[document closeWithCompletionHandler:^(BOOL didClose) {
 		[waiter completeWithSuccess:didClose];
+		[guard recordCloseCompletion:didClose];
 	}];
 	[waiter wait];
 	MADOrdinaryReportTestCompletionOutcome outcome = waiter.outcome;
@@ -836,6 +1027,65 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 		: MADOrdinaryReportTestErrorCloseTimedOut;
 	if (outError) *outError = [waiter failureErrorWithDocument:document code:code];
 	return NO;
+}
+
+- (BOOL)cleanupGuard:(MADOrdinaryReportTestDocumentGuard *)guard timeout:(NSTimeInterval)timeout {
+	double deadline = MADOrdinaryReportTestMonotonicSeconds() + MAX(0.0, timeout);
+	MADOrdinaryReportTestOperationWaiter *openWaiter = [guard openWaiter];
+	MADOrdinaryReportTestOperationWaiter *closeWaiter = [guard closeWaiter];
+	if (openWaiter != nil) {
+		double remaining = MAX(0.0, deadline - MADOrdinaryReportTestMonotonicSeconds());
+		MADOrdinaryReportTestCompletionOutcome openOutcome =
+			[openWaiter waitForResolutionWithTimeout:remaining];
+		if (openOutcome == MADOrdinaryReportTestCompletionMissing) return NO;
+		if (openOutcome == MADOrdinaryReportTestCompletionRejected) {
+			if (closeWaiter != nil) {
+				remaining = MAX(0.0, deadline - MADOrdinaryReportTestMonotonicSeconds());
+				MADOrdinaryReportTestCompletionOutcome closeOutcome =
+					[closeWaiter waitForResolutionWithTimeout:remaining];
+				if (closeOutcome == MADOrdinaryReportTestCompletionMissing) return NO;
+			}
+			return YES;
+		}
+	} else if (closeWaiter == nil) {
+		return YES;
+	}
+	if (closeWaiter != nil) {
+		double remaining = MAX(0.0, deadline - MADOrdinaryReportTestMonotonicSeconds());
+		MADOrdinaryReportTestCompletionOutcome closeOutcome =
+			[closeWaiter waitForResolutionWithTimeout:remaining];
+		if (closeOutcome == MADOrdinaryReportTestCompletionSucceeded) return YES;
+		if (closeOutcome == MADOrdinaryReportTestCompletionMissing) return NO;
+	} else if ([guard isCloseConfirmed]) {
+		return YES;
+	} else if ([guard isCloseInFlight]) {
+		return NO;
+	}
+	double remaining = deadline - MADOrdinaryReportTestMonotonicSeconds();
+	if (remaining <= 0.0) return NO;
+	[guard noteCleanupCloseAttempted];
+	NSError *closeError = nil;
+	return [self closeDocument:guard.document timeout:remaining error:&closeError];
+}
+
+- (BOOL)finishTestCleanupWithTimeout:(NSTimeInterval)timeout {
+	double deadline = MADOrdinaryReportTestMonotonicSeconds() + MAX(0.0, timeout);
+	NSArray<MADOrdinaryReportTestDocumentGuard *> *guards = [self.documentGuards copy];
+	BOOL safe = YES;
+	for (MADOrdinaryReportTestDocumentGuard *guard in guards) {
+		double remaining = deadline - MADOrdinaryReportTestMonotonicSeconds();
+		if (remaining <= 0.0 || ![self cleanupGuard:guard timeout:remaining]) {
+			[guard abandonCleanup];
+			safe = NO;
+		}
+	}
+	if (safe) {
+		for (NSString *directory in self.createdDirectories) {
+			[[NSFileManager defaultManager] removeItemAtPath:directory error:NULL];
+		}
+		[self.createdDirectories removeAllObjects];
+	}
+	return safe;
 }
 
 - (nullable NSData *)manifestDataForCacheDirectory:(NSURL *)dir {
@@ -2446,6 +2696,9 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)1);
 	XCTAssertFalse([self canStartRefreshForDocument:document],
 				   @"successful close left the document eligible for refresh");
+	XCTAssertTrue([self finishTestCleanupWithTimeout:1.0]);
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1);
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:directory]);
 }
 
 - (void)testHelperOpenCompletionNOReportsRejectionAndSanitizedCause {
@@ -2487,6 +2740,9 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertEqual(document.openCompletionDeliveries, (NSUInteger)1);
 	XCTAssertFalse([self canStartRefreshForDocument:document],
 				   @"a rejected open left the document eligible for refresh");
+	XCTAssertTrue([self finishTestCleanupWithTimeout:1.0]);
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)0);
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:directory]);
 }
 
 - (void)testHelperOpenMissingCompletionTimesOutAndLateCallbackCannotSatisfyNextOperation {
@@ -2528,6 +2784,8 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	BOOL closed = [self closeDocument:document timeout:0.05 error:&closeError];
 	document.closeRequestHook = nil;
 	XCTAssertEqual(document.openCompletionDeliveries, (NSUInteger)1);
+	XCTAssertFalse([self canStartRefreshForDocument:document],
+				   @"a late successful open authorized refresh");
 	XCTAssertFalse(closed, @"a late open completion satisfied the following close");
 	XCTAssertNotNil(closeError);
 	XCTAssertEqualObjects(closeError.domain, MADOrdinaryReportTestErrorDomain);
@@ -2553,6 +2811,10 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertEqual(closeError.code, (NSInteger)MADOrdinaryReportTestErrorCloseTimedOut);
 	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestCompletionStateKey], @"missing-by-deadline");
 	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestCompletionStateKey], @"missing-by-deadline");
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1);
+	XCTAssertTrue([self finishTestCleanupWithTimeout:1.0]);
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1, @"cleanup issued a duplicate close");
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:directory]);
 }
 
 - (void)testHelperCloseCompletionNOReportsRejection {
@@ -2588,9 +2850,22 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertTrue([description containsString:@"completion=completed-NO"]);
 	XCTAssertTrue([description containsString:@"documentState=closed|inConflict"]);
 	XCTAssertTrue([description containsString:@"publicationState=legacy"]);
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1);
 	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)1);
 	XCTAssertFalse([self canStartRefreshForDocument:document],
 				   @"a rejected close left the document eligible for refresh");
+
+	// The rejected close keeps cleanup responsibility; cleanup issues one fresh close.
+	__block BOOL directoryExistedAtCleanupClose = NO;
+	document.closeCompletionHook = ^{
+		directoryExistedAtCleanupClose = [[NSFileManager defaultManager] fileExistsAtPath:directory];
+	};
+	document.closeMode = MADOrdinaryReportTestControlledModeSuccess;
+	XCTAssertTrue([self finishTestCleanupWithTimeout:1.0], @"cleanup did not close after a rejected close");
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)2, @"cleanup did not issue exactly one fresh close");
+	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)2);
+	XCTAssertTrue(directoryExistedAtCleanupClose, @"directory was removed before cleanup close completed");
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:directory]);
 }
 
 - (void)testHelperCloseMissingCompletionTimesOutAndLateCallbackIsIgnored {
@@ -2638,6 +2913,13 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertEqualObjects(nextOpenError.userInfo[MADOrdinaryReportTestCompletionStateKey], @"missing-by-deadline");
 	XCTAssertEqual(document.openRequestCount, (NSUInteger)2);
 	XCTAssertEqual(document.openCompletionDeliveries, (NSUInteger)1);
+
+	[document deliverPendingOpenCompletionWithSuccess:NO];
+	XCTAssertEqual(document.openCompletionDeliveries, (NSUInteger)2);
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1);
+	XCTAssertTrue([self finishTestCleanupWithTimeout:1.0]);
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1, @"cleanup issued a duplicate close");
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:directory]);
 }
 
 - (void)testFailedOpenRefusesRefreshChainForRejectionAndTimeout {
@@ -2694,6 +2976,87 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 				   @"a timed-out open ran a refresh chain");
 	XCTAssertEqual(errors.count, (NSUInteger)1);
 	XCTAssertEqual(errors.firstObject.code, (NSInteger)MADOrdinaryReportTestErrorRefreshPrerequisite);
+	XCTAssertTrue([self finishTestCleanupWithTimeout:1.0]);
+	XCTAssertEqual(timedOut.closeRequestCount, (NSUInteger)1, @"late open cleanup close was not requested once");
+	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:directory]);
+}
+
+- (void)testLateSuccessfulOpenAfterTimeoutIsClosedOnceDuringCleanup {
+	NSString *directory = [self newTemporaryDirectory];
+	NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"controlled.mad"]];
+	MADOrdinaryReportTestControlledDocument *document =
+		[[MADOrdinaryReportTestControlledDocument alloc] initWithFileURL:url];
+	document.openMode = MADOrdinaryReportTestControlledModeDeferred;
+	NSError *error = nil;
+	BOOL opened = [self openDocument:document timeout:0.05 error:&error];
+	XCTAssertFalse(opened);
+	XCTAssertEqual(error.code, (NSInteger)MADOrdinaryReportTestErrorOpenTimedOut);
+	XCTAssertFalse([self canStartRefreshForDocument:document]);
+	NSFileManager *fm = [NSFileManager defaultManager];
+
+	// Bounded cleanup before the late open completes must not delete the directory.
+	NSTimeInterval start = MADOrdinaryReportTestMonotonicSeconds();
+	BOOL cleanedEarly = [self finishTestCleanupWithTimeout:0.05];
+	NSTimeInterval elapsed = MADOrdinaryReportTestMonotonicSeconds() - start;
+	XCTAssertFalse(cleanedEarly, @"cleanup claimed safety while open was still pending");
+	XCTAssertGreaterThanOrEqual(elapsed, 0.05 - 1e-6);
+	XCTAssertLessThan(elapsed, 2.0);
+	XCTAssertTrue([fm fileExistsAtPath:directory], @"directory was deleted before open settled");
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)0);
+
+	__block BOOL directoryExistedAtClose = NO;
+	document.closeCompletionHook = ^{
+		directoryExistedAtClose = [fm fileExistsAtPath:directory];
+	};
+	[document deliverPendingOpenCompletionWithSuccess:YES];
+	XCTAssertEqual(document.openCompletionDeliveries, (NSUInteger)1);
+	XCTAssertFalse([self canStartRefreshForDocument:document], @"late successful open authorized refresh");
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1,
+				   @"late successful open did not arrange one cleanup close");
+	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)1);
+	XCTAssertTrue(directoryExistedAtClose, @"directory was removed before the cleanup close completed");
+
+	XCTAssertTrue([self finishTestCleanupWithTimeout:0.5], @"cleanup did not complete after late open closed");
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1, @"cleanup issued a duplicate close after late open");
+	XCTAssertFalse([fm fileExistsAtPath:directory]);
+}
+
+- (void)testCleanupWaitsForDelayedCloseWithoutDuplicateRequest {
+	NSString *directory = [self newTemporaryDirectory];
+	NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"controlled.mad"]];
+	MADOrdinaryReportTestControlledDocument *document =
+		[[MADOrdinaryReportTestControlledDocument alloc] initWithFileURL:url];
+	NSError *error = nil;
+	BOOL opened = [self openDocument:document timeout:5.0 error:&error];
+	XCTAssertTrue(opened, @"open failed: %@", error);
+	document.closeMode = MADOrdinaryReportTestControlledModeDeferred;
+	NSError *closeError = nil;
+	BOOL closed = [self closeDocument:document timeout:0.05 error:&closeError];
+	XCTAssertFalse(closed);
+	XCTAssertEqual(closeError.code, (NSInteger)MADOrdinaryReportTestErrorCloseTimedOut);
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1);
+	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)0);
+	XCTAssertFalse([self canStartRefreshForDocument:document]);
+	NSFileManager *fm = [NSFileManager defaultManager];
+	XCTAssertTrue([fm fileExistsAtPath:directory]);
+
+	__block BOOL directoryExistedAtClose = NO;
+	document.closeCompletionHook = ^{
+		directoryExistedAtClose = [fm fileExistsAtPath:directory];
+	};
+	__weak MADOrdinaryReportTestControlledDocument *weakDocument = document;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[weakDocument deliverPendingCloseCompletionWithSuccess:YES];
+	});
+	XCTAssertTrue([self finishTestCleanupWithTimeout:1.0],
+				  @"cleanup did not wait for the in-flight close");
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1,
+				   @"cleanup issued a duplicate close while one was in flight");
+	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)1);
+	XCTAssertTrue(directoryExistedAtClose, @"directory was removed before the delayed close completed");
+	XCTAssertFalse([fm fileExistsAtPath:directory]);
+	XCTAssertTrue([self finishTestCleanupWithTimeout:0.5]);
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1);
 }
 
 @end
