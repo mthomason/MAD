@@ -10,6 +10,7 @@
 //
 
 #import <XCTest/XCTest.h>
+#include <time.h>
 
 #import <MAD/MAD.h>
 #import <MAD/MADPublication.h>
@@ -133,8 +134,349 @@
 
 @end
 
+static double MADOrdinaryReportTestMonotonicSeconds(void) {
+	struct timespec now;
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0.0;
+	return (double)now.tv_sec + (double)now.tv_nsec / 1000000000.0;
+}
+
+static NSString * const MADOrdinaryReportTestErrorDomain = @"MADOrdinaryReportTests";
+
+typedef NS_ENUM(NSInteger, MADOrdinaryReportTestErrorCode) {
+	MADOrdinaryReportTestErrorFixtureSQL = 1,
+	MADOrdinaryReportTestErrorFixtureArchive = 2,
+	MADOrdinaryReportTestErrorOpenRejected = 3,
+	MADOrdinaryReportTestErrorOpenTimedOut = 4,
+	MADOrdinaryReportTestErrorCloseRejected = 5,
+	MADOrdinaryReportTestErrorCloseTimedOut = 6,
+	MADOrdinaryReportTestErrorRefreshPrerequisite = 7,
+};
+
+static NSString * const MADOrdinaryReportTestOperationKey = @"MADTestOperation";
+static NSString * const MADOrdinaryReportTestCompletionStateKey = @"MADTestCompletionState";
+static NSString * const MADOrdinaryReportTestElapsedKey = @"MADTestElapsed";
+static NSString * const MADOrdinaryReportTestLimitKey = @"MADTestLimit";
+static NSString * const MADOrdinaryReportTestDocumentStateKey = @"MADTestDocumentState";
+static NSString * const MADOrdinaryReportTestPublicationStateKey = @"MADTestPublicationState";
+static NSString * const MADOrdinaryReportTestCauseKey = @"MADTestCause";
+
+static NSString *MADOrdinaryReportTestDocumentStateName(UIDocumentState state) {
+	if (state == UIDocumentStateNormal) return @"normal";
+	NSMutableArray<NSString *> *parts = [NSMutableArray array];
+	if (state & UIDocumentStateClosed) [parts addObject:@"closed"];
+	if (state & UIDocumentStateInConflict) [parts addObject:@"inConflict"];
+	if (state & UIDocumentStateSavingError) [parts addObject:@"savingError"];
+	if (state & UIDocumentStateEditingDisabled) [parts addObject:@"editingDisabled"];
+	if (state & UIDocumentStateProgressAvailable) [parts addObject:@"progressAvailable"];
+	NSUInteger known = UIDocumentStateClosed | UIDocumentStateInConflict | UIDocumentStateSavingError |
+		UIDocumentStateEditingDisabled | UIDocumentStateProgressAvailable;
+	NSUInteger unknown = (NSUInteger)state & ~known;
+	if (unknown != 0) [parts addObject:[NSString stringWithFormat:@"unknown(0x%lx)", (unsigned long)unknown]];
+	return parts.count > 0 ? [parts componentsJoinedByString:@"|"] : @"normal";
+}
+
+static NSString *MADOrdinaryReportTestPublicationStateName(MADDocumentPublicationLoadState state) {
+	switch (state) {
+		case MADDocumentPublicationLoadStateMissing: return @"missing";
+		case MADDocumentPublicationLoadStateLegacy: return @"legacy";
+		case MADDocumentPublicationLoadStateVerified: return @"verified";
+		case MADDocumentPublicationLoadStateInvalid: return @"invalid";
+	}
+	return [NSString stringWithFormat:@"unknown(%ld)", (long)state];
+}
+
+/// Only error domain and code are reported: localized descriptions can embed
+/// user paths or credentials, so they are deliberately never included.
+static NSString *MADOrdinaryReportTestSanitizedCauseName(NSError * _Nullable cause) {
+	if (cause == nil) return @"none observed";
+	NSString *domain = cause.domain ?: @"";
+	if (domain.length == 0 ||
+		[domain rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/\\~"]].location != NSNotFound) {
+		domain = @"(redacted)";
+	}
+	return [NSString stringWithFormat:@"domain=%@ code=%ld", domain, (long)cause.code];
+}
+
+typedef NS_ENUM(NSInteger, MADOrdinaryReportTestCompletionOutcome) {
+	MADOrdinaryReportTestCompletionMissing = 0,
+	MADOrdinaryReportTestCompletionSucceeded,
+	MADOrdinaryReportTestCompletionRejected,
+};
+
+static NSString *MADOrdinaryReportTestCompletionStateName(MADOrdinaryReportTestCompletionOutcome outcome) {
+	switch (outcome) {
+		case MADOrdinaryReportTestCompletionSucceeded: return @"completed-YES";
+		case MADOrdinaryReportTestCompletionRejected: return @"completed-NO";
+		case MADOrdinaryReportTestCompletionMissing: return @"missing-by-deadline";
+	}
+	return @"missing-by-deadline";
+}
+
+typedef NS_ENUM(NSInteger, MADOrdinaryReportTestWaitState) {
+	MADOrdinaryReportTestWaitStatePending = 0,
+	MADOrdinaryReportTestWaitStateCompleted,
+	MADOrdinaryReportTestWaitStateTimedOut,
+};
+
+/// Tracks one open/close completion callback by deadline. The callback only
+/// records a completion whose monotonic timestamp is within the deadline; a
+/// callback after the deadline or after resolution is ignored. A late callback
+/// retains only this waiter, never shared test state or a subsequent operation,
+/// so it cannot satisfy the next wait and is safe after the test moves on.
+@interface MADOrdinaryReportTestOperationWaiter : NSObject
+- (instancetype)initWithOperation:(NSString *)operation limit:(NSTimeInterval)limit;
+@property (nonatomic, readonly, copy) NSString *operation;
+@property (nonatomic, readonly) NSTimeInterval limit;
+@property (nonatomic, readonly) MADOrdinaryReportTestCompletionOutcome outcome;
+@property (nonatomic, readonly) NSTimeInterval elapsed;
+- (void)completeWithSuccess:(BOOL)success;
+- (void)wait;
+- (NSError *)failureErrorWithDocument:(MADocument *)document code:(NSInteger)code;
+@end
+
+@implementation MADOrdinaryReportTestOperationWaiter {
+	NSLock *_lock;
+	double _startTime;
+	double _deadline;
+	MADOrdinaryReportTestWaitState _state;
+	BOOL _completionSuccess;
+	double _resolvedTime;
+}
+
+@synthesize operation = _operation;
+@synthesize limit = _limit;
+
+- (instancetype)initWithOperation:(NSString *)operation limit:(NSTimeInterval)limit {
+	if (self = [super init]) {
+		_operation = [operation copy];
+		_limit = limit;
+		_lock = [[NSLock alloc] init];
+		_startTime = MADOrdinaryReportTestMonotonicSeconds();
+		_deadline = _startTime + limit;
+		_state = MADOrdinaryReportTestWaitStatePending;
+	}
+	return self;
+}
+
+- (void)completeWithSuccess:(BOOL)success {
+	double now = MADOrdinaryReportTestMonotonicSeconds();
+	[_lock lock];
+	if (_state == MADOrdinaryReportTestWaitStatePending && now <= _deadline) {
+		_completionSuccess = success;
+		_state = MADOrdinaryReportTestWaitStateCompleted;
+		_resolvedTime = now;
+	}
+	[_lock unlock];
+}
+
+- (void)wait {
+	for (;;) {
+		double now = MADOrdinaryReportTestMonotonicSeconds();
+		[_lock lock];
+		if (_state != MADOrdinaryReportTestWaitStatePending) {
+			[_lock unlock];
+			return;
+		}
+		if (now >= _deadline) {
+			_state = MADOrdinaryReportTestWaitStateTimedOut;
+			_resolvedTime = now;
+			[_lock unlock];
+			return;
+		}
+		[_lock unlock];
+		NSTimeInterval slice = MIN(0.01, MAX(0.001, _deadline - now));
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:slice]];
+	}
+}
+
+- (MADOrdinaryReportTestCompletionOutcome)outcome {
+	[_lock lock];
+	MADOrdinaryReportTestCompletionOutcome outcome = MADOrdinaryReportTestCompletionMissing;
+	if (_state == MADOrdinaryReportTestWaitStateCompleted) {
+		outcome = _completionSuccess ? MADOrdinaryReportTestCompletionSucceeded : MADOrdinaryReportTestCompletionRejected;
+	}
+	[_lock unlock];
+	return outcome;
+}
+
+- (NSTimeInterval)elapsed {
+	[_lock lock];
+	double end = (_state == MADOrdinaryReportTestWaitStatePending)
+		? MADOrdinaryReportTestMonotonicSeconds() : _resolvedTime;
+	[_lock unlock];
+	double elapsed = end - _startTime;
+	return elapsed > 0.0 ? elapsed : 0.0;
+}
+
+- (NSError *)failureErrorWithDocument:(MADocument *)document code:(NSInteger)code {
+	MADOrdinaryReportTestCompletionOutcome outcome = self.outcome;
+	NSString *completionState = MADOrdinaryReportTestCompletionStateName(outcome);
+	NSTimeInterval elapsed = self.elapsed;
+	NSTimeInterval limit = self.limit;
+	NSString *documentState = MADOrdinaryReportTestDocumentStateName(document.documentState);
+	NSString *publicationState = MADOrdinaryReportTestPublicationStateName(document.publicationLoadState);
+	NSString *cause = MADOrdinaryReportTestSanitizedCauseName(document.publicationLoadError);
+	NSString *message = [NSString stringWithFormat:
+		@"%@ failed: operation=%@; completion=%@; elapsed=%.6fs; limit=%.6fs; documentState=%@; publicationState=%@; cause=%@",
+		self.operation, self.operation, completionState, elapsed, limit, documentState, publicationState, cause];
+	NSDictionary<NSString *, id> *userInfo = @{
+		NSLocalizedDescriptionKey: message,
+		MADOrdinaryReportTestOperationKey: self.operation,
+		MADOrdinaryReportTestCompletionStateKey: completionState,
+		MADOrdinaryReportTestElapsedKey: @(elapsed),
+		MADOrdinaryReportTestLimitKey: @(limit),
+		MADOrdinaryReportTestDocumentStateKey: documentState,
+		MADOrdinaryReportTestPublicationStateKey: publicationState,
+		MADOrdinaryReportTestCauseKey: cause,
+	};
+	return [NSError errorWithDomain:MADOrdinaryReportTestErrorDomain code:code userInfo:userInfo];
+}
+
+@end
+
+typedef NS_ENUM(NSInteger, MADOrdinaryReportTestControlledMode) {
+	MADOrdinaryReportTestControlledModeSuccess = 0,
+	MADOrdinaryReportTestControlledModeFailure,
+	MADOrdinaryReportTestControlledModeDeferred,
+};
+
+/// Test-only seam for the real open/close helpers. It controls when UIDocument's
+/// completion arrives (YES, NO, never, or deferred for a late callback) without
+/// replacing the helper under test or the integration tests using real documents.
+@interface MADOrdinaryReportTestControlledDocument : MADocument
+@property (nonatomic, assign) MADOrdinaryReportTestControlledMode openMode;
+@property (nonatomic, assign) MADOrdinaryReportTestControlledMode closeMode;
+@property (nonatomic, assign) UIDocumentState simulatedDocumentState;
+@property (nonatomic, assign) MADDocumentPublicationLoadState simulatedPublicationLoadState;
+@property (nonatomic, assign) BOOL simulatedHasUnsavedChanges;
+@property (nonatomic, strong, nullable) NSError *simulatedPublicationLoadError;
+@property (nonatomic, copy, nullable) void (^closeRequestHook)(void);
+@property (nonatomic, readonly) NSUInteger openRequestCount;
+@property (nonatomic, readonly) NSUInteger closeRequestCount;
+@property (nonatomic, readonly) NSUInteger openCompletionDeliveries;
+@property (nonatomic, readonly) NSUInteger closeCompletionDeliveries;
+- (void)deliverPendingOpenCompletionWithSuccess:(BOOL)success;
+- (void)deliverPendingCloseCompletionWithSuccess:(BOOL)success;
+@end
+
+@interface MADOrdinaryReportTestControlledDocument ()
+@property (nonatomic, copy, nullable) void (^pendingOpenCompletion)(BOOL);
+@property (nonatomic, copy, nullable) void (^pendingCloseCompletion)(BOOL);
+@property (nonatomic, readwrite) NSUInteger openRequestCount;
+@property (nonatomic, readwrite) NSUInteger closeRequestCount;
+@property (nonatomic, readwrite) NSUInteger openCompletionDeliveries;
+@property (nonatomic, readwrite) NSUInteger closeCompletionDeliveries;
+@end
+
+@implementation MADOrdinaryReportTestControlledDocument
+
+- (instancetype)initWithFileURL:(NSURL *)url {
+	if (self = [super initWithFileURL:url]) {
+		_openMode = MADOrdinaryReportTestControlledModeSuccess;
+		_closeMode = MADOrdinaryReportTestControlledModeSuccess;
+		_simulatedDocumentState = UIDocumentStateClosed;
+		_simulatedPublicationLoadState = MADDocumentPublicationLoadStateMissing;
+	}
+	return self;
+}
+
+- (UIDocumentState)documentState {
+	return self.simulatedDocumentState;
+}
+
+- (MADDocumentPublicationLoadState)publicationLoadState {
+	return self.simulatedPublicationLoadState;
+}
+
+- (BOOL)hasUnsavedChanges {
+	return self.simulatedHasUnsavedChanges;
+}
+
+- (NSError *)publicationLoadError {
+	return self.simulatedPublicationLoadError;
+}
+
+- (void)openWithCompletionHandler:(void (^)(BOOL))completionHandler {
+	self.openRequestCount += 1;
+	switch (self.openMode) {
+		case MADOrdinaryReportTestControlledModeSuccess:
+			if (completionHandler) {
+				self.openCompletionDeliveries += 1;
+				completionHandler(YES);
+			}
+			break;
+		case MADOrdinaryReportTestControlledModeFailure:
+			if (completionHandler) {
+				self.openCompletionDeliveries += 1;
+				completionHandler(NO);
+			}
+			break;
+		case MADOrdinaryReportTestControlledModeDeferred:
+			self.pendingOpenCompletion = completionHandler;
+			break;
+	}
+}
+
+- (void)closeWithCompletionHandler:(void (^)(BOOL))completionHandler {
+	self.closeRequestCount += 1;
+	void (^hook)(void) = self.closeRequestHook;
+	if (hook != nil) hook();
+	switch (self.closeMode) {
+		case MADOrdinaryReportTestControlledModeSuccess:
+			if (completionHandler) {
+				self.closeCompletionDeliveries += 1;
+				completionHandler(YES);
+			}
+			break;
+		case MADOrdinaryReportTestControlledModeFailure:
+			if (completionHandler) {
+				self.closeCompletionDeliveries += 1;
+				completionHandler(NO);
+			}
+			break;
+		case MADOrdinaryReportTestControlledModeDeferred:
+			self.pendingCloseCompletion = completionHandler;
+			break;
+	}
+}
+
+- (void)deliverPendingOpenCompletionWithSuccess:(BOOL)success {
+	void (^completion)(BOOL) = self.pendingOpenCompletion;
+	self.pendingOpenCompletion = nil;
+	if (completion == nil) return;
+	self.openCompletionDeliveries += 1;
+	completion(success);
+}
+
+- (void)deliverPendingCloseCompletionWithSuccess:(BOOL)success {
+	void (^completion)(BOOL) = self.pendingCloseCompletion;
+	self.pendingCloseCompletion = nil;
+	if (completion == nil) return;
+	self.closeCompletionDeliveries += 1;
+	completion(success);
+}
+
+@end
+
+/// Records whether the refresh chain ever executed. The helper guard must refuse
+/// to enqueue or execute it after a failed open.
+@interface MADOrdinaryReportTestCountingRefresh : MADOperationRefresh
+@property (atomic, assign) BOOL startedExecution;
+@end
+
+@implementation MADOrdinaryReportTestCountingRefresh
+
+- (void)execute {
+	self.startedExecution = YES;
+	[self finish];
+}
+
+@end
+
 @interface MADOrdinaryReportTests : XCTestCase
 @property (nonatomic, strong) NSMutableArray<NSString *> *createdDirectories;
+@property (nonatomic, strong) NSMutableArray<MADocument *> *openedDocuments;
 @end
 
 static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSString *entity) {
@@ -204,9 +546,16 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 - (void)setUp {
 	[super setUp];
 	self.createdDirectories = [NSMutableArray array];
+	self.openedDocuments = [NSMutableArray array];
 }
 
 - (void)tearDown {
+	// Best-effort teardown for a test that returned early while a document was
+	// still open. Never waits, so a stalled close cannot hang the suite.
+	for (MADocument *document in [self.openedDocuments copy]) {
+		[document closeWithCompletionHandler:NULL];
+	}
+	self.openedDocuments = nil;
 	for (NSString *directory in self.createdDirectories) {
 		[[NSFileManager defaultManager] removeItemAtPath:directory error:NULL];
 	}
@@ -284,7 +633,7 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	}
 	NSError *sqlError = nil;
 	if (![self runSQLiteAtURL:sourceURL statements:statements error:&sqlError]) {
-		if (outError) *outError = sqlError ?: [NSError errorWithDomain:@"MADOrdinaryReportTests" code:1 userInfo:nil];
+		if (outError) *outError = sqlError ?: [NSError errorWithDomain:MADOrdinaryReportTestErrorDomain code:MADOrdinaryReportTestErrorFixtureSQL userInfo:nil];
 		return nil;
 	}
 	NSURL *madURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.mad"]];
@@ -367,37 +716,76 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	MADArchiveManager *writer = [[MADArchiveManager alloc] initWithFileWrapperURL:store.gutsURL archiveURL:madURL];
 	writer.composed = NO;
 	if (![writer archive:YES]) {
-		if (outError) *outError = [NSError errorWithDomain:@"MADOrdinaryReportTests" code:2 userInfo:nil];
+		if (outError) *outError = [NSError errorWithDomain:MADOrdinaryReportTestErrorDomain code:MADOrdinaryReportTestErrorFixtureArchive userInfo:nil];
 		return nil;
 	}
 	return madURL.path;
 }
 
-- (void)pumpUntil:(BOOL (^)(void))condition timeout:(NSTimeInterval)timeout {
-	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
-	while (!condition() && deadline.timeIntervalSinceNow > 0) {
+- (BOOL)pumpUntil:(BOOL (^)(void))condition timeout:(NSTimeInterval)timeout {
+	double deadline = MADOrdinaryReportTestMonotonicSeconds() + timeout;
+	while (!condition()) {
+		double remaining = deadline - MADOrdinaryReportTestMonotonicSeconds();
+		if (remaining <= 0.0) break;
+		NSTimeInterval slice = MIN(0.01, remaining);
 		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+								 beforeDate:[NSDate dateWithTimeIntervalSinceNow:slice]];
 	}
+	return condition();
 }
 
 - (BOOL)openDocument:(MADocument *)document error:(NSError **)outError {
-	__block BOOL done = NO;
-	__block BOOL success = NO;
-	[document openWithCompletionHandler:^(BOOL didOpen) {
-		success = didOpen;
-		done = YES;
-	}];
-	[self pumpUntil:^BOOL{ return done; } timeout:15.0];
-	if (!success && outError) {
-		*outError = [NSError errorWithDomain:@"MADOrdinaryReportTests" code:3
-									userInfo:@{NSLocalizedDescriptionKey: @"UIDocument could not open the report."}];
-	}
-	return success;
+	return [self openDocument:document timeout:15.0 error:outError];
 }
 
-- (MADOperationQueue *)startRefreshChainForDocument:(MADocument *)document
-								   refreshOperation:(MADOperationRefresh *)refresh {
+- (BOOL)openDocument:(MADocument *)document timeout:(NSTimeInterval)timeout error:(NSError **)outError {
+	MADOrdinaryReportTestOperationWaiter *waiter =
+		[[MADOrdinaryReportTestOperationWaiter alloc] initWithOperation:@"open" limit:timeout];
+	[document openWithCompletionHandler:^(BOOL didOpen) {
+		[waiter completeWithSuccess:didOpen];
+	}];
+	[waiter wait];
+	MADOrdinaryReportTestCompletionOutcome outcome = waiter.outcome;
+	if (outcome == MADOrdinaryReportTestCompletionSucceeded) {
+		if ([self.openedDocuments indexOfObjectIdenticalTo:document] == NSNotFound) {
+			[self.openedDocuments addObject:document];
+		}
+		if (outError) *outError = nil;
+		return YES;
+	}
+	[self.openedDocuments removeObjectIdenticalTo:document];
+	NSInteger code = outcome == MADOrdinaryReportTestCompletionRejected
+		? MADOrdinaryReportTestErrorOpenRejected
+		: MADOrdinaryReportTestErrorOpenTimedOut;
+	if (outError) *outError = [waiter failureErrorWithDocument:document code:code];
+	return NO;
+}
+
+- (NSError *)refreshPrerequisiteErrorForDocument:(MADocument *)document {
+	NSString *documentState = MADOrdinaryReportTestDocumentStateName(document.documentState);
+	NSString *publicationState = MADOrdinaryReportTestPublicationStateName(document.publicationLoadState);
+	NSString *message = [NSString stringWithFormat:
+		@"refresh not started: prerequisite open did not succeed; operation=refresh; completion=not-started; documentState=%@; publicationState=%@; cause=none observed",
+		documentState, publicationState];
+	return [NSError errorWithDomain:MADOrdinaryReportTestErrorDomain
+							   code:MADOrdinaryReportTestErrorRefreshPrerequisite
+						   userInfo:@{
+		NSLocalizedDescriptionKey: message,
+		MADOrdinaryReportTestOperationKey: @"refresh",
+		MADOrdinaryReportTestCompletionStateKey: @"not-started",
+		MADOrdinaryReportTestDocumentStateKey: documentState,
+		MADOrdinaryReportTestPublicationStateKey: publicationState,
+		MADOrdinaryReportTestCauseKey: @"none observed",
+	}];
+}
+
+- (BOOL)canStartRefreshForDocument:(MADocument *)document {
+	return document != nil && [self.openedDocuments indexOfObjectIdenticalTo:document] != NSNotFound;
+}
+
+- (nullable MADOperationQueue *)startRefreshChainForDocument:(MADocument *)document
+										   refreshOperation:(MADOperationRefresh *)refresh {
+	if (![self canStartRefreshForDocument:document]) return nil;
 	MADOperationRefreshInitializeMainDataTable *initializeTable =
 		[[MADOperationRefreshInitializeMainDataTable alloc] initWithDocument:document];
 	MADOperationRefreshInitialize *initialize =
@@ -414,6 +802,10 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 }
 
 - (BOOL)runRefreshChainForDocument:(MADocument *)document errors:(NSArray<NSError *> **)outErrors {
+	if (![self canStartRefreshForDocument:document]) {
+		if (outErrors) *outErrors = @[[self refreshPrerequisiteErrorForDocument:document]];
+		return NO;
+	}
 	MADOperationRefresh *refresh = [[MADOperationRefresh alloc] initWithDocument:document];
 	MADOperationQueue *queue = [self startRefreshChainForDocument:document refreshOperation:refresh];
 	[self pumpUntil:^BOOL{ return refresh.isFinished; } timeout:30.0];
@@ -422,11 +814,28 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	return refresh.isFinished && refresh.errors.count == 0 && !refresh.isCancelled;
 }
 
+- (BOOL)closeDocument:(MADocument *)document error:(NSError **)outError {
+	return [self closeDocument:document timeout:15.0 error:outError];
+}
 
-- (void)closeDocument:(MADocument *)document {
-	__block BOOL done = NO;
-	[document closeWithCompletionHandler:^(BOOL __unused success) { done = YES; }];
-	[self pumpUntil:^BOOL{ return done; } timeout:15.0];
+- (BOOL)closeDocument:(MADocument *)document timeout:(NSTimeInterval)timeout error:(NSError **)outError {
+	[self.openedDocuments removeObjectIdenticalTo:document];
+	MADOrdinaryReportTestOperationWaiter *waiter =
+		[[MADOrdinaryReportTestOperationWaiter alloc] initWithOperation:@"close" limit:timeout];
+	[document closeWithCompletionHandler:^(BOOL didClose) {
+		[waiter completeWithSuccess:didClose];
+	}];
+	[waiter wait];
+	MADOrdinaryReportTestCompletionOutcome outcome = waiter.outcome;
+	if (outcome == MADOrdinaryReportTestCompletionSucceeded) {
+		if (outError) *outError = nil;
+		return YES;
+	}
+	NSInteger code = outcome == MADOrdinaryReportTestCompletionRejected
+		? MADOrdinaryReportTestErrorCloseRejected
+		: MADOrdinaryReportTestErrorCloseTimedOut;
+	if (outError) *outError = [waiter failureErrorWithDocument:document code:code];
+	return NO;
 }
 
 - (nullable NSData *)manifestDataForCacheDirectory:(NSURL *)dir {
@@ -505,7 +914,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(path, @"fixture failed: %@", error);
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 
 	NSArray<NSError *> *errors = nil;
 	BOOL refreshed = [self runRefreshChainForDocument:document errors:&errors];
@@ -526,7 +939,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNil(document.pendingResult);
 	XCTAssertEqualObjects(document.currentResult.identifier, manifest[@"generation"]);
 
-	[document closeWithCompletionHandler:NULL];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 
@@ -540,7 +958,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(path, @"fixture failed: %@", error);
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
 	MADDataResult *refreshed = document.currentResult;
@@ -555,7 +977,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(amountKey, @"columns: %@", refreshed.columnKeys);
 	XCTAssertEqualObjects([self valueAtRow:0 column:amountKey forResult:refreshed], @1.5);
 	XCTAssertEqualObjects([self valueAtRow:1 column:amountKey forResult:refreshed], @3);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 
 	// The source is gone: reopening must read the verified generation alone.
 	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
@@ -563,7 +990,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtURL:sourceURL toURL:offlineURL error:NULL]);
 
 	MADocument *reopened = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:reopened error:&error], @"offline open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:reopened error:&error];
+		XCTAssertTrue(opened, @"offline open failed: %@", error);
+		if (!opened) return;
+	}
 	XCTAssertEqual(reopened.publicationLoadState, MADDocumentPublicationLoadStateVerified);
 	XCTAssertNil(reopened.publicationLoadError);
 	XCTAssertNotNil(reopened.currentResult, @"verified cache did not load");
@@ -578,7 +1009,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertEqualWithAccuracy(reopenedPublished.timeIntervalSince1970, published.timeIntervalSince1970, 1.0);
 	NSError *exportError = nil;
 	XCTAssertTrue([reopened verifyCurrentResultForExportWithError:&exportError], @"verified offline result refused export: %@", exportError);
-	[self closeDocument:reopened];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:reopened error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testSamePathSaveRestampKeepsResultVerifiedAndTimestamp {
@@ -588,7 +1024,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(path, @"fixture failed: %@", error);
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
 	XCTAssertTrue(document.resultVerified);
@@ -607,19 +1047,33 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertEqualObjects(manifest[@"generation"], generation);
 	XCTAssertEqualObjects(manifest[@"definitionSha256"], digestAfter);
 	XCTAssertEqualObjects([document publishedAtForResult:document.currentResult], published);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 
 	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
 	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtURL:sourceURL
 														 toURL:[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"offline.sqlite3"]]
 														 error:NULL]);
 	MADocument *reopened = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:reopened error:&error], @"reopen failed: %@", error);
+	{
+		BOOL opened = [self openDocument:reopened error:&error];
+		XCTAssertTrue(opened, @"reopen failed: %@", error);
+		if (!opened) return;
+	}
 	XCTAssertEqual(reopened.publicationLoadState, MADDocumentPublicationLoadStateVerified);
 	XCTAssertEqualObjects(reopened.currentResult.identifier, generation);
 	XCTAssertTrue(reopened.resultVerified);
 	XCTAssertNotNil([reopened publishedAtForResult:reopened.currentResult]);
-	[self closeDocument:reopened];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:reopened error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testDirtyRefreshStaysSessionOnlyAndLeavesDurablePublicationUntouched {
@@ -629,7 +1083,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(path, @"fixture failed: %@", error);
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"baseline refresh failed: %@", errors.firstObject);
 	XCTAssertTrue(document.resultVerified);
@@ -655,7 +1113,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:durableMap.path], @"durable stable map disappeared");
 	NSError *exportError = nil;
 	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"completed session result should remain usable: %@", exportError);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testSaveAsRebindsIdentityAndKeepsOriginalVerified {
@@ -665,7 +1128,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(path, @"fixture failed: %@", error);
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
 	NSData *originalBytes = [NSData dataWithContentsOfURL:madURL];
@@ -680,18 +1147,36 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNil(document.currentResult, @"Save As kept the old generation under the new identity");
 	XCTAssertEqual(document.publicationLoadState, MADDocumentPublicationLoadStateMissing);
 	XCTAssertFalse(document.resultVerified);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 
 	// The original identity keeps its verified publication for offline use.
 	MADocument *original = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:original error:&error], @"original reopen failed: %@", error);
+	{
+		BOOL opened = [self openDocument:original error:&error];
+		XCTAssertTrue(opened, @"original reopen failed: %@", error);
+		if (!opened) return;
+	}
 	XCTAssertEqual(original.publicationLoadState, MADDocumentPublicationLoadStateVerified);
 	XCTAssertEqualObjects(original.currentResult.identifier, originalGeneration);
-	[self closeDocument:original];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:original error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 
 	// The new identity starts without a result and builds its own publication.
 	MADocument *copy = [[MADocument alloc] initWithFileURL:copyURL];
-	XCTAssertTrue([self openDocument:copy error:&error], @"copy reopen failed: %@", error);
+	{
+		BOOL opened = [self openDocument:copy error:&error];
+		XCTAssertTrue(opened, @"copy reopen failed: %@", error);
+		if (!opened) return;
+	}
 	XCTAssertEqual(copy.publicationLoadState, MADDocumentPublicationLoadStateMissing);
 	XCTAssertNil(copy.currentResult);
 	errors = nil;
@@ -699,7 +1184,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertTrue(copy.resultVerified);
 	XCTAssertNotEqualObjects(copy.currentResult.identifier, originalGeneration);
 	XCTAssertEqual(copy.currentResult.numberOfRows, (NSUInteger)2);
-	[self closeDocument:copy];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:copy error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testExternalReplacementRefusesRefreshAndPreservesPriorPublication {
@@ -712,7 +1202,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(replacementPath, @"replacement fixture failed: %@", error);
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
 	MADDataResult *priorResult = document.currentResult;
@@ -732,7 +1226,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSError *exportError = nil;
 	XCTAssertFalse([document verifyCurrentResultForExportWithError:&exportError],
 				   @"a result for the replaced definition must not verify");
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testMissingCorruptAndLegacyCachesAreRefusedAndRefreshRecovers {
@@ -744,7 +1243,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 
 	// First use: no cache, no automatic network access.
 	MADocument *fresh = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:fresh error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:fresh error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	XCTAssertEqual(fresh.publicationLoadState, MADDocumentPublicationLoadStateMissing);
 	XCTAssertNil(fresh.currentResult);
 	NSError *missingError = nil;
@@ -755,7 +1258,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertTrue([self runRefreshChainForDocument:fresh errors:&errors], @"first refresh failed: %@", errors.firstObject);
 	XCTAssertTrue(fresh.resultVerified);
 	NSString *generation = fresh.currentResult.identifier;
-	[self closeDocument:fresh];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:fresh error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 
 	// A damaged modern receipt fails closed with an actionable message.
 	NSURL *cacheDirectory = fresh.urlDataTableCache.URLByDeletingLastPathComponent;
@@ -763,7 +1271,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSData *goodManifest = [NSData dataWithContentsOfURL:manifestURL];
 	XCTAssertTrue([[NSData dataWithBytes:"{" length:1] writeToURL:manifestURL options:NSDataWritingAtomic error:NULL]);
 	MADocument *corrupt = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:corrupt error:&error], @"corrupt open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:corrupt error:&error];
+		XCTAssertTrue(opened, @"corrupt open failed: %@", error);
+		if (!opened) return;
+	}
 	XCTAssertEqual(corrupt.publicationLoadState, MADDocumentPublicationLoadStateInvalid);
 	XCTAssertNil(corrupt.currentResult);
 	XCTAssertNotNil(corrupt.publicationLoadError);
@@ -774,7 +1286,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:corrupt errors:&errors], @"refresh over damaged receipt failed: %@", errors.firstObject);
 	XCTAssertTrue(corrupt.resultVerified);
-	[self closeDocument:corrupt];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:corrupt error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 
 	// A genuine pre-receipt stable map is obsolete, not silently revived.
 	XCTAssertNotNil(goodManifest);
@@ -790,7 +1307,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 		}
 	}
 	MADocument *legacy = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:legacy error:&error], @"legacy open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:legacy error:&error];
+		XCTAssertTrue(opened, @"legacy open failed: %@", error);
+		if (!opened) return;
+	}
 	XCTAssertEqual(legacy.publicationLoadState, MADDocumentPublicationLoadStateLegacy);
 	XCTAssertNil(legacy.currentResult, @"an obsolete legacy cache was read as current");
 	XCTAssertNotNil(legacy.publicationLoadError);
@@ -801,7 +1322,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSDictionary *manifest = nil;
 	XCTAssertEqual(MADPublicationReadReceiptWithParameters(legacy, nil, &manifest, &error), MADPublicationReceiptStateValid, @"%@", error);
 	XCTAssertNotEqualObjects(manifest[@"generation"], generation);
-	[self closeDocument:legacy];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:legacy error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 #pragma mark - In-flight refresh, saves and cancellation
@@ -814,7 +1340,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"baseline failed: %@", errors.firstObject);
 	MADDataResult *baseline = document.currentResult;
@@ -858,7 +1388,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertEqual(MADPublicationReadReceiptWithParameters(document, nil, &manifest, &error),
 				   MADPublicationReceiptStateValid, @"%@", error);
 	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:copyURL.path]);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testSamePathSaveDuringInFlightRefreshBindsNewDefinitionDigest {
@@ -869,7 +1404,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"baseline failed: %@", errors.firstObject);
 	XCTAssertTrue([self rewriteItemsSourceAtURL:sourceURL rowCount:3 error:&error], @"%@", error);
@@ -903,21 +1442,35 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSString *publishedDigest = MADPublicationFileSHA256(madURL);
 	XCTAssertEqualObjects(manifest[@"definitionSha256"], publishedDigest);
 	NSString *generation = document.currentResult.identifier;
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 
 	// Offline reopen proves the refresh bound the saved definition bytes.
 	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtURL:sourceURL
 														 toURL:[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"offline.sqlite3"]]
 														 error:NULL]);
 	MADocument *reopened = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:reopened error:&error], @"reopen failed: %@", error);
+	{
+		BOOL opened = [self openDocument:reopened error:&error];
+		XCTAssertTrue(opened, @"reopen failed: %@", error);
+		if (!opened) return;
+	}
 	XCTAssertEqual(reopened.publicationLoadState, MADDocumentPublicationLoadStateVerified);
 	XCTAssertEqualObjects(reopened.currentResult.identifier, generation);
 	XCTAssertEqual(reopened.currentResult.numberOfRows, (NSUInteger)3);
 	XCTAssertTrue(reopened.resultVerified);
 	NSError *exportError = nil;
 	XCTAssertTrue([reopened verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
-	[self closeDocument:reopened];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:reopened error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testCancelledRefreshKeepsPriorVerifiedPublicationAndCleansStaging {
@@ -928,7 +1481,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"baseline failed: %@", errors.firstObject);
 	MADDataResult *baseline = document.currentResult;
@@ -972,7 +1529,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 		if (stagedGeneration.length > 0 && [name containsString:stagedGeneration]) unexpected++;
 	}
 	XCTAssertEqual(unexpected, (NSUInteger)0, @"cancelled refresh left staging behind: %@", names);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 #pragma mark - Layout edits vs query changes, isolation, fresh process
@@ -985,7 +1547,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
 	MADDataResult *result = document.currentResult;
@@ -1169,7 +1735,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertFalse([document verifyCurrentResultForExportWithError:&staleError]);
 	XCTAssertEqual(staleError.code, MADocumentErrorResultStale);
 	XCTAssertEqualObjects([self manifestDataForDocument:document], manifestBefore);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testSecondDocumentInterleavedRefreshKeepsIdentityIsolated {
@@ -1182,8 +1753,16 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(pathB, @"fixture B failed: %@", error);
 	MADocument *documentA = [[MADocument alloc] initWithFileURL:[NSURL fileURLWithPath:pathA]];
 	MADocument *documentB = [[MADocument alloc] initWithFileURL:[NSURL fileURLWithPath:pathB]];
-	XCTAssertTrue([self openDocument:documentA error:&error], @"open A failed: %@", error);
-	XCTAssertTrue([self openDocument:documentB error:&error], @"open B failed: %@", error);
+	{
+		BOOL opened = [self openDocument:documentA error:&error];
+		XCTAssertTrue(opened, @"open A failed: %@", error);
+		if (!opened) return;
+	}
+	{
+		BOOL opened = [self openDocument:documentB error:&error];
+		XCTAssertTrue(opened, @"open B failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:documentA errors:&errors], @"baseline A failed: %@", errors.firstObject);
 	MADDataResult *baselineA = documentA.currentResult;
@@ -1217,8 +1796,18 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSError *exportError = nil;
 	XCTAssertTrue([documentA verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
 	XCTAssertTrue([documentB verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
-	[self closeDocument:documentA];
-	[self closeDocument:documentB];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:documentA error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:documentB error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (NSURL *)freshProcessDirectoryURL {
@@ -1238,7 +1827,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(path, @"fixture failed: %@", error);
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
 	XCTAssertTrue(document.resultVerified);
@@ -1248,7 +1841,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSString *amountKey = [self columnKeyContaining:@"amount" forResult:document.currentResult];
 	NSNumber *firstAmount = [self valueAtRow:0 column:amountKey forResult:document.currentResult];
 	NSUInteger expectedRows = document.currentResult.numberOfRows;
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 
 	// Remove the source so the second test process can only reopen offline.
 	NSURL *sourceURL = [NSURL fileURLWithPath:[directoryPath stringByAppendingPathComponent:@"items.sqlite3"]];
@@ -1275,7 +1873,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSURL *madURL = [directory URLByAppendingPathComponent:@"items.mad"];
 	NSError *error = nil;
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"fresh-process offline open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"fresh-process offline open failed: %@", error);
+		if (!opened) return;
+	}
 	XCTAssertEqual(document.publicationLoadState, MADDocumentPublicationLoadStateVerified);
 	XCTAssertNil(document.publicationLoadError);
 	XCTAssertTrue(document.resultVerified);
@@ -1290,7 +1892,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertEqualObjects([self valueAtRow:0 column:amountKey forResult:document.currentResult], marker[@"firstAmount"]);
 	NSError *exportError = nil;
 	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 	[[NSFileManager defaultManager] removeItemAtURL:directory error:NULL];
 }
 
@@ -1308,7 +1915,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"items.sqlite3"]];
 	MADTestPausedPinDocument *document = [[MADTestPausedPinDocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"baseline failed: %@", errors.firstObject);
 	MADDataResult *baseline = document.currentResult;
@@ -1381,7 +1992,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotEqualObjects(document.currentResult.identifier, baselineGeneration);
 	XCTAssertEqual(document.currentResult.numberOfRows, (NSUInteger)3);
 	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 // The publication manifest installed after commit must be the one captured while
@@ -1393,7 +2009,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(path, @"fixture failed: %@", error);
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	MADTestManifestSwapDocument *document = [[MADTestManifestSwapDocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	document.swapManifestInCommitObserver = YES;
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
@@ -1410,7 +2030,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertEqualObjects(((NSDictionary *)diskManifest)[@"generation"], @"EXTERNAL-REPLACED-GENERATION",
 						  @"commit observer did not replace the receipt");
 	XCTAssertNotNil([document publishedAtForResult:result]);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testParameterAndTypedBindingChangesInvalidateVerification {
@@ -1420,7 +2045,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(path, @"fixture failed: %@", error);
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSUInteger queryRevision = document.storeContext.queryChangeRevision;
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
@@ -1467,7 +2096,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	document.publicationParameterValues = nil;
 	XCTAssertTrue(document.resultVerified);
 	XCTAssertTrue([document verifyCurrentResultForExportWithError:&exportError], @"%@", exportError);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testRowSemanticsFingerprintDistinguishesTypedAndDelimitedBindings {
@@ -1476,7 +2110,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSString *path = [self buildItemsReportInDirectory:directory rowCount:1 error:&error];
 	XCTAssertNotNil(path, @"fixture failed: %@", error);
 	MADocument *document = [[MADocument alloc] initWithFileURL:[NSURL fileURLWithPath:path]];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSDictionary *first = @{ @"a": @"x\ny=z", @"b": @(1) };
 	NSDictionary *reordered = @{ @"b": @(1), @"a": @"x\ny=z" };
 	NSString *base = MADPublicationRowSemanticsFingerprint(document, first);
@@ -1512,7 +2150,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	NSString *changedPredicate = MADPublicationRowSemanticsFingerprint(document, first);
 	XCTAssertNotEqualObjects(withPredicate, changedPredicate,
 							  @"a predicate literal change kept the same row-semantics identity");
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testUnboundAndInvalidFieldBindingsAreIncompleteDesignPreview {
@@ -1522,7 +2165,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertNotNil(path, @"fixture failed: %@", error);
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
 	NSData *manifestBefore = [self manifestDataForDocument:document];
@@ -1570,7 +2217,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertTrue(document.isDesignPreviewMode);
 	XCTAssertFalse(document.resultVerified);
 	XCTAssertEqualObjects([self manifestDataForDocument:document], manifestBefore);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 - (void)testLegitimateNullEmptyAndZeroValuesAreNotMissingFields {
@@ -1590,7 +2242,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	XCTAssertTrue(updated, @"%@", error);
 	NSURL *madURL = [NSURL fileURLWithPath:path];
 	MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-	XCTAssertTrue([self openDocument:document error:&error], @"open failed: %@", error);
+	{
+		BOOL opened = [self openDocument:document error:&error];
+		XCTAssertTrue(opened, @"open failed: %@", error);
+		if (!opened) return;
+	}
 	NSArray<NSError *> *errors = nil;
 	XCTAssertTrue([self runRefreshChainForDocument:document errors:&errors], @"refresh failed: %@", errors.firstObject);
 	XCTAssertTrue(document.resultVerified);
@@ -1633,7 +2289,12 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 								@"numeric zero rendered blank: %@", texts);
 	XCTAssertTrue([texts containsObject:@"1"], @"id value 1 missing: %@", texts);
 	XCTAssertTrue([texts containsObject:@"2"], @"id value 2 missing: %@", texts);
-	[self closeDocument:document];
+	{
+		NSError *closeError = nil;
+		BOOL closed = [self closeDocument:document error:&closeError];
+		XCTAssertTrue(closed, @"close failed: %@", closeError);
+		if (!closed) return;
+	}
 }
 
 #pragma mark - R1.0D3D verified export eligibility
@@ -1661,16 +2322,29 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 		if (path == nil) continue;
 		NSURL *madURL = [NSURL fileURLWithPath:path];
 		MADocument *seed = [[MADocument alloc] initWithFileURL:madURL];
-		XCTAssertTrue([self openDocument:seed error:&error], @"%@: open failed: %@", variant[@"name"], error);
+		{
+			BOOL opened = [self openDocument:seed error:&error];
+			XCTAssertTrue(opened, @"%@: open failed: %@", variant[@"name"], error);
+			if (!opened) continue;
+		}
 		XCTAssertTrue([self runRefreshChainForDocument:seed errors:NULL], @"%@: refresh failed", variant[@"name"]);
 		NSString *generation = seed.currentResult.identifier;
-		[self closeDocument:seed];
+		{
+			NSError *closeError = nil;
+			BOOL closed = [self closeDocument:seed error:&closeError];
+			XCTAssertTrue(closed, @"close failed: %@", closeError);
+			if (!closed) continue;
+		}
 
 		// Reopen the published report: the previous cached page is verified and
 		// exportable in the ordinary workflow before an unsupported publication
 		// replaces the receipt underneath it.
 		MADocument *document = [[MADocument alloc] initWithFileURL:madURL];
-		XCTAssertTrue([self openDocument:document error:&error], @"%@: reopen failed: %@", variant[@"name"], error);
+		{
+			BOOL opened = [self openDocument:document error:&error];
+			XCTAssertTrue(opened, @"%@: reopen failed: %@", variant[@"name"], error);
+			if (!opened) continue;
+		}
 		MADDataResult *priorResult = document.currentResult;
 		XCTAssertNotNil(priorResult, @"%@: previous cached page missing", variant[@"name"]);
 		XCTAssertEqualObjects(priorResult.identifier, generation);
@@ -1736,8 +2410,290 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 		XCTAssertEqualObjects([NSData dataWithContentsOfURL:previewURL], sentinel,
 							  @"%@: print refusal did not touch preview.pdf", variant[@"name"]);
 		[[NSFileManager defaultManager] removeItemAtURL:previewURL error:NULL];
-		[self closeDocument:document];
+		{
+			NSError *closeError = nil;
+			BOOL closed = [self closeDocument:document error:&closeError];
+			XCTAssertTrue(closed, @"close failed: %@", closeError);
+			if (!closed) continue;
+		}
 	}
+}
+
+#pragma mark - Test helper completion handling and diagnostics
+
+- (void)testHelperOpenAndCloseCompletionYESReportSuccess {
+	NSString *directory = [self newTemporaryDirectory];
+	NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"controlled.mad"]];
+	MADOrdinaryReportTestControlledDocument *document =
+		[[MADOrdinaryReportTestControlledDocument alloc] initWithFileURL:url];
+	document.openMode = MADOrdinaryReportTestControlledModeSuccess;
+	document.closeMode = MADOrdinaryReportTestControlledModeSuccess;
+	document.simulatedDocumentState = UIDocumentStateNormal;
+	NSError *error = [NSError errorWithDomain:@"MADOrdinaryReportTestPrecondition" code:99 userInfo:nil];
+	BOOL opened = [self openDocument:document timeout:5.0 error:&error];
+	XCTAssertTrue(opened, @"open failed for completion YES: %@", error);
+	XCTAssertNil(error, @"successful open did not clear the out error: %@", error);
+	XCTAssertEqual(document.openRequestCount, (NSUInteger)1);
+	XCTAssertEqual(document.openCompletionDeliveries, (NSUInteger)1);
+	XCTAssertTrue([self canStartRefreshForDocument:document],
+				  @"successful open did not register the open prerequisite");
+
+	NSError *closeError = [NSError errorWithDomain:@"MADOrdinaryReportTestPrecondition" code:100 userInfo:nil];
+	BOOL closed = [self closeDocument:document timeout:5.0 error:&closeError];
+	XCTAssertTrue(closed, @"close failed for completion YES: %@", closeError);
+	XCTAssertNil(closeError, @"successful close did not clear the out error: %@", closeError);
+	XCTAssertEqual(document.closeRequestCount, (NSUInteger)1);
+	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)1);
+	XCTAssertFalse([self canStartRefreshForDocument:document],
+				   @"successful close left the document eligible for refresh");
+}
+
+- (void)testHelperOpenCompletionNOReportsRejectionAndSanitizedCause {
+	NSString *directory = [self newTemporaryDirectory];
+	NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"controlled.mad"]];
+	MADOrdinaryReportTestControlledDocument *document =
+		[[MADOrdinaryReportTestControlledDocument alloc] initWithFileURL:url];
+	document.openMode = MADOrdinaryReportTestControlledModeFailure;
+	document.simulatedDocumentState = UIDocumentStateClosed | UIDocumentStateSavingError;
+	document.simulatedPublicationLoadState = MADDocumentPublicationLoadStateInvalid;
+	NSString *privatePath = [directory stringByAppendingPathComponent:@"private.sqlite3"];
+	document.simulatedPublicationLoadError = [NSError errorWithDomain:@"MADOrdinaryTestCause" code:42
+		userInfo:@{ NSLocalizedDescriptionKey:
+			[NSString stringWithFormat:@"failed to read %@ password=hunter2", privatePath] }];
+	NSError *error = nil;
+	BOOL opened = [self openDocument:document timeout:5.0 error:&error];
+	XCTAssertFalse(opened, @"open accepted completion NO");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADOrdinaryReportTestErrorDomain);
+	XCTAssertEqual(error.code, (NSInteger)MADOrdinaryReportTestErrorOpenRejected);
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestOperationKey], @"open");
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestCompletionStateKey], @"completed-NO");
+	XCTAssertEqualWithAccuracy([error.userInfo[MADOrdinaryReportTestLimitKey] doubleValue], 5.0, 1e-9);
+	double elapsed = [error.userInfo[MADOrdinaryReportTestElapsedKey] doubleValue];
+	XCTAssertGreaterThanOrEqual(elapsed, 0.0);
+	XCTAssertLessThan(elapsed, 5.0);
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestDocumentStateKey], @"closed|savingError");
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestPublicationStateKey], @"invalid");
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestCauseKey], @"domain=MADOrdinaryTestCause code=42");
+	NSString *description = error.localizedDescription;
+	XCTAssertTrue([description containsString:@"operation=open"]);
+	XCTAssertTrue([description containsString:@"completion=completed-NO"]);
+	XCTAssertTrue([description containsString:@"limit=5.000000s"]);
+	XCTAssertTrue([description containsString:@"documentState=closed|savingError"]);
+	XCTAssertTrue([description containsString:@"publicationState=invalid"]);
+	XCTAssertTrue([description containsString:@"cause=domain=MADOrdinaryTestCause code=42"]);
+	XCTAssertFalse([description containsString:directory], @"diagnostic exposed a private path: %@", description);
+	XCTAssertFalse([description containsString:@"hunter2"], @"diagnostic exposed a credential: %@", description);
+	XCTAssertEqual(document.openCompletionDeliveries, (NSUInteger)1);
+	XCTAssertFalse([self canStartRefreshForDocument:document],
+				   @"a rejected open left the document eligible for refresh");
+}
+
+- (void)testHelperOpenMissingCompletionTimesOutAndLateCallbackCannotSatisfyNextOperation {
+	NSString *directory = [self newTemporaryDirectory];
+	NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"controlled.mad"]];
+	MADOrdinaryReportTestControlledDocument *document =
+		[[MADOrdinaryReportTestControlledDocument alloc] initWithFileURL:url];
+	document.openMode = MADOrdinaryReportTestControlledModeDeferred;
+	document.closeMode = MADOrdinaryReportTestControlledModeDeferred;
+	document.simulatedDocumentState = UIDocumentStateClosed;
+	document.simulatedPublicationLoadState = MADDocumentPublicationLoadStateMissing;
+	NSError *error = nil;
+	BOOL opened = [self openDocument:document timeout:0.05 error:&error];
+	XCTAssertFalse(opened, @"open accepted a missing completion");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADOrdinaryReportTestErrorDomain);
+	XCTAssertEqual(error.code, (NSInteger)MADOrdinaryReportTestErrorOpenTimedOut);
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestOperationKey], @"open");
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestCompletionStateKey], @"missing-by-deadline");
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestLimitKey], @0.05);
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestDocumentStateKey], @"closed");
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestPublicationStateKey], @"missing");
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestCauseKey], @"none observed");
+	double elapsed = [error.userInfo[MADOrdinaryReportTestElapsedKey] doubleValue];
+	XCTAssertGreaterThanOrEqual(elapsed, 0.05 - 1e-6);
+	XCTAssertLessThan(elapsed, 5.0);
+	XCTAssertEqual(document.openRequestCount, (NSUInteger)1);
+	XCTAssertEqual(document.openCompletionDeliveries, (NSUInteger)0);
+	XCTAssertFalse([self canStartRefreshForDocument:document],
+				   @"a timed-out open left the document eligible for refresh");
+
+	// The first operation's completion arrives while the next operation is waiting.
+	__weak MADOrdinaryReportTestControlledDocument *weakDocument = document;
+	document.closeRequestHook = ^{
+		MADOrdinaryReportTestControlledDocument *strongDocument = weakDocument;
+		[strongDocument deliverPendingOpenCompletionWithSuccess:YES];
+	};
+	NSError *closeError = nil;
+	BOOL closed = [self closeDocument:document timeout:0.05 error:&closeError];
+	document.closeRequestHook = nil;
+	XCTAssertEqual(document.openCompletionDeliveries, (NSUInteger)1);
+	XCTAssertFalse(closed, @"a late open completion satisfied the following close");
+	XCTAssertNotNil(closeError);
+	XCTAssertEqualObjects(closeError.domain, MADOrdinaryReportTestErrorDomain);
+	XCTAssertEqual(closeError.code, (NSInteger)MADOrdinaryReportTestErrorCloseTimedOut);
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestOperationKey], @"close");
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestCompletionStateKey], @"missing-by-deadline");
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestLimitKey], @0.05);
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestDocumentStateKey], @"closed");
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestPublicationStateKey], @"missing");
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestCauseKey], @"none observed");
+	double closeElapsed = [closeError.userInfo[MADOrdinaryReportTestElapsedKey] doubleValue];
+	XCTAssertGreaterThanOrEqual(closeElapsed, 0.05 - 1e-6);
+	XCTAssertLessThan(closeElapsed, 5.0);
+	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)0);
+
+	// The earlier timeout report stays unchanged after the late callback.
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestCompletionStateKey], @"missing-by-deadline");
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestCauseKey], @"none observed");
+
+	// A close completion after its deadline is ignored safely and changes nothing.
+	[document deliverPendingCloseCompletionWithSuccess:YES];
+	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)1);
+	XCTAssertEqual(closeError.code, (NSInteger)MADOrdinaryReportTestErrorCloseTimedOut);
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestCompletionStateKey], @"missing-by-deadline");
+	XCTAssertEqualObjects(error.userInfo[MADOrdinaryReportTestCompletionStateKey], @"missing-by-deadline");
+}
+
+- (void)testHelperCloseCompletionNOReportsRejection {
+	NSString *directory = [self newTemporaryDirectory];
+	NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"controlled.mad"]];
+	MADOrdinaryReportTestControlledDocument *document =
+		[[MADOrdinaryReportTestControlledDocument alloc] initWithFileURL:url];
+	document.openMode = MADOrdinaryReportTestControlledModeSuccess;
+	document.closeMode = MADOrdinaryReportTestControlledModeFailure;
+	document.simulatedDocumentState = UIDocumentStateClosed | UIDocumentStateInConflict;
+	document.simulatedPublicationLoadState = MADDocumentPublicationLoadStateLegacy;
+	NSError *error = nil;
+	BOOL opened = [self openDocument:document timeout:5.0 error:&error];
+	XCTAssertTrue(opened, @"open failed: %@", error);
+	XCTAssertNil(error);
+	NSError *closeError = nil;
+	BOOL closed = [self closeDocument:document timeout:5.0 error:&closeError];
+	XCTAssertFalse(closed, @"close accepted completion NO");
+	XCTAssertNotNil(closeError);
+	XCTAssertEqualObjects(closeError.domain, MADOrdinaryReportTestErrorDomain);
+	XCTAssertEqual(closeError.code, (NSInteger)MADOrdinaryReportTestErrorCloseRejected);
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestOperationKey], @"close");
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestCompletionStateKey], @"completed-NO");
+	XCTAssertEqualWithAccuracy([closeError.userInfo[MADOrdinaryReportTestLimitKey] doubleValue], 5.0, 1e-9);
+	double elapsed = [closeError.userInfo[MADOrdinaryReportTestElapsedKey] doubleValue];
+	XCTAssertGreaterThanOrEqual(elapsed, 0.0);
+	XCTAssertLessThan(elapsed, 5.0);
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestDocumentStateKey], @"closed|inConflict");
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestPublicationStateKey], @"legacy");
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestCauseKey], @"none observed");
+	NSString *description = closeError.localizedDescription;
+	XCTAssertTrue([description containsString:@"operation=close"]);
+	XCTAssertTrue([description containsString:@"completion=completed-NO"]);
+	XCTAssertTrue([description containsString:@"documentState=closed|inConflict"]);
+	XCTAssertTrue([description containsString:@"publicationState=legacy"]);
+	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)1);
+	XCTAssertFalse([self canStartRefreshForDocument:document],
+				   @"a rejected close left the document eligible for refresh");
+}
+
+- (void)testHelperCloseMissingCompletionTimesOutAndLateCallbackIsIgnored {
+	NSString *directory = [self newTemporaryDirectory];
+	NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"controlled.mad"]];
+	MADOrdinaryReportTestControlledDocument *document =
+		[[MADOrdinaryReportTestControlledDocument alloc] initWithFileURL:url];
+	document.openMode = MADOrdinaryReportTestControlledModeSuccess;
+	document.closeMode = MADOrdinaryReportTestControlledModeDeferred;
+	document.simulatedDocumentState = UIDocumentStateNormal;
+	document.simulatedPublicationLoadState = MADDocumentPublicationLoadStateVerified;
+	NSError *error = nil;
+	BOOL opened = [self openDocument:document timeout:5.0 error:&error];
+	XCTAssertTrue(opened, @"open failed: %@", error);
+	NSError *closeError = nil;
+	BOOL closed = [self closeDocument:document timeout:0.05 error:&closeError];
+	XCTAssertFalse(closed, @"close accepted a missing completion");
+	XCTAssertNotNil(closeError);
+	XCTAssertEqualObjects(closeError.domain, MADOrdinaryReportTestErrorDomain);
+	XCTAssertEqual(closeError.code, (NSInteger)MADOrdinaryReportTestErrorCloseTimedOut);
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestOperationKey], @"close");
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestCompletionStateKey], @"missing-by-deadline");
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestLimitKey], @0.05);
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestDocumentStateKey], @"normal");
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestPublicationStateKey], @"verified");
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestCauseKey], @"none observed");
+	double elapsed = [closeError.userInfo[MADOrdinaryReportTestElapsedKey] doubleValue];
+	XCTAssertGreaterThanOrEqual(elapsed, 0.05 - 1e-6);
+	XCTAssertLessThan(elapsed, 5.0);
+	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)0);
+
+	[document deliverPendingCloseCompletionWithSuccess:YES];
+	XCTAssertEqual(document.closeCompletionDeliveries, (NSUInteger)1);
+	XCTAssertEqual(closeError.code, (NSInteger)MADOrdinaryReportTestErrorCloseTimedOut);
+	XCTAssertEqualObjects(closeError.userInfo[MADOrdinaryReportTestCompletionStateKey], @"missing-by-deadline");
+
+	// A late close completion cannot satisfy the next open operation.
+	document.openMode = MADOrdinaryReportTestControlledModeDeferred;
+	NSError *nextOpenError = nil;
+	BOOL nextOpened = [self openDocument:document timeout:0.05 error:&nextOpenError];
+	XCTAssertFalse(nextOpened, @"a late close completion satisfied the next open");
+	XCTAssertNotNil(nextOpenError);
+	XCTAssertEqual(nextOpenError.code, (NSInteger)MADOrdinaryReportTestErrorOpenTimedOut);
+	XCTAssertEqualObjects(nextOpenError.userInfo[MADOrdinaryReportTestOperationKey], @"open");
+	XCTAssertEqualObjects(nextOpenError.userInfo[MADOrdinaryReportTestCompletionStateKey], @"missing-by-deadline");
+	XCTAssertEqual(document.openRequestCount, (NSUInteger)2);
+	XCTAssertEqual(document.openCompletionDeliveries, (NSUInteger)1);
+}
+
+- (void)testFailedOpenRefusesRefreshChainForRejectionAndTimeout {
+	NSString *directory = [self newTemporaryDirectory];
+
+	MADOrdinaryReportTestControlledDocument *rejected =
+		[[MADOrdinaryReportTestControlledDocument alloc]
+			initWithFileURL:[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"rejected.mad"]]];
+	rejected.openMode = MADOrdinaryReportTestControlledModeFailure;
+	rejected.simulatedDocumentState = UIDocumentStateClosed;
+	NSError *openError = nil;
+	BOOL rejectedOpened = [self openDocument:rejected timeout:5.0 error:&openError];
+	XCTAssertFalse(rejectedOpened);
+	XCTAssertEqual(openError.code, (NSInteger)MADOrdinaryReportTestErrorOpenRejected);
+	MADOrdinaryReportTestCountingRefresh *rejectedRefresh =
+		[[MADOrdinaryReportTestCountingRefresh alloc] initWithDocument:rejected];
+	MADOperationQueue *rejectedQueue =
+		[self startRefreshChainForDocument:rejected refreshOperation:rejectedRefresh];
+	XCTAssertNil(rejectedQueue, @"a rejected open started the refresh chain");
+	XCTAssertFalse(rejectedRefresh.startedExecution, @"a rejected open executed refresh work");
+	NSArray<NSError *> *errors = nil;
+	XCTAssertFalse([self runRefreshChainForDocument:rejected errors:&errors],
+				   @"a rejected open ran a refresh chain");
+	XCTAssertEqual(errors.count, (NSUInteger)1);
+	XCTAssertEqualObjects(errors.firstObject.domain, MADOrdinaryReportTestErrorDomain);
+	XCTAssertEqual(errors.firstObject.code, (NSInteger)MADOrdinaryReportTestErrorRefreshPrerequisite);
+	NSString *rejectedMessage = errors.firstObject.localizedDescription;
+	XCTAssertTrue([rejectedMessage containsString:@"refresh not started"]);
+	XCTAssertTrue([rejectedMessage containsString:@"operation=refresh"]);
+	XCTAssertTrue([rejectedMessage containsString:@"documentState=closed"]);
+	XCTAssertTrue([rejectedMessage containsString:@"cause=none observed"]);
+	XCTAssertFalse(rejectedRefresh.startedExecution, @"refresh executed after the guard refused it");
+
+	MADOrdinaryReportTestControlledDocument *timedOut =
+		[[MADOrdinaryReportTestControlledDocument alloc]
+			initWithFileURL:[NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"timedout.mad"]]];
+	timedOut.openMode = MADOrdinaryReportTestControlledModeDeferred;
+	timedOut.simulatedDocumentState = UIDocumentStateClosed;
+	openError = nil;
+	BOOL timedOutOpened = [self openDocument:timedOut timeout:0.05 error:&openError];
+	XCTAssertFalse(timedOutOpened);
+	XCTAssertEqual(openError.code, (NSInteger)MADOrdinaryReportTestErrorOpenTimedOut);
+	MADOrdinaryReportTestCountingRefresh *timedOutRefresh =
+		[[MADOrdinaryReportTestCountingRefresh alloc] initWithDocument:timedOut];
+	XCTAssertNil([self startRefreshChainForDocument:timedOut refreshOperation:timedOutRefresh],
+				 @"a timed-out open started the refresh chain");
+	XCTAssertFalse(timedOutRefresh.startedExecution);
+	[timedOut deliverPendingOpenCompletionWithSuccess:YES];
+	XCTAssertNil([self startRefreshChainForDocument:timedOut refreshOperation:timedOutRefresh],
+				 @"a late open completion made the refresh chain start");
+	XCTAssertFalse(timedOutRefresh.startedExecution);
+	errors = nil;
+	XCTAssertFalse([self runRefreshChainForDocument:timedOut errors:&errors],
+				   @"a timed-out open ran a refresh chain");
+	XCTAssertEqual(errors.count, (NSUInteger)1);
+	XCTAssertEqual(errors.firstObject.code, (NSInteger)MADOrdinaryReportTestErrorRefreshPrerequisite);
 }
 
 @end
