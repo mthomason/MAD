@@ -2292,9 +2292,10 @@ snapshot.
 On branch `feat/r10d4-receipt-v3-writer` (base merged master
 `82eb191ad0b2633e9c34e00c13e7c53f229c8264`, which includes PR #163;
 implementation commit `8dca369d4ba121089cc676edb6d08c8a476bc591`; test-only
-harness portable-sleep fix `0cdd60777`; Windows local source path
-canonicalization `b0e9c7f9ea888eb21d392fb624e492c6e1187170`; review-ready, not
-merged), the internal receipt-v3 writer and publication commit lifecycle are
+harness portability/determinism fixes `0cdd60777` and `5d499d6ac`; Windows
+local source path canonicalization and Windows writer sharing/peak-RSS fixes
+`b0e9c7f9ea888eb21d392fb624e492c6e1187170` and
+`a18a8dcf9b04e4301f31cd4f5e4b2c83318a66a4`; review-ready, not merged), the internal receipt-v3 writer and publication commit lifecycle are
 implemented under the owner's approval of DESIGN-014 §11 items 1, 4 and 7
 only. No persistent wire/storage schema, public response field, native UI
 workflow or production activation is changed.
@@ -2365,9 +2366,13 @@ workflow or production activation is changed.
   drive-letter case) produced different D3C source-context digests and opaque
   source identities; canonical local-path normalization in
   `MADExecutionDefinition` now yields one identity. Test-only harness updates
-  replace POSIX-only `usleep` with portable `NSThread` sleeping and route
-  spawned writer output through files with UTF-8 test streams so Windows pipe
-  buffers and console encodings cannot deadlock interlocks or diagnostics.
+  replace POSIX-only `usleep` with portable `NSThread` sleeping, route spawned
+  writer output through files with UTF-8 test streams, use a monotonic
+  cancellation clock and an `NSFileHandle` candidate mutation that records
+  applied status so Windows pipe buffers, console encodings and GNUstep's
+  coarse uptime cannot deadlock or skip interlocks; retained Windows staging
+  descriptors use explicit `_SH_DENYNO` sharing and the harness reports
+  Windows peak working-set memory via `K32GetProcessMemoryInfo`.
 - **Acceptance evidence.** Independent acceptance tests in
   `CLI/Tests/run-result-integrity-r10d4-tests.py` compute canonical receipt
   bytes, metadata digests, parameter declaration/value HMACs, map/row
@@ -2383,8 +2388,15 @@ workflow or production activation is changed.
   native macOS `MADTests` passes 1,030 tests/0 failures, iOS Simulator
   `MADTests` passes 1,100 tests/0 failures and the native macOS app smoke test
   reports 80 PASS/0 FAIL. The clean Linux full gate (`./Linux/build.sh` from
-  head `2c3e63488`) passes 138/138 ctest tests with 0 failures (9 existing
-  documented NEED skips). Full multi-GB scaling on Apple M4
+  head `1fc224157`) passes 138/138 ctest tests with 0 failures (9 existing
+  documented NEED skips). On Windows (clean source content of `a18a8dcf9` for
+  engine/native and final harness `5d499d6ac`), the engine/native build reports
+  `BUILD OK` for 138 executables with 0 failures (137 MADTEST suites, 1,734
+  tests, 0 failed, 56 existing skips, 13 existing needs); the independent
+  R1.0D4 suite passes 99/0 with the documented `fcntl` lock-timeout skip and
+  small scaling passes 5/0 (3,000 rows, 52,142,080-byte row file, 0.934 s
+  preparation, 35.3 ms lock hold, 49,184 KiB peak RSS, cancellation
+  preparation 0.149 s; 40-logical-CPU Windows workstation). Full multi-GB scaling on Apple M4
   (10-core, 16 GiB, macOS 26.7.5) with 135,000 rows and 2,350,178,304-byte row
   files measured preparation 1.219–1.259 s, lock wait 0.32 ms, lock hold
   1.92–2.03 ms and peak RSS 37,248–37,280 KiB across two runs; a paused

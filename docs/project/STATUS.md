@@ -432,7 +432,7 @@ cooperative cancellation/test synchronization).
 - **R1.0D4 internal receipt-v3 writer and publication lifecycle (review-ready
   on branch `feat/r10d4-receipt-v3-writer`; base merged master `82eb191ad`,
   which includes PR #163; implementation commit `8dca369d4`; tested source
-  `b0e9c7f9e`; PR open, not merged).** The internal engine writer is reached at real refresh, session
+  `5d499d6ac`; PR open, not merged).** The internal engine writer is reached at real refresh, session
   preview/save and promotion entry points only through the test-only compiled
   `mad-verified-delivery-harness` trusted provider; shipping builds still
   emit/read v1/v2 and refuse v3 without fallback and expose no selector,
@@ -454,7 +454,10 @@ cooperative cancellation/test synchronization).
   canonicalization for D3C source-context identity. Public activation, shipping v3 reader coverage,
   safe rendering/verified bypass, invalid-result withdrawal, context/legacy
   policy and platform gaps remain outstanding. Evidence is in the PR, its
-  sanitized artifacts and the private engineering review.
+  sanitized artifacts and the private engineering review. Windows clean-source
+  engine/native verification (138 executables, 1,734 native tests, 0 failures),
+  R1.0D4 Windows suite (99/0 with the documented `fcntl` lock-timeout skip) and
+  small Windows scaling (5/0) also pass.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in
