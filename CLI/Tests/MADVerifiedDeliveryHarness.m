@@ -2732,8 +2732,11 @@ static NSDictionary *MADHarnessRunRenderOperation(NSDictionary *docSpec,
 		NSString *trace = [NSString stringWithContentsOfFile:tracePath encoding:NSUTF8StringEncoding error:NULL];
 		if (trace != nil) {
 			NSMutableArray *lines = [NSMutableArray array];
+			NSCharacterSet *newlines = [NSCharacterSet newlineCharacterSet];
 			for (NSString *line in [trace componentsSeparatedByString:@"\n"]) {
-				if (line.length > 0) [lines addObject:line];
+				// Windows CRT text mode may write CRLF; expose identical events.
+				NSString *trimmed = [line stringByTrimmingCharactersInSet:newlines];
+				if (trimmed.length > 0) [lines addObject:trimmed];
 			}
 			record[@"layoutTrace"] = lines;
 		}

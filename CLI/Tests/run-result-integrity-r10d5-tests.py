@@ -1096,32 +1096,37 @@ def section_identity_and_ownership(mad: d3b.Mad, harness: d4.Harness, work: Path
     session_spec_path = b6a.case / "session-spec.json"
     session_report = b6a.case / "session-report.json"
     session_spec_path.write_text(json.dumps(session_spec), encoding="utf-8")
+    # GNUstep logs to stderr; an undrained pipe deadlocks the session on Windows.
+    ses_err_path = b6a.case / "session-stderr.log"
+    ses_err = open(ses_err_path, "wb")
     ses = subprocess.Popen([str(harness.binary), "--spec", str(session_spec_path),
                             "--report", str(session_report), "--render-session"],
                            cwd=str(b6a.case), env=harness.env(b6a.home),
-                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=ses_err,
                            text=True, bufsize=1)
     step_results = []
     sequence = ["ordinary", "composed"] * 4
-    for idx, doc_name in enumerate(sequence):
-        req = {"cmd": "render", "document": doc_name,
-               "render": {"pages": "all", "exercisePins": True,
-                          "layoutTrace": str(trace_o if doc_name == "ordinary" else trace_c)}}
-        ses.stdin.write(json.dumps(req) + "\n")
-        ses.stdin.flush()
-        line = ses.stdout.readline()
-        try:
-            resp = json.loads(line) if line else {}
-        except Exception:
-            resp = {"raw": line[:500]}
-        step_results.append(resp)
     try:
+        for idx, doc_name in enumerate(sequence):
+            req = {"cmd": "render", "document": doc_name,
+                   "render": {"pages": "all", "exercisePins": True,
+                              "layoutTrace": str(trace_o if doc_name == "ordinary" else trace_c)}}
+            ses.stdin.write(json.dumps(req) + "\n")
+            ses.stdin.flush()
+            line = ses.stdout.readline()
+            try:
+                resp = json.loads(line) if line else {}
+            except Exception:
+                resp = {"raw": line[:500]}
+            step_results.append(resp)
         ses.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
         ses.stdin.flush()
         ses.communicate(timeout=60)
     except Exception:
         ses.kill()
         ses.communicate()
+    finally:
+        ses_err.close()
     session_rep = {}
     if session_report.exists():
         try:
@@ -1204,10 +1209,12 @@ def layout_manifests(cache: Path):
         info = {"size": path.stat().st_size}
         try:
             con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
-            row = con.execute("SELECT completed, page_count, identity_digest FROM layout_manifest_v1").fetchone()
-            info.update({"completed": row[0], "page_count": row[1], "digest": row[2]})
-            info["pages"] = con.execute("SELECT COUNT(*) FROM layout_pages_v1").fetchone()[0]
-            con.close()
+            try:
+                row = con.execute("SELECT completed, page_count, identity_digest FROM layout_manifest_v1").fetchone()
+                info.update({"completed": row[0], "page_count": row[1], "digest": row[2]})
+                info["pages"] = con.execute("SELECT COUNT(*) FROM layout_pages_v1").fetchone()[0]
+            finally:
+                con.close()
         except Exception as exc:
             info["error"] = str(exc)
         out[path.name] = info
@@ -1508,6 +1515,9 @@ def section_delivery(mad: d3b.Mad, harness: d4.Harness, work: Path, shipping_bin
               and rec_new.get("layoutDigest") == digest0 and all_texts(rec_new) == clean_texts
               and trace_new == [f"hit {digest0}"],
               {"trace": trace_new, "error": rec_new.get("error") or rec_new.get("formatterError")})
+    else:
+        skip("C active reader during derived replacement/recovery",
+             "Windows cannot replace files held open by another reader; covered on macOS/Linux")
 
     # Print drawing callbacks (Apple only; the renderer is Apple-only).
     if sys.platform == "darwin":
@@ -2091,6 +2101,13 @@ def section_counters(mad: d3b.Mad, harness: d4.Harness, work: Path):
           {"view": view_r2, "afterBind": ab_r2})
 
 
+def configure_platform_fonts(mad_bin: Path):
+    if os.name == "nt" and not os.environ.get("MAD_FONTS_DIR"):
+        candidate = mad_bin.resolve().parent / "fonts"
+        if (candidate / "LiberationSans-Regular.ttf").is_file():
+            os.environ["MAD_FONTS_DIR"] = str(candidate)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mad", default=os.environ.get("MAD_BIN") or
@@ -2107,6 +2124,7 @@ def main():
     if not mad_bin.is_file() or not harness_bin.is_file():
         print(f"missing binary: mad={mad_bin} harness={harness_bin}", file=sys.stderr)
         return 2
+    configure_platform_fonts(mad_bin)
     mad = d3b.Mad(mad_bin)
     harness = d4.Harness(harness_bin)
     work = Path(args.work).resolve() if args.work else Path(tempfile.mkdtemp(prefix="mad-r10d5-"))
