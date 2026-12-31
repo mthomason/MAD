@@ -177,9 +177,12 @@ def staging_files(directory: Path) -> list[str]:
 
 def serve_session(mad: Mad, case: Path, home: Path, requests, extra_env=None):
     env = mad.env(home, extra_env)
+    # stderr is not consumed here; leaving it as a pipe can fill the small
+    # Windows pipe buffer with serve debug diagnostics and deadlock the next
+    # response.  Discard it so protocol reads only depend on stdout.
     proc = subprocess.Popen([str(mad.binary), "serve"], cwd=str(case), env=env,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, bufsize=1)
+                            stderr=subprocess.DEVNULL, text=True, bufsize=1)
     responses = []
     try:
         for index, (method, params) in enumerate(requests, start=1):
