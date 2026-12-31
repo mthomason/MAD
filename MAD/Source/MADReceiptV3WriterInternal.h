@@ -11,8 +11,10 @@
 #ifndef MAD_MADReceiptV3WriterInternal_h
 #define MAD_MADReceiptV3WriterInternal_h
 
+#if defined(MAD_TEST_HOOKS)
+
 #import <Foundation/Foundation.h>
-#import <MAD/MADReceiptV3Writer.h>
+#import "MADReceiptV3Writer.h"
 #import "MADDocumentExecution.h"
 
 FOUNDATION_EXPORT NSString * _Nonnull MADReceiptV3WriterCanonicalUUID(void);
@@ -72,6 +74,13 @@ FOUNDATION_EXPORT BOOL MADReceiptV3WriterPublishStagedResult(id<MADDocumentDataP
 /// YES when `document` has a shared execution carrying a test configuration.
 FOUNDATION_EXPORT MADDocumentExecution * _Nullable MADReceiptV3WriterExecutionForDocument(id document);
 
+#if defined(MAD_TEST_HOOKS)
+/// Test-only barrier invoked before recovery acquires the publication lock.
+FOUNDATION_EXPORT void MADReceiptV3WriterSetRecoveryInterlock(void (^ _Nullable block)(NSString *stage, NSUInteger attempt));
+#endif
+
 NS_ASSUME_NONNULL_END
+
+#endif /* defined(MAD_TEST_HOOKS) */
 
 #endif

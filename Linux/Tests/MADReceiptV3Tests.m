@@ -13,7 +13,9 @@
 #import "MADTestSupport.h"
 
 #import <MAD/MADReceiptV3.h>
+#if defined(MAD_TEST_HOOKS)
 #import <MAD/MADReceiptV3Writer.h>
+#endif
 #import <MAD/MADReceiptV3JSON.h>
 #import <MAD/MADPublicationReceipt.h>
 #import <MAD/MADHeadlessDocument.h>
@@ -2754,6 +2756,7 @@ static void testLargeSyntheticReceiptBenchmarkOptIn(void) {
 	}
 }
 
+#if defined(MAD_TEST_HOOKS)
 static void testWriterConfigurationInspectionAndRecovery(void) {
 	NSString *key = @"a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0";
 	NSString *binding = @"b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0";
@@ -2866,6 +2869,8 @@ static void testWriterConfigurationInspectionAndRecovery(void) {
 			 "temporary cache directory removed: %s", MADRTCString(cleanupError.localizedDescription));
 }
 
+#endif /* defined(MAD_TEST_HOOKS) */
+
 // END SHARED BODY
 
 MAD_TEST_MAIN("MADReceiptV3Tests",
@@ -2884,5 +2889,7 @@ MAD_TEST_MAIN("MADReceiptV3Tests",
 			  MAD_TEST(testMutableInputIsolation),
 			  MAD_TEST(testRepeatedAndConcurrentOperations),
 			  MAD_TEST(testV1V2ReaderRefusesV3Receipt),
+#if defined(MAD_TEST_HOOKS)
 			  MAD_TEST(testWriterConfigurationInspectionAndRecovery),
+#endif
 			  MAD_TEST(testLargeSyntheticReceiptBenchmarkOptIn));

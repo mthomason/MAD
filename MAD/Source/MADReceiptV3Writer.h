@@ -37,6 +37,8 @@
 #ifndef MAD_MADReceiptV3Writer_h
 #define MAD_MADReceiptV3Writer_h
 
+#if defined(MAD_TEST_HOOKS)
+
 #import <Foundation/Foundation.h>
 #import <MAD/MADReceiptV3.h>
 
@@ -192,6 +194,10 @@ typedef NS_ENUM(NSInteger, MADReceiptV3WriterOutcome) {
 @property (nonatomic, readonly, copy, nullable) NSString *executionIdentifier;
 @property (nonatomic, readonly, copy, nullable) NSString *metadataSha256;
 @property (nonatomic, readonly, copy, nullable) NSString *previousPublicationId;
+/// The exact generation manifest this attempt committed, captured from the
+/// validated receipt before releasing the publication lock.  Present on a
+/// committed outcome even when a later publication supersedes it on disk.
+@property (nonatomic, readonly, copy, nullable) NSDictionary<NSString *, id> *committedManifest;
 @property (nonatomic, readonly, copy) NSArray<NSString *> *maintenanceWarnings;
 @property (nonatomic, readonly) BOOL maintenancePending;
 @property (nonatomic, readonly) BOOL cancelled;
@@ -300,5 +306,7 @@ FOUNDATION_EXPORT BOOL MADReceiptV3WriterRecoverCache(NSURL *cacheDirectory,
 													   NSError * _Nullable __autoreleasing * _Nullable error);
 
 NS_ASSUME_NONNULL_END
+
+#endif /* defined(MAD_TEST_HOOKS) */
 
 #endif

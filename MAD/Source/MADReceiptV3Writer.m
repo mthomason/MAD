@@ -13,6 +13,8 @@
 #warning Compile this file with ARC using the -fobjc-arc flag.
 #endif
 
+#if defined(MAD_TEST_HOOKS)
+
 #import "MADReceiptV3Writer.h"
 #import "MADReceiptV3WriterInternal.h"
 #import "MADReceiptV3Internal.h"
@@ -292,6 +294,93 @@ static wchar_t * _Nullable MADV3WidePath(NSString *path) {
 }
 #endif
 
+static MADV3FileIdentity MADV3IdentityFromPathNoFollow(NSString *path);
+
+/// Confirms that every retained map and row database named by the receipt is
+/// present as a regular file of the recorded byte length.  Recovery uses this
+/// only to refuse mutating auxiliary state for an incomplete publication; it
+/// does not claim to verify row contents (readers hash and verify content).
+static BOOL MADV3VerifyReferencedFilesPresent(NSURL *cacheDirectory,
+											  MADReceiptV3Receipt *receipt,
+											  NSError **error) {
+	if (cacheDirectory == nil || receipt == nil) return NO;
+	NSMutableArray<MADReceiptV3ResultEntry *> *entries = [NSMutableArray arrayWithObject:receipt.rootEntry];
+	for (NSString *qid in receipt.nodeQueryIdentifiers) {
+		MADReceiptV3ResultEntry *node = receipt.nodeEntries[qid];
+		if (node != nil) [entries addObject:node];
+	}
+	for (MADReceiptV3ResultEntry *entry in entries) {
+		for (NSString *name in @[entry.rowFile ?: @"", entry.columnMapFile ?: @""]) {
+			if (name.length == 0 || [name rangeOfString:@"/"].location != NSNotFound ||
+				[name rangeOfString:@"\\"].location != NSNotFound) {
+				if (error) *error = MADV3Error(MADReceiptV3WriterErrorRecoveryRefused, @"referenced_data_missing",
+					@"recovery", @"structural_damage",
+					@"A receipt references an invalid result file name; auxiliary state was not modified.", nil);
+				return NO;
+			}
+			NSString *path = [cacheDirectory.path stringByAppendingPathComponent:name];
+			MADV3FileIdentity identity = MADV3IdentityFromPathNoFollow(path);
+			uint64_t expectedSize = [name isEqualToString:entry.rowFile]
+				? entry.integrity.rowFileBytes : entry.integrity.columnMapBytes;
+			if (!identity.valid || !identity.regular || identity.size != expectedSize) {
+				if (error) *error = MADV3Error(MADReceiptV3WriterErrorRecoveryRefused, @"referenced_data_missing",
+					@"recovery", @"structural_damage",
+					@"A result file referenced by the publication receipt is missing or has an unexpected size; auxiliary state was not modified.", nil);
+				return NO;
+			}
+		}
+	}
+	return YES;
+}
+
+typedef NS_ENUM(NSInteger, MADV3ReceiptFileState) {
+	MADV3ReceiptFileMissing = 0,
+	MADV3ReceiptFilePresent,
+	MADV3ReceiptFileUnreadable,
+};
+
+/// Distinguishes an absent receipt from an existing but unreadable or
+/// non-regular receipt path.  Recovery and failed-replacement classification
+/// must never treat a failed read as confirmation that a receipt is absent.
+static MADV3ReceiptFileState MADV3ReadReceiptFile(NSString *path,
+												  NSData * _Nullable * _Nullable outData,
+												  NSError * _Nullable * _Nullable outError) {
+	if (outData != NULL) *outData = nil;
+	if (outError != NULL) *outError = nil;
+	if (path.length == 0) {
+		return MADV3ReceiptFileUnreadable;
+	}
+#if defined(_WIN32)
+	wchar_t *wide = MADV3WidePath(path);
+	if (wide == NULL) return MADV3ReceiptFileUnreadable;
+	DWORD attributes = GetFileAttributesW(wide);
+	free(wide);
+	if (attributes == INVALID_FILE_ATTRIBUTES) {
+		DWORD code = GetLastError();
+		if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return MADV3ReceiptFileMissing;
+		return MADV3ReceiptFileUnreadable;
+	}
+	if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+		return MADV3ReceiptFileUnreadable;
+	}
+#else
+	struct stat st;
+	if (lstat(path.fileSystemRepresentation, &st) != 0) {
+		if (errno == ENOENT || errno == ENOTDIR) return MADV3ReceiptFileMissing;
+		return MADV3ReceiptFileUnreadable;
+	}
+	if (!S_ISREG(st.st_mode)) return MADV3ReceiptFileUnreadable;
+#endif
+	NSError *readError = nil;
+	NSData *data = [NSData dataWithContentsOfURL:[NSURL fileURLWithPath:path] options:0 error:&readError];
+	if (data == nil) {
+		if (outError != NULL) *outError = readError;
+		return MADV3ReceiptFileUnreadable;
+	}
+	if (outData != NULL) *outData = data;
+	return MADV3ReceiptFilePresent;
+}
+
 static MADV3FileIdentity MADV3IdentityFromFD(int fd) {
 	MADV3FileIdentity identity;
 	memset(&identity, 0, sizeof(identity));
@@ -567,6 +656,20 @@ static void MADV3ReleaseOwnedLease(NSURL *cacheDirectory, NSString *generation) 
 	MADPublicationEndStaging(cacheDirectory, generation);
 }
 
+static BOOL MADV3GenerationIsActiveInProcess(NSString *generation) {
+	return generation.length > 0 &&
+		[MADRefreshProtectedGenerationIdentifiers() containsObject:generation];
+}
+
+/// Releases only a staging lease owned by this process that is not backed by a
+/// still-active in-process stage/pin.  Recovery uses this so an active writer in
+/// the same process keeps its lease and candidate files until it finishes.
+static void MADV3ReleaseOwnedOrphanLease(NSURL *cacheDirectory, NSString *generation) {
+	if (generation.length == 0 || MADV3GenerationIsActiveInProcess(generation)) return;
+	if (!MADV3LeasePathOwned(cacheDirectory, generation)) return;
+	MADPublicationEndStaging(cacheDirectory, generation);
+}
+
 static BOOL MADV3BeginOwnedLease(NSURL *cacheDirectory, NSString *generation, NSError **error) {
 	if (MADPublicationDirectoryIsUnpublished(cacheDirectory)) return YES;
 	NSError *leaseError = nil;
@@ -637,6 +740,7 @@ static BOOL MADV3BeginOwnedLease(NSURL *cacheDirectory, NSString *generation, NS
 @property (nonatomic, readwrite, copy) NSString *executionIdentifier;
 @property (nonatomic, readwrite, copy) NSString *metadataSha256;
 @property (nonatomic, readwrite, copy) NSString *previousPublicationId;
+@property (nonatomic, readwrite, copy) NSDictionary<NSString *, id> *committedManifest;
 @property (nonatomic, readwrite, copy) NSArray<NSString *> *maintenanceWarnings;
 @property (nonatomic, readwrite) BOOL maintenancePending;
 @property (nonatomic, readwrite, copy) NSError *error;
@@ -2176,27 +2280,74 @@ static BOOL MADV3CommitLocked(MADV3Attempt *attempt, NSError **error) {
 		if (error) *error = MADV3CancelledError(@"receipt_rename");
 		return NO;
 	}
-	if (MADV3Fault(config, @"receipt_rename", error)) {
-		[fileManager removeItemAtPath:tempPath error:NULL];
-		return NO;
-	}
 	NSError *renameError = nil;
-	BOOL renamed = MADV3AtomicReplacePath(tempPath, manifestPath, &renameError);
+	BOOL renamed = NO;
+	NSError *injectedRenameError = nil;
+	NSError *injectedVisibleFailure = nil;
+	if (MADV3Fault(config, @"receipt_rename_visible_failure", &injectedVisibleFailure)) {
+		// Test-only deterministic simulation: the replacement becomes visible
+		// but the operation reports an error.  Classification below still runs
+		// from the actual readback, exactly as for a real ambiguous rename.
+		NSError *replacementError = nil;
+		(void)MADV3AtomicReplacePath(tempPath, manifestPath, &replacementError);
+		renameError = injectedVisibleFailure;
+		renamed = NO;
+	} else if (MADV3Fault(config, @"receipt_rename", &injectedRenameError)) {
+		// Test-only failure reported at the replacement boundary.  Readback
+		// establishes whether the previous state actually survived; unless it
+		// does, this is conservatively unconfirmed rather than noncommit.
+		renameError = injectedRenameError;
+		renamed = NO;
+	} else {
+		renamed = MADV3AtomicReplacePath(tempPath, manifestPath, &renameError);
+	}
 	if (!renamed) {
-		BOOL tempExists = [fileManager fileExistsAtPath:tempPath];
-		if (tempExists) [fileManager removeItemAtPath:tempPath error:NULL];
-		NSData *visible = [NSData dataWithContentsOfFile:manifestPath];
-		if (visible != nil && [visible isEqualToData:receiptData]) {
-			MADV3SetResultFailure(attempt, MADReceiptV3WriterOutcomeUnconfirmedPossiblyCommitted,
-				MADReceiptV3WriterErrorUnconfirmedCommit, @"rename_ambiguous", @"receipt_rename", nil,
-				@"The receipt replacement reported an error but the prepared receipt is visible.", renameError);
-			if (error) *error = attempt.result.error;
+		NSError *readbackFault = nil;
+		BOOL readbackInjectedFailure = MADV3Fault(config, @"receipt_readback", &readbackFault);
+		NSData *visible = nil;
+		NSError *readError = nil;
+		MADV3ReceiptFileState readState = readbackInjectedFailure
+			? MADV3ReceiptFileUnreadable
+			: MADV3ReadReceiptFile(manifestPath, &visible, &readError);
+		BOOL previousExisted = attempt.previousManifestData != nil;
+		BOOL confirmedPrevious = NO;
+		BOOL confirmedAbsent = NO;
+		NSString *unconfirmedReason = @"rename_ambiguous";
+		if (readState == MADV3ReceiptFilePresent && visible != nil) {
+			if ([visible isEqualToData:receiptData]) {
+				unconfirmedReason = @"rename_ambiguous";
+			} else if (previousExisted && [visible isEqualToData:attempt.previousManifestData]) {
+				confirmedPrevious = YES;
+			} else {
+				unconfirmedReason = @"rename_readback_unexpected";
+			}
+		} else if (readState == MADV3ReceiptFileMissing) {
+			if (!previousExisted) {
+				confirmedAbsent = YES;
+			} else {
+				unconfirmedReason = @"rename_readback_missing_previous";
+			}
+		} else {
+			unconfirmedReason = @"rename_readback_failed";
+		}
+		if (confirmedPrevious || confirmedAbsent) {
+			BOOL tempExists = [fileManager fileExistsAtPath:tempPath];
+			if (tempExists) [fileManager removeItemAtPath:tempPath error:NULL];
+			if (injectedRenameError != nil) {
+				if (error) *error = injectedRenameError;
+			} else if (error) {
+				*error = MADV3Error(MADReceiptV3WriterErrorReceiptWriteFailed, @"rename_failed", @"receipt_rename", nil,
+					@"The receipt could not be replaced; the previous publication remains.", renameError);
+			}
 			return NO;
 		}
-		if (error) {
-			*error = MADV3Error(MADReceiptV3WriterErrorReceiptWriteFailed, @"rename_failed", @"receipt_rename", nil,
-				@"The receipt could not be replaced; the previous publication remains.", renameError);
-		}
+		// Candidate visible, unexpected/missing/unreadable readback: noncommit
+		// is not established.  Preserve both generations, their leases and the
+		// prepared temporary receipt; callers must reconcile from disk.
+		MADV3SetResultFailure(attempt, MADReceiptV3WriterOutcomeUnconfirmedPossiblyCommitted,
+			MADReceiptV3WriterErrorUnconfirmedCommit, unconfirmedReason, @"receipt_rename", nil,
+			@"The receipt replacement reported an error and the visible publication state could not be established as the previous state.", renameError);
+		if (error) *error = attempt.result.error;
 		return NO;
 	}
 	// The receipt replacement succeeded.  Confirmation failures are unconfirmed,
@@ -2236,6 +2387,10 @@ static BOOL MADV3CommitLocked(MADV3Attempt *attempt, NSError **error) {
 	attempt.committedReceipt = YES;
 	attempt.result.outcome = MADReceiptV3WriterOutcomeCommitted;
 	attempt.result.error = nil;
+	// Carry the committed manifest in the outcome.  Readers must never re-read
+	// generation.json after releasing the lock to learn what this attempt
+	// committed: a competing writer may already have published a newer receipt.
+	attempt.result.committedManifest = [MADV3ParseReceiptDictionaryForManifest(receiptData) copy];
 	return YES;
 }
 
@@ -3171,32 +3326,62 @@ MADReceiptV3CacheInspection * _Nullable MADReceiptV3WriterInspectCache(NSURL *ca
 
 #pragma mark - Stale temporary cleanup
 
+static BOOL MADV3ParseDecimalIdentifier(NSString *text, long long *outValue) {
+	if (text.length == 0 || outValue == NULL) return NO;
+	NSCharacterSet *digits = [NSCharacterSet characterSetWithCharactersInString:@"0123456789"];
+	if ([text rangeOfCharacterFromSet:[digits invertedSet]].location != NSNotFound) return NO;
+	long long value = [text longLongValue];
+	if (value <= 0) return NO;
+	*outValue = value;
+	return YES;
+}
+
+/// Parses the exact owned temporary filename forms:
+///   .mad-receipt-<uuid-v4>-<decimal-pid>.tmp
+///   .mad-stable-<uuid-v4>-<decimal-pid>-<uuid-v4>.tmp
+/// Returns NO for malformed or unrecognized names so cleanup never guesses a
+/// PID out of a UUID segment.
+static BOOL MADV3ParseOwnedTemporaryPID(NSString *name, long long *outPID) {
+	if (outPID != NULL) *outPID = -1;
+	if (name.length < 10 || ![name hasSuffix:@".tmp"]) return NO;
+	NSString *stem = [name substringToIndex:name.length - 4];
+	if ([name hasPrefix:@".mad-receipt-"]) {
+		NSString *rest = [stem substringFromIndex:@".mad-receipt-".length];
+		if (rest.length < 36 + 1 + 1) return NO;
+		NSString *publicationID = [rest substringToIndex:36];
+		if (!MADReceiptV3IsCanonicalUUID(publicationID)) return NO;
+		if ([rest characterAtIndex:36] != '-') return NO;
+		NSString *pidText = [rest substringFromIndex:37];
+		return MADV3ParseDecimalIdentifier(pidText, outPID);
+	}
+	if ([name hasPrefix:@".mad-stable-"]) {
+		NSString *rest = [stem substringFromIndex:@".mad-stable-".length];
+		if (rest.length < 36 + 1 + 1 + 1 + 36) return NO;
+		NSString *publicationID = [rest substringToIndex:36];
+		if (!MADReceiptV3IsCanonicalUUID(publicationID)) return NO;
+		if ([rest characterAtIndex:36] != '-') return NO;
+		NSString *tail = [rest substringFromIndex:37];
+		// The trailing nonce is itself a hyphenated UUID, so locate the
+		// separator by its fixed 37-character suffix rather than the last
+		// hyphen (which would be inside the nonce).
+		if (tail.length < 1 + 1 + 36) return NO;
+		NSUInteger separator = tail.length - 37;
+		if ([tail characterAtIndex:separator] != '-') return NO;
+		NSString *pidText = [tail substringToIndex:separator];
+		NSString *nonce = [tail substringFromIndex:separator + 1];
+		if (!MADReceiptV3IsCanonicalUUID(nonce)) return NO;
+		return MADV3ParseDecimalIdentifier(pidText, outPID);
+	}
+	return NO;
+}
+
 static void MADV3CleanupDeadTemporaryFiles(NSURL *cacheDirectory) {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSArray<NSString *> *names = [fileManager contentsOfDirectoryAtPath:(cacheDirectory.path ?: @"") error:NULL];
-	NSCharacterSet *digits = [NSCharacterSet characterSetWithCharactersInString:@"0123456789"];
 	for (NSString *name in names) {
 		long long pid = -1;
-		if ([name hasPrefix:@".mad-receipt-"] && [name hasSuffix:@".tmp"]) {
-			NSString *stem = [name substringWithRange:NSMakeRange(0, name.length - 4)];
-			NSRange dash = [stem rangeOfString:@"-" options:NSBackwardsSearch];
-			if (dash.location != NSNotFound) {
-				NSString *pidText = [stem substringFromIndex:dash.location + 1];
-				if (pidText.length > 0 && [pidText rangeOfCharacterFromSet:[digits invertedSet]].location == NSNotFound) {
-					pid = [pidText longLongValue];
-				}
-			}
-		} else if ([name hasPrefix:@".mad-stable-"] && [name hasSuffix:@".tmp"]) {
-			NSString *stem = [name substringWithRange:NSMakeRange(0, name.length - 4)];
-			NSArray<NSString *> *parts = [stem componentsSeparatedByString:@"-"];
-			if (parts.count >= 2) {
-				NSString *pidText = parts[parts.count - 2];
-				if (pidText.length > 0 && [pidText rangeOfCharacterFromSet:[digits invertedSet]].location == NSNotFound) {
-					pid = [pidText longLongValue];
-				}
-			}
-		}
-		if (pid > 0 && !MADPublicationRecordedProcessIsAlive(pid, nil, nil)) {
+		if (!MADV3ParseOwnedTemporaryPID(name, &pid)) continue;
+		if (!MADPublicationRecordedProcessIsAlive(pid, nil, nil)) {
 			[fileManager removeItemAtPath:[(cacheDirectory.path ?: @"") stringByAppendingPathComponent:name] error:NULL];
 		}
 	}
@@ -3250,6 +3435,41 @@ static BOOL MADV3RootMapMatchesReceipt(NSURL *cacheDirectory,
 	return YES;
 }
 
+static void MADV3RecoveryReleaseOwnedStageMarkers(NSURL *cacheDirectory,
+												  NSSet<NSString *> * _Nullable onlyGenerations) {
+	NSArray<NSString *> *names = [[NSFileManager defaultManager]
+		contentsOfDirectoryAtPath:(cacheDirectory.path ?: @"") error:NULL];
+	for (NSString *name in names) {
+		if (![name hasPrefix:@".mad-stage-"]) continue;
+		NSString *generation = [name substringFromIndex:@".mad-stage-".length];
+		if (onlyGenerations != nil && ![onlyGenerations containsObject:generation]) continue;
+		MADV3ReleaseOwnedOrphanLease(cacheDirectory, generation);
+	}
+}
+
+#if defined(MAD_TEST_HOOKS)
+static void (^MADV3RecoveryTestInterlock)(NSString *stage, NSUInteger attempt);
+
+void MADReceiptV3WriterSetRecoveryInterlock(void (^ _Nullable block)(NSString *stage, NSUInteger attempt)) {
+	@synchronized ([MADReceiptV3WriterConfiguration class]) {
+		MADV3RecoveryTestInterlock = [block copy];
+	}
+}
+
+static void MADV3InvokeRecoveryInterlock(NSString *stage, NSUInteger attempt) {
+	void (^block)(NSString *, NSUInteger) = nil;
+	@synchronized ([MADReceiptV3WriterConfiguration class]) {
+		block = MADV3RecoveryTestInterlock;
+	}
+	if (block != nil) block(stage, attempt);
+}
+#else
+static void MADV3InvokeRecoveryInterlock(NSString *stage, NSUInteger attempt) {
+	(void)stage;
+	(void)attempt;
+}
+#endif
+
 BOOL MADReceiptV3WriterRecoverCache(NSURL *cacheDirectory,
 									 NSURL * _Nullable stableMapURL,
 									 id<MADDocumentDataProtocol> _Nullable document,
@@ -3259,134 +3479,255 @@ BOOL MADReceiptV3WriterRecoverCache(NSURL *cacheDirectory,
 									 NSError **error) {
 	MADReceiptV3RecoveryResult *recovery = [[MADReceiptV3RecoveryResult alloc] init];
 	recovery.warnings = @[];
-	BOOL candidateOrphans = NO;
-	NSError *inspectError = nil;
-	MADReceiptV3CacheInspection *inspection = MADV3InspectCacheInternal(cacheDirectory, stableMapURL, &candidateOrphans, &inspectError);
-	if (inspection == nil) {
-		recovery.error = inspectError;
+	if (cacheDirectory == nil) {
+		NSError *inputError = MADV3Error(MADReceiptV3WriterErrorInvalidInput, @"missing_cache_directory", @"recovery", nil,
+			@"The cache directory is required.", nil);
+		recovery.error = inputError;
 		if (resultOut != NULL) *resultOut = recovery;
-		if (error) *error = inspectError;
+		if (error) *error = inputError;
 		return NO;
 	}
-	recovery.inspection = inspection;
 	if (stableMapURL == nil && document != nil && [document respondsToSelector:@selector(urlDataTableCache)]) {
 		stableMapURL = document.urlDataTableCache;
 	}
-	if (inspection.state == MADReceiptV3CachePublicationStateInvalidModern) {
-		NSError *refused = MADV3Error(MADReceiptV3WriterErrorRecoveryRefused, @"invalid_modern_publication", @"recovery", nil,
-			@"The cache holds an invalid or incomplete modern publication; it was not modified.", inspection.error);
-		recovery.error = refused;
-		if (resultOut != NULL) *resultOut = recovery;
-		if (error) *error = refused;
-		return NO;
-	}
-	if (inspection.state == MADReceiptV3CachePublicationStateAbsent) {
-		NSMutableArray<NSString *> *warnings = [NSMutableArray array];
-		MADV3CleanupDeadTemporaryFiles(cacheDirectory);
-		// Release leases owned by this process for orphaned candidates, then prune
-		// dead/unreferenced candidates while preserving pins and the stable map.
-		NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:(cacheDirectory.path ?: @"") error:NULL];
-		for (NSString *name in names) {
-			if (![name hasPrefix:@".mad-stage-"]) continue;
-			NSString *generation = [name substringFromIndex:@".mad-stage-".length];
-			if (MADV3LeasePathOwned(cacheDirectory, generation)) MADPublicationEndStaging(cacheDirectory, generation);
+	NSString *manifestPath = [cacheDirectory.path stringByAppendingPathComponent:@"generation.json"];
+	const NSUInteger maximumAttempts = 8;
+	for (NSUInteger attempt = 1; attempt <= maximumAttempts; attempt++) {
+		BOOL candidateOrphans = NO;
+		NSError *inspectError = nil;
+		MADReceiptV3CacheInspection *inspection = MADV3InspectCacheInternal(cacheDirectory, stableMapURL, &candidateOrphans, &inspectError);
+		if (inspection == nil) {
+			recovery.error = inspectError;
+			if (resultOut != NULL) *resultOut = recovery;
+			if (error) *error = inspectError;
+			return NO;
 		}
+		recovery.inspection = inspection;
+		if (inspection.state == MADReceiptV3CachePublicationStateInvalidModern) {
+			NSError *refused = MADV3Error(MADReceiptV3WriterErrorRecoveryRefused, @"invalid_modern_publication", @"recovery", nil,
+				@"The cache holds an invalid or incomplete modern publication; it was not modified.", inspection.error);
+			recovery.error = refused;
+			if (resultOut != NULL) *resultOut = recovery;
+			if (error) *error = refused;
+			return NO;
+		}
+		if (inspection.state == MADReceiptV3CachePublicationStateLegacy) {
+			recovery.reconciled = NO;
+			recovery.warnings = @[];
+			if (resultOut != NULL) *resultOut = recovery;
+			if (error) *error = nil;
+			return YES;
+		}
+		if (inspection.state == MADReceiptV3CachePublicationStateAbsent) {
+			MADV3InvokeRecoveryInterlock(@"recovery_before_lock", attempt);
+			__block BOOL changed = NO;
+			__block BOOL pruned = NO;
+			__block NSError *unreadableError = nil;
+			NSMutableArray<NSString *> *warnings = [NSMutableArray array];
+			NSError *lockError = nil;
+			BOOL ran = MADPublicationWithLock(cacheDirectory, -1, &lockError, ^BOOL(NSError **blockError) {
+				(void)blockError;
+				NSData *currentData = nil;
+				MADV3ReceiptFileState readState = MADV3ReadReceiptFile(manifestPath, &currentData, NULL);
+				if (readState == MADV3ReceiptFileUnreadable) {
+					unreadableError = MADV3Error(MADReceiptV3WriterErrorRecoveryRefused, @"receipt_unreadable", @"recovery", nil,
+						@"The generation receipt exists but could not be read; the cache was not modified.", nil);
+					return YES;
+				}
+				if (readState == MADV3ReceiptFilePresent) {
+					changed = YES;
+					return YES;
+				}
+				// Authoritative state is still absent under the lock: only now
+				// perform dependent cleanup and pruning.
+				MADV3CleanupDeadTemporaryFiles(cacheDirectory);
+				MADV3RecoveryReleaseOwnedStageMarkers(cacheDirectory, nil);
+				MADPublicationPruneCache(cacheDirectory, protectedIdentifiers, previousManifestData, nil,
+					stableMapURL, nil, NO);
+				pruned = YES;
+				return YES;
+			});
+			if (!ran) {
+				[warnings addObject:@"orphan_cleanup_lock_failed"];
+			}
+			if (unreadableError != nil) {
+				recovery.error = unreadableError;
+				recovery.reconciled = NO;
+				recovery.warnings = [warnings copy];
+				if (resultOut != NULL) *resultOut = recovery;
+				if (error) *error = unreadableError;
+				return NO;
+			}
+			if (changed) {
+				if (attempt == maximumAttempts) {
+					[warnings addObject:@"recovery_contended"];
+					recovery.reconciled = NO;
+					recovery.warnings = [warnings copy];
+					if (resultOut != NULL) *resultOut = recovery;
+					if (error) *error = nil;
+					return YES;
+				}
+				continue;
+			}
+			if (!ran || !pruned) [warnings addObject:@"orphan_cleanup_lock_failed"];
+			recovery.reconciled = warnings.count == 0;
+			recovery.warnings = [warnings copy];
+			if (resultOut != NULL) *resultOut = recovery;
+			if (error) *error = nil;
+			return YES;
+		}
+		// Valid v3 receipt: never roll back; prepare everything expensive
+		// outside the lock, then revalidate the authoritative receipt under it.
+		NSData *preparedReceiptData = nil;
+		MADV3ReceiptFileState preparedRead = MADV3ReadReceiptFile(manifestPath, &preparedReceiptData, NULL);
+		if (preparedRead != MADV3ReceiptFilePresent || preparedReceiptData == nil) {
+			if (attempt == maximumAttempts) break;
+			continue;
+		}
+		MADReceiptV3Receipt *preparedReceipt = MADReceiptV3ParseReceipt(preparedReceiptData, NULL);
+		if (preparedReceipt == nil) {
+			NSError *refused = MADV3Error(MADReceiptV3WriterErrorRecoveryRefused, @"receipt_parse_failed", @"recovery", nil,
+				@"The current receipt could not be parsed for reconciliation.", nil);
+			recovery.error = refused;
+			if (resultOut != NULL) *resultOut = recovery;
+			if (error) *error = refused;
+			return NO;
+		}
+		NSData *rootMapData = nil;
+		NSError *mapError = nil;
+		BOOL preparedMapValid = MADV3RootMapMatchesReceipt(cacheDirectory, preparedReceipt, &rootMapData, &mapError);
+		// A concurrent writer may be between its retained-map and receipt
+		// replacements while we read outside the lock.  Do not declare damage
+		// from that unlocked view: retry after the authoritative lock check if
+		// the map later validates for the same receipt.
+		NSMutableArray<NSString *> *warnings = [NSMutableArray array];
+		NSError *preparedDataError = nil;
+		BOOL preparedFilesOK = MADV3VerifyReferencedFilesPresent(cacheDirectory, preparedReceipt, &preparedDataError);
+		__block NSString *stableTempPath = nil;
+		if (preparedMapValid && preparedFilesOK && stableMapURL != nil) {
+			stableTempPath = [cacheDirectory.path stringByAppendingPathComponent:
+				[NSString stringWithFormat:@".mad-stable-%@-%lld-%@.tmp", preparedReceipt.publicationId,
+					(long long)MADPublicationCurrentProcessIdentifier(), MADV3NewLowercaseUUID()]];
+			NSError *privacyError = nil;
+			if (![MADPrivateStorage writePrivateData:rootMapData toURL:[NSURL fileURLWithPath:stableTempPath] error:&privacyError] ||
+				!MADPublicationSyncPath(stableTempPath, NO)) {
+				[NSFileManager.defaultManager removeItemAtPath:stableTempPath error:NULL];
+				stableTempPath = nil;
+				[warnings addObject:@"stable_map_prepare_failed"];
+			}
+		}
+		MADV3InvokeRecoveryInterlock(@"recovery_before_lock", attempt);
+		__block BOOL changed = NO;
+		__block NSError *recoveryRefusal = nil;
+		__block BOOL maintenanceRan = NO;
 		NSError *lockError = nil;
-		__block BOOL pruned = NO;
 		BOOL ran = MADPublicationWithLock(cacheDirectory, -1, &lockError, ^BOOL(NSError **blockError) {
 			(void)blockError;
-			MADPublicationPruneCache(cacheDirectory, protectedIdentifiers, previousManifestData, nil,
-				stableMapURL, nil, NO);
-			pruned = YES;
+			NSData *currentData = nil;
+			MADV3ReceiptFileState readState = MADV3ReadReceiptFile(manifestPath, &currentData, NULL);
+			if (readState == MADV3ReceiptFileUnreadable) {
+				recoveryRefusal = MADV3Error(MADReceiptV3WriterErrorRecoveryRefused, @"receipt_unreadable", @"recovery", nil,
+					@"The generation receipt could not be read under the publication lock; the cache was not modified.", nil);
+				return YES;
+			}
+			if (readState != MADV3ReceiptFilePresent || currentData == nil ||
+				![currentData isEqualToData:preparedReceiptData]) {
+				changed = YES;
+				return YES;
+			}
+			MADReceiptV3Receipt *authoritativeReceipt = MADReceiptV3ParseReceipt(currentData, NULL);
+			if (authoritativeReceipt == nil) {
+				recoveryRefusal = MADV3Error(MADReceiptV3WriterErrorRecoveryRefused, @"receipt_parse_failed", @"recovery", nil,
+					@"The authoritative receipt could not be parsed for reconciliation.", nil);
+				return YES;
+			}
+			NSData *authoritativeMap = nil;
+			NSError *authoritativeMapError = nil;
+			if (!MADV3RootMapMatchesReceipt(cacheDirectory, authoritativeReceipt, &authoritativeMap, &authoritativeMapError)) {
+				recoveryRefusal = authoritativeMapError ?: MADV3Error(MADReceiptV3WriterErrorRecoveryRefused,
+					@"root_map_missing", @"recovery", @"structural_damage",
+					@"The publication's root retained map does not match the authoritative receipt; auxiliary state was not modified.", nil);
+				return YES;
+			}
+			NSError *authoritativeDataError = nil;
+			if (!MADV3VerifyReferencedFilesPresent(cacheDirectory, authoritativeReceipt, &authoritativeDataError)) {
+				recoveryRefusal = authoritativeDataError ?: MADV3Error(MADReceiptV3WriterErrorRecoveryRefused,
+					@"referenced_data_missing", @"recovery", @"structural_damage",
+					@"A result file referenced by the publication receipt is missing; auxiliary state was not modified.", nil);
+				return YES;
+			}
+			if (!preparedFilesOK || !preparedMapValid) {
+				// The authoritative state is now complete; retry outside the
+				// lock so preparing the stable compatibility copy stays off-lock.
+				changed = YES;
+				return YES;
+			}
+			if (rootMapData != nil && ![authoritativeMap isEqualToData:rootMapData]) {
+				// The receipt bytes matched but the retained map changed after
+				// preparation; retry preparation from the actual bytes.
+				changed = YES;
+				return YES;
+			}
+			NSMutableArray<NSString *> *inLockWarnings = [NSMutableArray array];
+			MADV3CleanupDeadTemporaryFiles(cacheDirectory);
+			NSMutableSet<NSString *> *generations = [NSMutableSet set];
+			MADV3CollectReceiptGenerations(authoritativeReceipt, nil, generations);
+			MADV3RecoveryReleaseOwnedStageMarkers(cacheDirectory, generations);
+			if (stableTempPath != nil && stableMapURL != nil) {
+				NSError *replaceError = nil;
+				if (!MADV3AtomicReplacePath(stableTempPath, stableMapURL.path, &replaceError)) {
+					[inLockWarnings addObject:@"stable_map_write_failed"];
+				} else if (!MADPublicationSyncPath(stableMapURL.path ?: @"", NO) ||
+						   !MADPublicationSyncParentDirectory(stableMapURL.path ?: @"")) {
+					[inLockWarnings addObject:@"stable_map_sync_failed"];
+				}
+				[[NSFileManager defaultManager] removeItemAtPath:stableTempPath error:NULL];
+				stableTempPath = nil;
+			}
+			NSError *markerError = nil;
+			if (!MADV3WriteFormatMarkerCommitted(cacheDirectory, &markerError)) {
+				[inLockWarnings addObject:@"format_marker_write_failed"];
+			}
+			NSDictionary *manifest = MADV3ParseReceiptDictionaryForManifest(currentData);
+			MADPublicationPruneCache(cacheDirectory, protectedIdentifiers, previousManifestData, manifest,
+				stableMapURL, nil, YES);
+			for (NSString *warning in inLockWarnings) [warnings addObject:warning];
+			maintenanceRan = YES;
 			return YES;
 		});
-		if (!ran || !pruned) [warnings addObject:@"orphan_cleanup_lock_failed"];
+		if (stableTempPath != nil) {
+			[NSFileManager.defaultManager removeItemAtPath:stableTempPath error:NULL];
+			stableTempPath = nil;
+		}
+		if (recoveryRefusal != nil) {
+			recovery.error = recoveryRefusal;
+			recovery.reconciled = NO;
+			recovery.warnings = [warnings copy];
+			if (resultOut != NULL) *resultOut = recovery;
+			if (error) *error = recoveryRefusal;
+			return NO;
+		}
+		if (changed) {
+			if (attempt == maximumAttempts) {
+				[warnings addObject:@"recovery_contended"];
+				recovery.reconciled = NO;
+				recovery.warnings = [warnings copy];
+				if (resultOut != NULL) *resultOut = recovery;
+				if (error) *error = nil;
+				return YES;
+			}
+			continue;
+		}
+		if (!ran || !maintenanceRan) [warnings addObject:@"maintenance_lock_failed"];
 		recovery.reconciled = warnings.count == 0;
 		recovery.warnings = [warnings copy];
 		if (resultOut != NULL) *resultOut = recovery;
 		if (error) *error = nil;
 		return YES;
 	}
-	if (inspection.state == MADReceiptV3CachePublicationStateLegacy) {
-		recovery.reconciled = NO;
-		if (resultOut != NULL) *resultOut = recovery;
-		if (error) *error = nil;
-		return YES;
-	}
-	// Valid v3 receipt: never roll back; best-effort reconcile auxiliary state.
-	NSString *manifestPath = [cacheDirectory.path stringByAppendingPathComponent:@"generation.json"];
-	NSData *receiptData = [NSData dataWithContentsOfFile:manifestPath];
-	MADReceiptV3Receipt *receipt = receiptData != nil ? MADReceiptV3ParseReceipt(receiptData, NULL) : nil;
-	if (receipt == nil) {
-		NSError *refused = MADV3Error(MADReceiptV3WriterErrorRecoveryRefused, @"receipt_parse_failed", @"recovery", nil,
-			@"The current receipt could not be parsed for reconciliation.", nil);
-		recovery.error = refused;
-		if (resultOut != NULL) *resultOut = recovery;
-		if (error) *error = refused;
-		return NO;
-	}
-	NSData *rootMapData = nil;
-	NSError *mapError = nil;
-	if (!MADV3RootMapMatchesReceipt(cacheDirectory, receipt, &rootMapData, &mapError)) {
-		recovery.error = mapError;
-		if (resultOut != NULL) *resultOut = recovery;
-		if (error) *error = mapError;
-		return NO;
-	}
-	NSMutableArray<NSString *> *warnings = [NSMutableArray array];
-	MADV3CleanupDeadTemporaryFiles(cacheDirectory);
-	// Prepare the stable compatibility map outside the lock.
-	NSString *stableTempPath = nil;
-	if (stableMapURL != nil) {
-		stableTempPath = [cacheDirectory.path stringByAppendingPathComponent:
-			[NSString stringWithFormat:@".mad-stable-%@-%lld-%@.tmp", receipt.publicationId, (long long)MADPublicationCurrentProcessIdentifier(), MADV3NewLowercaseUUID()]];
-		NSError *privacyError = nil;
-		if (![MADPrivateStorage writePrivateData:rootMapData toURL:[NSURL fileURLWithPath:stableTempPath] error:&privacyError] ||
-			!MADPublicationSyncPath(stableTempPath, NO)) {
-			[NSFileManager.defaultManager removeItemAtPath:stableTempPath error:NULL];
-			stableTempPath = nil;
-			[warnings addObject:@"stable_map_prepare_failed"];
-		}
-	}
-	NSError *lockError = nil;
-	__block BOOL maintenanceRan = NO;
-	BOOL ran = MADPublicationWithLock(cacheDirectory, -1, &lockError, ^BOOL(NSError **blockError) {
-		(void)blockError;
-		NSMutableArray<NSString *> *inLockWarnings = [NSMutableArray array];
-		if (stableTempPath != nil && stableMapURL != nil) {
-			NSError *replaceError = nil;
-			if (!MADV3AtomicReplacePath(stableTempPath, stableMapURL.path, &replaceError)) {
-				[inLockWarnings addObject:@"stable_map_write_failed"];
-			} else if (!MADPublicationSyncPath(stableMapURL.path ?: @"", NO) ||
-					   !MADPublicationSyncParentDirectory(stableMapURL.path ?: @"")) {
-				[inLockWarnings addObject:@"stable_map_sync_failed"];
-			}
-		}
-		if (stableTempPath != nil) [NSFileManager.defaultManager removeItemAtPath:stableTempPath error:NULL];
-		NSError *markerError = nil;
-		if (!MADV3WriteFormatMarkerCommitted(cacheDirectory, &markerError)) {
-			[inLockWarnings addObject:@"format_marker_write_failed"];
-		}
-		NSDictionary *manifest = MADV3ParseReceiptDictionaryForManifest(receiptData);
-		MADPublicationPruneCache(cacheDirectory, protectedIdentifiers, previousManifestData, manifest,
-			stableMapURL, nil, YES);
-		for (NSString *warning in inLockWarnings) [warnings addObject:warning];
-		maintenanceRan = YES;
-		return YES;
-	});
-	if (!ran || !maintenanceRan) {
-		[warnings addObject:@"maintenance_lock_failed"];
-		if (stableTempPath != nil) [NSFileManager.defaultManager removeItemAtPath:stableTempPath error:NULL];
-	}
-	for (NSString *key in @[receipt.generation]) {
-		(void)key;
-	}
-	MADV3ReleaseOwnedLease(cacheDirectory, receipt.generation);
-	for (NSString *qid in receipt.nodeQueryIdentifiers) {
-		MADReceiptV3ResultEntry *node = receipt.nodeEntries[qid];
-		if (node.generation.length > 0) MADV3ReleaseOwnedLease(cacheDirectory, node.generation);
-	}
-	recovery.reconciled = warnings.count == 0;
+	// Exhausted safe retries because the authoritative receipt kept changing.
+	NSMutableArray<NSString *> *warnings = [NSMutableArray arrayWithObject:@"recovery_contended"];
+	recovery.reconciled = NO;
 	recovery.warnings = [warnings copy];
 	if (resultOut != NULL) *resultOut = recovery;
 	if (error) *error = nil;
@@ -3441,3 +3782,5 @@ void MADReceiptV3WriterForgetCapturedExecution(id document, NSString *rootGenera
 	if (rootGeneration.length == 0) return;
 	[MADReceiptV3WriterExecutionForDocument(document) forgetCapturedReceiptV3ExecutionForRootGeneration:rootGeneration];
 }
+
+#endif /* defined(MAD_TEST_HOOKS) */

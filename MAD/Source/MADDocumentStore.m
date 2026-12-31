@@ -189,6 +189,20 @@ static int MADDocumentStoreProbeCaseComponent(NSString *existing) {
 /// replaced file with its old inode.  Directory inodes are not changed by that
 /// replacement, so the namespace identity stays stable across the save.  The
 /// file component remains the fallback when no directory component has letters.
+///
+/// A final path component is looked up in its parent directory, so probing a
+/// mount point's own name observes the parent volume's case policy, not the
+/// mounted volume's.  Probe only components whose lookup parent is on the same
+/// volume device as the target, and stop at a mount boundary.  A report placed
+/// directly in a mounted volume then probes its file name inside that volume
+/// (or a descendant directory when one exists), never the parent of the mount.
+static BOOL MADDocumentStoreDeviceForPath(NSString *path, dev_t *outDevice) {
+	struct stat info;
+	if (path.length == 0 || stat(path.fileSystemRepresentation, &info) != 0) return NO;
+	if (outDevice != NULL) *outDevice = info.st_dev;
+	return YES;
+}
+
 static BOOL MADDocumentStoreVolumeIsCaseInsensitive(NSString *path) {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSString *existing = path;
@@ -200,15 +214,28 @@ static BOOL MADDocumentStoreVolumeIsCaseInsensitive(NSString *path) {
 	BOOL existingIsDirectory = NO;
 	[fileManager fileExistsAtPath: existing isDirectory: &existingIsDirectory];
 	NSString *directory = existingIsDirectory ? existing : existing.stringByDeletingLastPathComponent;
+	dev_t targetDevice = 0;
+	if (!MADDocumentStoreDeviceForPath(directory, &targetDevice)) return NO;
 	while (directory.length > 1) {
+		NSString *parent = directory.stringByDeletingLastPathComponent;
+		if (parent.length == 0 || [parent isEqualToString: directory]) break;
+		dev_t parentDevice = 0;
+		// If the lookup parent is on another device, `directory` is a mount
+		// boundary (or lies beyond one); its own spelling belongs to the parent
+		// volume and must not influence the mounted volume's policy.
+		if (!MADDocumentStoreDeviceForPath(parent, &parentDevice) || parentDevice != targetDevice) break;
 		int probe = MADDocumentStoreProbeCaseComponent(directory);
 		if (probe >= 0) return probe == 1;
-		directory = directory.stringByDeletingLastPathComponent;
+		directory = parent;
 	}
-	while (existing.length > 1) {
-		int probe = MADDocumentStoreProbeCaseComponent(existing);
-		if (probe >= 0) return probe == 1;
-		existing = existing.stringByDeletingLastPathComponent;
+	if (!existingIsDirectory) {
+		NSString *fileParent = existing.stringByDeletingLastPathComponent;
+		dev_t fileParentDevice = 0;
+		if (MADDocumentStoreDeviceForPath(fileParent, &fileParentDevice) &&
+			fileParentDevice == targetDevice) {
+			int probe = MADDocumentStoreProbeCaseComponent(existing);
+			if (probe >= 0) return probe == 1;
+		}
 	}
 	return NO;
 }

@@ -1109,7 +1109,9 @@ static void MADCLIServeOpen(NSDictionary *params, NSMutableDictionary <NSNumber 
 		MADCLIServeWriteError(requestID, MADCLIExitBadDocument, MADCLIDescriptionForError(error));
 		return;
 	}
+	#if defined(MAD_TEST_HOOKS)
 	MADCLIAttachReceiptV3WriterConfiguration(provider, cliDocument.document, url);
+	#endif
 
 	// A host/port/database override is for this session only: it changes the
 	// connection the session's queries use and is never written into the
@@ -1273,7 +1275,9 @@ static void MADCLIServeCreate(NSDictionary *params, NSMutableDictionary <NSNumbe
 
 	MADCLIDocument *cliDocument = [[MADCLIDocument alloc] initWithDocument: document];
 	MADCLIServeDocument *entry = [[MADCLIServeDocument alloc] init];
+	#if defined(MAD_TEST_HOOKS)
 	MADCLIAttachReceiptV3WriterConfiguration(provider, document, url);
+	#endif
 	entry.document = cliDocument;
 	entry.sourceURL = url;
 	entry.sourceDigest = MADCLIDocumentFingerprint(url, NULL);
@@ -3720,7 +3724,9 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		// rows to a document the user is no longer editing.
 		NSError *rebindError = nil;
 		MADCLIDocument *rebound = [MADCLIDocument documentWithURL: outURL error: &rebindError];
+		#if defined(MAD_TEST_HOOKS)
 		if (rebound != nil) MADCLIAttachReceiptV3WriterConfiguration(provider, rebound.document, outURL);
+		#endif
 		if (rebound == nil) {
 			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
 				[NSString stringWithFormat:

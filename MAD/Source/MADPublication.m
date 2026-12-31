@@ -865,6 +865,53 @@ static BOOL MADPublicationAcquirePinLocked(NSString *generation,
 
 @end
 
+#pragma mark - Active staging leases in this process
+
+static NSMutableDictionary<NSString *, NSNumber *> *MADPublicationActiveStageCounts;
+static NSObject *MADPublicationActiveStageLock;
+
+static void MADPublicationActiveStageSetup(void) {
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		MADPublicationActiveStageCounts = [NSMutableDictionary dictionary];
+		MADPublicationActiveStageLock = [[NSObject alloc] init];
+	});
+}
+
+static NSString *MADPublicationActiveStageKey(NSURL *cacheDirectory, NSString *generation) {
+	NSString *path = cacheDirectory.path.stringByStandardizingPath ?: cacheDirectory.path ?: @"";
+	return [NSString stringWithFormat: @"%@\n%@", path, generation ?: @""];
+}
+
+static void MADPublicationRetainActiveStage(NSURL *cacheDirectory, NSString *generation) {
+	if (cacheDirectory.path.length == 0 || generation.length == 0) return;
+	MADPublicationActiveStageSetup();
+	NSString *key = MADPublicationActiveStageKey(cacheDirectory, generation);
+	@synchronized (MADPublicationActiveStageLock) {
+		NSNumber *count = MADPublicationActiveStageCounts[key] ?: @0;
+		MADPublicationActiveStageCounts[key] = @(count.unsignedIntegerValue + 1);
+		if (count.unsignedIntegerValue == 0) MADRefreshRetainProtectedGeneration(generation);
+	}
+}
+
+static void MADPublicationReleaseActiveStage(NSURL *cacheDirectory, NSString *generation) {
+	if (cacheDirectory.path.length == 0 || generation.length == 0) return;
+	MADPublicationActiveStageSetup();
+	NSString *key = MADPublicationActiveStageKey(cacheDirectory, generation);
+	BOOL releaseProtection = NO;
+	@synchronized (MADPublicationActiveStageLock) {
+		NSNumber *count = MADPublicationActiveStageCounts[key];
+		if (count == nil) return;
+		if (count.unsignedIntegerValue <= 1) {
+			[MADPublicationActiveStageCounts removeObjectForKey: key];
+			releaseProtection = YES;
+		} else {
+			MADPublicationActiveStageCounts[key] = @(count.unsignedIntegerValue - 1);
+		}
+	}
+	if (releaseProtection) MADRefreshReleaseProtectedGeneration(generation);
+}
+
 static BOOL MADPublicationBeginStagingLocked(NSURL *cacheDirectory, NSString *generation, NSError **error) {
 	if (!MADPublicationTokenIsUUIDString(generation)) {
 		if (error) *error = MADPublicationMakeError(MADPublicationErrorInvalidMarker, @"E_GENERATION",
@@ -894,17 +941,25 @@ BOOL MADPublicationBeginStaging(NSURL *cacheDirectory,
 								NSString *generation,
 								NSError * _Nullable * _Nullable error) {
 	if (cacheDirectory == nil) return YES;
-	if (MADPublicationDirectoryIsUnpublished(cacheDirectory)) return YES;
-	return MADPublicationBeginStagingLocked(cacheDirectory, generation, error);
+	if (MADPublicationDirectoryIsUnpublished(cacheDirectory)) {
+		MADPublicationRetainActiveStage(cacheDirectory, generation);
+		return YES;
+	}
+	BOOL begun = MADPublicationBeginStagingLocked(cacheDirectory, generation, error);
+	if (begun) MADPublicationRetainActiveStage(cacheDirectory, generation);
+	return begun;
 }
 
 void MADPublicationEndStaging(NSURL *cacheDirectory, NSString *generation) {
 	if (cacheDirectory == nil || generation.length == 0) return;
-	if (MADPublicationDirectoryIsUnpublished(cacheDirectory)) return;
-	NSString *path = MADPublicationStageMarkerPath(cacheDirectory, generation);
-	if (MADPublicationPathIsRegularFile(path)) {
-		[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+	BOOL unpublished = MADPublicationDirectoryIsUnpublished(cacheDirectory);
+	if (!unpublished) {
+		NSString *path = MADPublicationStageMarkerPath(cacheDirectory, generation);
+		if (MADPublicationPathIsRegularFile(path)) {
+			[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+		}
 	}
+	MADPublicationReleaseActiveStage(cacheDirectory, generation);
 }
 
 #pragma mark - Marker parsing and prune

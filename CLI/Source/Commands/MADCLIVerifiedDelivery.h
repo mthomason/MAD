@@ -47,6 +47,14 @@ FOUNDATION_EXPORT NSString *MADCLIVerificationStructureTokenForError(NSError * _
 FOUNDATION_EXPORT int MADCLIMainWithVerifiedDeliveryProvider(NSArray<NSString *> *arguments,
 															 id<MADCLIVerifiedDeliveryProviding> _Nullable provider);
 
+#if defined(MAD_TEST_HOOKS)
+/// Test-only observer notified when a trusted provider attached the internal
+/// receipt-v3 writer configuration to a document.  Used by the compiled test
+/// harness to inspect the live execution state after publication.
+@protocol MADCLIReceiptV3WriterAttachmentObserving <NSObject>
+- (void)receiptV3WriterDidAttachDocument:(id _Nonnull)document;
+@end
+
 /// Test-only: if `provider` also supplies an internal receipt-v3 writer
 /// configuration for `documentURL`, attach it to the opened engine document so
 /// the real refresh/session/promotion entry points use the internal writer.
@@ -55,6 +63,7 @@ FOUNDATION_EXPORT int MADCLIMainWithVerifiedDeliveryProvider(NSArray<NSString *>
 FOUNDATION_EXPORT void MADCLIAttachReceiptV3WriterConfiguration(id _Nullable provider,
 																  id _Nullable document,
 																  NSURL * _Nullable documentURL);
+#endif
 
 NS_ASSUME_NONNULL_END
 

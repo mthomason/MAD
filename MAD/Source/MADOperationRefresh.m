@@ -7,8 +7,10 @@
 //
 
 #import "MADOperationRefresh.h"
+#if defined(MAD_TEST_HOOKS)
 #import "MADReceiptV3Writer.h"
 #import "MADReceiptV3WriterInternal.h"
+#endif
 #import "MADOperationRefreshInitialize.h"
 #import "MADOperationRefreshInitalizeMainDataTable.h"
 #import <MADFoundation/madlog.h>
@@ -75,9 +77,13 @@ NSString * const MADOperationRefreshSourceQueryIdentifierKey = @"MADOperationRef
 static const short errNoDocument = 3842;
 
 static NSString *MADRefreshNewGenerationIdentifier(id document) {
+#if defined(MAD_TEST_HOOKS)
 	if (MADReceiptV3WriterDocumentUsesReceiptV3Generations(document)) {
 		return MADReceiptV3WriterCanonicalUUID();
 	}
+#else
+	(void)document;
+#endif
 	return NSUUID.UUID.UUIDString;
 }
 

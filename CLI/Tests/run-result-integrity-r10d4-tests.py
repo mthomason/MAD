@@ -996,10 +996,13 @@ def section_eligibility_mutation(mad: d3b.Mad, harness: Harness, work: Path):
         sw_proc, sw_report = run_reader_cli(harness, s, ["result", s.doc.name, "--json"], tag="swap-read")
         sw_pay = d3b.run_json(sw_proc)
         sw_err = ((sw_report.get("openAttempts") or [{}])[0] or {}).get("error") or {}
+        swapped_file_errors = receipt_entry_files_match(s.cache, sreceipt)
         check("M swapped retained map between entries refuses without fallback",
               sw_proc.returncode != 0 and sw_pay.get("ok") is False and "rows" not in sw_pay
-              and sw_err.get("category") in ("content_digest_mismatch", "inconsistent_metadata"),
-              {"rc": sw_proc.returncode, "payload": sw_pay, "error": sw_err})
+              and sw_err.get("category") in ("content_digest_mismatch", "inconsistent_metadata")
+              and bool(swapped_file_errors),
+              {"rc": sw_proc.returncode, "payload": sw_pay, "error": sw_err,
+               "independentFileErrors": swapped_file_errors})
     else:
         check("M map-swap fixture setup", False, {"rc": sproc.returncode, "errors": serrors})
 
@@ -1121,6 +1124,132 @@ def section_production_isolation(mad: d3b.Mad, harness: Harness, work: Path):
           bad.returncode != 0 and "receipt-v3" in (bad.stdout + bad.stderr).lower(),
           {"rc": bad.returncode, "out": (bad.stdout + bad.stderr)[:400]})
 
+    # Corrective pass: compile-time test-only writer capability separation.
+    shipping_root = mad.binary.parent
+    candidate_headers = [
+        shipping_root / "Frameworks/MAD.framework/Headers/MADReceiptV3Writer.h",
+        shipping_root / "Frameworks/MAD.framework/Headers/MADReceiptV3WriterInternal.h",
+        shipping_root / "Frameworks/MAD.framework/Versions/A/Headers/MADReceiptV3Writer.h",
+        shipping_root / "Frameworks/MAD.framework/Versions/A/Headers/MADReceiptV3WriterInternal.h",
+        shipping_root / "shim/MAD/MADReceiptV3Writer.h",
+        shipping_root / "shim/MAD/MADReceiptV3WriterInternal.h",
+    ]
+    candidate_binaries = [
+        shipping_root / "Frameworks/MAD.framework/Versions/A/MAD",
+        shipping_root / "Frameworks/MAD.framework/MAD",
+        shipping_root / "libmad.a",
+        shipping_root / "mad.exe",
+    ]
+    shipping_bin_bytes = mad.binary.read_bytes()
+    harness_bin_bytes = harness.binary.read_bytes()
+    shipping_framework_bins = [p for p in candidate_binaries if p.is_file() and p != mad.binary]
+    shipping_framework_clean = all(b"MADReceiptV3Writer" not in p.read_bytes() for p in shipping_framework_bins)
+    existing_scope = [p for p in candidate_headers if p.parent.exists()]
+    headers_absent = all(not p.exists() for p in candidate_headers)
+    check("P shipping binary, framework and headers expose no writer symbol or test-only header; hook harness does",
+          b"MADReceiptV3Writer" not in shipping_bin_bytes
+          and shipping_framework_clean and headers_absent
+          and bool(existing_scope)
+          and b"MADReceiptV3Writer" in harness_bin_bytes
+          and b"MADReceiptV3WriterConfiguration" in harness_bin_bytes,
+          {"shippingHasWriter": b"MADReceiptV3Writer" in shipping_bin_bytes,
+           "harnessHasWriter": b"MADReceiptV3Writer" in harness_bin_bytes,
+           "frameworkClean": shipping_framework_clean, "headersAbsent": headers_absent,
+           "headerScope": [str(p) for p in existing_scope],
+           "binariesChecked": [str(p) for p in shipping_framework_bins]})
+
+    # A normal framework/header consumer cannot compile or link against the writer API.
+    clang_path = shutil.which("clang")
+    consumer_proc = None
+    consumer_header_proc = None
+    consumer_dir = sf.case / "consumer"
+    consumer_dir.mkdir(exist_ok=True)
+    if clang_path and sys.platform == "darwin" and (shipping_root / "Frameworks/MAD.framework").is_dir():
+        header_consumer = consumer_dir / "WriterHeaderConsumer.m"
+        header_consumer.write_text("#import <MAD/MADReceiptV3Writer.h>\nint main(void){return 0;}\n", encoding="utf-8")
+        consumer_header_proc = subprocess.run(
+            [clang_path, "-fsyntax-only", "-fobjc-arc", "-F", str(shipping_root / "Frameworks"),
+             "-framework", "Foundation", str(header_consumer)],
+            capture_output=True, text=True, timeout=60)
+        symbol_consumer = consumer_dir / "WriterSymbolConsumer.m"
+        symbol_consumer.write_text(
+            "#import <Foundation/Foundation.h>\n"
+            "extern void MADReceiptV3WriterAttachTestConfiguration(void);\n"
+            "int main(void){ MADReceiptV3WriterAttachTestConfiguration(); return 0; }\n", encoding="utf-8")
+        consumer_proc = subprocess.run(
+            [clang_path, "-fobjc-arc", "-F", str(shipping_root / "Frameworks"),
+             "-framework", "Foundation", "-framework", "MAD", str(symbol_consumer),
+             "-o", str(consumer_dir / "WriterSymbolConsumer")],
+            capture_output=True, text=True, timeout=60)
+    elif clang_path and (shipping_root / "shim").is_dir():
+        header_consumer = consumer_dir / "WriterHeaderConsumer.m"
+        header_consumer.write_text("#import <MAD/MADReceiptV3Writer.h>\nint main(void){return 0;}\n", encoding="utf-8")
+        consumer_header_proc = subprocess.run(
+            [clang_path, "-fsyntax-only", "-x", "objective-c", "-I", str(shipping_root / "shim"),
+             str(header_consumer)], capture_output=True, text=True, timeout=60)
+        if (shipping_root / "libmad.a").is_file():
+            # A normal consumer object can reference the API by declaration; the
+            # shipping archive must not define it (verified by byte scan above).
+            symbol_consumer = consumer_dir / "WriterSymbolConsumer.m"
+            symbol_consumer.write_text(
+                "extern void MADReceiptV3WriterAttachTestConfiguration(void);\n"
+                "int main(void){ MADReceiptV3WriterAttachTestConfiguration(); return 0; }\n", encoding="utf-8")
+            consumer_proc = subprocess.run(
+                [clang_path, "-fsyntax-only", "-I", str(shipping_root / "shim"), str(symbol_consumer)],
+                capture_output=True, text=True, timeout=60)
+    if consumer_header_proc is not None:
+        check("P normal consumer cannot import the test-only writer header from shipping include roots",
+              consumer_header_proc.returncode != 0
+              and "MADReceiptV3Writer" in (consumer_header_proc.stderr + consumer_header_proc.stdout),
+              {"rc": consumer_header_proc.returncode,
+               "out": (consumer_header_proc.stderr + consumer_header_proc.stdout)[:400]})
+    else:
+        skip("P normal consumer writer header compile check", "clang or shipping include root unavailable")
+    if consumer_proc is not None:
+        if sys.platform == "darwin":
+            condition = (consumer_proc.returncode != 0
+                         and "MADReceiptV3WriterAttachTestConfiguration" in
+                         (consumer_proc.stderr + consumer_proc.stdout))
+            check("P normal framework consumer cannot link the writer attachment entry point", condition,
+                  {"rc": consumer_proc.returncode,
+                   "out": (consumer_proc.stderr + consumer_proc.stdout)[:500]})
+        else:
+            # Declaration-only compile succeeds; symbol absence is enforced by the
+            # shipping archive/binary scan above and, on Linux, explicit nm scan.
+            check("P normal Linux consumer declaration compiles while shipping archive lacks writer symbol",
+                  consumer_proc.returncode == 0 and b"MADReceiptV3Writer" not in shipping_bin_bytes
+                  and all(b"MADReceiptV3Writer" not in p.read_bytes() for p in shipping_framework_bins),
+                  {"rc": consumer_proc.returncode, "out": (consumer_proc.stderr + consumer_proc.stdout)[:300]})
+    else:
+        skip("P normal consumer writer link check", "clang or shipping library unavailable")
+
+    # Shipping serve refuses a v3 publication without fallback.
+    vf_doc_before = sha256_file(vf.doc)
+    with subprocess.Popen([str(mad.binary), "serve"], cwd=str(vf.case), env=mad.env(vf.home),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, bufsize=1) as serve_proc:
+        serve_proc.stdin.write(json.dumps({"id": 1, "method": "open", "params": {"path": str(vf.doc)}}) + "\n")
+        serve_proc.stdin.flush()
+        open_line = serve_proc.stdout.readline()
+        open_obj = json.loads(open_line) if open_line.strip() else {}
+        handle_id = (open_obj.get("result") or {}).get("handle")
+        serve_proc.stdin.write(json.dumps({"id": 2, "method": "node-result",
+                                           "params": {"handle": handle_id, "summary": True}}) + "\n")
+        serve_proc.stdin.flush()
+        error_line = serve_proc.stdout.readline()
+        error_obj = json.loads(error_line) if error_line.strip() else {}
+        serve_proc.stdin.write(json.dumps({"id": 3, "method": "shutdown", "params": {}}) + "\n")
+        serve_proc.stdin.flush()
+        shutdown_line = serve_proc.stdout.readline()
+        shutdown_obj = json.loads(shutdown_line) if shutdown_line.strip() else {}
+        serve_proc.wait(timeout=30)
+    check("P shipping serve refuses v3 result requests without fallback or document modification",
+          open_obj.get("ok") is True and error_obj.get("ok") is False
+          and error_obj.get("error", {}).get("code") == 4
+          and "result" not in error_obj and shutdown_obj.get("ok") is True
+          and sha256_file(vf.doc) == vf_doc_before,
+          {"open": open_obj, "error": error_obj, "shutdown": shutdown_obj})
+
 
 # ---------------------------------------------------------------------------
 # C: concurrent writers and delayed maintenance
@@ -1191,6 +1320,70 @@ def update_source_label(fixture: Fixture, label: str):
     con.execute("UPDATE ledger SET label = ? WHERE entry_id = 1", (label,))
     con.commit()
     con.close()
+
+
+def update_composed_source(fixture: Fixture, amount: str = "777.00"):
+    con = sqlite3.connect(str(fixture.case / "invoices.sqlite3"))
+    con.execute("UPDATE amounts SET amount = ? WHERE id = 1", (amount,))
+    con.commit()
+    con.close()
+
+
+def receipt_entry_files_match(cache: Path, receipt: dict) -> list[str]:
+    """Independent check of every referenced map/row file against receipt integrity."""
+    errors = []
+    nodes = receipt.get("nodes") or {}
+    entries = [("0", receipt)] + [(key, nodes[key]) for key in sorted(nodes.keys(), key=int)]
+    for qid, entry in entries:
+        gen = entry.get("generation", "")
+        integrity = entry.get("integrity") or {}
+        row_file = entry.get("rowFile")
+        map_file = entry.get("columnMapFile")
+        row_path = cache / str(row_file)
+        map_path = cache / str(map_file)
+        if not row_path.is_file() or not map_path.is_file():
+            errors.append(f"entry {qid} missing file")
+            continue
+        row_bytes = row_path.read_bytes()
+        map_bytes = map_path.read_bytes()
+        if len(row_bytes) != integrity.get("rowFileBytes") or sha256_bytes(row_bytes) != integrity.get("rowFileSha256"):
+            errors.append(f"entry {qid} row digest/size mismatch")
+        if len(map_bytes) != integrity.get("columnMapBytes") or sha256_bytes(map_bytes) != integrity.get("columnMapSha256"):
+            errors.append(f"entry {qid} map digest/size mismatch")
+        try:
+            plist = plistlib.loads(map_bytes)
+        except Exception as exc:
+            errors.append(f"entry {qid} map unreadable: {exc}")
+            continue
+        marker = plist.get("madPublication") or {}
+        if marker.get("publicationId") != receipt.get("publicationId") or \
+                marker.get("entryGeneration") != gen or marker.get("queryIdentifier") != qid:
+            errors.append(f"entry {qid} map marker mismatch")
+    return errors
+
+
+def all_receipt_generations(receipt: dict) -> list[str]:
+    gens = [receipt.get("generation", "")]
+    for key in sorted((receipt.get("nodes") or {}).keys(), key=int):
+        gens.append((receipt.get("nodes") or {})[key].get("generation", ""))
+    return [gen for gen in gens if gen]
+
+
+def spawn_harness_mode(harness: Harness, fixture: Fixture, spec: dict, tag: str, mode: str):
+    spec_path = fixture.case / f"spec-{tag}.json"
+    report_path = fixture.case / f"report-{tag}.json"
+    stdout_path = fixture.case / f"stdout-{tag}.log"
+    stderr_path = fixture.case / f"stderr-{tag}.log"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    stdout_handle = open(stdout_path, "wb")
+    stderr_handle = open(stderr_path, "wb")
+    proc = subprocess.Popen(
+        [str(harness.binary), "--spec", str(spec_path), "--report", str(report_path), mode],
+        cwd=str(fixture.case), env=harness.env(fixture.home), stdin=subprocess.DEVNULL,
+        stdout=stdout_handle, stderr=stderr_handle)
+    return {"proc": proc, "report": report_path, "spec": spec_path, "tag": tag,
+            "stdout_path": stdout_path, "stderr_path": stderr_path,
+            "stdout_handle": stdout_handle, "stderr_handle": stderr_handle}
 
 
 def rows_with_first_label(label: str):
@@ -1342,6 +1535,91 @@ def section_concurrent(mad: d3b.Mad, harness: Harness, work: Path):
           and m_pay.get("generation") == receipt_bm.get("generation"),
           {"rc": m_read.returncode, "payload": m_pay})
 
+    # Live A inspection after B wins: root, nodes, manifest, state, callbacks and pins.
+    dml = Fixture(mad, work, "C-delayed-maintenance-live", composed=True)
+    clean_cache(dml)
+    readyML = dml.case / "readyML"
+    goML = dml.case / "goML"
+    writer_live = {**WRITER_A, "interlocks": [
+        {"stage": "maintenance_before_lock", "after": 1, "action": "touch_file", "file": str(readyML)},
+        {"stage": "maintenance_before_lock", "after": 1, "action": "wait_file", "file": str(goML), "timeout": 60},
+    ]}
+    wl = spawn_writer(harness, dml, writer_spec(dml.doc, writer_live), ["refresh", dml.doc.name, "--json"], "dml-A")
+    paused_l = wait_for_file(readyML, 30)
+    receipt_al = json.loads((dml.cache / "generation.json").read_text(encoding="utf-8")) \
+        if (dml.cache / "generation.json").exists() else {}
+    update_composed_source(dml, "654.00")
+    p_bl, rep_bl = run_writer_refresh(harness, dml, "dml-B")
+    res_bl = first_writer_result(rep_bl)
+    receipt_bl, errs_bl = verify_publication(dml, "DML-B", expected_parameterized=False, allow_pending=True)
+    goML.write_text("go", encoding="utf-8")
+    proc_al, rep_al, out_al, err_al = finish_writer(wl)
+    res_al = first_writer_result(rep_al)
+    receipt_final_l = json.loads((dml.cache / "generation.json").read_text(encoding="utf-8"))
+    stable_final_l = plistlib.loads(stable_map(dml).read_bytes())
+    _, verify_live_l = verify_publication(dml, "DML-after", expected_parameterized=False)
+    live_records = rep_al.get("attachedDocuments") or []
+    live = live_records[-1] if live_records else {}
+    live_nodes = live.get("nodes") or {}
+    a_nodes = receipt_al.get("nodes") or {}
+    a_node_gens = {k: v.get("generation") for k, v in a_nodes.items()}
+    a_gens_live = all_receipt_generations(receipt_al)
+    a_files_live = all((dml.cache / f"{gen}.{ext}").is_file() for gen in a_gens_live for ext in ("maddb", "mdcache"))
+    manifest_l = live.get("manifest") or {}
+    pin_gens_l = set(live.get("pinMarkerGenerations") or [])
+    observers_l = rep_al.get("commitObserverEvents") or []
+    validators_l = rep_al.get("commitValidatorEvents") or []
+    cold_l, _ = run_reader_cli(harness, dml, ["result", dml.doc.name, "--json"], tag="dml-cold-read")
+    cold_pay_l = d3b.run_json(cold_l)
+    node_qid_l = str(dml.query_ids_by_name.get("invoice_rates") or "")
+    cold_node_l, _ = run_reader_cli(harness, dml, ["result", dml.doc.name, "--query", node_qid_l, "--json"],
+                                    tag="dml-cold-node")
+    cold_node_pay_l = d3b.run_json(cold_node_l)
+    live_conditions = {
+        "paused": paused_l, "rc": proc_al.returncode == 0,
+        "committed": res_al.get("outcome") == "committed" and res_al.get("committed") is True,
+        "maintenance_superseded": "maintenance_superseded" in (res_al.get("maintenanceWarnings") or []),
+        "b": p_bl.returncode == 0 and res_bl.get("outcome") == "committed" and not errs_bl,
+        "pubdiff": receipt_bl.get("publicationId") != receipt_al.get("publicationId"),
+        "prev": res_bl.get("previousPublicationId") == receipt_al.get("publicationId"),
+        "final": receipt_final_l.get("publicationId") == receipt_bl.get("publicationId"),
+        "stable": stable_final_l.get("madPublication", {}).get("publicationId") == receipt_bl.get("publicationId"),
+        "verify": not verify_live_l,
+        "root": live.get("rootGeneration") == receipt_al.get("generation")
+                and live.get("rootRowCount") == receipt_al.get("rowCount")
+                and live.get("rootRowFile") == receipt_al.get("rowFile")
+                and live.get("rootMapFile") == receipt_al.get("columnMapFile"),
+        "nodes": sorted(live_nodes.keys(), key=int) == sorted(a_node_gens.keys(), key=int)
+                 and all(live_nodes[k].get("generation") == a_node_gens[k] and
+                         live_nodes[k].get("rowCount") == a_nodes[k].get("rowCount") and
+                         live_nodes[k].get("rowFile") == a_nodes[k].get("rowFile") and
+                         live_nodes[k].get("mapFile") == a_nodes[k].get("columnMapFile")
+                         for k in a_node_gens),
+        "manifest": manifest_l.get("publicationId") == receipt_al.get("publicationId")
+                    and manifest_l.get("generation") == receipt_al.get("generation")
+                    and sorted((manifest_l.get("nodes") or {}).keys(), key=int) == sorted(a_nodes.keys(), key=int),
+        "state": live.get("publicationLoadState") == "verified" and live.get("publicationLoadError") is None,
+        "pins": live.get("rootPinGeneration") == receipt_al.get("generation")
+                and set(a_gens_live).issubset(pin_gens_l),
+        "observers": bool(observers_l) and observers_l[-1].get("rootGeneration") == receipt_al.get("generation"),
+        "validators": bool(validators_l) and bool(validators_l[-1].get("definitionFingerprint")),
+        "aFiles": a_files_live,
+        "cold": cold_l.returncode == 0 and cold_pay_l.get("ok") is True
+                and cold_pay_l.get("generation") == receipt_bl.get("generation")
+                and cold_pay_l.get("rows") == [[1, "654.00", "2.00", 5], [2, "250.00", "3.00", -2], [3, "50.00", "4.00", 10]],
+        "coldNode": cold_node_l.returncode == 0 and cold_node_pay_l.get("ok") is True
+                    and cold_node_pay_l.get("generation") == receipt_bl["nodes"][node_qid_l]["generation"]
+                    and cold_node_pay_l.get("rows") == [[1, "654.00", "2.00"], [2, "250.00", "3.00"], [3, "50.00", "4.00"]],
+    }
+    check("C live A keeps coherent root, nodes, manifest, verified state, callbacks and pins after B wins",
+          all(live_conditions.values()),
+          {"failed": [k for k, v in live_conditions.items() if not v],
+           "conditions": live_conditions, "nodeQid": node_qid_l,
+           "cold": cold_pay_l, "coldNode": cold_node_pay_l,
+           "live": {k: live.get(k) for k in ("rootGeneration", "rootRowCount", "rootRowFile", "rootMapFile",
+                                              "publicationLoadState", "rootPinGeneration")},
+           "aReceipt": {k: receipt_al.get(k) for k in ("publicationId", "generation", "rowCount", "rowFile", "columnMapFile")}})
+
     # Open verified reader pins previous A across a competing publication and prune.
     pr = Fixture(mad, work, "C-open-reader")
     clean_cache(pr)
@@ -1486,9 +1764,8 @@ def section_failure_cancellation(mad: d3b.Mad, harness: Harness, work: Path):
         if not UUID4_RE.match(str(vis_receipt.get("publicationId", ""))):
             new_errs.append("visible publicationId invalid")
         new_gen = vis_receipt.get("generation", "")
-        new_files_ok = (uf.cache / f"{new_gen}.maddb").is_file() and (uf.cache / f"{new_gen}.mdcache").is_file() \
-            and (uf.cache / f"{new_gen}.mdcache").read_bytes() == \
-            (uf.cache / f"{new_gen}.mdcache").read_bytes()
+        new_receipt_files_errors = receipt_entry_files_match(uf.cache, vis_receipt)
+        new_files_ok = not new_receipt_files_errors
         old_files_ok = (uf.cache / f"{ureceipt['generation']}.maddb").is_file() and \
             (uf.cache / f"{ureceipt['generation']}.mdcache").is_file()
         lease_exists = (uf.cache / f".mad-stage-{new_gen}").exists()
@@ -1508,7 +1785,8 @@ def section_failure_cancellation(mad: d3b.Mad, harness: Harness, work: Path):
               and rpay_u.get("rows") == expected_plain_machine_rows(rows_with_first_label("UNCONF_" + sync_stage))
               and rpay_u.get("generation") == new_gen,
               {"rc": ufp.returncode, "result": ures, "canonical": new_canonical, "newErr": new_errs,
-               "newFiles": new_files_ok, "oldFiles": old_files_ok, "lease": lease_exists,
+               "newFiles": new_files_ok, "newFileErrors": new_receipt_files_errors,
+               "oldFiles": old_files_ok, "lease": lease_exists,
                "stable": stable_marker, "reader": rpay_u})
         rcp, rcrep = recover_cache(harness, uf, "unconf-recover-" + sync_stage, doc=uf.doc)
         rec_insp = rcrep.get("inspection") or {}
@@ -1713,6 +1991,380 @@ def section_failure_cancellation(mad: d3b.Mad, harness: Harness, work: Path):
           and lread.get("rows") == expected_plain_machine_rows(rows_with_first_label("LATE_CANCEL"))
           and lread.get("generation") == lres.get("generation"),
           {"rc": lp.returncode, "result": lres, "reader": lread})
+
+    # --- Corrective pass: recovery revalidation, active leases, temp cleanup ---
+    def start_paused_recovery(fixture, tag, ready_path, go_path, previous_path=None):
+        spec = {
+            "cacheDirectory": str(fixture.cache),
+            "stableMapURL": str(stable_map(fixture)),
+            "recoveryInterlocks": [
+                {"stage": "recovery_before_lock", "after": 1, "action": "touch_file", "file": str(ready_path)},
+                {"stage": "recovery_before_lock", "after": 1, "action": "wait_file", "file": str(go_path), "timeout": 60},
+            ],
+        }
+        if previous_path is not None:
+            spec["previousManifestPath"] = str(previous_path)
+        return spawn_harness_mode(harness, fixture, spec, tag, "--receipt-v3-recover")
+
+    # Recovery prepared from receipt A; B commits while recovery waits; recovery revalidates and reconciles B.
+    rr = Fixture(mad, work, "F-recovery-race-A", composed=True)
+    clean_cache(rr)
+    ra_proc, ra_rep = run_writer_refresh(harness, rr, "rec-A-base")
+    rec_a, rec_a_errs = verify_publication(rr, "rec-A", expected_parameterized=False)
+    a_prev = rr.case / "A-receipt.json"
+    a_prev.write_bytes((rr.cache / "generation.json").read_bytes())
+    a_gens = all_receipt_generations(rec_a)
+    a_files = {gen: {ext: (rr.cache / f"{gen}.{ext}").read_bytes() for ext in ("maddb", "mdcache")} for gen in a_gens}
+    update_composed_source(rr, "999.00")
+    readyR = rr.case / "readyRecA"
+    goR = rr.case / "goRecA"
+    rec_writer = start_paused_recovery(rr, "rec-race-A", readyR, goR, previous_path=a_prev)
+    rec_paused = wait_for_file(readyR, 30)
+    rb_proc, rb_rep = run_writer_refresh(harness, rr, "rec-race-B")
+    rb_res = first_writer_result(rb_rep)
+    rec_b, rec_b_errs = verify_publication(rr, "rec-B", expected_parameterized=False, allow_pending=True)
+    pins_after_b = [p.name for p in rr.cache.iterdir() if p.name.startswith(".mad-serve-pin-")]
+    goR.write_text("go", encoding="utf-8")
+    rrp, rrrep, rro, rre = finish_writer(rec_writer)
+    rec_b_after, rec_b_after_errs = verify_publication(rr, "rec-B-after", expected_parameterized=False)
+    rec_reader, _ = run_reader_cli(harness, rr, ["result", rr.doc.name, "--json"], tag="rec-race-read-B")
+    rec_pay = d3b.run_json(rec_reader)
+    expected_b_root = [[1, "999.00", "2.00", 5], [2, "250.00", "3.00", -2], [3, "50.00", "4.00", 10]]
+    node_qid = str(rr.query_ids_by_name.get("invoice_rates") or "")
+    node_reader, _ = run_reader_cli(harness, rr, ["result", rr.doc.name, "--query", node_qid, "--json"], tag="rec-race-read-node")
+    node_pay = d3b.run_json(node_reader)
+    expected_b_node = [[1, "999.00", "2.00"], [2, "250.00", "3.00"], [3, "50.00", "4.00"]]
+    a_survived = all((rr.cache / f"{gen}.{ext}").is_file() and (rr.cache / f"{gen}.{ext}").read_bytes() == data
+                     for gen in a_files for ext, data in a_files[gen].items())
+    check("F recovery paused before lock revalidates after concurrent B, reconciles B and preserves both generations",
+          rec_paused and ra_proc.returncode == 0 and not rec_a_errs and not rec_a_errs
+          and rb_proc.returncode == 0 and rb_res.get("outcome") == "committed" and not rec_b_errs
+          and rb_res.get("previousPublicationId") == rec_a.get("publicationId")
+          and not pins_after_b
+          and rrp.returncode == 0 and rrrep.get("ok") is True and rrrep.get("reconciled") is True
+          and rrrep.get("warnings") == []
+          and (rrrep.get("inspection") or {}).get("publicationId") == rec_b.get("publicationId")
+          and rec_b_after.get("publicationId") == rec_b.get("publicationId") and not rec_b_after_errs
+          and rec_b.get("generation") != rec_a.get("generation")
+          and (rec_b.get("nodes") or {}).get(node_qid, {}).get("generation") !=
+              (rec_a.get("nodes") or {}).get(node_qid, {}).get("generation")
+          and a_survived
+          and rec_reader.returncode == 0 and rec_pay.get("ok") is True
+          and rec_pay.get("rows") == expected_b_root and rec_pay.get("rowCount") == 3
+          and rec_pay.get("generation") == rec_b.get("generation")
+          and node_reader.returncode == 0 and node_pay.get("ok") is True
+          and node_pay.get("rows") == expected_b_node and node_pay.get("generation") == rec_b["nodes"][node_qid]["generation"],
+          {"paused": rec_paused, "recover": rrrep, "b": rb_res, "pins": pins_after_b,
+           "aSurvived": a_survived, "reader": rec_pay, "node": node_pay})
+    stable_before = stable_map(rr).read_bytes()
+    receipt_before = (rr.cache / "generation.json").read_bytes()
+    rrp2, rrrep2 = recover_cache(harness, rr, "rec-idempotent", doc=rr.doc,
+                                 extra={"previousManifestPath": str(a_prev)})
+    rec_idem_errs = verify_publication(rr, "rec-idempotent", expected_parameterized=False)[1]
+    check("F repeated recovery after B is idempotent and leaves B receipt, stable map and marker intact",
+          rrp2.returncode == 0 and rrrep2.get("reconciled") is True and rrrep2.get("warnings") == []
+          and (rrrep2.get("inspection") or {}).get("publicationId") == rec_b.get("publicationId")
+          and (rr.cache / "generation.json").read_bytes() == receipt_before
+          and stable_map(rr).read_bytes() == stable_before and not rec_idem_errs
+          and a_survived,
+          {"recover": rrrep2, "errors": rec_idem_errs})
+
+    # Recovery prepared from absence; B commits while recovery waits; recovery adopts B without pruning it.
+    r0 = Fixture(mad, work, "F-recovery-race-absent", composed=True)
+    clean_cache(r0)
+    update_composed_source(r0, "888.00")
+    ready0 = r0.case / "readyRec0"
+    go0 = r0.case / "goRec0"
+    rec0_writer = start_paused_recovery(r0, "rec-race-absent", ready0, go0)
+    rec0_paused = wait_for_file(ready0, 30)
+    r0b_proc, r0b_rep = run_writer_refresh(harness, r0, "rec-absent-B")
+    r0b_res = first_writer_result(r0b_rep)
+    rec0_b, rec0_b_errs = verify_publication(r0, "rec-absent-B", expected_parameterized=False)
+    pins_after_b0 = [p.name for p in r0.cache.iterdir() if p.name.startswith(".mad-serve-pin-")]
+    go0.write_text("go", encoding="utf-8")
+    r0p, r0rep, r0o, r0e = finish_writer(rec0_writer)
+    rec0_after, rec0_after_errs = verify_publication(r0, "rec-absent-after", expected_parameterized=False)
+    r0_read, _ = run_reader_cli(harness, r0, ["result", r0.doc.name, "--json"], tag="rec-absent-read")
+    r0_pay = d3b.run_json(r0_read)
+    r0_node_qid = str(r0.query_ids_by_name.get("invoice_rates") or "")
+    r0_node_read, _ = run_reader_cli(harness, r0, ["result", r0.doc.name, "--query", r0_node_qid, "--json"], tag="rec-absent-node")
+    r0_node_pay = d3b.run_json(r0_node_read)
+    check("F recovery paused from absence adopts concurrent B with root and node data and leaves all files intact",
+          rec0_paused and r0b_proc.returncode == 0 and r0b_res.get("outcome") == "committed" and not rec0_b_errs
+          and not pins_after_b0
+          and r0p.returncode == 0 and r0rep.get("ok") is True and r0rep.get("reconciled") is True
+          and r0rep.get("warnings") == []
+          and (r0rep.get("inspection") or {}).get("publicationId") == rec0_b.get("publicationId")
+          and rec0_after.get("publicationId") == rec0_b.get("publicationId") and not rec0_after_errs
+          and r0_read.returncode == 0 and r0_pay.get("ok") is True
+          and r0_pay.get("rows") == [[1, "888.00", "2.00", 5], [2, "250.00", "3.00", -2], [3, "50.00", "4.00", 10]]
+          and r0_pay.get("generation") == rec0_b.get("generation")
+          and r0_node_read.returncode == 0 and r0_node_pay.get("ok") is True
+          and r0_node_pay.get("rows") == [[1, "888.00", "2.00"], [2, "250.00", "3.00"], [3, "50.00", "4.00"]]
+          and r0_node_pay.get("generation") == rec0_b["nodes"][r0_node_qid]["generation"],
+          {"paused": rec0_paused, "recover": r0rep, "b": r0b_res, "reader": r0_pay, "node": r0_node_pay})
+    r0_p2, r0_rep2 = recover_cache(harness, r0, "rec-absent-idem", doc=r0.doc)
+    r0_idem_errs = verify_publication(r0, "rec-absent-idem", expected_parameterized=False)[1]
+    check("F repeated recovery after absent-race B is idempotent",
+          r0_p2.returncode == 0 and r0_rep2.get("reconciled") is True and r0_rep2.get("warnings") == []
+          and (r0_rep2.get("inspection") or {}).get("publicationId") == rec0_b.get("publicationId")
+          and not r0_idem_errs,
+          {"recover": r0_rep2, "errors": r0_idem_errs})
+
+    # Paused active same-process stage: recovery must preserve its lease/files and the writer must finish.
+    asf = Fixture(mad, work, "F-recovery-active-stage", composed=True)
+    clean_cache(asf)
+    readyAS = asf.case / "readyAS"
+    goAS = asf.case / "goAS"
+    active_writer = {**WRITER_A, "stableMapURL": str(stable_map(asf)), "interlocks": [
+        {"stage": "preparation_before_digest", "after": 1, "action": "touch_file", "file": str(readyAS)},
+        {"stage": "preparation_before_digest", "after": 1, "action": "wait_file", "file": str(goAS), "timeout": 60},
+        {"stage": "preparation_before_digest", "after": 1, "action": "run_recovery"},
+    ]}
+    asw = spawn_writer(harness, asf, writer_spec(asf.doc, active_writer), ["refresh", asf.doc.name, "--json"], "active-stage-rec")
+    as_paused = wait_for_file(readyAS, 30)
+    leases_paused = [p.name for p in asf.cache.iterdir() if p.name.startswith(".mad-stage-")]
+    files_paused = [p.name for p in asf.cache.iterdir() if p.name.endswith(".maddb") or p.name.endswith(".mdcache")]
+    goAS.write_text("go", encoding="utf-8")
+    asp, asrep, aso, ase = finish_writer(asw)
+    asres = first_writer_result(asrep)
+    as_rec, as_errs = verify_publication(asf, "F-active-stage", expected_parameterized=False)
+    as_events = [e for e in (asrep.get("interlockEvents") or [])
+                 if e.get("kind") == "writer" and e.get("action") == "run_recovery"]
+    as_read_proc, _ = run_reader_cli(harness, asf, ["result", asf.doc.name, "--json"], tag="active-stage-read")
+    as_read = d3b.run_json(as_read_proc)
+    check("F recovery during an active same-process stage preserves its lease and files, and the writer commits",
+          as_paused and bool(leases_paused) and bool(files_paused)
+          and asp.returncode == 0 and asres.get("outcome") == "committed" and not as_errs
+          and len(as_events) == 1
+          and as_events[0].get("recoveryOK") is True and as_events[0].get("reconciled") is True
+          and as_events[0].get("activeLeaseBefore") is True and as_events[0].get("activeLeaseAfter") is True
+          and as_events[0].get("activeFilesAfter") is True
+          and (as_events[0].get("recoveryInspectionState") == "absent")
+          and not any(p.name.startswith(".mad-stage-") or p.name.startswith(".mad-receipt-") or
+                      p.name.startswith(".mad-stable-") for p in asf.cache.iterdir())
+          and as_read_proc.returncode == 0 and as_read.get("rows") == [[1, "100.00", "2.00", 5], [2, "250.00", "3.00", -2], [3, "50.00", "4.00", 10]],
+          {"paused": as_paused, "leases": leases_paused, "files": files_paused, "rc": asp.returncode,
+           "result": asres, "events": as_events, "errors": as_errs, "read": as_read})
+
+    # Exact temporary-file form: two hyphenated UUIDs plus decimal PID in stable temporaries.
+    tcf, tcproc, tcrep, tcreceipt, tcerrs, tcbase = make_base(mad, harness, work, "F-temp-cleanup")
+    live_pid = os.getpid()
+    dead_child = subprocess.Popen([sys.executable, "-c", "pass"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    dead_child.wait(timeout=30)
+    dead_pid = dead_child.pid
+    pub1, pub2, nonce1, nonce2 = (str(uuid.uuid4()) for _ in range(4))
+    live_stable = f".mad-stable-{pub1}-{live_pid}-{nonce1}.tmp"
+    dead_stable = f".mad-stable-{pub2}-{dead_pid}-{nonce2}.tmp"
+    live_receipt = f".mad-receipt-{pub1}-{live_pid}.tmp"
+    dead_receipt = f".mad-receipt-{pub2}-{dead_pid}.tmp"
+    malformed_stable = f".mad-stable-{pub1}-{live_pid}-not-a-uuid.tmp"
+    for temp_name in (live_stable, dead_stable, live_receipt, dead_receipt, malformed_stable):
+        (tcf.cache / temp_name).write_bytes(b"temp fixture")
+    tcp, tcreport = recover_cache(harness, tcf, "temp-cleanup", doc=tcf.doc)
+    _, tcverr = verify_publication(tcf, "temp-cleanup", expected_parameterized=False, allow_pending=True)
+    check("F recovery temp cleanup parses two-UUID stable names: live owners preserved, dead owners removed",
+          tcp.returncode == 0 and tcreport.get("reconciled") is True
+          and (tcf.cache / live_stable).is_file() and (tcf.cache / live_receipt).is_file()
+          and (tcf.cache / malformed_stable).is_file()
+          and not (tcf.cache / dead_stable).exists() and not (tcf.cache / dead_receipt).exists()
+          and not tcverr,
+          {"rc": tcp.returncode, "recover": tcreport, "live": live_pid, "dead": dead_pid,
+           "remaining": sorted(p.name for p in tcf.cache.iterdir() if p.name.endswith(".tmp")),
+           "errors": tcverr})
+
+    # Missing referenced data: recovery refuses mutating auxiliary state and no verified result is claimed.
+    for missing_kind in ("row", "node_map"):
+        mrf = Fixture(mad, work, "F-rec-missing-" + missing_kind, composed=True)
+        clean_cache(mrf)
+        mp_proc, mp_rep = run_writer_refresh(harness, mrf, "missing-" + missing_kind)
+        mreceipt, mrerrs = verify_publication(mrf, "missing-" + missing_kind, expected_parameterized=False)
+        mnode_qid = sorted((mreceipt.get("nodes") or {}).keys(), key=int)[0] if (mreceipt.get("nodes") or {}) else ""
+        if missing_kind == "row":
+            missing_name = mreceipt.get("rowFile", "")
+        else:
+            missing_name = (mreceipt.get("nodes") or {}).get(mnode_qid, {}).get("columnMapFile", "")
+        if mp_proc.returncode == 0 and not mrerrs and missing_name:
+            (mrf.cache / missing_name).unlink()
+            receipt_before_missing = (mrf.cache / "generation.json").read_bytes()
+            stable_before_missing = stable_map(mrf).read_bytes() if stable_map(mrf).is_file() else b""
+            marker_before_missing = (mrf.cache / "publication-format.json").read_bytes() \
+                if (mrf.cache / "publication-format.json").is_file() else b""
+            mrp, mrrep = recover_cache(harness, mrf, "missing-recover-" + missing_kind, doc=mrf.doc)
+            mread_proc, mread_report = run_reader_cli(harness, mrf, ["result", mrf.doc.name, "--json"], tag="missing-read-" + missing_kind)
+            mread_pay = d3b.run_json(mread_proc)
+            mread_err = ((mread_report.get("openAttempts") or [{}])[0] or {}).get("error") or {}
+            check(f"F recovery refuses missing {missing_kind} referenced data without mutation or verified-reader success",
+                  mrp.returncode != 0 and mrrep.get("ok") is False
+                  and (mrrep.get("error") or {}).get("reason") == "referenced_data_missing"
+                  and (mrrep.get("resultError") or {}).get("reason") == "referenced_data_missing"
+                  and mrrep.get("reconciled") is False
+                  and (mrf.cache / "generation.json").read_bytes() == receipt_before_missing
+                  and (stable_map(mrf).read_bytes() if stable_map(mrf).is_file() else b"") == stable_before_missing
+                  and ((mrf.cache / "publication-format.json").read_bytes()
+                       if (mrf.cache / "publication-format.json").is_file() else b"") == marker_before_missing
+                  and mread_proc.returncode != 0 and mread_pay.get("ok") is False and "rows" not in mread_pay
+                  and mread_err.get("category") in ("content_digest_mismatch", "structural_damage", "inconsistent_metadata")
+                  and not (mread_report.get("handles") or []),
+                  {"recoverRc": mrp.returncode, "recover": mrrep, "readerRc": mread_proc.returncode,
+                   "reader": mread_pay, "readerError": mread_err})
+        else:
+            check(f"F missing {missing_kind} fixture setup", False,
+                  {"rc": mp_proc.returncode, "errors": mrerrs, "missing": missing_name})
+
+    # --- Corrective pass: uncertain commit classification ---
+    unconfirmed_cases = [
+        ("visible-replace-readback-fail",
+         [{"stage": "receipt_rename_visible_failure", "reason": "injected_visible_failure"},
+          {"stage": "receipt_readback", "reason": "injected_readback_failure"}],
+         "rename_readback_failed"),
+        ("visible-candidate",
+         [{"stage": "receipt_rename_visible_failure", "reason": "injected_visible_failure"}],
+         "rename_ambiguous"),
+    ]
+    for case_label, faults, expected_reason in unconfirmed_cases:
+        uf, uproc, _, ureceipt, uerrs, ubase = make_base(mad, harness, work, "F-uncert-" + case_label)
+        update_source_label(uf, "UNCERT_" + case_label)
+        prev_uf = uf.case / "previous-receipt.json"
+        prev_uf.write_bytes((uf.cache / "generation.json").read_bytes())
+        up, ureport = run_writer_refresh(harness, uf, case_label, writer={
+            **WRITER_A, "faults": faults})
+        ures = first_writer_result(ureport)
+        visible_bytes = (uf.cache / "generation.json").read_bytes()
+        vis_receipt = json.loads(visible_bytes.decode("utf-8")) if visible_bytes else {}
+        vis_errors = canonical_checks(uf.cache / "generation.json")
+        file_errors = receipt_entry_files_match(uf.cache, vis_receipt)
+        new_gen = vis_receipt.get("generation", "")
+        old_gen = ureceipt.get("generation", "")
+        old_files = (uf.cache / f"{old_gen}.maddb").is_file() and (uf.cache / f"{old_gen}.mdcache").is_file()
+        new_files = (uf.cache / f"{new_gen}.maddb").is_file() and (uf.cache / f"{new_gen}.mdcache").is_file()
+        lease_new = (uf.cache / f".mad-stage-{new_gen}").exists()
+        stable_before_rc = plistlib.loads(stable_map(uf).read_bytes()).get("madPublication", {})
+        check(f"F {case_label} reports unconfirmed possibly-committed, never success, and preserves A/B files and lease",
+              up.returncode != 0 and ures.get("outcome") == "unconfirmed_possibly_committed"
+              and ures.get("possiblyCommitted") is True and ures.get("committed") is False
+              and ures.get("failedBeforeCommit") is False
+              and (ures.get("error") or {}).get("reason") == expected_reason
+              and (ures.get("error") or {}).get("stage") == "receipt_rename"
+              and (ures.get("error") or {}).get("possiblyCommitted") is True
+              and vis_receipt.get("version") == 3 and vis_receipt.get("publicationId") == ures.get("publicationId")
+              and vis_receipt.get("publicationId") != ureceipt.get("publicationId")
+              and not vis_errors and not file_errors and old_files and new_files and lease_new
+              and stable_before_rc.get("publicationId") == ureceipt.get("publicationId"),
+              {"rc": up.returncode, "result": ures, "visibleErrors": vis_errors, "fileErrors": file_errors,
+               "oldFiles": old_files, "newFiles": new_files, "lease": lease_new,
+               "stable": stable_before_rc})
+        urp, urreport = recover_cache(harness, uf, "uncert-recover-" + case_label, doc=uf.doc,
+                                      extra={"previousManifestPath": str(prev_uf)})
+        ureceipt2, urerrors = verify_publication(uf, "uncert-recovery-" + case_label, expected_parameterized=False)
+        old_after = (uf.cache / f"{old_gen}.maddb").is_file() and (uf.cache / f"{old_gen}.mdcache").is_file()
+        new_after = (uf.cache / f"{new_gen}.maddb").is_file() and (uf.cache / f"{new_gen}.mdcache").is_file()
+        ul_proc, _ = run_reader_cli(harness, uf, ["result", uf.doc.name, "--json"], tag="uncert-read-" + case_label)
+        ul_pay = d3b.run_json(ul_proc)
+        check(f"F {case_label} restart recovery confirms visible B and preserves both generations",
+              urp.returncode == 0 and urreport.get("ok") is True and urreport.get("reconciled") is True
+              and (urreport.get("inspection") or {}).get("publicationId") == ures.get("publicationId")
+              and ureceipt2.get("publicationId") == ures.get("publicationId") and not urerrors
+              and old_after and new_after and not (uf.cache / f".mad-stage-{new_gen}").exists()
+              and ul_proc.returncode == 0 and ul_pay.get("ok") is True
+              and ul_pay.get("rows") == expected_plain_machine_rows(rows_with_first_label("UNCERT_" + case_label))
+              and ul_pay.get("generation") == new_gen,
+              {"recover": urreport, "errors": urerrors, "old": old_after, "new": new_after,
+               "reader": ul_pay})
+
+    # Unexpected readback: visible bytes are neither candidate nor previous -> unconfirmed and fail-closed recovery.
+    exf, exproc, _, exreceipt, exerrs, _ = make_base(mad, harness, work, "F-uncert-unexpected")
+    unexpected = exf.case / "unexpected-receipt.bin"
+    unexpected.write_bytes(b'{"version":3,"unexpected":true}\n')
+    exp, exrep = run_writer_refresh(harness, exf, "unexpected-readback", writer={
+        **WRITER_A, "faults": [{"stage": "receipt_rename", "action": "replace_receipt_with_file",
+                                "file": str(unexpected), "reason": "injected_unexpected"}]})
+    exres = first_writer_result(exrep)
+    ex_visible = (exf.cache / "generation.json").read_bytes()
+    ex_gens = [g for g in [exres.get("generation", "")] if g]
+    ex_candidate_files = all((exf.cache / f"{g}.{ext}").is_file() for g in ex_gens for ext in ("maddb", "mdcache"))
+    ex_old_files = (exf.cache / f"{exreceipt['generation']}.maddb").is_file() and \
+        (exf.cache / f"{exreceipt['generation']}.mdcache").is_file()
+    ex_lease = any(p.name.startswith(".mad-stage-") for p in exf.cache.iterdir())
+    check("F unexpected readback is unconfirmed, preserves both generations, lease and prepared receipt temp",
+          exp.returncode != 0 and exres.get("outcome") == "unconfirmed_possibly_committed"
+          and (exres.get("error") or {}).get("reason") == "rename_readback_unexpected"
+          and (exres.get("error") or {}).get("stage") == "receipt_rename"
+          and ex_visible == unexpected.read_bytes() and ex_old_files and ex_candidate_files and ex_lease
+          and any(p.name.startswith(".mad-receipt-") for p in exf.cache.iterdir()),
+          {"rc": exp.returncode, "result": exres, "old": ex_old_files, "candidate": ex_candidate_files,
+           "lease": ex_lease, "fixtures": sorted(p.name for p in exf.cache.iterdir())})
+    ex_before = {p.name: sha256_file(p) for p in exf.cache.iterdir() if p.is_file() and p.name != ".publication.lock"}
+    exrp, exrrep = recover_cache(harness, exf, "unexpected-recover", doc=exf.doc)
+    ex_after = {p.name: sha256_file(p) for p in exf.cache.iterdir() if p.is_file() and p.name != ".publication.lock"}
+    ex_reader_proc, ex_reader_rep = run_reader_cli(harness, exf, ["result", exf.doc.name, "--json"], tag="unexpected-read")
+    ex_reader_pay = d3b.run_json(ex_reader_proc)
+    check("F recovery of unexpected receipt fails closed as invalid modern without mutation or verification claim",
+          exrp.returncode != 0 and exrrep.get("ok") is False
+          and (exrrep.get("inspection") or {}).get("state") == "invalid_modern"
+          and exrrep.get("reconciled") is False
+          and ex_before == ex_after
+          and ex_reader_proc.returncode != 0 and ex_reader_pay.get("ok") is False and "rows" not in ex_reader_pay,
+          {"recover": exrrep, "changed": sorted(k for k in set(ex_before) | set(ex_after)
+                                                  if ex_before.get(k) != ex_after.get(k)),
+           "reader": ex_reader_pay})
+
+    # Confirmed prior state and confirmed initial absence are genuine noncommits with cleanup.
+    cpf, cpproc, _, cpreceipt, cperrs, cpbase = make_base(mad, harness, work, "F-uncert-prior")
+    cpp, cprep = run_writer_refresh(harness, cpf, "confirmed-prior", writer={
+        **WRITER_A, "faults": [{"stage": "receipt_rename", "reason": "injected_rename_before_replace"}]})
+    cpres = first_writer_result(cprep)
+    cp_candidate = cpres.get("generation") or ""
+    cp_leftovers = [n for n in [f"{cp_candidate}.maddb", f"{cp_candidate}.mdcache", f".mad-stage-{cp_candidate}"]
+                    if cp_candidate and (cpf.cache / n).exists()]
+    cp_temps = any(p.name.startswith(".mad-receipt-") or p.name.startswith(".mad-stable-") for p in cpf.cache.iterdir())
+    check("F confirmed previous readback is failed-before-commit with injected error and full staging cleanup",
+          cpp.returncode != 0 and cpres.get("outcome") == "failed_before_commit"
+          and cpres.get("committed") is False and cpres.get("possiblyCommitted") is False
+          and (cpres.get("error") or {}).get("reason") == "injected_rename_before_replace"
+          and (cpres.get("error") or {}).get("stage") == "receipt_rename"
+          and (cpf.cache / "generation.json").read_bytes() == cpbase
+          and not cp_leftovers and not cp_temps and not cperrs,
+          {"rc": cpp.returncode, "result": cpres, "leftovers": cp_leftovers, "temps": cp_temps})
+
+    caf = Fixture(mad, work, "F-uncert-absent")
+    clean_cache(caf)
+    cap, carep = run_writer_refresh(harness, caf, "confirmed-absent", writer={
+        **WRITER_A, "faults": [{"stage": "receipt_rename", "reason": "injected_rename_absent"}]})
+    cares = first_writer_result(carep)
+    ca_candidate = cares.get("generation") or ""
+    ca_files = [p.name for p in caf.cache.iterdir()
+                if p.name == f"{ca_candidate}.maddb" or p.name == f"{ca_candidate}.mdcache"
+                or p.name.startswith(".mad-stage-") or p.name.startswith(".mad-receipt-")
+                or p.name.startswith(".mad-stable-")]
+    ca_ok = (cap.returncode != 0 and cares.get("outcome") == "failed_before_commit"
+             and cares.get("committed") is False and cares.get("possiblyCommitted") is False
+             and (cares.get("error") or {}).get("reason") == "injected_rename_absent"
+             and not (caf.cache / "generation.json").exists()
+             and not (caf.cache / "publication-format.json").exists() and not ca_files)
+    cap2, carep2 = run_writer_refresh(harness, caf, "confirmed-absent-next")
+    ca_receipt, ca_errs = verify_publication(caf, "confirmed-absent-next", expected_parameterized=False)
+    check("F confirmed initial absence is failed-before-commit with cleanup and a later publication succeeds",
+          ca_ok and cap2.returncode == 0 and first_writer_result(carep2).get("outcome") == "committed"
+          and not ca_errs and ca_receipt.get("version") == 3,
+          {"rc": cap.returncode, "result": cares, "files": ca_files, "next": cap2.returncode,
+           "nextErrors": ca_errs})
+
+    gpf, gpproc, _, gpreceipt, gperrs, gpbase = make_base(mad, harness, work, "F-uncert-pre-replace")
+    gpp, gprep = run_writer_refresh(harness, gpf, "genuine-pre-replace", writer={
+        **WRITER_A, "faults": [{"stage": "receipt_write_temp", "reason": "injected_receipt_write_temp"}]})
+    gpres = first_writer_result(gprep)
+    gp_candidate = gpres.get("generation") or ""
+    gp_leftovers = [n for n in [f"{gp_candidate}.maddb", f"{gp_candidate}.mdcache", f".mad-stage-{gp_candidate}"]
+                    if gp_candidate and (gpf.cache / n).exists()]
+    gp_temps = any(p.name.startswith(".mad-receipt-") or p.name.startswith(".mad-stable-") for p in gpf.cache.iterdir())
+    check("F genuine pre-replacement failure stays failed-before-commit with previous A unchanged and cleanup",
+          gpp.returncode != 0 and gpres.get("outcome") == "failed_before_commit"
+          and (gpres.get("error") or {}).get("stage") == "receipt_write_temp"
+          and (gpres.get("error") or {}).get("reason") == "injected_receipt_write_temp"
+          and (gpf.cache / "generation.json").read_bytes() == gpbase
+          and not gp_leftovers and not gp_temps and not gperrs,
+          {"rc": gpp.returncode, "result": gpres, "leftovers": gp_leftovers, "temps": gp_temps})
 
 
 # ---------------------------------------------------------------------------
@@ -1969,6 +2621,78 @@ def section_save_promotion(mad: d3b.Mad, harness: Harness, work: Path):
           {"saved": saved, "newReceipts": [str(p) for p in sorted(new_receipts)], "copy": copy_payload,
            "orig": orig_read.get("generation")})
 
+    # Preview promotion with ambiguous replacement readback: unconfirmed, no publication success.
+    pu = Fixture(mad, work, "S-promotion-uncertain")
+    clean_cache(pu)
+    pua_proc, pua_rep = run_writer_refresh(harness, pu, "pu-base")
+    pua_receipt, pua_errs = verify_publication(pu, "S-promotion-uncertain-base", expected_parameterized=False)
+    pu_prev = pu.case / "pu-previous.json"
+    pu_prev.write_bytes((pu.cache / "generation.json").read_bytes())
+    update_source_label(pu, "PROMO_UNCERT")
+    pu_writer = {**WRITER_A, "faults": [
+        {"stage": "receipt_rename_visible_failure", "reason": "injected_promo_visible_failure"},
+        {"stage": "receipt_readback", "reason": "injected_promo_readback_failure"},
+    ]}
+    with ServeHarness(harness, pu.case, pu.home, writer_spec(pu.doc, pu_writer), "spu-serve") as serve:
+        opened = serve.request("open", {"path": str(pu.doc)})
+        handle = (opened.get("result") or {}).get("handle")
+        layout = serve.request("layout-model", {"handle": handle}).get("result") or {}
+        detail = next(s for s in layout.get("sections", []) if s.get("title") == "Report Detail")
+        edit = serve.request("set-section", {"handle": handle, "section": detail["id"],
+                                             "height": detail["height"] + 7})
+        preview = serve.request("refresh", {"handle": handle})
+        preview_gen = (preview.get("result") or {}).get("generation")
+        saved = serve.request("write", {"handle": handle, "out": str(pu.doc)})
+    pu_rep_path = pu.case / "serve-report-spu-serve.json"
+    pu_serve_rep = json.loads(pu_rep_path.read_text(encoding="utf-8")) if pu_rep_path.exists() else {}
+    pu_results = pu_serve_rep.get("writerResults") or []
+    pu_result = pu_results[-1] if pu_results else {}
+    pu_visible = (pu.cache / "generation.json").read_bytes()
+    pu_vis_receipt = json.loads(pu_visible.decode("utf-8")) if pu_visible else {}
+    pu_canonical = canonical_checks(pu.cache / "generation.json")
+    pu_file_errors = receipt_entry_files_match(pu.cache, pu_vis_receipt)
+    pu_new_gen = pu_vis_receipt.get("generation", "")
+    pu_old_gen = pua_receipt.get("generation", "")
+    pu_old_files = (pu.cache / f"{pu_old_gen}.maddb").is_file() and (pu.cache / f"{pu_old_gen}.mdcache").is_file()
+    pu_new_files = (pu.cache / f"{pu_new_gen}.maddb").is_file() and (pu.cache / f"{pu_new_gen}.mdcache").is_file()
+    pu_lease = (pu.cache / f".mad-stage-{pu_new_gen}").exists()
+    pu_stable = plistlib.loads(stable_map(pu).read_bytes()).get("madPublication", {})
+    pu_saved_result = saved.get("result") or {}
+    check("S promotion ambiguous replacement reports unconfirmed, never promoted success, preserving A/B files and lease",
+          pua_proc.returncode == 0 and not pua_errs
+          and opened.get("ok") is True and edit.get("ok") is True and preview.get("ok") is True
+          and saved.get("ok") is True and pu_saved_result.get("promoted") is False
+          and bool(pu_saved_result.get("promotionError"))
+          and pu_result.get("outcome") == "unconfirmed_possibly_committed"
+          and pu_result.get("possiblyCommitted") is True and pu_result.get("committed") is False
+          and (pu_result.get("error") or {}).get("reason") == "rename_readback_failed"
+          and (pu_result.get("error") or {}).get("stage") == "receipt_rename"
+          and pu_vis_receipt.get("publicationId") == pu_result.get("publicationId")
+          and pu_vis_receipt.get("generation") == preview_gen
+          and pu_vis_receipt.get("publicationId") != pua_receipt.get("publicationId")
+          and not pu_canonical and not pu_file_errors and pu_old_files and pu_new_files and pu_lease
+          and pu_stable.get("publicationId") == pua_receipt.get("publicationId"),
+          {"saved": saved, "result": pu_result, "visible": pu_vis_receipt.get("publicationId"),
+           "previewGen": preview_gen, "canonical": pu_canonical, "fileErrors": pu_file_errors,
+           "old": pu_old_files, "new": pu_new_files, "lease": pu_lease, "stable": pu_stable})
+    purp, purrep = recover_cache(harness, pu, "pu-recover", doc=pu.doc,
+                                 extra={"previousManifestPath": str(pu_prev)})
+    pu_receipt2, pu_rerrs = verify_publication(pu, "S-promotion-uncertain-recovered", expected_parameterized=False)
+    pu_old_after = (pu.cache / f"{pu_old_gen}.maddb").is_file() and (pu.cache / f"{pu_old_gen}.mdcache").is_file()
+    pu_new_after = (pu.cache / f"{pu_new_gen}.maddb").is_file() and (pu.cache / f"{pu_new_gen}.mdcache").is_file()
+    pu_read, _ = run_reader_cli(harness, pu, ["result", pu.doc.name, "--json"], tag="pu-read")
+    pu_pay = d3b.run_json(pu_read)
+    check("S promotion unconfirmed state reconciles from visible B disk receipt and preserves both generations",
+          purp.returncode == 0 and purrep.get("ok") is True and purrep.get("reconciled") is True
+          and (purrep.get("inspection") or {}).get("publicationId") == pu_result.get("publicationId")
+          and pu_receipt2.get("publicationId") == pu_result.get("publicationId") and not pu_rerrs
+          and pu_old_after and pu_new_after and not (pu.cache / f".mad-stage-{pu_new_gen}").exists()
+          and pu_read.returncode == 0 and pu_pay.get("ok") is True
+          and pu_pay.get("rows") == expected_plain_machine_rows(rows_with_first_label("PROMO_UNCERT"))
+          and pu_pay.get("generation") == pu_new_gen,
+          {"recover": purrep, "errors": pu_rerrs, "old": pu_old_after, "new": pu_new_after,
+           "reader": pu_pay})
+
 
 # ---------------------------------------------------------------------------
 # N: cache namespace stability and filesystem case policy controls
@@ -2038,6 +2762,153 @@ def section_namespace(mad, harness, work):
         check("N case-sensitive alternate spelling namespace stays stable across atomic replacement",
               p4.returncode == 0 and dir4 == dir3,
               {"rc": p4.returncode, "payload": pay4, "before": str(dir3), "after": str(dir4)})
+
+    # Mount-boundary fixture: report directly inside a mounted volume whose case
+    # policy is opposite its parent.  Linux privileged containers can build real
+    # vfat (case-insensitive) and root-fs/bind (case-sensitive) mounts; other
+    # environments skip this OS-level fixture while the controls above still run.
+    if sys.platform.startswith("linux") and hasattr(os, "geteuid") and os.geteuid() == 0 and \
+            shutil.which("mount") and shutil.which("mkfs.vfat"):
+        # The container's own /tmp is a case-sensitive root filesystem; a host
+        # bind-mounted work directory may inherit a case-insensitive host volume.
+        mount_root = Path(tempfile.mkdtemp(prefix="mad-mount-boundary-", dir="/tmp"))
+        vfat_img = mount_root / "vfat.img"
+        with open(vfat_img, "wb") as handle:
+            handle.truncate(64 * 1024 * 1024)
+        mkfs = subprocess.run(["mkfs.vfat", "-F", "32", str(vfat_img)], capture_output=True, text=True)
+        vfat_mount = mount_root / "vfat-mount"
+        vfat_mount.mkdir()
+        mounted_vfat = False
+        bind_source = mount_root / "case-sensitive-bind-source"
+        bind_source.mkdir()
+        bind_mount = vfat_mount / "ChildMount"
+        mounted_bind = False
+        mount_env = dict(os.environ)
+        try:
+            if mkfs.returncode == 0:
+                attach = subprocess.run(["mount", "-t", "vfat", "-o", "loop", str(vfat_img), str(vfat_mount)],
+                                        capture_output=True, text=True)
+                mounted_vfat = attach.returncode == 0
+            if mounted_vfat:
+                # Verify the fixture really has opposite policies before exercising the engine.
+                vfat_probe = vfat_mount / "CaseProbe.tmp"
+                vfat_probe.write_bytes(b"probe")
+                vfat_insensitive = (vfat_mount / "cASEpROBE.TMP").exists()
+                vfat_probe.unlink()
+                bind_probe = bind_source / "CaseProbe.tmp"
+                bind_probe.write_bytes(b"probe")
+                bind_sensitive = not (bind_source / "cASEpROBE.TMP").exists()
+                bind_probe.unlink()
+                bind_mount.mkdir(exist_ok=True)
+                bind_attach = subprocess.run(["mount", "--bind", str(bind_source), str(bind_mount)],
+                                             capture_output=True, text=True)
+                mounted_bind = bind_attach.returncode == 0
+                if mounted_bind:
+                    # Direction 1: parent case-sensitive (root fs), report directly in
+                    # the mounted case-insensitive vfat root.
+                    ins_dir = vfat_mount
+                    ins_doc = ins_dir / "CaseDoc.mad"
+                    ins_doc.write_bytes(fixture.doc.read_bytes())
+                    shutil.copyfile(fixture.source, ins_dir / fixture.source.name)
+                    ins_home = mount_root / "home-insensitive"
+                    (ins_home / "tmp").mkdir(parents=True)
+                    (ins_home / "Library" / "Caches").mkdir(parents=True)
+
+                    def inspect_ins(name, cwd, home):
+                        proc = subprocess.run([str(mad.binary), "inspect", name, "--json"], cwd=str(cwd),
+                                              env=mad.env(home), input="", capture_output=True, text=True,
+                                              timeout=120)
+                        payload = d3b.run_json(proc)
+                        path_text = None
+                        if isinstance(payload, dict):
+                            cache_obj = payload.get("cache")
+                            if isinstance(cache_obj, dict) and isinstance(cache_obj.get("path"), str):
+                                path_text = cache_obj["path"]
+                        return proc, payload, (Path(path_text).parent.resolve() if path_text else None)
+
+                    p_ins1, pay_ins1, dir_ins1 = inspect_ins(ins_doc.name, ins_dir, ins_home)
+                    p_ins2, pay_ins2, dir_ins2 = inspect_ins("cASEdOC.MAD", ins_dir, ins_home)
+                    refresh_ins = subprocess.run([str(mad.binary), "refresh", ins_doc.name, "--json"],
+                                                 cwd=str(ins_dir), env=mad.env(ins_home), input="",
+                                                 capture_output=True, text=True, timeout=180)
+                    refresh_pay = d3b.run_json(refresh_ins)
+                    ins_result = subprocess.run([str(mad.binary), "result", ins_doc.name, "--json"],
+                                                cwd=str(ins_dir), env=mad.env(ins_home), input="",
+                                                capture_output=True, text=True, timeout=120)
+                    ins_result_pay = d3b.run_json(ins_result)
+                    ins_bytes = ins_doc.read_bytes()
+                    ins_tmp = ins_dir / ".CaseDoc.atomic.mad"
+                    ins_tmp.write_bytes(ins_bytes)
+                    os.replace(ins_tmp, ins_doc)
+                    p_ins3, pay_ins3, dir_ins3 = inspect_ins(ins_doc.name, ins_dir, ins_home)
+                    check("N mount boundary: parent case-sensitive, report directly in case-insensitive mount converges aliases and keeps atomic identity",
+                          vfat_insensitive and bind_sensitive
+                          and p_ins1.returncode == 0 and dir_ins1 is not None
+                          and p_ins2.returncode == 0 and dir_ins2 == dir_ins1
+                          and p_ins3.returncode == 0 and dir_ins3 == dir_ins1
+                          and refresh_ins.returncode == 0 and refresh_pay.get("ok") is True
+                          and refresh_pay.get("published") is True
+                          and ins_result.returncode == 0 and ins_result_pay.get("ok") is True
+                          and ins_result_pay.get("rows") == expected_plain_machine_rows(ROWS),
+                          {"vfatInsensitive": vfat_insensitive, "bindSensitive": bind_sensitive,
+                           "dirs": [str(dir_ins1), str(dir_ins2), str(dir_ins3)],
+                           "inspect": pay_ins1, "refreshRc": refresh_ins.returncode,
+                           "refresh": refresh_pay})
+
+                    # Direction 2: parent case-insensitive (vfat), mounted child case-sensitive (root fs bind).
+                    child_doc = bind_mount / "CaseDoc.mad"
+                    child_alias = bind_mount / "caseDoc.mad"
+                    child_doc.write_bytes(fixture.doc.read_bytes())
+                    child_alias.write_bytes(fixture.doc.read_bytes())
+                    shutil.copyfile(fixture.source, bind_mount / fixture.source.name)
+                    child_home = mount_root / "home-sensitive"
+                    (child_home / "tmp").mkdir(parents=True)
+                    (child_home / "Library" / "Caches").mkdir(parents=True)
+                    p_ch1, pay_ch1, dir_ch1 = inspect_ins(child_doc.name, bind_mount, child_home)
+                    p_ch2, pay_ch2, dir_ch2 = inspect_ins(child_alias.name, bind_mount, child_home)
+                    refresh_ch = subprocess.run([str(mad.binary), "refresh", child_doc.name, "--json"],
+                                                cwd=str(bind_mount), env=mad.env(child_home), input="",
+                                                capture_output=True, text=True, timeout=180)
+                    refresh_ch_pay = d3b.run_json(refresh_ch)
+                    ch_result = subprocess.run([str(mad.binary), "result", child_doc.name, "--json"],
+                                               cwd=str(bind_mount), env=mad.env(child_home), input="",
+                                               capture_output=True, text=True, timeout=120)
+                    ch_result_pay = d3b.run_json(ch_result)
+                    ch_bytes = child_doc.read_bytes()
+                    ch_tmp = bind_mount / ".CaseDoc.atomic.mad"
+                    ch_tmp.write_bytes(ch_bytes)
+                    os.replace(ch_tmp, child_doc)
+                    p_ch3, pay_ch3, dir_ch3 = inspect_ins(child_doc.name, bind_mount, child_home)
+                    # Lowercase alias must resolve to its own file inside the case-sensitive child,
+                    # while the mount-point name resolves through the case-insensitive vfat parent.
+                    mountpoint_alias_visible = (vfat_mount / "cHILDmOUNT" / "CaseDoc.mad").exists()
+                    child_sensitive = not (bind_mount / "cASEDOC.MAD").exists()
+                    check("N mount boundary: parent case-insensitive, report directly in case-sensitive mount keeps distinct siblings and atomic identity",
+                          vfat_insensitive and child_sensitive and mountpoint_alias_visible
+                          and p_ch1.returncode == 0 and p_ch2.returncode == 0
+                          and dir_ch1 is not None and dir_ch2 is not None and dir_ch1 != dir_ch2
+                          and p_ch3.returncode == 0 and dir_ch3 == dir_ch1
+                          and refresh_ch.returncode == 0 and refresh_ch_pay.get("ok") is True
+                          and refresh_ch_pay.get("published") is True
+                          and ch_result.returncode == 0 and ch_result_pay.get("ok") is True
+                          and ch_result_pay.get("rows") == expected_plain_machine_rows(ROWS),
+                          {"vfatInsensitive": vfat_insensitive, "childSensitive": child_sensitive,
+                           "mountpointAlias": mountpoint_alias_visible,
+                           "dirs": [str(dir_ch1), str(dir_ch2), str(dir_ch3)],
+                           "refreshRc": refresh_ch.returncode, "refresh": refresh_ch_pay})
+                else:
+                    skip("N mount boundary fixtures", "bind mount failed: " + (bind_attach.stderr or "")[:200])
+            else:
+                skip("N mount boundary fixtures",
+                     "vfat mount unavailable: " + ((attach.stderr if 'attach' in locals() else mkfs.stderr) or "")[:200])
+        finally:
+            if mounted_bind:
+                subprocess.run(["umount", str(bind_mount)], capture_output=True, text=True)
+            if mounted_vfat:
+                subprocess.run(["umount", str(vfat_mount)], capture_output=True, text=True)
+            shutil.rmtree(mount_root, ignore_errors=True)
+    else:
+        skip("N mount boundary real fixtures", "requires privileged Linux container with mkfs.vfat")
 
 
 # ---------------------------------------------------------------------------

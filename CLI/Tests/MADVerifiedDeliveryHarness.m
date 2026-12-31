@@ -35,6 +35,7 @@
 #import <MAD/MADQLError.h>
 #import <MAD/MADReceiptV3.h>
 #import <MAD/MADReceiptV3Writer.h>
+#import "MADReceiptV3WriterInternal.h"
 #import <MAD/MADExecutionDefinition.h>
 #import <MAD/MADVerifiedResult.h>
 #import <MADSqlite3/MADDataTableFast.h>
@@ -269,6 +270,7 @@ static void MADHarnessWriteJSON(NSString *path, id object) {
 @property (nonatomic, assign) NSInteger after;
 @property (nonatomic, copy) NSString *action;
 @property (nonatomic, copy) NSString *path;
+@property (nonatomic, copy) NSString *stableMapPath;
 @property (nonatomic, copy) NSString *reason;
 @property (nonatomic, copy) NSString *message;
 @property (nonatomic, assign) double timeout;
@@ -277,7 +279,7 @@ static void MADHarnessWriteJSON(NSString *path, id object) {
 @implementation MADHarnessWriterRule
 @end
 
-@interface MADHarnessProvider : NSObject <MADCLIVerifiedDeliveryProviding, MADReceiptV3WriterProviding>
+@interface MADHarnessProvider : NSObject <MADCLIVerifiedDeliveryProviding, MADReceiptV3WriterProviding, MADCLIReceiptV3WriterAttachmentObserving>
 @property (nonatomic, copy) NSDictionary *spec;
 @property (nonatomic, copy) NSString *reportPath;
 @property (nonatomic, copy) NSString *mode;
@@ -303,6 +305,10 @@ static void MADHarnessWriteJSON(NSString *path, id object) {
 @property (nonatomic, assign) double writerCancelAfterPoll;
 @property (nonatomic, assign) NSTimeInterval writerPollStart;
 @property (nonatomic, assign) BOOL writerPollStarted;
+@property (nonatomic, strong) NSMutableArray *attachedDocuments;
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *commitValidatorEvents;
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *commitObserverEvents;
+- (void)runRecoveryForWriterRule:(MADHarnessWriterRule *)rule event:(NSMutableDictionary *)event;
 @end
 
 @implementation MADHarnessProvider {
@@ -324,6 +330,9 @@ static void MADHarnessWriteJSON(NSString *path, id object) {
 		_writerFaultCounts = [NSMutableDictionary dictionary];
 		_writerInterlocks = [NSMutableArray array];
 		_writerFaults = [NSMutableArray array];
+		_attachedDocuments = [NSMutableArray array];
+		_commitValidatorEvents = [NSMutableArray array];
+		_commitObserverEvents = [NSMutableArray array];
 		atomic_init(&_cancelRequested, NO);
 		atomic_init(&_writerCancelRequested, NO);
 	}
@@ -348,6 +357,7 @@ static NSDictionary *MADHarnessWriterResultRecord(MADReceiptV3WriterResult *resu
 	record[@"executionIdentifier"] = result.executionIdentifier ?: @"";
 	record[@"metadataSha256"] = result.metadataSha256 ?: @"";
 	record[@"previousPublicationId"] = result.previousPublicationId ?: @"";
+	record[@"committedManifest"] = result.committedManifest ?: [NSNull null];
 	record[@"maintenanceWarnings"] = result.maintenanceWarnings ?: @[];
 	record[@"maintenancePending"] = @(result.maintenancePending);
 	record[@"cancelled"] = @(result.cancelled);
@@ -394,6 +404,96 @@ static NSDictionary *MADHarnessCaptureRecord(MADReceiptV3CapturedExecution *capt
 	return next;
 }
 
+- (void)receiptV3WriterDidAttachDocument:(id)document {
+	if (document == nil) return;
+	@synchronized (self) {
+		[self.attachedDocuments addObject:document];
+	}
+	if (![document isKindOfClass:[MADHeadlessDocument class]]) return;
+	MADHeadlessDocument *headless = (MADHeadlessDocument *)document;
+	__weak MADHarnessProvider *weakSelf = self;
+	headless.publicationCommitValidator = ^BOOL(NSURL *cacheDirectory, NSString * _Nullable definitionFingerprint,
+												 NSError * _Nullable __autoreleasing * _Nullable error) {
+		MADHarnessProvider *strongSelf = weakSelf;
+		if (strongSelf != nil) {
+			@synchronized (strongSelf) {
+				[strongSelf.commitValidatorEvents addObject:@{
+					@"cacheDirectory": cacheDirectory.path ?: @"",
+					@"definitionFingerprint": definitionFingerprint ?: @"",
+				}];
+			}
+		}
+		if (error != NULL) *error = nil;
+		return YES;
+	};
+	headless.publicationCommitObserver = ^(NSURL *cacheDirectory, NSString *rootGeneration) {
+		MADHarnessProvider *strongSelf = weakSelf;
+		if (strongSelf != nil) {
+			@synchronized (strongSelf) {
+				[strongSelf.commitObserverEvents addObject:@{
+					@"cacheDirectory": cacheDirectory.path ?: @"",
+					@"rootGeneration": rootGeneration ?: @"",
+				}];
+			}
+		}
+	};
+}
+
+- (void)runRecoveryForWriterRule:(MADHarnessWriterRule *)rule event:(NSMutableDictionary *)event {
+	NSString *cachePath = rule.path.length > 0 ? rule.path
+		: MADHarnessString(self.captureRecords.lastObject[@"captureCacheDirectoryPath"]);
+	NSString *stablePath = rule.stableMapPath.length > 0 ? rule.stableMapPath
+		: MADHarnessString([self.writerSpec[@"stableMapURL"] isKindOfClass:[NSString class]] ? self.writerSpec[@"stableMapURL"] : nil);
+	if (cachePath.length == 0) {
+		event[@"recoveryOK"] = @NO;
+		event[@"recoveryError"] = @"missing_cache_directory";
+		return;
+	}
+	NSURL *cacheURL = [NSURL fileURLWithPath:cachePath isDirectory:YES];
+	NSURL *stableURL = stablePath.length > 0 ? [NSURL fileURLWithPath:stablePath] : nil;
+	NSDictionary *capture = self.captureRecords.lastObject;
+	NSString *rootGeneration = MADHarnessString(capture[@"rootGeneration"]);
+	NSMutableArray<NSString *> *activeGenerations = [NSMutableArray array];
+	if (rootGeneration.length > 0) [activeGenerations addObject:rootGeneration];
+	NSDictionary *nodeGenerations = [capture[@"nodeGenerations"] isKindOfClass:[NSDictionary class]]
+		? capture[@"nodeGenerations"] : nil;
+	for (NSString *key in nodeGenerations) {
+		NSString *generation = MADHarnessString(nodeGenerations[key]);
+		if (generation.length > 0) [activeGenerations addObject:generation];
+	}
+	NSString *leasePath = rootGeneration.length > 0
+		? [cachePath stringByAppendingPathComponent:[@".mad-stage-" stringByAppendingString:rootGeneration]] : nil;
+	event[@"activeLeaseBefore"] = @((BOOL)(leasePath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:leasePath]));
+	NSError *error = nil;
+	MADReceiptV3RecoveryResult *result = nil;
+	BOOL ok = MADReceiptV3WriterRecoverCache(cacheURL, stableURL, nil, nil, nil, &result, &error);
+	event[@"recoveryOK"] = @(ok);
+	event[@"activeLeaseAfter"] = @((BOOL)(leasePath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:leasePath]));
+	BOOL activeFilesAfter = activeGenerations.count > 0;
+	for (NSString *generation in activeGenerations) {
+		for (NSString *ext in @[@"maddb", @"mdcache"]) {
+			NSString *file = [cachePath stringByAppendingPathComponent:[generation stringByAppendingPathExtension:ext]];
+			if (![[NSFileManager defaultManager] fileExistsAtPath:file]) activeFilesAfter = NO;
+		}
+	}
+	event[@"activeFilesAfter"] = @(activeFilesAfter);
+	event[@"reconciled"] = @(result.reconciled);
+	event[@"recoveryWarnings"] = result.warnings ?: @[];
+	event[@"recoveryError"] = error != nil ? MADHarnessErrorTokens(error) : [NSNull null];
+	if (result.inspection != nil) {
+		NSString *state = @"absent";
+		switch (result.inspection.state) {
+			case MADReceiptV3CachePublicationStateAbsent: state = @"absent"; break;
+			case MADReceiptV3CachePublicationStateLegacy: state = @"legacy"; break;
+			case MADReceiptV3CachePublicationStateValidV3: state = @"valid_v3"; break;
+			case MADReceiptV3CachePublicationStateInvalidModern: state = @"invalid_modern"; break;
+		}
+		event[@"recoveryInspectionState"] = state;
+		event[@"recoveryPublicationId"] = result.inspection.publicationId ?: @"";
+		event[@"recoveryGeneration"] = result.inspection.generation ?: @"";
+	}
+}
+
 - (void)handleWriterInterlock:(NSString *)stage {
 	NSInteger count = [self bumpCountForDictionary:self.writerInterlockCounts key:stage];
 	for (MADHarnessWriterRule *rule in self.writerInterlocks) {
@@ -421,6 +521,8 @@ static NSDictionary *MADHarnessCaptureRecord(MADReceiptV3CapturedExecution *capt
 			MADHarnessSleepSeconds(seconds);
 		} else if ([rule.action isEqualToString:@"kill_self"]) {
 			_exit(137);
+		} else if ([rule.action isEqualToString:@"run_recovery"]) {
+			[self runRecoveryForWriterRule:rule event:event];
 		} else if ([rule.action isEqualToString:@"mutate_candidate_row"] || [rule.action isEqualToString:@"delete_candidate_lease"]) {
 			NSDictionary *capture = self.captureRecords.lastObject;
 			NSString *dir = capture[@"captureCacheDirectoryPath"];
@@ -461,7 +563,18 @@ static NSDictionary *MADHarnessCaptureRecord(MADReceiptV3CapturedExecution *capt
 	for (MADHarnessWriterRule *rule in self.writerFaults) {
 		if (rule.fired || ![rule.stage isEqualToString:stage] || count != rule.after) continue;
 		rule.fired = YES;
-		[self.interlockEvents addObject:@{ @"stage": stage, @"action": @"fault", @"count": @(count), @"kind": @"writer" }];
+		NSMutableDictionary *event = [@{ @"stage": stage, @"action": @"fault", @"count": @(count), @"kind": @"writer" } mutableCopy];
+		if ([rule.action isEqualToString:@"replace_receipt_with_file"] && rule.path.length > 0) {
+			NSData *replacement = [NSData dataWithContentsOfFile:rule.path];
+			NSString *directory = MADHarnessString(self.captureRecords.lastObject[@"captureCacheDirectoryPath"]);
+			BOOL applied = NO;
+			if (replacement != nil && directory.length > 0) {
+				NSString *target = [directory stringByAppendingPathComponent:@"generation.json"];
+				applied = [replacement writeToFile:target options:NSDataWritingAtomic error:NULL];
+			}
+			event[@"replacementApplied"] = @(applied);
+		}
+		[self.interlockEvents addObject:[event copy]];
 		if (error) {
 			*error = [NSError errorWithDomain:@"MADHarnessWriterFault" code:1 userInfo:@{
 				NSLocalizedDescriptionKey: rule.message ?: @"Injected writer fault.",
@@ -498,6 +611,7 @@ static MADHarnessWriterRule *MADHarnessParseWriterRule(NSDictionary *raw, NSStri
 	rule.stage = MADHarnessString(raw[@"stage"]) ?: @"";
 	rule.action = MADHarnessString(raw[@"action"]) ?: @"";
 	rule.path = MADHarnessString(raw[pathKey]) ?: MADHarnessString(raw[@"path"]);
+	rule.stableMapPath = MADHarnessString(raw[@"stableMapURL"]);
 	rule.reason = MADHarnessString(raw[@"reason"]);
 	rule.message = MADHarnessString(raw[@"message"]);
 	rule.after = [raw[@"after"] isKindOfClass:[NSNumber class]] ? [raw[@"after"] integerValue] : 1;
@@ -1042,6 +1156,72 @@ static MADHarnessWriterRule *MADHarnessParseWriterRule(NSDictionary *raw, NSStri
 	};
 }
 
+- (NSArray *)liveDocumentRecords {
+	NSArray *documents = nil;
+	@synchronized (self) {
+		documents = [self.attachedDocuments copy];
+	}
+	NSMutableArray *records = [NSMutableArray arrayWithCapacity:documents.count];
+	for (id document in documents) {
+		NSMutableDictionary *record = [NSMutableDictionary dictionary];
+		NSString *path = @"";
+		if ([document respondsToSelector:@selector(fileURL)]) {
+			NSURL *url = [(id)document fileURL];
+			path = url.path ?: @"";
+		}
+		record[@"documentPath"] = path;
+		MADDocumentExecution *execution = MADReceiptV3WriterExecutionForDocument(document);
+		if (execution == nil) {
+			record[@"error"] = @"no_shared_execution";
+			[records addObject:[record copy]];
+			continue;
+		}
+		MADDataResult *root = execution.currentResult;
+		record[@"rootGeneration"] = root.identifier ?: @"";
+		record[@"rootRowCount"] = @(root.numberOfRows);
+		record[@"rootRowFile"] = root.rowDatabaseURL.lastPathComponent ?: @"";
+		record[@"rootMapFile"] = root.columnMapURL.lastPathComponent ?: @"";
+		NSMutableDictionary *nodes = [NSMutableDictionary dictionary];
+		for (NSNumber *key in execution.nodeResults) {
+			MADDataResult *node = execution.nodeResults[key];
+			nodes[key.stringValue] = @{
+				@"generation": node.identifier ?: @"",
+				@"rowCount": @(node.numberOfRows),
+				@"rowFile": node.rowDatabaseURL.lastPathComponent ?: @"",
+				@"mapFile": node.columnMapURL.lastPathComponent ?: @"",
+			};
+		}
+		record[@"nodes"] = [nodes copy];
+		NSString *state = @"missing";
+		switch (execution.publicationLoadState) {
+			case MADDocumentPublicationLoadStateMissing: state = @"missing"; break;
+			case MADDocumentPublicationLoadStateLegacy: state = @"legacy"; break;
+			case MADDocumentPublicationLoadStateVerified: state = @"verified"; break;
+			case MADDocumentPublicationLoadStateInvalid: state = @"invalid"; break;
+		}
+		record[@"publicationLoadState"] = state;
+		record[@"publicationLoadError"] = execution.publicationLoadError != nil
+			? MADHarnessErrorTokens(execution.publicationLoadError) : [NSNull null];
+		record[@"manifest"] = execution.currentPublicationManifest ?: [NSNull null];
+		MADPublicationPin *rootPin = execution.currentResultPin;
+		record[@"rootPinGeneration"] = rootPin.generation ?: @"";
+		NSMutableArray *pinMarkers = [NSMutableArray array];
+		NSMutableSet *pinGenerations = [NSMutableSet set];
+		NSString *cachePath = execution.cacheDirectory.path ?: @"";
+		NSArray *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:cachePath error:NULL] ?: @[];
+		for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
+			if (![name hasPrefix:@".mad-serve-pin-"]) continue;
+			[pinMarkers addObject:name];
+			NSString *rest = [name substringFromIndex:@".mad-serve-pin-".length];
+			if (rest.length >= 36) [pinGenerations addObject:[rest substringToIndex:36]];
+		}
+		record[@"pinMarkerFiles"] = [pinMarkers copy];
+		record[@"pinMarkerGenerations"] = [[pinGenerations allObjects] sortedArrayUsingSelector:@selector(compare:)];
+		[records addObject:[record copy]];
+	}
+	return [records copy];
+}
+
 - (void)writeReport {
 	if (self.reportPath.length == 0) return;
 	NSMutableArray *handles = [NSMutableArray arrayWithCapacity: self.reportedHandles.count];
@@ -1057,6 +1237,9 @@ static MADHarnessWriterRule *MADHarnessParseWriterRule(NSDictionary *raw, NSStri
 	report[@"provisioning"] = self.spec[@"__provisionReport"] ?: @{};
 	report[@"writerResults"] = self.writerResults ?: @[];
 	report[@"captureRecords"] = self.captureRecords ?: @[];
+	report[@"attachedDocuments"] = [self liveDocumentRecords];
+	report[@"commitValidatorEvents"] = self.commitValidatorEvents ?: @[];
+	report[@"commitObserverEvents"] = self.commitObserverEvents ?: @[];
 	report[@"maxRSSKiB"] = @(MADHarnessMaxRSSKiB());
 	if (self.lastFacts != nil && [self.mode isEqualToString:@"definition"]) report[@"facts"] = self.lastFacts;
 	if (self.projectionReport != nil) report[@"projection"] = self.projectionReport;
@@ -1595,12 +1778,55 @@ static int MADHarnessRunReceiptV3Recover(NSDictionary *spec, NSString *reportPat
 			if ([value isKindOfClass:[NSString class]]) [protectedIdentifiers addObject:value];
 		}
 	}
+	NSMutableArray<MADHarnessWriterRule *> *recoveryRules = [NSMutableArray array];
+	NSMutableDictionary<NSString *, NSNumber *> *recoveryCounts = [NSMutableDictionary dictionary];
+	NSMutableArray<NSDictionary *> *recoveryEvents = [NSMutableArray array];
+	NSArray *rawRecoveryRules = spec[@"recoveryInterlocks"];
+	if ([rawRecoveryRules isKindOfClass:[NSArray class]]) {
+		for (id raw in rawRecoveryRules) {
+			MADHarnessWriterRule *rule = MADHarnessParseWriterRule(raw, @"file");
+			if (rule != nil) [recoveryRules addObject:rule];
+		}
+	}
+	if (recoveryRules.count > 0) {
+		MADReceiptV3WriterSetRecoveryInterlock(^(NSString *stage, NSUInteger attempt) {
+			(void)attempt;
+			NSNumber *prior = recoveryCounts[stage] ?: @0;
+			NSInteger count = prior.integerValue + 1;
+			recoveryCounts[stage] = @(count);
+			for (MADHarnessWriterRule *rule in recoveryRules) {
+				if (rule.fired || ![rule.stage isEqualToString:stage] || count != rule.after) continue;
+				rule.fired = YES;
+				NSMutableDictionary *event = [@{ @"stage": stage, @"action": rule.action ?: @"",
+					@"count": @(count), @"kind": @"recovery" } mutableCopy];
+				if ([rule.action isEqualToString:@"touch_file"]) {
+					if (rule.path.length > 0) {
+						[[NSFileManager defaultManager] createFileAtPath:rule.path contents:[NSData data] attributes:nil];
+					}
+				} else if ([rule.action isEqualToString:@"wait_file"]) {
+					if (rule.path.length > 0) {
+						double limit = rule.timeout > 0 ? rule.timeout : 30.0;
+						NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:limit];
+						while (![[NSFileManager defaultManager] fileExistsAtPath:rule.path] &&
+							   [deadline timeIntervalSinceNow] > 0) {
+							MADHarnessSleepSeconds(0.01);
+						}
+					}
+				} else if ([rule.action isEqualToString:@"sleep"]) {
+					MADHarnessSleepSeconds(rule.timeout > 0 ? rule.timeout : 0.1);
+				}
+				[recoveryEvents addObject:[event copy]];
+			}
+		});
+	}
 	NSError *error = nil;
 	MADReceiptV3RecoveryResult *result = nil;
 	BOOL ok = MADReceiptV3WriterRecoverCache(cacheDirectory, stableURL, document,
 		previousManifest, protectedIdentifiers.count > 0 ? protectedIdentifiers : nil, &result, &error);
+	if (recoveryRules.count > 0) MADReceiptV3WriterSetRecoveryInterlock(nil);
 	NSMutableDictionary *report = [NSMutableDictionary dictionary];
 	report[@"mode"] = @"receipt-v3-recover";
+	report[@"interlockEvents"] = [recoveryEvents copy];
 	report[@"ok"] = @(ok);
 	if (result != nil) {
 		report[@"reconciled"] = @(result.reconciled);
