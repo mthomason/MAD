@@ -38,6 +38,12 @@ import uuid
 from decimal import Decimal
 from pathlib import Path
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("mad_d3b_acceptance", HERE / "run-result-integrity-r10d3b-tests.py")
 d3b = importlib.util.module_from_spec(_spec)
@@ -1123,28 +1129,52 @@ def section_production_isolation(mad: d3b.Mad, harness: Harness, work: Path):
 def spawn_writer(harness: Harness, fixture: Fixture, spec: dict, args, tag: str):
     spec_path = fixture.case / f"spec-{tag}.json"
     report_path = fixture.case / f"report-{tag}.json"
+    stdout_path = fixture.case / f"stdout-{tag}.log"
+    stderr_path = fixture.case / f"stderr-{tag}.log"
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    stdout_handle = open(stdout_path, "wb")
+    stderr_handle = open(stderr_path, "wb")
     proc = subprocess.Popen(
         [str(harness.binary), "--spec", str(spec_path), "--report", str(report_path), "--", *args],
         cwd=str(fixture.case), env=harness.env(fixture.home), stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    return {"proc": proc, "report": report_path, "spec": spec_path, "tag": tag}
+        stdout=stdout_handle, stderr=stderr_handle)
+    return {"proc": proc, "report": report_path, "spec": spec_path, "tag": tag,
+            "stdout_path": stdout_path, "stderr_path": stderr_path,
+            "stdout_handle": stdout_handle, "stderr_handle": stderr_handle}
 
 
 def finish_writer(writer, timeout: int = 180):
+    proc = writer["proc"]
+    timed_out = False
     try:
-        out, err = writer["proc"].communicate(timeout=timeout)
+        proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        writer["proc"].kill()
-        out, err = writer["proc"].communicate()
-        return writer["proc"], {"__timeout__": True}, out, err
+        timed_out = True
+        proc.kill()
+        proc.communicate()
+    for key in ("stdout_handle", "stderr_handle"):
+        handle = writer.get(key)
+        if handle is not None:
+            try:
+                handle.close()
+            except Exception:
+                pass
+    def _read_log(key):
+        path = writer.get(key)
+        if path is None or not Path(path).exists():
+            return ""
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    out = _read_log("stdout_path")
+    err = _read_log("stderr_path")
+    if timed_out:
+        return proc, {"__timeout__": True}, out, err
     report = {}
     if Path(writer["report"]).exists():
         try:
             report = json.loads(Path(writer["report"]).read_text(encoding="utf-8"))
         except Exception:
             report = {}
-    return writer["proc"], report, out, err
+    return proc, report, out, err
 
 
 def wait_for_file(path: Path, timeout: float = 30.0) -> bool:
