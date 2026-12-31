@@ -45,6 +45,7 @@
 #include <string.h>
 #if !defined(_WIN32)
 #include <sys/resource.h>
+#include <time.h>
 #endif
 #if defined(_WIN32)
 #include <fcntl.h>
@@ -58,6 +59,18 @@ static NSString * const MADHarnessStageKey = @"MADHarnessStage";
 
 static void MADHarnessSleepSeconds(double seconds) {
 	if (seconds > 0) [NSThread sleepForTimeInterval:seconds];
+}
+
+static double MADHarnessMonotonicSeconds(void) {
+#if defined(_WIN32)
+	return (double)GetTickCount64() / 1000.0;
+#else
+	struct timespec now;
+	if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+		return (double)now.tv_sec + (double)now.tv_nsec / 1000000000.0;
+	}
+	return [NSProcessInfo processInfo].systemUptime;
+#endif
 }
 
 static NSString *MADHarnessString(id value) {
@@ -386,7 +399,8 @@ static NSDictionary *MADHarnessCaptureRecord(MADReceiptV3CapturedExecution *capt
 	for (MADHarnessWriterRule *rule in self.writerInterlocks) {
 		if (rule.fired || ![rule.stage isEqualToString:stage] || count != rule.after) continue;
 		rule.fired = YES;
-		[self.interlockEvents addObject:@{ @"stage": stage, @"action": rule.action ?: @"", @"count": @(count), @"kind": @"writer" }];
+		NSMutableDictionary *event = [@{ @"stage": stage, @"action": rule.action ?: @"", @"count": @(count), @"kind": @"writer" } mutableCopy];
+		[self.interlockEvents addObject:event];
 		if ([rule.action isEqualToString:@"cancel"]) {
 			atomic_store(&_writerCancelRequested, YES);
 		} else if ([rule.action isEqualToString:@"touch_file"]) {
@@ -411,25 +425,33 @@ static NSDictionary *MADHarnessCaptureRecord(MADReceiptV3CapturedExecution *capt
 			NSDictionary *capture = self.captureRecords.lastObject;
 			NSString *dir = capture[@"captureCacheDirectoryPath"];
 			NSString *generation = capture[@"rootGeneration"];
+			BOOL applied = NO;
 			if (dir.length > 0 && generation.length > 0) {
 				if ([rule.action isEqualToString:@"delete_candidate_lease"]) {
 					NSString *lease = [dir stringByAppendingPathComponent:[@".mad-stage-" stringByAppendingString:generation]];
-					[[NSFileManager defaultManager] removeItemAtPath:lease error:NULL];
+					applied = [[NSFileManager defaultManager] removeItemAtPath:lease error:NULL] ||
+						![[NSFileManager defaultManager] fileExistsAtPath:lease];
 				} else {
 					NSString *row = [dir stringByAppendingPathComponent:[generation stringByAppendingPathExtension:@"maddb"]];
-					FILE *file = fopen(row.fileSystemRepresentation, "r+b");
-					if (file != NULL) {
-						if (fseek(file, 100, SEEK_SET) == 0) {
-							int byte = fgetc(file);
-							if (byte != EOF && fseek(file, 100, SEEK_SET) == 0) {
-								fputc(byte ^ 0xFF, file);
-								fflush(file);
+					NSFileHandle *handle = [NSFileHandle fileHandleForUpdatingAtPath:row];
+					if (handle != nil) {
+						@try {
+							[handle seekToFileOffset:100];
+							NSData *current = [handle readDataOfLength:1];
+							if (current.length == 1) {
+								uint8_t changed = ((const uint8_t *)current.bytes)[0] ^ 0xFF;
+								[handle seekToFileOffset:100];
+								[handle writeData:[NSData dataWithBytes:&changed length:1]];
+								applied = YES;
 							}
+							[handle closeFile];
+						} @catch (__unused NSException *exception) {
+							@try { [handle closeFile]; } @catch (__unused NSException *ignored) {}
 						}
-						fclose(file);
 					}
 				}
 			}
+			event[@"applied"] = @(applied);
 		}
 	}
 }
@@ -456,7 +478,7 @@ static NSDictionary *MADHarnessCaptureRecord(MADReceiptV3CapturedExecution *capt
 	if (atomic_load(&_writerCancelRequested)) return YES;
 	if (self.writerCancelAfterPoll > 0) {
 		@synchronized (self) {
-			NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+			NSTimeInterval now = MADHarnessMonotonicSeconds();
 			if (!self.writerPollStarted) {
 				self.writerPollStarted = YES;
 				self.writerPollStart = now;
