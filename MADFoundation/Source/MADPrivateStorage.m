@@ -2849,6 +2849,26 @@ static BOOL MADWinMakePrivateSecurityAttributes(const MADWinIdentity *identity,
 	return YES;
 }
 
+static NSString *MADWinLongComparablePath(NSString *path) {
+	if (path.length == 0) return MADPrivateComparablePath(path);
+	wchar_t *wide = MADWinWidePath(path);
+	if (wide == NULL) return MADPrivateComparablePath(path);
+	NSString *longPath = nil;
+	DWORD needed = GetLongPathNameW(wide, NULL, 0);
+	if (needed > 0) {
+		wchar_t *buffer = calloc((size_t)needed + 2, sizeof(wchar_t));
+		if (buffer != NULL) {
+			DWORD length = GetLongPathNameW(wide, buffer, needed + 1);
+			if (length > 0 && length <= needed) {
+				longPath = [[NSString alloc] initWithCharacters: buffer length: length];
+			}
+			free(buffer);
+		}
+	}
+	free(wide);
+	return MADPrivateComparablePath(longPath ?: path);
+}
+
 static BOOL MADWinHandleFinalPathMatches(HANDLE handle, NSString *expectedPath, NSString *errorPath, NSError **error) {
 	DWORD needed = GetFinalPathNameByHandleW(handle, NULL, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
 	if (needed == 0) {
@@ -2875,7 +2895,7 @@ static BOOL MADWinHandleFinalPathMatches(HANDLE handle, NSString *expectedPath, 
 	if ([resolved hasPrefix: @"\\\\?\\"]) resolved = [resolved substringFromIndex: 4];
 	if ([resolved hasPrefix: @"\\\\?\\UNC\\"]) resolved = [@"\\\\" stringByAppendingString: [resolved substringFromIndex: 8]];
 	NSString *resolvedComparable = MADPrivateComparablePath(resolved);
-	NSString *expectedComparable = MADPrivateComparablePath(expectedPath);
+	NSString *expectedComparable = MADWinLongComparablePath(expectedPath);
 	if (![resolvedComparable isEqualToString: expectedComparable]) {
 		if (error) *error = MADPrivateError(MADPrivateStorageErrorSymbolicLink,
 			@"The result cache path resolves through a symbolic link, junction or reparse point; it was refused without following or modifying its target.",
