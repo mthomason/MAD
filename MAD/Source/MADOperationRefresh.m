@@ -7,6 +7,8 @@
 //
 
 #import "MADOperationRefresh.h"
+#import "MADReceiptV3Writer.h"
+#import "MADReceiptV3WriterInternal.h"
 #import "MADOperationRefreshInitialize.h"
 #import "MADOperationRefreshInitalizeMainDataTable.h"
 #import <MADFoundation/madlog.h>
@@ -71,6 +73,13 @@ NSString * const MADOperationRefreshSourceConnectionStringKey = @"MADOperationRe
 NSString * const MADOperationRefreshSourceQueryIdentifierKey = @"MADOperationRefreshSourceQueryIdentifier";
 
 static const short errNoDocument = 3842;
+
+static NSString *MADRefreshNewGenerationIdentifier(id document) {
+	if (MADReceiptV3WriterDocumentUsesReceiptV3Generations(document)) {
+		return MADReceiptV3WriterCanonicalUUID();
+	}
+	return NSUUID.UUID.UUIDString;
+}
 
 static NSError *MADOperationRefreshCancelledError(void) {
 	return [NSError errorWithDomain: MADOperationRefreshErrorDomain
@@ -1266,7 +1275,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		_lastNodeCleanupError = nil;
 		_lastNodeCancelled = NO;
 		if (plan.composing) {
-			NSString *identifier = NSUUID.UUID.UUIDString;
+			NSString *identifier = MADRefreshNewGenerationIdentifier(_document);
 			NSError *leaseError = nil;
 			if (!MADPublicationBeginStaging(cacheDirectory, identifier, &leaseError)) {
 				NSArray<NSError *> *cleanup = [self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]];
@@ -1583,7 +1592,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	plan.sql = sql;
 	plan.fieldKeys = leafFieldKeys;
 
-	NSString *identifier = NSUUID.UUID.UUIDString;
+	NSString *identifier = MADRefreshNewGenerationIdentifier(_document);
 	NSError *leaseError = nil;
 	if (!MADPublicationBeginStaging(cacheDirectory, identifier, &leaseError)) {
 		_lastNodeError = leaseError;

@@ -136,7 +136,17 @@ static BOOL MADPublicationJSONIntegerValue(id value, long long *outValue) {
 	if (MADNumberIsBoolean(value)) return NO;
 #endif
 	const char *type = [(NSNumber *)value objCType];
-	if (type != NULL && (*type == 'd' || *type == 'f')) return NO;
+	if (type != NULL && (*type == 'd' || *type == 'f')) {
+		// GNUstep's JSON parser decodes every number as a floating NSNumber.
+		// Accept an exactly integral representation; the marker bytes remain
+		// validated by the caller's field rules.
+		double raw = [(NSNumber *)value doubleValue];
+		if (!isfinite(raw) || raw < -9007199254740992.0 || raw > 9007199254740992.0) return NO;
+		long long candidate = (long long)raw;
+		if ((double)candidate != raw) return NO;
+		if (outValue != NULL) *outValue = candidate;
+		return YES;
+	}
 	if (outValue != NULL) *outValue = [(NSNumber *)value longLongValue];
 	return YES;
 }

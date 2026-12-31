@@ -8,6 +8,7 @@
 #import "MADDocumentDataProtocol.h"
 #import "MADDocumentStore.h"
 #import "MADExecutionDefinition.h"
+#import "MADReceiptV3WriterInternal.h"
 #import "MADRefreshTelemetry.h"
 #import "MADReportExportSource.h"
 #import "RptqDatabaseSchemaField.h"
@@ -47,6 +48,8 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	MADDocumentPublicationLoadState _publicationLoadState;
 	NSError *_publicationLoadError;
 	BOOL _suppressCacheLoad;
+	MADReceiptV3WriterConfiguration *_receiptV3TestConfiguration;
+	NSMutableDictionary<NSString *, MADReceiptV3CapturedExecution *> *_capturedReceiptV3Executions;
 }
 @end
 
@@ -324,6 +327,7 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	_publicationLoadState = MADDocumentPublicationLoadStateMissing;
 	_publicationLoadError = nil;
 	_suppressCacheLoad = YES;
+	[_capturedReceiptV3Executions removeAllObjects];
 	[_publicationStateLock unlock];
 	[self clearImplicitRenderPinIfSupported];
 	[_publicationGateLock unlock];
@@ -341,10 +345,56 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	_currentPublicationManifest = nil;
 	_publicationLoadState = MADDocumentPublicationLoadStateMissing;
 	_publicationLoadError = nil;
+	[_capturedReceiptV3Executions removeAllObjects];
 	[_publicationStateLock unlock];
 	[_publicationGateLock unlock];
 	if (pending != nil) (void)[self removeStagedResultFiles:pending];
 	[self clearImplicitRenderPinIfSupported];
+}
+
+#pragma mark - Test-only receipt-v3 writer state
+
+- (MADReceiptV3WriterConfiguration *)receiptV3TestConfiguration {
+	[_publicationStateLock lock];
+	MADReceiptV3WriterConfiguration *configuration = _receiptV3TestConfiguration;
+	[_publicationStateLock unlock];
+	return configuration;
+}
+
+- (void)setReceiptV3TestConfiguration:(MADReceiptV3WriterConfiguration *)configuration {
+	[_publicationStateLock lock];
+	_receiptV3TestConfiguration = configuration;
+	[_publicationStateLock unlock];
+}
+
+- (void)storeCapturedReceiptV3Execution:(MADReceiptV3CapturedExecution *)capture
+					  forRootGeneration:(NSString *)rootGeneration {
+	if (capture == nil || rootGeneration.length == 0) return;
+	[_publicationStateLock lock];
+	if (_capturedReceiptV3Executions == nil) _capturedReceiptV3Executions = [NSMutableDictionary dictionary];
+	_capturedReceiptV3Executions[rootGeneration] = capture;
+	[_publicationStateLock unlock];
+}
+
+- (MADReceiptV3CapturedExecution *)capturedReceiptV3ExecutionForRootGeneration:(NSString *)rootGeneration {
+	if (rootGeneration.length == 0) return nil;
+	[_publicationStateLock lock];
+	MADReceiptV3CapturedExecution *capture = _capturedReceiptV3Executions[rootGeneration];
+	[_publicationStateLock unlock];
+	return capture;
+}
+
+- (void)forgetCapturedReceiptV3ExecutionForRootGeneration:(NSString *)rootGeneration {
+	if (rootGeneration.length == 0) return;
+	[_publicationStateLock lock];
+	[_capturedReceiptV3Executions removeObjectForKey:rootGeneration];
+	[_publicationStateLock unlock];
+}
+
+- (void)clearCapturedReceiptV3Executions {
+	[_publicationStateLock lock];
+	[_capturedReceiptV3Executions removeAllObjects];
+	[_publicationStateLock unlock];
 }
 
 #pragma mark - Staging and publication
@@ -360,7 +410,10 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	if (self.currentResult == nil && !verifiedReads) {
 		[self resetCache];
 	}
-	NSString *generation = NSUUID.UUID.UUIDString;
+	NSString *generation = [self receiptV3TestConfiguration] != nil
+		? MADReceiptV3WriterCanonicalUUID()
+		: NSUUID.UUID.UUIDString;
+	[self clearCapturedReceiptV3Executions];
 	NSURL *stagingDirectory = self.cacheDirectory;
 	NSError *leaseError = nil;
 	if (!MADPublicationBeginStaging(stagingDirectory, generation, &leaseError)) {
@@ -434,6 +487,23 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 		return NO;
 	}
 	NSMutableSet<NSString *> *protectedIdentifiers = [NSMutableSet set];
+	MADReceiptV3WriterConfiguration *v3Configuration = [self receiptV3TestConfiguration];
+	BOOL v3Unpublished = MADPublicationDirectoryIsUnpublished(self.cacheDirectory);
+	MADReceiptV3CapturedExecution *v3Capture = nil;
+	if (v3Configuration != nil) {
+		NSError *captureError = nil;
+		v3Capture = MADReceiptV3WriterCaptureExecutionForDocument((id<MADDocumentDataProtocol>)self.host,
+			[self.host fileURL], self.cacheDirectory, pendingResult, nodeResults, v3Configuration,
+			!v3Unpublished, &captureError);
+		if (!v3Unpublished && v3Capture == nil) {
+			if (error != NULL) {
+				*error = captureError ?: [self executionErrorWithCode:MADDocumentExecutionErrorPublicationFailed
+					message:NSLocalizedString(@"The refreshed result could not be published with complete execution evidence.",
+						@"Publication failure when execution evidence cannot be captured.")];
+			}
+			return NO;
+		}
+	}
 	void (^protectResult)(MADDataResult *) = ^(MADDataResult *result) {
 		if (result.identifier.length > 0) [protectedIdentifiers addObject: result.identifier];
 	};
@@ -506,35 +576,33 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 		}
 		return NO;
 	}
-	BOOL published = MADPublicationCommitPendingResultWithHooks(self.host,
-		pendingResult,
-		nodeResults,
-		telemetry,
-		^BOOL(NSData *columnMapData, NSURL *stableURL, NSError **mapError) {
-			return [self.host writePublishedColumnMapData:columnMapData toURL:stableURL error:mapError];
-		},
-		^(MADDataResult *publishedResult, MADRefreshTelemetry *publishedTelemetry) {
-			(void)publishedTelemetry;
-			// Capture the committed manifest while the shared publication lock is
-			// still held.  The receipt written by this transaction names the root
-			// generation just installed; reading it later, after the locks are
-			// released, could observe a second writer's receipt instead.
+	BOOL published = NO;
+	if (v3Configuration != nil && !v3Unpublished) {
+		MADReceiptV3WriterResult *v3Result = nil;
+		NSError *v3Error = nil;
+		published = MADReceiptV3WriterPublishStagedResult((id<MADDocumentDataProtocol>)self.host,
+			cacheDirectory, self.urlDataTableCache, pendingResult, nodeResults,
+			v3Capture.provenance, telemetry, v3Configuration, validateCommit, &v3Result, &v3Error);
+		if (published) {
 			NSDictionary<NSString *, id> *committedManifest = nil;
-			BOOL unpublishedDirectory = MADPublicationDirectoryIsUnpublished(cacheDirectory);
-			if (!unpublishedDirectory) {
-				NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
-				NSData *data = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
-				id object = nil;
-				if (data != nil) {
-					@try {
-						object = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-					} @catch (__unused NSException *exception) { object = nil; }
-				}
-				if ([object isKindOfClass:[NSDictionary class]] &&
-					[((NSDictionary *)object)[@"generation"] isEqualToString:publishedResult.identifier]) {
-					committedManifest = [object copy];
-				}
+			NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
+			NSData *data = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
+			id object = nil;
+			if (data != nil) {
+				@try {
+					object = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+				} @catch (__unused NSException *exception) { object = nil; }
 			}
+			if ([object isKindOfClass:[NSDictionary class]] &&
+				[((NSDictionary *)object)[@"generation"] isEqualToString:pendingResult.identifier]) {
+				committedManifest = [object copy];
+			}
+			NSURL *retainedMapURL = pendingResult.columnMapURL ?: [cacheDirectory URLByAppendingPathComponent:
+				[pendingResult.identifier stringByAppendingPathExtension:@"mdcache"]];
+			MADDataResult *publishedResult = [[MADDataResult alloc] initWithIdentifier:pendingResult.identifier
+																			 dataTable:pendingResult.dataTable
+																		rowDatabaseURL:pendingResult.rowDatabaseURL
+																		  columnMapURL:retainedMapURL];
 			[self->_publicationStateLock lock];
 			self->_dataTable = publishedResult.dataTable;
 			self->_currentResult = publishedResult;
@@ -549,21 +617,87 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 				self->_pendingResult = nil;
 			}
 			self->_suppressCacheLoad = NO;
-			if (!unpublishedDirectory) {
-				self->_publicationLoadState = MADDocumentPublicationLoadStateVerified;
-				self->_publicationLoadError = nil;
-			} else {
-				self->_publicationLoadState = MADDocumentPublicationLoadStateMissing;
-				self->_publicationLoadError = nil;
-			}
+			self->_publicationLoadState = MADDocumentPublicationLoadStateVerified;
+			self->_publicationLoadError = nil;
 			self->_currentPublicationManifest = committedManifest;
 			installed = YES;
 			[self->_publicationStateLock unlock];
-		},
-		[protectedIdentifiers copy],
-		validateCommit,
-		didCommit,
-		&publishError);
+			if (didCommit != NULL) didCommit(cacheDirectory, pendingResult.identifier);
+		} else {
+			publishError = v3Error ?: v3Result.error;
+			if (v3Result.possiblyCommitted) {
+				NSMutableDictionary *info = [publishError.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+				info[@"MADCLIPublicationRollbackFailed"] = @YES;
+				publishError = [NSError errorWithDomain:publishError.domain code:publishError.code userInfo:[info copy]];
+			}
+		}
+	} else {
+		published = MADPublicationCommitPendingResultWithHooks(self.host,
+			pendingResult,
+			nodeResults,
+			telemetry,
+			^BOOL(NSData *columnMapData, NSURL *stableURL, NSError **mapError) {
+				return [self.host writePublishedColumnMapData:columnMapData toURL:stableURL error:mapError];
+			},
+			^(MADDataResult *publishedResult, MADRefreshTelemetry *publishedTelemetry) {
+				(void)publishedTelemetry;
+				// Capture the committed manifest while the shared publication lock is
+				// still held.  The receipt written by this transaction names the root
+				// generation just installed; reading it later, after the locks are
+				// released, could observe a second writer's receipt instead.
+				NSDictionary<NSString *, id> *committedManifest = nil;
+				BOOL unpublishedDirectory = MADPublicationDirectoryIsUnpublished(cacheDirectory);
+				if (!unpublishedDirectory) {
+					NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
+					NSData *data = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
+					id object = nil;
+					if (data != nil) {
+						@try {
+							object = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+						} @catch (__unused NSException *exception) { object = nil; }
+					}
+					if ([object isKindOfClass:[NSDictionary class]] &&
+						[((NSDictionary *)object)[@"generation"] isEqualToString:publishedResult.identifier]) {
+						committedManifest = [object copy];
+					}
+				}
+				[self->_publicationStateLock lock];
+				self->_dataTable = publishedResult.dataTable;
+				self->_currentResult = publishedResult;
+				if (nodeResults != nil) {
+					self->_nodeResults = [nodeResults copy];
+				}
+				oldRootPin = self->_currentResultPin;
+				oldNodePins = self->_nodeResultPins;
+				self->_currentResultPin = rootPin;
+				self->_nodeResultPins = nodePins.count > 0 ? [nodePins copy] : nil;
+				if (self->_pendingResult == pendingResult) {
+					self->_pendingResult = nil;
+				}
+				self->_suppressCacheLoad = NO;
+				if (!unpublishedDirectory) {
+					self->_publicationLoadState = MADDocumentPublicationLoadStateVerified;
+					self->_publicationLoadError = nil;
+				} else {
+					self->_publicationLoadState = MADDocumentPublicationLoadStateMissing;
+					self->_publicationLoadError = nil;
+				}
+				self->_currentPublicationManifest = committedManifest;
+				installed = YES;
+				[self->_publicationStateLock unlock];
+			},
+			[protectedIdentifiers copy],
+			validateCommit,
+			didCommit,
+			&publishError);
+		if (v3Configuration != nil && v3Unpublished && v3Capture != nil) {
+			if (published) {
+				[self storeCapturedReceiptV3Execution:v3Capture forRootGeneration:pendingResult.identifier];
+			} else {
+				[self forgetCapturedReceiptV3ExecutionForRootGeneration:pendingResult.identifier];
+			}
+		}
+	}
 	[_publicationGateLock unlock];
 	if (!published || !installed) {
 		// A publication whose rollback failed may be committed; never delete its

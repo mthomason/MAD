@@ -1109,6 +1109,7 @@ static void MADCLIServeOpen(NSDictionary *params, NSMutableDictionary <NSNumber 
 		MADCLIServeWriteError(requestID, MADCLIExitBadDocument, MADCLIDescriptionForError(error));
 		return;
 	}
+	MADCLIAttachReceiptV3WriterConfiguration(provider, cliDocument.document, url);
 
 	// A host/port/database override is for this session only: it changes the
 	// connection the session's queries use and is never written into the
@@ -1223,7 +1224,7 @@ static void MADCLIServeTestConnection(NSDictionary *params, NSMutableDictionary 
 	MADCLIServeWriteResult(requestID, @{ @"tableCount": @(tables.count) });
 }
 
-static void MADCLIServeCreate(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
+static void MADCLIServeCreate(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID, id<MADCLIVerifiedDeliveryProviding> _Nullable provider) {
 	NSError *error = nil;
 	NSString *path = MADCLIServeStringParam(params, @"path", &error);
 	if (path == nil) {
@@ -1272,6 +1273,7 @@ static void MADCLIServeCreate(NSDictionary *params, NSMutableDictionary <NSNumbe
 
 	MADCLIDocument *cliDocument = [[MADCLIDocument alloc] initWithDocument: document];
 	MADCLIServeDocument *entry = [[MADCLIServeDocument alloc] init];
+	MADCLIAttachReceiptV3WriterConfiguration(provider, document, url);
 	entry.document = cliDocument;
 	entry.sourceURL = url;
 	entry.sourceDigest = MADCLIDocumentFingerprint(url, NULL);
@@ -3532,7 +3534,7 @@ static BOOL MADCLIServeValidatePromotionIdentity(MADCLIServeDocument *entry,
 	return YES;
 }
 
-static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
+static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID, id<MADCLIVerifiedDeliveryProviding> _Nullable provider) {
 	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
 	if (entry == nil) return;
 
@@ -3718,6 +3720,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		// rows to a document the user is no longer editing.
 		NSError *rebindError = nil;
 		MADCLIDocument *rebound = [MADCLIDocument documentWithURL: outURL error: &rebindError];
+		if (rebound != nil) MADCLIAttachReceiptV3WriterConfiguration(provider, rebound.document, outURL);
 		if (rebound == nil) {
 			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
 				[NSString stringWithFormat:
@@ -6568,7 +6571,7 @@ static BOOL MADCLIServeDispatch(NSDictionary *request, NSMutableDictionary <NSNu
 		} else if ([method isEqualToString: MADCLIServeMethodOpen]) {
 			MADCLIServeOpen(params, documents, requestID, provider);
 		} else if ([method isEqualToString: MADCLIServeMethodCreate]) {
-			MADCLIServeCreate(params, documents, requestID);
+			MADCLIServeCreate(params, documents, requestID, provider);
 		} else if ([method isEqualToString: MADCLIServeMethodCreateEmpty]) {
 			MADCLIServeCreateEmpty(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodRecoveryList]) {
@@ -6665,7 +6668,7 @@ static BOOL MADCLIServeDispatch(NSDictionary *request, NSMutableDictionary <NSNu
 		} else if ([method isEqualToString: MADCLIServeMethodNodeResult]) {
 			MADCLIServeNodeResult(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodWrite]) {
-			MADCLIServeWriteCopy(params, documents, requestID);
+			MADCLIServeWriteCopy(params, documents, requestID, provider);
 		} else if ([method isEqualToString: MADCLIServeMethodClose]) {
 			MADCLIServeClose(params, documents, requestID);
 		} else if ([method isEqualToString: MADCLIServeMethodShutdown]) {

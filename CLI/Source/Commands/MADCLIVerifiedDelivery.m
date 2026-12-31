@@ -8,6 +8,7 @@
 //
 
 #import "MADCLIVerifiedDelivery.h"
+#import <MAD/MADReceiptV3Writer.h>
 
 #import <MAD/MADDocumentExecution.h>
 #import <MAD/MADQLError.h>
@@ -272,4 +273,17 @@ NSDictionary<NSString *, NSString *> *MADCLIVerificationObjectForView(MADVerifie
 		@"rows": rowsRead ? @"read" : @"not-read",
 		@"content": content,
 	};
+}
+
+void MADCLIAttachReceiptV3WriterConfiguration(id provider, id document, NSURL *documentURL) {
+	if (provider == nil || document == nil || documentURL == nil) return;
+	if (![provider respondsToSelector:@selector(receiptV3WriterConfigurationForDocumentAtURL:)]) return;
+	MADReceiptV3WriterConfiguration *configuration = nil;
+	@try {
+		configuration = [(id<MADReceiptV3WriterProviding>)provider receiptV3WriterConfigurationForDocumentAtURL:documentURL];
+	} @catch (__unused NSException *exception) {
+		configuration = nil;
+	}
+	if (configuration == nil) return;
+	(void)MADReceiptV3WriterAttachTestConfiguration(document, configuration, NULL);
 }

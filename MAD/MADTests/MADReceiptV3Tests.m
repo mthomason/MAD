@@ -68,6 +68,7 @@ static NSString *MADXCTFormatMessage(const char *format, ...) {
 #import <Foundation/Foundation.h>
 #import <dispatch/dispatch.h>
 #import <MAD/MADReceiptV3.h>
+#import <MAD/MADReceiptV3Writer.h>
 #import <MAD/MADReceiptV3JSON.h>
 #import <MAD/MADPublicationReceipt.h>
 #import <MAD/MADHeadlessDocument.h>
@@ -2798,6 +2799,118 @@ static void testLargeSyntheticReceiptBenchmarkOptIn(void) {
 	}
 }
 
+static void testWriterConfigurationInspectionAndRecovery(void) {
+	NSString *key = @"a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0a1f0";
+	NSString *binding = @"b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0b1e0";
+	MADReceiptV3WriterConfiguration *configuration = MADRTAutorelease(
+		[[MADReceiptV3WriterConfiguration alloc] initWithExecutionContextKeyId:key
+													  executionContextBinding:binding
+													   sourceIdentityProvider:^NSArray<MADReceiptV3Source *> * _Nullable(
+														   MADExecutionSourceContextSnapshot *sourceContext,
+														   NSError * _Nullable __autoreleasing * _Nullable error) {
+			(void)sourceContext;
+			(void)error;
+			return nil;
+		}]);
+	MAD_PASS(configuration != nil, "writer configuration initializes");
+	MAD_PASS_EQUAL(configuration.executionContextKeyId, key, "key id is preserved");
+	MAD_PASS_EQUAL(configuration.executionContextBinding, binding, "binding is preserved");
+	MAD_PASS(configuration.sourceIdentityProvider != nil, "source identity provider is retained");
+	MAD_PASS(configuration.lockTimeout == -1, "default lock timeout is the standard configured default");
+	configuration.lockTimeout = 2.5;
+	MAD_PASS(configuration.lockTimeout == 2.5, "lock timeout is mutable test configuration");
+
+	BOOL rejectedKey = NO;
+	@try {
+		(void)MADRTAutorelease([[MADReceiptV3WriterConfiguration alloc] initWithExecutionContextKeyId:@"short"
+																		 executionContextBinding:binding
+																		  sourceIdentityProvider:^NSArray<MADReceiptV3Source *> * _Nullable(
+																			  MADExecutionSourceContextSnapshot *sourceContext,
+																			  NSError * _Nullable __autoreleasing * _Nullable error) {
+			(void)sourceContext;
+			(void)error;
+			return nil;
+		}]);
+	} @catch (NSException *exception) {
+		rejectedKey = [exception.name isEqualToString:NSInvalidArgumentException];
+	}
+	MAD_PASS(rejectedKey, "non-hex execution context key raises NSInvalidArgumentException");
+
+	BOOL rejectedBinding = NO;
+	@try {
+		(void)MADRTAutorelease([[MADReceiptV3WriterConfiguration alloc] initWithExecutionContextKeyId:key
+																		 executionContextBinding:@"A1F0"
+																		  sourceIdentityProvider:^NSArray<MADReceiptV3Source *> * _Nullable(
+																			  MADExecutionSourceContextSnapshot *sourceContext,
+																			  NSError * _Nullable __autoreleasing * _Nullable error) {
+			(void)sourceContext;
+			(void)error;
+			return nil;
+		}]);
+	} @catch (NSException *exception) {
+		rejectedBinding = [exception.name isEqualToString:NSInvalidArgumentException];
+	}
+	MAD_PASS(rejectedBinding, "invalid execution context binding raises NSInvalidArgumentException");
+
+	NSError *attachError = nil;
+	MAD_PASS(!MADReceiptV3WriterAttachTestConfiguration(nil, configuration, &attachError),
+			 "attaching to a document without a shared execution fails");
+	MAD_PASS(attachError != nil &&
+			 [attachError.domain isEqualToString:MADReceiptV3WriterErrorDomain] &&
+			 attachError.code == MADReceiptV3WriterErrorInvalidInput,
+			 "attachment failure uses the writer error domain and invalid-input code");
+	MAD_PASS(MADReceiptV3WriterTestConfigurationForDocument(nil) == nil,
+			 "no configuration exists for nil documents");
+	MAD_PASS(!MADReceiptV3WriterDocumentUsesReceiptV3Generations(nil),
+			 "nil documents do not select receipt-v3 generation tokens");
+	MAD_PASS(MADReceiptV3WriterCapturedExecutionForRootGeneration(nil, @"root") == nil,
+			 "no captured execution exists for nil documents");
+
+	NSString *directoryPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[@"mad-rv3-writer-test-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+	NSURL *root = [NSURL fileURLWithPath:directoryPath isDirectory:YES];
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSError *directoryError = nil;
+	MAD_PASS([fileManager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&directoryError],
+			 "temporary cache directory created: %s", MADRTCString(directoryError.localizedDescription));
+
+	NSError *absentError = nil;
+	MADReceiptV3CacheInspection *absent = MADReceiptV3WriterInspectCache(root, nil, &absentError);
+	MAD_PASS(absent != nil && absent.state == MADReceiptV3CachePublicationStateAbsent &&
+			 absent.publicationId == nil && absentError == nil,
+			 "empty cache directory inspects as absent without error");
+
+	NSData *malformedData = [@"{not-json" dataUsingEncoding:NSUTF8StringEncoding];
+	NSURL *receiptURL = [root URLByAppendingPathComponent:@"generation.json"];
+	NSError *writeError = nil;
+	MAD_PASS([malformedData writeToURL:receiptURL options:0 error:&writeError],
+			 "malformed receipt fixture written: %s", MADRTCString(writeError.localizedDescription));
+	NSError *invalidError = nil;
+	MADReceiptV3CacheInspection *invalid = MADReceiptV3WriterInspectCache(root, nil, &invalidError);
+	MAD_PASS(invalid != nil && invalid.state == MADReceiptV3CachePublicationStateInvalidModern &&
+			 invalid.failureReason.length > 0 && invalid.publicationId == nil,
+			 "malformed receipt inspects as invalid modern with a machine failure reason");
+
+	NSData *before = [NSData dataWithContentsOfURL:receiptURL];
+	NSError *recoverError = nil;
+	MADReceiptV3RecoveryResult *recovery = nil;
+	BOOL recovered = MADReceiptV3WriterRecoverCache(root, nil, nil, nil, nil, &recovery, &recoverError);
+	MAD_PASS(!recovered && recoverError != nil &&
+			 [recoverError.domain isEqualToString:MADReceiptV3WriterErrorDomain] &&
+			 recoverError.code == MADReceiptV3WriterErrorRecoveryRefused,
+			 "recovery refuses invalid modern state with the writer recovery-refused code");
+	MAD_PASS(recovery != nil &&
+			 recovery.inspection.state == MADReceiptV3CachePublicationStateInvalidModern &&
+			 !recovery.reconciled,
+			 "recovery result reports the invalid modern inspection without reconciliation");
+	MAD_PASS([[NSData dataWithContentsOfURL:receiptURL] isEqualToData:before],
+			 "recovery refusal leaves the invalid receipt bytes unchanged");
+
+	NSError *cleanupError = nil;
+	MAD_PASS([fileManager removeItemAtURL:root error:&cleanupError],
+			 "temporary cache directory removed: %s", MADRTCString(cleanupError.localizedDescription));
+}
+
 // END SHARED BODY
 
 @interface MADReceiptV3Tests : XCTestCase
@@ -2863,6 +2976,10 @@ static void testLargeSyntheticReceiptBenchmarkOptIn(void) {
 
 - (void)testDiagnosticsDoNotEchoSensitiveValues {
 	testDiagnosticsDoNotEchoSensitiveValues();
+}
+
+- (void)testWriterConfigurationInspectionAndRecovery {
+	testWriterConfigurationInspectionAndRecovery();
 }
 
 - (void)testLargeSyntheticReceiptBenchmarkOptIn {

@@ -159,9 +159,36 @@ static NSString *MADDocumentStoreToggleASCIICase(NSString *component) {
 	return component;
 }
 
+/// Probes one path component by stat-ing its case-toggled sibling spelling.
+/// Returns 1 for the same inode (case-insensitive), 0 for a distinct inode or
+/// an absent alternate spelling (case-sensitive), or -1 when the component has
+/// no ASCII letters to toggle.
+static int MADDocumentStoreProbeCaseComponent(NSString *existing) {
+	NSString *component = existing.lastPathComponent;
+	NSString *toggled = MADDocumentStoreToggleASCIICase(component);
+	if ([toggled isEqualToString: component]) return -1;
+	NSString *alternate = [existing.stringByDeletingLastPathComponent
+		stringByAppendingPathComponent: toggled];
+	struct stat originalInfo, alternateInfo;
+	if (stat(existing.fileSystemRepresentation, &originalInfo) == 0 &&
+		stat(alternate.fileSystemRepresentation, &alternateInfo) == 0) {
+		return (originalInfo.st_dev == alternateInfo.st_dev &&
+				originalInfo.st_ino == alternateInfo.st_ino) ? 1 : 0;
+	}
+	return 0;
+}
+
 /// Probes the volume holding the nearest existing ancestor by stat-ing a
 /// case-toggled sibling spelling.  Same inode means the volume is
 /// case-insensitive, so cache namespaces should fold case.
+///
+/// Directory components are probed before the file component: a document is
+/// replaced atomically on same-path save, and filesystems that cache
+/// alternate-case dentries (for example a case-insensitive volume mounted
+/// through a FUSE-style layer) can then answer the alternate spelling of the
+/// replaced file with its old inode.  Directory inodes are not changed by that
+/// replacement, so the namespace identity stays stable across the save.  The
+/// file component remains the fallback when no directory component has letters.
 static BOOL MADDocumentStoreVolumeIsCaseInsensitive(NSString *path) {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSString *existing = path;
@@ -170,20 +197,17 @@ static BOOL MADDocumentStoreVolumeIsCaseInsensitive(NSString *path) {
 		if (parent.length == 0 || [parent isEqualToString: existing]) return NO;
 		existing = parent;
 	}
+	BOOL existingIsDirectory = NO;
+	[fileManager fileExistsAtPath: existing isDirectory: &existingIsDirectory];
+	NSString *directory = existingIsDirectory ? existing : existing.stringByDeletingLastPathComponent;
+	while (directory.length > 1) {
+		int probe = MADDocumentStoreProbeCaseComponent(directory);
+		if (probe >= 0) return probe == 1;
+		directory = directory.stringByDeletingLastPathComponent;
+	}
 	while (existing.length > 1) {
-		NSString *component = existing.lastPathComponent;
-		NSString *toggled = MADDocumentStoreToggleASCIICase(component);
-		if (![toggled isEqualToString: component]) {
-			NSString *alternate = [existing.stringByDeletingLastPathComponent
-				stringByAppendingPathComponent: toggled];
-			struct stat originalInfo, alternateInfo;
-			if (stat(existing.fileSystemRepresentation, &originalInfo) == 0 &&
-				stat(alternate.fileSystemRepresentation, &alternateInfo) == 0) {
-				return originalInfo.st_dev == alternateInfo.st_dev &&
-					   originalInfo.st_ino == alternateInfo.st_ino;
-			}
-			return NO;
-		}
+		int probe = MADDocumentStoreProbeCaseComponent(existing);
+		if (probe >= 0) return probe == 1;
 		existing = existing.stringByDeletingLastPathComponent;
 	}
 	return NO;

@@ -47,6 +47,15 @@ FOUNDATION_EXPORT NSString *MADCLIVerificationStructureTokenForError(NSError * _
 FOUNDATION_EXPORT int MADCLIMainWithVerifiedDeliveryProvider(NSArray<NSString *> *arguments,
 															 id<MADCLIVerifiedDeliveryProviding> _Nullable provider);
 
+/// Test-only: if `provider` also supplies an internal receipt-v3 writer
+/// configuration for `documentURL`, attach it to the opened engine document so
+/// the real refresh/session/promotion entry points use the internal writer.
+/// Ordinary CLI main passes a nil provider; this is never reachable through a
+/// command option, environment variable or preference.
+FOUNDATION_EXPORT void MADCLIAttachReceiptV3WriterConfiguration(id _Nullable provider,
+																  id _Nullable document,
+																  NSURL * _Nullable documentURL);
+
 NS_ASSUME_NONNULL_END
 
 #endif

@@ -61,6 +61,7 @@ set(MAD_SOURCES
 	"${SOURCE_DIR}/MADReceiptV3.m"
 	"${SOURCE_DIR}/MADReceiptV3JSON.m"
 	"${SOURCE_DIR}/MADReceiptV3Validation.m"
+	"${SOURCE_DIR}/MADReceiptV3Writer.m"
 	"${SOURCE_DIR}/MADVerifiedResult.m"
 	"${SOURCE_DIR}/MADVerifiedResultDelivery.m"
 	"${SOURCE_DIR}/MADDocumentRecoveryStore.m"
