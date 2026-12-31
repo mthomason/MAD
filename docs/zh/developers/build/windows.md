@@ -334,8 +334,8 @@ Credential Manager（`CredReadW`/`CredWriteW`/`CredDeleteW`）：每个配置版
 `run-madql-document-tests.sh` 和 `run-modern-payroll-tests.py`）以及
 `MADQLDocumentPersistenceTests` 引擎套件，作为同一交接的一部分针对该二进制运行。托管的
 `.github/workflows/windows.yml` 不构建引擎：它从仅限 CI 的预发布
-`ci-windows-engine-7ce8b859` 下载预构建的 `mad-windows-x64.zip`，该预发布由
-干净的提交 `7ce8b8599ac6aef75cf5284cdb9bf45e330012d4` 构建（引擎 9.1 r5984，
+`ci-windows-engine-758ad693` 下载预构建的 `mad-windows-x64.zip`，该预发布由
+干净的提交 `758ad6930dd33c25408b84cbfa18ffc8ce685d0c` 构建（引擎 9.1 r5986，
 serve 协议 2）。在 .NET 套件之前，其兼容性闸门驱动 `mad.exe serve`，将
 `engine-info` 的 `protocolVersion` 与 `Versions.yml` 的 `serve_protocol_version`
 比较，并要求 `query-composition` 加上客户端调用的恢复能力
@@ -910,8 +910,8 @@ Apple 应用链接 GNUstep 运行时。公开的 `docs/windows.md` 和
 `README.md` 的 Windows 条目随 0.7 未签名发布（2026-11-21）落地；
 该页面在文档契约（`docs/project/localization/LOCALIZATION.md`）下以全部六种语言存在。Windows 验证工作流
 （`.github/workflows/windows.yml`）针对来自仅限 CI 预发布
-`ci-windows-engine-7ce8b859` 的 `mad-windows-x64.zip` 资产测试 .NET 套件，该预发布由
-干净的提交 `7ce8b8599ac6aef75cf5284cdb9bf45e330012d4` 构建（引擎 9.1 r5984，
+`ci-windows-engine-758ad693` 的 `mad-windows-x64.zip` 资产测试 .NET 套件，该预发布由
+干净的提交 `758ad6930dd33c25408b84cbfa18ffc8ce685d0c` 构建（引擎 9.1 r5986，
 serve 协议 2）。其兼容性闸门驱动 `mad.exe serve`（`engine-info` 和 `recovery-list`），
 将报告的协议与 `Versions.yml` 的 `serve_protocol_version` 比较，并在套件运行前
 要求 `query-composition` 加上恢复能力；不兼容或脏的资产会以可操作的诊断提前失败。

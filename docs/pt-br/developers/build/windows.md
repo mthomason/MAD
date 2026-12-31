@@ -349,8 +349,8 @@ a compilação na estação de trabalho: `Windows/Engine/build.ps1` compila os f
 `MADQLDocumentPersistenceTests` são executadas contra esse binário como parte da mesma entrega.
 O `.github/workflows/windows.yml` hospedado não
 compila a engine: ele baixa o `mad-windows-x64.zip` pré-compilado do pré-lançamento exclusivo
-da CI `ci-windows-engine-7ce8b859`, construído a partir do commit limpo
-`7ce8b8599ac6aef75cf5284cdb9bf45e330012d4` (engine 9.1 r5984, protocolo de serve 2). Antes
+da CI `ci-windows-engine-758ad693`, construído a partir do commit limpo
+`758ad6930dd33c25408b84cbfa18ffc8ce685d0c` (engine 9.1 r5986, protocolo de serve 2). Antes
 das suítes .NET, seu portão de compatibilidade aciona `mad.exe serve`, compara o
 `protocolVersion` de `engine-info` com o `serve_protocol_version` de `Versions.yml` e exige
 `query-composition` mais as capacidades de recuperação que o cliente chama (`recovery-list`,
@@ -945,8 +945,8 @@ a página está presente nos seis idiomas sob o contrato de documentação
 (`docs/project/localization/LOCALIZATION.md`). O workflow de verificação do Windows
 (`.github/workflows/windows.yml`) testa as suítes .NET contra o
 ativo `mad-windows-x64.zip` do pré-lançamento exclusivo da CI
-`ci-windows-engine-7ce8b859`, construído a partir do commit limpo
-`7ce8b8599ac6aef75cf5284cdb9bf45e330012d4` (engine 9.1 r5984, protocolo de serve 2).
+`ci-windows-engine-758ad693`, construído a partir do commit limpo
+`758ad6930dd33c25408b84cbfa18ffc8ce685d0c` (engine 9.1 r5986, protocolo de serve 2).
 Seu portão de compatibilidade aciona `mad.exe serve` (`engine-info` e
 `recovery-list`), compara o protocolo relatado com `serve_protocol_version` de
 `Versions.yml` e exige `query-composition` mais as capacidades de recuperação
