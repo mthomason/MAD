@@ -967,6 +967,9 @@ static MADCLIDocument * _Nullable MADCLIOpenDocument(MADCLIContext *context,
 			@"E_INPUT", @"open");
 		return nil;
 	}
+	#if defined(MAD_TEST_HOOKS)
+	MADCLIAttachReceiptV3WriterConfiguration(context.verifiedDeliveryProvider, document.document, url);
+	#endif
 	return document;
 }
 

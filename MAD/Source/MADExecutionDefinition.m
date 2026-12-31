@@ -918,6 +918,27 @@ static BOOL MADEDAAppendParameterDeclarations(NSMutableData *data, NSArray<MADQL
 	return self;
 }
 
+/// Canonical spelling for a resolved local SQLite path.  Equivalent Windows
+/// path separators and drive-letter case identify the same local source and
+/// must not change the source-context digest or opaque source identity.
+static NSString * _Nullable MADEDACanonicalLocalPath(NSString * _Nullable path)
+{
+	if (path == nil) return nil;
+	NSString *standardized = path.stringByStandardizingPath;
+#if defined(_WIN32)
+	standardized = [standardized stringByReplacingOccurrencesOfString:@"\\" withString:@"/"];
+	if (standardized.length >= 2 && [standardized characterAtIndex:1] == ':') {
+		unichar drive = [standardized characterAtIndex:0];
+		if (drive >= 'a' && drive <= 'z') {
+			unichar upper = (unichar)(drive - 'a' + 'A');
+			standardized = [[NSString stringWithCharacters:&upper length:1]
+				stringByAppendingString:[standardized substringFromIndex:1]];
+		}
+	}
+#endif
+	return standardized;
+}
+
 static NSData * _Nullable MADEDACanonicalClassicSourceData(RptqDatabase *database, NSURL * _Nullable documentURL)
 {
 	RptqDatabaseCredentals *credential = database.ownedByUser;
@@ -928,7 +949,7 @@ static NSData * _Nullable MADEDACanonicalClassicSourceData(RptqDatabase *databas
 		NSURL *resolved = [MADDatabaseConnectionSqlite3
 			resolvedDatabaseURLForCredentials:(NSObject<MADConnectionsPropertiesProtocol> * _Nullable)credential
 								  documentURL:documentURL];
-		resolvedSQLite = resolved.isFileURL ? resolved.path.stringByStandardizingPath : resolved.path;
+		resolvedSQLite = resolved.isFileURL ? MADEDACanonicalLocalPath(resolved.path) : resolved.path;
 	}
 	NSMutableData *data = [NSMutableData data];
 	MADEDAAppendString(data, @"classic-database");
@@ -962,7 +983,7 @@ static NSData * _Nullable MADEDACanonicalMADQLSourceData(MADQLDocumentSource *so
 	MADEDAAppendInt64(data, descriptor.port);
 	MADEDAAppendString(data, descriptor.database);
 	MADEDAAppendString(data, descriptor.instance);
-	MADEDAAppendString(data, descriptor.filePath);
+	MADEDAAppendString(data, MADEDACanonicalLocalPath(descriptor.filePath));
 	MADEDAAppendString(data, source.server);
 	MADEDAAppendString(data, descriptor.transportMode);
 	MADEDAAppendString(data, descriptor.transportServerName);

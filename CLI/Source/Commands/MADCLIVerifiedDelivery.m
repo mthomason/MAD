@@ -8,6 +8,9 @@
 //
 
 #import "MADCLIVerifiedDelivery.h"
+#if defined(MAD_TEST_HOOKS)
+#import <MAD/MADReceiptV3Writer.h>
+#endif
 
 #import <MAD/MADDocumentExecution.h>
 #import <MAD/MADQLError.h>
@@ -273,3 +276,22 @@ NSDictionary<NSString *, NSString *> *MADCLIVerificationObjectForView(MADVerifie
 		@"content": content,
 	};
 }
+
+#if defined(MAD_TEST_HOOKS)
+void MADCLIAttachReceiptV3WriterConfiguration(id provider, id document, NSURL *documentURL) {
+	if (provider == nil || document == nil || documentURL == nil) return;
+	if (![provider respondsToSelector:@selector(receiptV3WriterConfigurationForDocumentAtURL:)]) return;
+	MADReceiptV3WriterConfiguration *configuration = nil;
+	@try {
+		configuration = [(id<MADReceiptV3WriterProviding>)provider receiptV3WriterConfigurationForDocumentAtURL:documentURL];
+	} @catch (__unused NSException *exception) {
+		configuration = nil;
+	}
+	if (configuration == nil) return;
+	(void)MADReceiptV3WriterAttachTestConfiguration(document, configuration, NULL);
+	if ([provider conformsToProtocol:@protocol(MADCLIReceiptV3WriterAttachmentObserving)] &&
+		[provider respondsToSelector:@selector(receiptV3WriterDidAttachDocument:)]) {
+		[(id<MADCLIReceiptV3WriterAttachmentObserving>)provider receiptV3WriterDidAttachDocument:document];
+	}
+}
+#endif

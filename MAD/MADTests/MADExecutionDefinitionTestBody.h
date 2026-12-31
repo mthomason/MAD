@@ -478,6 +478,26 @@ static void testExecutionCompatibilityAndPreviewEligibility(void) {
 														 error:&error];
 	MAD_PASS(definition != nil && source != nil, "definition and source snapshots captured: %s", MADVRUTF8(error));
 	if (definition == nil || source == nil) return;
+	// Equivalent document URL spellings (a directory component traversing back
+	// with "..") must resolve the local SQLite source to one canonical path and
+	// therefore one source-context digest on Apple as well as the headless
+	// platforms.  This covers the Apple execution-definition path normalization
+	// on macOS and the iOS Simulator through the shared MADTests body.
+	NSString *traversalDirectory = [directory stringByAppendingPathComponent:@"Sub"];
+	[[NSFileManager defaultManager] createDirectoryAtPath:traversalDirectory
+							  withIntermediateDirectories:YES
+											   attributes:nil error:NULL];
+	NSURL *traversalURL = [NSURL fileURLWithPath:
+		[[traversalDirectory stringByAppendingPathComponent:@".."]
+			stringByAppendingPathComponent:@"Compat.mad"]];
+	error = nil;
+	MADExecutionSourceContextSnapshot *traversalSource =
+		[MADExecutionSourceContextSnapshot snapshotForDocument:document
+												   documentURL:traversalURL
+														 error:&error];
+	MAD_PASS(traversalSource != nil && [traversalSource.digest isEqualToString:source.digest],
+			 "document URL path normalization preserves the execution source-context digest: %s",
+			 MADVRUTF8(error));
 	NSString *revisionA = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 	NSString *revisionB = @"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 

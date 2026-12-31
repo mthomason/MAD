@@ -314,14 +314,42 @@ assemble_cli() {
 	rm -rf "${cli_dir}"
 	mkdir -p "${cli_dir}/Resources" "${cli_frameworks}"
 
+	local hook_frameworks=""
+	if [[ -n "${test_hook_flags}" ]]; then
+		# The internal receipt-v3 writer and its document-execution hooks are
+		# compiled only into this separate test-hooks framework build.  Shipping
+		# products (built without MAD_TEST_HOOKS) contain no writer API or symbols.
+		local hooks_dd="${DERIVED_DATA}-test-hooks"
+		local hooks_products="${hooks_dd}/Build/Products/Debug"
+		echo "==> Building test-only MAD framework (MAD_TEST_HOOKS=1)..."
+		xcodebuild build \
+			-workspace "${REPO_ROOT}/Reports.xcworkspace" \
+			-scheme MAD \
+			-destination 'platform=macOS,arch=arm64' \
+			-derivedDataPath "${hooks_dd}" \
+			GCC_PREPROCESSOR_DEFINITIONS='$(inherited) MAD_TEST_HOOKS=1' \
+			-quiet < /dev/null
+		hook_frameworks="${hooks_products}"
+	fi
+
 	local fw
 	for fw in "${FRAMEWORKS[@]}"; do
-		if [[ ! -d "${PRODUCTS}/${fw}.framework" ]]; then
-			echo "ERROR: Missing ${PRODUCTS}/${fw}.framework. Run ./Mac/build.sh without --no-frameworks first." >&2
+		local source_product="${PRODUCTS}/${fw}.framework"
+		if [[ "${fw}" == "MAD" && -n "${hook_frameworks}" ]]; then
+			source_product="${hook_frameworks}/MAD.framework"
+		fi
+		if [[ ! -d "${source_product}" ]]; then
+			echo "ERROR: Missing ${source_product}. Run ./Mac/build.sh without --no-frameworks first." >&2
 			exit 1
 		fi
-		cp -R "${PRODUCTS}/${fw}.framework" "${cli_frameworks}/${fw}.framework"
+		cp -R "${source_product}" "${cli_frameworks}/${fw}.framework"
 	done
+	if [[ -n "${test_hook_flags}" ]]; then
+		# Test-only writer header for the hook CLI/harness consumers; never
+		# copied into a shipping framework or installed CLI.
+		cp "${REPO_ROOT}/MAD/Source/MADReceiptV3Writer.h" \
+			"${cli_frameworks}/MAD.framework/Headers/MADReceiptV3Writer.h"
+	fi
 
 	local cli_sources
 	cli_sources="$(find "${REPO_ROOT}/CLI/Source" -name '*.m' -type f | sort)"

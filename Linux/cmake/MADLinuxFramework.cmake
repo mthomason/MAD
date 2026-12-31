@@ -58,6 +58,9 @@ endfunction()
 # client, reached by message send.
 function(mad_add_test name library)
 	add_executable(${name} "Tests/${name}.m")
+	if (MAD_TEST_HOOKS)
+		target_compile_definitions(${name} PRIVATE MAD_TEST_HOOKS=1)
+	endif()
 	target_include_directories(${name} PRIVATE
 		"${SHIM_DIR}" "${MAD_COMPAT_DIR}" "${TESTING_INCLUDE}"
 		"${CMAKE_CURRENT_SOURCE_DIR}/Tests/Support")

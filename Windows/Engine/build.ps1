@@ -1125,11 +1125,18 @@ function New-Shim([string]$framework, [string]$sourceDir) {
 		# Refreshed every run: these are copies, not junctions, so an edited
 		# header has to reach them (a stale copy compiles last build's interface).
 		New-Item -ItemType Directory -Force -Path $link | Out-Null
+		$internalWriterHeaders = @("MADReceiptV3Writer.h", "MADReceiptV3WriterInternal.h")
+		if (-not $VerifiedDeliveryHarness) {
+			foreach ($excludedHeader in $internalWriterHeaders) {
+				Remove-Item (Join-Path $link $excludedHeader) -Force -ErrorAction SilentlyContinue
+			}
+		}
 		foreach ($d in @("$sourceDir", "$sourceDir\model", "$sourceDir\rptq",
 						 "$sourceDir\rptq\autogen", "$sourceDir\rptq\store",
 						 "$sourceDir\sql", "$sourceDir\paper", "$sourceDir\MADQL")) {
 			if (Test-Path $d) {
 				Get-ChildItem -Path $d -Filter *.h -File | ForEach-Object {
+					if (-not $VerifiedDeliveryHarness -and $internalWriterHeaders -contains $_.Name) { return }
 					Copy-Item $_.FullName (Join-Path $link $_.Name) -Force
 				}
 			}
@@ -1182,6 +1189,33 @@ function Compile-One([string]$src, [string]$obj, [string[]]$extra) {
 }
 
 $allObjects = New-Object System.Collections.Generic.List[string]
+
+# Objects whose compilation depends on the internal receipt-v3 test-hooks
+# switch.  Keep normal and test-hooks object caches from being mixed when the
+# same build directory is reused: a hook build drops the previous normal copies,
+# and a later normal build drops the hook copies and the test-only harness.
+$hookSensitiveObjects = @(
+	"mad_MADDocumentExecution.obj", "mad_MADOperationRefresh.obj", "mad_MADReceiptV3Writer.obj",
+	"mad_MADPublication.obj", "mad_MADReportFormatter.obj",
+	"cli_MADCLIPublication.obj", "cli_MADCLIReportCommands.obj", "cli_MADCLIVerifiedDelivery.obj",
+	"cli_MADCLIServe.obj", "cli_MADCLIParser.obj", "harness_MADVerifiedDeliveryHarness.obj"
+)
+$hookBuildMarker = Join-Path $BuildDir ".test-hooks-build"
+if ($VerifiedDeliveryHarness) {
+	foreach ($name in $hookSensitiveObjects) {
+		$path = Join-Path $ObjDir $name
+		if (Test-Path $path) { Remove-Item $path -Force }
+	}
+	Set-Content -Path $hookBuildMarker -Value "1" -Encoding ascii
+} elseif (Test-Path $hookBuildMarker) {
+	foreach ($name in $hookSensitiveObjects) {
+		$path = Join-Path $ObjDir $name
+		if (Test-Path $path) { Remove-Item $path -Force }
+	}
+	Remove-Item $hookBuildMarker -Force -ErrorAction SilentlyContinue
+	$staleHarness = Join-Path $BuildDir "mad-verified-delivery-harness.exe"
+	if (Test-Path $staleHarness) { Remove-Item $staleHarness -Force }
+}
 
 # Compile one framework's source list.  $flagsFor maps a file name to the
 # per-file flags (dialect + ARC/MRC); the same per-file knowledge the Linux
@@ -1331,10 +1365,20 @@ $madFlags = {
 		return @()
 	}
 	$flags = @("-fobjc-arc", "-DLIBARCHIVE_STATIC", "-DCAIRO_WIN32_STATIC_BUILD")
+	if ($VerifiedDeliveryHarness) { $flags += "-DMAD_TEST_HOOKS=1" }
 	foreach ($d in $script:madIncludeDirs) { $flags += "-I$d" }
 	return $flags
 }
 Compile-FrameworkSources "MAD" "mad_" $madSource (Join-Path $EngineDir "cmake\MADSources.cmake") $madFlags
+if ($VerifiedDeliveryHarness) {
+	# Internal receipt-v3 writer: compiled only by the explicit test-hooks build,
+	# never into the normal/production engine objects.
+	Write-Host "### MAD test-hooks writer"
+	$writerSource = Join-Path $madSource "MADReceiptV3Writer.m"
+	$writerObj = Join-Path $ObjDir "mad_MADReceiptV3Writer.obj"
+	Compile-One $writerSource $writerObj @(& $madFlags "MADReceiptV3Writer.m")
+	$allObjects.Add($writerObj)
+}
 
 # The four driver frameworks.  MADMySQL, MADTdsClient and MADPostgres are linked
 # whole (their work is reached through categories), exactly as Linux
@@ -1507,6 +1551,7 @@ if ($LASTEXITCODE -ne 0) { throw "link failed" }
 Write-Host "### CLI (mad.exe)"
 $cliSourceDir = Join-Path $RepoRoot "CLI\Source"
 $cliFlags = @("-fobjc-arc", "-I$cliSourceDir", "-I$Sqlite3Dir", "-I$madSource")
+if ($VerifiedDeliveryHarness) { $cliFlags += "-DMAD_TEST_HOOKS=1" }
 foreach ($d in @("Core", "Commands", "Output", "Credentials", "Authoring")) {
 	$cliFlags += "-I$(Join-Path $cliSourceDir $d)"
 }

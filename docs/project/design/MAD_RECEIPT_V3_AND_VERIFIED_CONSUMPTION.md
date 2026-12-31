@@ -2287,6 +2287,154 @@ test-only follow-up (`8f2ffca`) additionally verifies absent-destination and
 sentinel/staging cleanup for warm cancellation on descriptor and private
 snapshot.
 
+### 7.7 R1.0D4 internal writer and publication commit lifecycle (2026-12-31)
+
+On branch `feat/r10d4-receipt-v3-writer` (base merged master
+`82eb191ad0b2633e9c34e00c13e7c53f229c8264`, which includes PR #163;
+implementation commit `8dca369d4ba121089cc676edb6d08c8a476bc591`; test-only
+harness portability/determinism fixes `0cdd60777` and `5d499d6ac`; Windows
+local source path canonicalization and Windows writer sharing/peak-RSS fixes
+`b0e9c7f9ea888eb21d392fb624e492c6e1187170` and
+`a18a8dcf9b04e4301f31cd4f5e4b2c83318a66a4`; test-only export serve stderr
+fix `ee6ba2f85`; review-ready, not merged), the internal receipt-v3 writer and publication commit lifecycle are
+implemented under the owner's approval of DESIGN-014 §11 items 1, 4 and 7
+only. No persistent wire/storage schema, public response field, native UI
+workflow or production activation is changed.
+
+- **Writer and capture.** `MAD/Source/MADReceiptV3Writer.{h,m}` and
+  `MADReceiptV3WriterInternal.h` implement the internal writer.
+  `MADDocumentExecution` captures an immutable `MADReceiptV3CapturedExecution`
+  when a result is produced (root and required node generations, document URL,
+  document revision SHA-256, D3C definition/context/source snapshots, effective
+  typed parameter declaration/fingerprint, fresh execution ID and UTC
+  `executedAt`); complete evidence is required for published results and
+  unavailable/inconsistent evidence refuses before publication. Session
+  previews retain the snapshot for save-time promotion.
+- **Private staging and outside-lock preparation.** Each staged generation is
+  written under a live staging lease; row SQLite connections are closed,
+  WAL/journals checkpointed and sidecars refused, row and retained-map files
+  are synced, and retained maps carry `madPublication` markers. Preparation
+  copies/maps as required, holds owned read-only descriptors and file
+  identities, streams exact lengths and SHA-256 digests with bounded buffers
+  and cooperative cancellation, and builds/validates the provisional receipt
+  template outside the shared publication lock.
+- **Commit authority.** Under the short shared publication lock the writer
+  revalidates the expected base receipt or absence, ownership/file identities/
+  sidecars, lease presence, generation/publication-ID uniqueness, execution
+  definition, trusted context/source identities, effective typed parameters,
+  document commit validation, required node completeness and candidate bytes;
+  it finalizes `publishedAt` and `metadataSha256` immediately before durable
+  atomic replacement of `generation.json`. Outcomes distinguish
+  `failed_before_commit` (previous publication/absence remains authoritative),
+  `unconfirmed_possibly_committed` (new receipt may be visible; inspect/
+  recover, never report nothing published) and `committed` (maintenance
+  warnings do not roll back). Commit-attempt `publishedAt` is separate from
+  execution `executedAt`.
+- **Post-commit maintenance and recovery.** Stable compatibility map, format
+  marker, telemetry sidecar and pruning are reconciled only after re-reading
+  the authoritative receipt and confirming its publication ID and metadata
+  digest under the lock; a delayed maintenance pass after a newer publication
+  is superseded and never overwrites newer state. `MADReceiptV3WriterInspectCache`
+  classifies absent/legacy/valid-v3/invalid-modern state without modifying
+  files or contacting sources; `MADReceiptV3WriterRecoverCache` refuses invalid
+  modern state without modification, never rolls back a confirmed receipt,
+  removes only dead owned leases/temporaries, and restores auxiliary state
+  from the receipt. `MADReceiptV3WriterPromoteCapturedResult` implements §7
+  preview promotion: a distinct publication ID/commit time, preserved
+  execution ID/`executedAt`/definition/context/parameter facts with target
+  cache parameter key re-fingerprinting, no re-execution, explicit refresh when
+  provenance is missing, and refusal for Save As (different path).
+- **Test-only boundary and production isolation.** Configurations and trusted
+  synthetic identity fixtures are attached only by the test-only compiled
+  `mad-verified-delivery-harness` provider (`MADCLIAttachReceiptV3WriterConfiguration`
+  bridges the optional provider at document open/create/Save As and promotion);
+  shipping `mad` passes no provider, keeps writing/reading v1/v2 receipts,
+  refuses v3 without fallback and exposes no option, environment variable,
+  preference or runtime switch. Test configurations also make v3 generation
+  tokens canonical lowercase RFC 4122 v4 identifiers via platform secure random
+  bytes (GNUstep `NSUUID` is not RFC 4122 v4).
+- **Branch defect corrections.** `BUG-104`: `MADDocumentStoreVolumeIsCaseInsensitive`
+  now probes stable directory components before falling back to file-component
+  probing, resolving the R1.0B host-mount preview-promotion discrepancy where a
+  stale alternate-case dentry after same-path atomic replacement changed the
+  cache namespace hash; independent case-insensitive/case-sensitive controls
+  confirm folding and namespace stability. `BUG-105`: GNUstep JSON integral
+  numbers decoded as floating `NSNumber` values were rejected by publication
+  marker parsing and v3 receipt classification; exact integral representations
+  are now accepted for marker/receipt routing while strict canonical receipt
+  parsing still validates integer syntax and bytes. `BUG-106`: equivalent
+  Windows local SQLite path spellings (forward versus backslash separators and
+  drive-letter case) produced different D3C source-context digests and opaque
+  source identities; canonical local-path normalization in
+  `MADExecutionDefinition` now yields one identity. Test-only harness updates
+  replace POSIX-only `usleep` with portable `NSThread` sleeping, route spawned
+  writer output through files with UTF-8 test streams, use a monotonic
+  cancellation clock and an `NSFileHandle` candidate mutation that records
+  applied status so Windows pipe buffers, console encodings and GNUstep's
+  coarse uptime cannot deadlock or skip interlocks; retained Windows staging
+  descriptors use explicit `_SH_DENYNO` sharing and the harness reports
+  Windows peak working-set memory via `K32GetProcessMemoryInfo`.
+- **Acceptance evidence.** Independent acceptance tests in
+  `CLI/Tests/run-result-integrity-r10d4-tests.py` compute canonical receipt
+  bytes, metadata digests, parameter declaration/value HMACs, map/row
+  integrity, mutations, failure boundaries and timing expectations in Python.
+  On macOS and Linux host-mount, sections `N R M P C F S` pass 100/0 (the
+  unchanged base binary fails the `N` namespace-stability control); Linux
+  container-local case-sensitive storage passes `N` 4/0 and R1.0B 457/0;
+  Linux host-mount R1.0B 457/0, R1.0A 535/0, D3B 205/0, D3C 141/0 and export
+  eligibility 254/0; Linux ASan/UBSan (`mad-linux:asan`,
+  `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1`) sections NRMCFSP pass 100/0
+  with no sanitizer findings. Shared `MADReceiptV3Tests` writer configuration/
+  inspection/recovery coverage passes on Linux (17 tests, 4,063 checks),
+  native macOS `MADTests` passes 1,030 tests/0 failures, iOS Simulator
+  `MADTests` passes 1,100 tests/0 failures and the native macOS app smoke test
+  reports 80 PASS/0 FAIL. The clean Linux full gate (`./Linux/build.sh` from
+  head `1fc224157`) passes 138/138 ctest tests with 0 failures (9 existing
+  documented NEED skips). On Windows (clean source content of `a18a8dcf9` for
+  engine/native and final harness `5d499d6ac`), the engine/native build reports
+  `BUILD OK` for 138 executables with 0 failures (137 MADTEST suites, 1,734
+  tests, 0 failed, 56 existing skips, 13 existing needs); the independent
+  R1.0D4 suite passes 99/0 with the documented `fcntl` lock-timeout skip and
+  small scaling passes 5/0 (3,000 rows, 52,142,080-byte row file, 0.934 s
+  preparation, 35.3 ms lock hold, 49,184 KiB peak RSS, cancellation
+  preparation 0.149 s; 40-logical-CPU Windows workstation). Windows CLI/serve
+  regressions pass in a normal-ACL workspace: R1.0A 535/0/0, R1.0B 457/0,
+  D3B 205/0/0, D3C 141/0/0 and export eligibility 254/0; Windows .NET suites
+  pass (`Mad.Client.Tests` 43/0, `Mad.Designer.Windows.Tests` 408/0). The
+  default Python 3.13 temp workspace creates an `OWNER RIGHTS` owner-only DACL
+  that `MADWinSidIsAllowed` currently refuses for rendered-layout scratch
+  caches (`BUG-107`, confirmed open; proposed ACL allow-list relaxation was
+  not applied without owner security approval), causing rendered-format
+  failures in the default-workspace R1.0B/export runs; the test-only export
+  serve helper also had an undrained Windows stderr pipe deadlock fixed in
+  `ee6ba2f85`. Full multi-GB scaling on Apple M4
+  (10-core, 16 GiB, macOS 26.7.5) with 135,000 rows and 2,350,178,304-byte row
+  files measured preparation 1.219–1.259 s, lock wait 0.32 ms, lock hold
+  1.92–2.03 ms and peak RSS 37,248–37,280 KiB across two runs; a paused
+  outside-lock hash allowed an independent verified read in 0.069–0.076 s
+  while the writer stayed alive, and cancellation during preparation stopped
+  at 0.176–0.209 s with cleanup (single large fixture per run, two
+  repetitions, local SSD; not a broad benchmark campaign). Linux host-mount
+  scaling at 3,000 rows/52,142,080-byte row file (6 vCPU container) also
+  passed 5/0 with 1.169 s preparation, 16.6 ms lock hold and 62,200 KiB peak
+  RSS (one repetition).
+- **PR #164 corrective pass (review commit `ed9171e4a0deb6818eaa18498ee0f659c234b22f`, 2026-12-31; PR #164 open, not merged).** Following the Engineering Director review of PR #164 at `4d64240630ed936f1b9a8d1809deedf096952cb7`, five findings were corrected without changing the approved internal scope or activation boundary:
+  * **Recovery revalidation and active leases.** `MADReceiptV3WriterRecoverCache` now reads and parses the authoritative receipt under the publication lock, distinguishes absence from unreadable state, revalidates the root retained map and every receipt-referenced row/map file (regular presence and recorded size) before any dependent mutation, and retries safely (bounded attempts) when a concurrent publication changes the state; it never performs cleanup, stable-map replacement, marker writes or pruning from a stale unlocked view. `MADPublication` tracks active in-process staging leases and protects them from pruning/release; recovery skips active same-process leases. Strict temporary-name parsing matches the real two-hyphenated-UUID stable form and receipt form, removing only dead owners while preserving live and malformed files. Deterministic barriers pause recovery before lock acquisition during initial A and absent states while another process publishes B, prove B root/child data, stable map, marker and idempotence, preserve an active same-process stage lease/files through recovery, and verify live/dead temporary cleanup. Recovery refuses to mutate auxiliary state when referenced data is missing and makes no verified-content claim.
+  * **Uncertain commit classification.** Replacement failures are classified from error-aware readback: only confirmed previous bytes or confirmed initial absence are failed-before-commit (with normal cleanup); a visible candidate, unexpected bytes, missing previous receipt, unreadable readback or failed immediate readback are unconfirmed/possibly committed, preserving both generations, the candidate lease/temporary and protections and never reporting success. Deterministic fault injection covers visible replacement followed by failed readback, visible candidate, unexpected readback (restart recovery fails closed as invalid modern without mutation), confirmed prior state, confirmed initial absence and genuine pre-replacement failure for ordinary refresh and preview promotion; the independent Python file oracle checks receipt digests/bytes instead of self-comparison and detects a swapped retained map.
+  * **In-memory result consistency.** `MADReceiptV3WriterResult` carries the exact committed manifest captured under the publication lock; `MADDocumentExecution` installs live A with that manifest and identity instead of re-reading `generation.json` after the writer returns (which could observe a competing B). The delayed-maintenance test verifies live A root/nodes, manifest, verified state, commit callbacks and root/node pins after B wins while a cold reader sees B.
+  * **Compile-time test-only separation.** `MADReceiptV3Writer.h/.m` and `MADReceiptV3WriterInternal.h`, document-execution/refresh integration and CLI/provider attachment code compile only with `MAD_TEST_HOOKS`; the Xcode writer header is no longer Public. Linux/Windows shipping source inventories exclude the writer (CMake and the Windows build script add it only in explicit test-hooks builds), `Mac/build.sh` builds a separate test-hooks MAD framework in a separate DerivedData path, and the Windows build flushes hook-sensitive objects/harness when switching modes. Shipping binaries/frameworks/headers contain no writer symbols or test header; normal header/link consumers fail on macOS/Linux; shipping CLI/`serve` negative controls refuse v3 without fallback and preserve documents; the positive compiled harness path runs on macOS, Linux and Windows.
+  * **Mount-boundary case probing.** `MADDocumentStoreVolumeIsCaseInsensitive` now probes only directory components whose lookup parent is on the target volume device, stops at mount boundaries, and uses the file-component fallback inside that volume. Real privileged Linux fixtures exercising reports directly inside a case-insensitive vfat mount under a case-sensitive parent (aliases converge, atomic same-path namespace identity, exact rows) and directly inside a case-sensitive bind mount under a case-insensitive vfat parent (distinct siblings and atomic identity) pass through the shipping CLI; the host-mount R1.0B fix remains green. The shared `MADExecutionDefinitionTestBody` adds Apple execution-definition path normalization coverage, passing in macOS and iOS Simulator `MADTests`.
+  * **Verification.** macOS and Linux acceptance sections `NRMCFSP` pass 124/0 (macOS with one documented mount-fixture skip) and 126/0 (Linux privileged, including six mount-boundary checks and eight production-isolation checks) respectively; clean Linux shipping gate build passes 138/138 ctest (serial); Linux ASan/UBSan `NRMCFS` passes 118/0 with no sanitizer findings; hook unit `MADReceiptV3Tests` passes 17 tests/4,063 checks. Apple `MADTests` pass 1,029 tests/0 failures on macOS and 1,099 tests/0 failures on iOS Simulator (the writer unit test is intentionally absent from shipping test targets because it is compile-gated). Linux host-mount regressions pass R1.0A 535/0/0, R1.0B 457/0, D3B 205/0/0, D3C 141/0/0, export 254/0 and default large scaling 5/0 (135,000 rows, 2,350,178,304-byte row file, 2.970 s preparation, 1.154 ms lock wait, 5.783 ms lock hold, 62,476 KiB peak RSS, 0.220 s concurrent reader; cancelled-run preparationSeconds 0.429 s, process wall 21.54 s); container-local R1.0B 457/0 and small scaling 5/0 pass (52,142,080-byte row file, 0.104 s preparation, 3.33 ms lock hold, 62,472 KiB peak RSS; cancelled-run preparationSeconds 0.026 s, process wall 0.377 s). Windows final-source shipping/native build reports 138 executables/0 failures (137 suites, 1,733 tests, 13 needs, 56 skips, 0 failed); Windows D4 `RMCFS` 111/0 with the documented `fcntl` skip, small scaling 5/0 (52,142,080-byte row file, 0.910 s preparation, 9.40 ms lock wait, 34.70 ms lock hold, 48,572 KiB peak RSS, 0.522 s concurrent reader; cancelled-run preparationSeconds 0.142 s, process wall 1.404 s) and production isolation 7/0 with the Linux-only link-control skip; Windows CLI/serve regressions pass R1.0A 535/0/0, R1.0B 457/0, D3B 205/0/0, D3C 141/0/0 and export 254/0. macOS multi-GB scaling remains within the established envelope on the corrected tree (2,350,178,304-byte row file: final 1.413 s preparation, 0.344 ms lock wait, 3.747 ms lock hold, 37,472 KiB peak RSS, 0.0765 s concurrent reader, cancelled-run preparationSeconds 0.100 s, process wall 14.79 s; preceding corrected-tree run 1.395 s preparation, 2.21 ms lock hold, 37,408 KiB peak RSS, 0.089 s concurrent reader, cancelled-run preparationSeconds 0.222 s). Base-versus-candidate BUG-107 Windows comparison (identical Python 3.13.17 disposable temp fixtures, same user/toolchain, storage permissions untouched) shows both unchanged base `82eb191ad` and candidate fail rendered HTML identically under the `OWNER RIGHTS` temp DACL (exit 5, sentinel preserved) and both succeed identically in the normal inherited-ACL control (exit 0, 15,210 bytes), confirming BUG-107 is pre-existing rather than a regression. `BUG-104` remains the mount/case-probe correction; `BUG-108` records the internal temporary-name cleanup fix found by the new tests.
+
+- **PR #164 staging-lifecycle corrective pass (implementation/tests commit `702cd2c5d1bd053ffffdc19abd59e5b8b7dce110`, 2026-12-31; PR #164 open, not merged).** Following the second Engineering Director review of PR #164 at `b7139a179`, staging ownership was made explicit across refresh, composed refresh and preview promotion. Previously `MADDocumentExecution` registered the refresh root and `MADOperationRefreshComposed` registered each node, while `MADReceiptV3Writer` registered every entry again for both promotion and ordinary publication and released once after maintenance; successful publications never ended the caller registration, leaving one active registration and retained protected generation per entry for the process lifetime, so obsolete generations were protected from pruning indefinitely. `MADPublicationEndStaging` also removed the physical `.mad-stage-*` marker before decrementing the active count, dropping cross-process marker protection while another in-process owner remained. Three in-process refreshes before correction reproduced `activeStageTotal` 1→2→3, retained all generation files and left no stage markers. Ordinary and composed publications now rely on caller-owned staging leases (writer validates them under the commit lock and does not begin/release them for non-promotion entries); preview promotion owns target leases with an explicit per-entry acquired flag and releases after maintenance or failure cleanup; `MADDocumentExecution` releases root and node staged ownership after a confirmed v3 install before `didCommit`; `MADPublicationEndStaging` removes marker/protection only on the final release; and `MADOperationRefreshComposed` preserves node files/leases when the publication reports `MADCLIPublicationRollbackFailed`. Section `L` persistent-process tests (9 checks) cover six successive ordinary and composed publications with baseline return, current+previous retention, pin survival/release then prune without restart, cancellation/failed preparation/failed publication without leaks, ordinary and composed unconfirmed protection through same-process recovery and fresh-process reconciliation, active-writer same-process recovery, nested begin/end marker ordering, three successive preview promotions, and shipping v1/v2 ordinary/composed controls. Linux `MAD_TEST_HOOKS=ON`→`OFF` reconfiguration of the same build directory now removes stale writer header symlinks, harness executable/CMake target files and stale writer objects; a fresh switch check verified hook headers/harness/symbols followed by absent shipping headers/harness/objects and 0 writer symbols/strings. The Windows hook-build cache cleanup now also includes `mad_MADPublication.obj` and `mad_MADReportFormatter.obj` so hook and shipping objects are never mixed after the new test-only staging diagnostics/fault seams. Test-only diagnostics (`MADPublicationActiveStageRegistrationsForTesting`, `MADPublicationProtectedGenerationsForTesting`) and harness `--staging-session` compile only under `MAD_TEST_HOOKS`. Verification at `702cd2c5d`: macOS `NRMCFSPL` 133/0 (1 documented mount-fixture skip), macOS/iOS `MADTests` 1029/0 and 1099/0, Linux clean shipping `ctest` 138/138 serial, Linux privileged `NRMCFSPL` 135/0 (includes real mount fixtures), Linux ASan/UBSan `NRMCFSL` 127/0 with no sanitizer findings, Linux `MADReceiptV3Tests` 17 tests/4,063 checks/0 failed, Linux host-mount shipping regressions R1.0A 535/0/0, R1.0B 457/0, D3B 205/0/0, D3C 141/0/0, export 254/0, Windows final-source shipping/native build 138 executables/0 failures (137 suites, 1,733 tests, 13 needs, 56 skips, 0 failed), Windows D4 `RMCFSL` 120/0 with the documented `fcntl` skip, small scaling 5/0, production isolation `P` 7/0 with the Linux-only link-control skip, Windows CLI/serve regressions R1.0A 535/0/0, R1.0B 457/0, D3B 205/0/0, D3C 141/0/0 and export 254/0, and Windows hook→shipping cache switch-back removing harness/marker and stale hook objects with no writer/diagnostics strings; `BUG-109`/`BUG-110` record the staging-ownership and Linux build-output fixes pending merge.
+
+- **Unchanged activation boundary.** Public receipt-v3 writing/consumption,
+  shipping reader coverage, D5 safe rendering/verified bypass, D6
+  invalid-result withdrawal, legacy/context policy and remaining owner
+  decisions are not activated or decided by this progress. PR evidence and
+  the private engineering review record the tested revisions, platform matrix
+  and remaining limitations.
+
 ---
 
 ## 8. Receipt metadata integrity, historical results and compatibility

@@ -5,6 +5,9 @@
 
 #import <MAD/MADPublication.h>
 #import <MAD/MADPublicationReceipt.h>
+#if defined(MAD_TEST_HOOKS)
+#import <MAD/MADReceiptV3Writer.h>
+#endif
 #import <MADFoundation/MADPrivateStorage.h>
 
 #import <MAD/MADQLError.h>
@@ -684,6 +687,17 @@ BOOL MADCLIPublishExistingResultWithReceiptWithParameters(id<MADDocumentDataProt
 		if (error) *error = MADCLIPublicationError(@"The document definition could not be fingerprinted.", nil, nil, nil, NO);
 		return NO;
 	}
+#if defined(MAD_TEST_HOOKS)
+	if (MADReceiptV3WriterTestConfigurationForDocument(document) != nil) {
+		NSError *v3Error = nil;
+		if (!MADReceiptV3WriterPromoteCapturedResult(document, effectiveParameterValues, &v3Error)) {
+			if (error) *error = v3Error ?: MADCLIPublicationError(@"The preview could not be promoted to a receipt-v3 publication.", nil, nil, nil, NO);
+			return NO;
+		}
+		if (error) *error = nil;
+		return YES;
+	}
+#endif
 	NSMutableArray<NSString *> *attemptedGenerations = MADCLIAttemptedGenerationsForDocument(document);
 	NSMutableArray<NSString *> *leasesBegun = [NSMutableArray array];
 	for (NSString *generation in attemptedGenerations) {

@@ -7,6 +7,10 @@
 //
 
 #import "MADOperationRefresh.h"
+#if defined(MAD_TEST_HOOKS)
+#import "MADReceiptV3Writer.h"
+#import "MADReceiptV3WriterInternal.h"
+#endif
 #import "MADOperationRefreshInitialize.h"
 #import "MADOperationRefreshInitalizeMainDataTable.h"
 #import <MADFoundation/madlog.h>
@@ -71,6 +75,17 @@ NSString * const MADOperationRefreshSourceConnectionStringKey = @"MADOperationRe
 NSString * const MADOperationRefreshSourceQueryIdentifierKey = @"MADOperationRefreshSourceQueryIdentifier";
 
 static const short errNoDocument = 3842;
+
+static NSString *MADRefreshNewGenerationIdentifier(id document) {
+#if defined(MAD_TEST_HOOKS)
+	if (MADReceiptV3WriterDocumentUsesReceiptV3Generations(document)) {
+		return MADReceiptV3WriterCanonicalUUID();
+	}
+#else
+	(void)document;
+#endif
+	return NSUUID.UUID.UUIDString;
+}
 
 static NSError *MADOperationRefreshCancelledError(void) {
 	return [NSError errorWithDomain: MADOperationRefreshErrorDomain
@@ -1266,7 +1281,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 		_lastNodeCleanupError = nil;
 		_lastNodeCancelled = NO;
 		if (plan.composing) {
-			NSString *identifier = NSUUID.UUID.UUIDString;
+			NSString *identifier = MADRefreshNewGenerationIdentifier(_document);
 			NSError *leaseError = nil;
 			if (!MADPublicationBeginStaging(cacheDirectory, identifier, &leaseError)) {
 				NSArray<NSError *> *cleanup = [self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]];
@@ -1412,10 +1427,14 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 
 	NSError *commitError = nil;
 	if (![self commitStagedPublicationWithError: &commitError]) {
+		BOOL preserveRollback = [commitError.userInfo[@"MADCLIPublicationRollbackFailed"] boolValue];
 		NSError *pendingCleanup = [document discardPendingResult: pending];
 		_stagingDiscarded = YES;
-		NSMutableArray<NSError *> *cleanup = [NSMutableArray arrayWithArray:
-			[self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]]];
+		NSMutableArray<NSError *> *cleanup = [NSMutableArray array];
+		if (!preserveRollback) {
+			[cleanup addObjectsFromArray:
+				[self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]]];
+		}
 		[self recordCleanupError: pendingCleanup into: cleanup];
 		if (commitError != nil && MADOperationRefreshIsCancellationError(commitError)) {
 			[self finishCancelledWithCleanup: cleanup];
@@ -1583,7 +1602,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	plan.sql = sql;
 	plan.fieldKeys = leafFieldKeys;
 
-	NSString *identifier = NSUUID.UUID.UUIDString;
+	NSString *identifier = MADRefreshNewGenerationIdentifier(_document);
 	NSError *leaseError = nil;
 	if (!MADPublicationBeginStaging(cacheDirectory, identifier, &leaseError)) {
 		_lastNodeError = leaseError;

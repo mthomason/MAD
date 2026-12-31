@@ -426,6 +426,24 @@ file(MAKE_DIRECTORY "${SHIM_DIR}/MAD")
 file(GLOB _mad_headers "${SOURCE_DIR}/*.h" "${SOURCE_DIR}/model/*.h"
 	"${SOURCE_DIR}/rptq/*.h" "${SOURCE_DIR}/rptq/autogen/*.h" "${SOURCE_DIR}/rptq/store/*.h"
 	"${SOURCE_DIR}/sql/*.h" "${SOURCE_DIR}/paper/*.h" "${SOURCE_DIR}/MADQL/*.h")
+if (NOT MAD_TEST_HOOKS)
+	# Internal receipt-v3 writer headers are compiled and exposed only by the
+	# explicit test-hooks build.
+	list(FILTER _mad_headers EXCLUDE REGEX "/MADReceiptV3Writer(Internal)?[.]h$")
+	# Reconfiguring the same build directory from MAD_TEST_HOOKS=ON to OFF must
+	# not leave the test-only header symlinks, compiled writer objects or
+	# harness executable behind.
+	foreach (_writer_header IN ITEMS "MADReceiptV3Writer.h" "MADReceiptV3WriterInternal.h")
+		file(REMOVE "${SHIM_DIR}/MAD/${_writer_header}")
+	endforeach()
+	file(REMOVE "${CMAKE_BINARY_DIR}/mad-verified-delivery-harness")
+	file(REMOVE_RECURSE "${CMAKE_BINARY_DIR}/CMakeFiles/mad-verified-delivery-harness.dir")
+	file(GLOB_RECURSE _stale_writer_objects
+		"${CMAKE_BINARY_DIR}/CMakeFiles/mad.dir/*MADReceiptV3Writer.m.o*")
+	if (_stale_writer_objects)
+		file(REMOVE ${_stale_writer_objects})
+	endif()
+endif()
 foreach (_mad_header IN LISTS _mad_headers)
 	get_filename_component(_mad_header_name "${_mad_header}" NAME)
 	file(CREATE_LINK "${_mad_header}" "${SHIM_DIR}/MAD/${_mad_header_name}" SYMBOLIC)
@@ -601,6 +619,9 @@ if (MAD_TEST_HOOKS)
 	target_compile_definitions(mad-cli PRIVATE MAD_TEST_HOOKS=1)
 	target_compile_definitions(mad PRIVATE MAD_TEST_HOOKS=1)
 	target_compile_definitions(madsqlite3 PRIVATE MAD_TEST_HOOKS=1)
+	# Internal receipt-v3 writer (R1.0D4): compiled only into an explicit
+	# MAD_TEST_HOOKS build, never into the normal/production engine archive.
+	target_sources(mad PRIVATE "${REPO_ROOT}/MAD/Source/MADReceiptV3Writer.m")
 
 	# Test-only verified-delivery entry (R1.0D3B): compiles the real CLI sources
 	# with a test main that provisions synthetic v3 publications and attaches a
@@ -610,6 +631,7 @@ if (MAD_TEST_HOOKS)
 	list(FILTER HARNESS_CLI_SOURCES EXCLUDE REGEX "/main\\.m$")
 	add_executable(mad-verified-delivery-harness ${HARNESS_CLI_SOURCES}
 		"${REPO_ROOT}/CLI/Tests/MADVerifiedDeliveryHarness.m")
+	target_compile_definitions(mad-verified-delivery-harness PRIVATE MAD_TEST_HOOKS=1)
 	target_include_directories(mad-verified-delivery-harness PRIVATE
 		"${SHIM_DIR}" "${MAD_COMPAT_DIR}"
 		"${CLI_SOURCE_DIR}" "${CLI_SOURCE_DIR}/Core" "${CLI_SOURCE_DIR}/Commands"
