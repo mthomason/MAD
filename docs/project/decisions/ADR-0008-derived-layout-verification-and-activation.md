@@ -77,11 +77,13 @@ defect.
   page records, manifest/coverage validation, transactional completion,
   corrupt-cache detection and one offline rebuild from pinned rows. It does not
   bind row content or per-node consumption; `BUG-080` remains open.
-- No `MAD-LAYOUT-DEPENDENCY-V2`, verification-class binding, layout bypass or
-  v3 writer/activation exists. R1.0D1.5 adds no production layout changes.
-  R1.0D2A (2026-12-27, implementation commit `20d42fafe`, in review) adds only
-  receipt v3 metadata infrastructure and makes no derived layout storage or
-  identity changes; `BUG-080` remains open and D5 pending.
+- At the R1.0D1.5/R1.0D2A implementation points, no
+  `MAD-LAYOUT-DEPENDENCY-V2`, verification-class binding, layout bypass or v3
+  writer/activation existed. R1.0D1.5 added no production layout changes.
+  R1.0D2A (2026-12-27, implementation commit `20d42fafe`, in review) added only
+  receipt v3 metadata infrastructure and made no derived layout storage or
+  identity changes; prior to the R1.0D5 internal progress below, `BUG-080`
+  remained open and D5 pending.
 - **R1.0D5 internal progress (2026-12-31, branch `feat/r10d5-verified-rendering`,
   base master `d83d45b382266a863db311011884bd71691fea9e`, in review; not
   merged):** implements the internal rendering direction for the test-only
