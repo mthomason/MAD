@@ -49,6 +49,8 @@
 #if defined(_WIN32)
 #include <fcntl.h>
 #include <io.h>
+#include <windows.h>
+#include <psapi.h>
 #endif
 
 static NSString * const MADHarnessErrorDomain = @"MADVerifiedDeliveryHarness";
@@ -208,6 +210,19 @@ static NSDictionary *MADHarnessErrorTokens(NSError *error) {
 
 static uint64_t MADHarnessMaxRSSKiB(void) {
 #if defined(_WIN32)
+	typedef BOOL (WINAPI *MADHarnessProcessMemoryInfoFn)(HANDLE, PROCESS_MEMORY_COUNTERS *, DWORD);
+	HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+	if (kernel != NULL) {
+		MADHarnessProcessMemoryInfoFn query = (MADHarnessProcessMemoryInfoFn)GetProcAddress(kernel, "K32GetProcessMemoryInfo");
+		if (query != NULL) {
+			PROCESS_MEMORY_COUNTERS counters;
+			memset(&counters, 0, sizeof(counters));
+			counters.cb = sizeof(counters);
+			if (query(GetCurrentProcess(), &counters, sizeof(counters))) {
+				return (uint64_t)(counters.PeakWorkingSetSize / 1024ULL);
+			}
+		}
+	}
 	return 0;
 #else
 	struct rusage usage;

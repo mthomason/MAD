@@ -63,6 +63,7 @@
 #if defined(_WIN32)
 #include <io.h>
 #include <process.h>
+#include <share.h>
 #include <sys/stat.h>
 #include <windows.h>
 #define MADV3CloseDescriptor _close
@@ -422,7 +423,11 @@ static int MADV3OpenRegularReadOnly(NSString *path, MADV3FileIdentity *outIdenti
 			@"A staged result path is not a regular file.", nil);
 		return -1;
 	}
-	int fd = _wopen(wide, _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+	int fd = -1;
+	// Match POSIX semantics: the retained read descriptor does not block
+	// external mutation; commit revalidation detects identity/stability changes.
+	// Default _wopen sharing can deny writes on some CRT implementations.
+	(void)_wsopen_s(&fd, wide, _O_RDONLY | _O_BINARY | _O_NOINHERIT, _SH_DENYNO, 0);
 	free(wide);
 	if (fd < 0) {
 		if (error) *error = MADV3Error(MADReceiptV3WriterErrorStagingFailed, @"file_open_failed", nil, nil,
