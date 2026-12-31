@@ -1203,7 +1203,7 @@ def layout_manifests(cache: Path):
     for path in derived_files(cache):
         info = {"size": path.stat().st_size}
         try:
-            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
             row = con.execute("SELECT completed, page_count, identity_digest FROM layout_manifest_v1").fetchone()
             info.update({"completed": row[0], "page_count": row[1], "digest": row[2]})
             info["pages"] = con.execute("SELECT COUNT(*) FROM layout_pages_v1").fetchone()[0]

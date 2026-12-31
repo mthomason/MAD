@@ -818,6 +818,16 @@ the fix; only then is the complete entry moved to `BUGS_FIXED.md`.
 - **Next decision / missing proof:** Pending merge; move to `BUGS_FIXED.md` after the branch lands. Related: `BUG-109`, `DESIGN-014`.
 
 
+### BUG-111 — Export eligibility PDF structure assertion expects %PDF-1.4 while current macOS Core Graphics emits %PDF-1.3
+- **Component:** CLI/test verification expectation (`CLI/Tests/run-export-eligibility-tests.py`) against Apple PDF exporter output
+- **Status:** Confirmed (reproduced on unchanged baseline shipping binary at `d83d45b382266a863db311011884bd71691fea9e` and on candidate shipping binary at `dbb4e7611`, 2026-12-31, macOS arm64)
+- **Where:** `CLI/Tests/run-export-eligibility-tests.py` PDF structure assertions for zero-row and populated outputs (`pdf.startswith(b"%PDF-1.4")`), versus `MAD/Source/MADReportExporterPDF.m` drawing through `CGPDFContextCreateWithURL` on the current macOS SDK/OS
+- **Evidence:** Running `python3 -I CLI/Tests/run-export-eligibility-tests.py --mad <binary> --work <fresh>` produced 252 passed / 2 failed on both the unchanged baseline binary and the candidate D5 shipping binary; both failures are the same assertions reporting output starting `%PDF-1.3\n%\xc4\xe5\xf2\xe5\xeb\xa7` (the PDFs are otherwise structurally valid and render, and the rest of the eligibility/export matrix passed, including PDF paths and serve parity checks). Logs: `evidence/logs/mac-export-eligibility-1.log` and `evidence/logs/mac-export-eligibility-baseline.log` in the D5 private evidence.
+- **Reproducer:** Run the export-eligibility suite with an unchanged base build (`d83d45b38`) and a candidate build on this macOS host; the two PDF-header checks fail identically. On a platform/output configuration that emits `%PDF-1.4` the assertion is expected to pass.
+- **Impact:** The macOS export-eligibility regression reports two failures unrelated to product behavior changes; other render/export routes and D5 tests still pass. Not introduced by D5 and not remediated in this assignment.
+- **Next decision / missing proof:** Owner/maintainer decides whether the test should accept Core Graphics' generated PDF version (for example `%PDF-1.3`/`%PDF-1.4` or a structural check) or whether the exporter should explicitly request a PDF version through CGPDFContext options; verify on supported macOS versions before changing the assertion. Related: D5 export regression evidence.
+
+
 ## MADFoundation
 
 * BUG-086 — fixed 2026-12-28: see [BUGS_FIXED.md](BUGS_FIXED.md) (MADFoundation).
