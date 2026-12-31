@@ -277,8 +277,23 @@ and `TODO.md` is never edited by agents.
   UIKit adds regression coverage for verified empty reopen, first-use Viewer
   guidance and definition-only Save. No persistent format, protocol, public
   receipt-v3 activation, automatic refresh or cache sharing changes; UI-104
-  remains partial and UI-114 proposed. Branch work is not merged; verification
-  and private evidence are in the PR.
+  remains partial and UI-114 proposed. Merged in PR #162 at `db55984a4`;
+  verification and private evidence are in the PR.
+- **Export correctness and Windows alignment (review-ready on branch
+  `fix/export-correctness-contract`; base merged master `db55984a4`; PR open,
+  not merged).** Direct result exports require positive evidence of an eligible
+  execution across every registered data and rendered format: never-executed
+  reports refuse with stable `not_refreshed` / `node_not_refreshed` reasons and
+  localized Refresh guidance before payload or destination changes; successful
+  zero-row results export normally; populated, reviewed, legacy, session and
+  verified paths are preserved; `json-report` keeps the node restriction.
+  `BUG-101` records the confirmed defect, `BUG-100` its branch fix, and
+  `BUG-102` the fresh Windows profile cache-root creation fix and `BUG-103`
+  the 8.3 short-path comparison fix exposed by the refreshed engine; the
+  Windows CI engine pin is refreshed to the CI-only prerelease
+  `ci-windows-engine-758ad693` built from `758ad6930` (engine 9.1 r5986,
+  earlier assets intact). No persistent format, D4 activation or new CI
+  infrastructure.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -306,9 +321,12 @@ and `TODO.md` is never edited by agents.
   native selection and verified data export merged in PR #156 at
   `4d6bb8bc1` (base `02ac9a19b`; internal/test-only
   provider, no public v3 activation); R1.0D3E open the last successful local
-  result review-ready on `feat/r10d3e-open-last-successful` (base `250eb7e92`;
-  existing verified cache rendering on all native viewers, no public v3
-  activation); R1.0D3 remaining native consumption and
+  result merged in PR #162 at `db55984a4` (base `250eb7e92`; existing verified
+  cache rendering on all native viewers, no public v3 activation);
+  export correctness and Windows alignment review-ready on
+  `fix/export-correctness-contract` (base `db55984a4`; deterministic export
+  eligibility and refreshed CI engine pin); R1.0D3 remaining native consumption
+  and
   public activation prerequisites; R1.0D4 gated
   writer/commit activation; R1.0D5 derived layout identity and safe withdrawal;
   R1.0D publication content integrity implementation (`BUG-073`, `BUG-079`,

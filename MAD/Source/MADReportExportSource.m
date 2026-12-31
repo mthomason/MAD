@@ -265,6 +265,12 @@ static NSString *MADReportExactDecimalText(id value, NSInteger scale, NSString *
 	return canonical;
 }
 
+NSString * const MADReportExportReasonErrorKey = @"MADReportExportReason";
+NSString * const MADReportExportReasonNotRefreshed = @"not_refreshed";
+NSString * const MADReportExportReasonNodeNotRefreshed = @"node_not_refreshed";
+NSString * const MADReportExportReasonNodeUnsupported = @"node_unsupported";
+const NSInteger MADReportExportErrorNoEligibleResult = 9;
+
 @implementation MADReportExportSource
 
 - (void)dealloc {
@@ -410,7 +416,62 @@ static NSString *MADReportExactDecimalText(id value, NSInteger scale, NSString *
 	return [NSError errorWithDomain:@"MADReportExport" code:3 userInfo:@{
 		NSLocalizedDescriptionKey: [NSString stringWithFormat:
 			NSLocalizedString(@"The node '%@' has not been refreshed; refresh the document first.", @"Export of an unrefreshed node."),
-			query.name.length > 0 ? query.name : @"?"] }];
+			query.name.length > 0 ? query.name : @"?"],
+		MADReportExportReasonErrorKey: MADReportExportReasonNodeNotRefreshed }];
+}
+
++ (NSError *)errorForNoResult {
+	return [NSError errorWithDomain:@"MADReportExport" code: MADReportExportErrorNoEligibleResult userInfo:@{
+		NSLocalizedDescriptionKey: NSLocalizedString(@"This report has no result to export. Refresh the report, then export the result you review.",
+			@"Export refusal when no result exists yet; tells the user to refresh explicitly."),
+		MADReportExportReasonErrorKey: MADReportExportReasonNotRefreshed }];
+}
+
++ (BOOL)documentHasEligibleResult:(id <MADDocumentDataProtocol>)document
+							query:(nullable RptqQuery *)query {
+	if (document == nil) return NO;
+	if (query != nil && ![query isLayoutRootInDocument: document.activeDocumentModel]) {
+		return document.nodeResults[@(query.identifier)] != nil;
+	}
+	if (document.currentResult != nil) return YES;
+	// A known-damaged publication must keep its own refusal even though its loaded
+	// table may carry columns; only a genuinely missing result reaches the
+	// synthetic/legacy in-memory table check below.
+	if ([document respondsToSelector: @selector(publicationLoadState)] &&
+		[(id)document publicationLoadState] == MADDocumentPublicationLoadStateInvalid) {
+		return NO;
+	}
+	// A synthetic or legacy document without a result object may still hold an
+	// executed in-memory result table with an established schema.  A clean
+	// first-use document's table has no columns at all, so an absent result
+	// pointer alone is not treated as a result -- nor is a zero row count proof
+	// of absence.
+	MADDataTableFast *table = document.dataTable;
+	return table != nil && table.numberOfColumns > 0;
+}
+
++ (BOOL)validateExportEligibilityForDocument:(id <MADDocumentDataProtocol>)document
+									   query:(nullable RptqQuery *)query
+									   error:(NSError * _Nullable __autoreleasing *)error {
+	if (document == nil) return YES;
+	BOOL node = query != nil && ![query isLayoutRootInDocument: document.activeDocumentModel];
+	if (node) {
+		if (document.nodeResults[@(query.identifier)] != nil) return YES;
+		if (error != NULL) *error = [self errorForUnrefreshedNode: query];
+		return NO;
+	}
+	if (document.currentResult != nil) return YES;
+	if ([document respondsToSelector: @selector(publicationLoadError)]) {
+		NSError *loadError = [(id)document publicationLoadError];
+		if ([document respondsToSelector: @selector(publicationLoadState)] &&
+			[(id)document publicationLoadState] == MADDocumentPublicationLoadStateInvalid) {
+			if (error != NULL) *error = loadError ?: [self errorForNoResult];
+			return NO;
+		}
+	}
+	if ([self documentHasEligibleResult: document query: nil]) return YES;
+	if (error != NULL) *error = [self errorForNoResult];
+	return NO;
 }
 
 static NSString *MADSchemaDoubleQuotedIdentifier(NSString *value) {

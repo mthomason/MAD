@@ -1,6 +1,7 @@
 //  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 
 using System.IO;
+using System.Text.Json;
 using Mad.Client;
 using Mad.Designer.Windows.Engine;
 using Mad.Designer.Windows.Infrastructure;
@@ -28,6 +29,24 @@ public sealed class CompositionNodeReportsTests
 
     private static ConnectionSpec Sqlite(string file)
         => new(ConnectionDriver.Sqlite3, file, null, null, null, null, null, null);
+
+    /// <summary>A never-refreshed direct export refuses with the stable no-result
+    /// category and reason, not an incidental missing-row-file error.</summary>
+    private static void AssertNotRefreshedRefusal(MadEngineException exception, string context)
+    {
+        Assert.True(exception.Code == 5, $"{context}: expected export failure code 5, got {exception.Code}: {exception.Message}");
+        Assert.True(exception.Reason == "not_refreshed",
+            $"{context}: expected reason not_refreshed, got '{exception.Reason}': {exception.Message}");
+        Assert.Contains("Refresh", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void AssertNodeUnsupportedRefusal(MadEngineException exception, string context)
+    {
+        Assert.True(exception.Code == 5, $"{context}: expected export failure code 5, got {exception.Code}: {exception.Message}");
+        Assert.True(exception.Reason == "node_unsupported",
+            $"{context}: expected reason node_unsupported, got '{exception.Reason}': {exception.Message}");
+        Assert.Contains("specific node", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>Builds a one-source composition from the invoices fixture: a standard report
     /// (its single query becomes the child), converted to a composition whose Result joins
@@ -180,12 +199,47 @@ public sealed class CompositionNodeReportsTests
             Assert.Equal(documentDescribe.Tables.Count, queryDescribe.Tables.Count);
             Assert.NotEmpty(queryDescribe.Columns);
 
-            Assert.NotEmpty(await engine.ExportAsync(created.Handle, "html"));
-            Assert.NotEmpty(await engine.ExportAsync(created.Handle, "html", single));
+            // A clean first use has no exportable result: direct rendered exports refuse
+            // before a refresh (the same stable category for every format), rather than
+            // rendering an empty report or reporting an incidental missing row file.
+            foreach ((string format, long? target) in new (string, long?)[]
+                     {
+                         ("html", null), ("html", single),
+                         ("json-report", null), ("json-report", single),
+                     })
+            {
+                var refusal = await Assert.ThrowsAsync<MadEngineException>(
+                    () => engine.ExportAsync(created.Handle, format, target));
+                AssertNotRefreshedRefusal(refusal, $"{format} before refresh");
+            }
 
-            // json-report still works for a Standard Report, with and without the query.
-            Assert.NotEmpty(await engine.ExportAsync(created.Handle, "json-report"));
-            Assert.NotEmpty(await engine.ExportAsync(created.Handle, "json-report", single));
+            // The explicit refresh is the execution that makes the result exportable.
+            RefreshResult refresh = await engine.RefreshAsync(created.Handle);
+            Assert.Equal(3, refresh.RowCount);
+
+            string html = await engine.ExportAsync(created.Handle, "html");
+            Assert.NotEmpty(html);
+            Assert.Contains("<div class=\"page\"", html);
+            Assert.Contains("data-kind=\"LabelDynamic\"", html);
+            string queryHTML = await engine.ExportAsync(created.Handle, "html", single);
+            Assert.NotEmpty(queryHTML);
+            Assert.Contains("<div class=\"page\"", queryHTML);
+
+            // json-report still works for a Standard Report, with and without the query,
+            // and carries the refreshed rows plus the rendered report structure.
+            string jsonReport = await engine.ExportAsync(created.Handle, "json-report");
+            using (JsonDocument parsed = JsonDocument.Parse(jsonReport))
+            {
+                Assert.Equal(3, parsed.RootElement.GetProperty("query").GetProperty("rowCount").GetInt32());
+                Assert.Equal(3, parsed.RootElement.GetProperty("rows").GetArrayLength());
+                Assert.True(parsed.RootElement.GetProperty("report").GetProperty("pages").GetArrayLength() > 0);
+            }
+            string queryReport = await engine.ExportAsync(created.Handle, "json-report", single);
+            using (JsonDocument parsed = JsonDocument.Parse(queryReport))
+            {
+                Assert.Equal(3, parsed.RootElement.GetProperty("query").GetProperty("rowCount").GetInt32());
+                Assert.Equal(3, parsed.RootElement.GetProperty("rows").GetArrayLength());
+            }
         }
         finally
         {
@@ -250,18 +304,35 @@ public sealed class CompositionNodeReportsTests
             await using var engine = new EngineService();
             var (created, root, child, _) = await BuildCompositionAsync(engine, invoices, mad);
 
-            // A source is not the report root: the engine refuses its json-report.
+            // A source is not the report root: the engine refuses its json-report with
+            // the node restriction before any result exists.
             var exception = await Assert.ThrowsAsync<MadEngineException>(
                 () => engine.ExportAsync(created.Handle, "json-report", child));
-            Assert.False(string.IsNullOrWhiteSpace(exception.Message));
+            AssertNodeUnsupportedRefusal(exception, "child json-report before refresh");
 
-            // The document-level (root) json-report still works.
-            Assert.NotEmpty(await engine.ExportAsync(created.Handle, "json-report"));
+            // The document-level (root) json-report has no result to export before refresh.
+            var rootRefusal = await Assert.ThrowsAsync<MadEngineException>(
+                () => engine.ExportAsync(created.Handle, "json-report"));
+            AssertNotRefreshedRefusal(rootRefusal, "root json-report before refresh");
 
             // The Viewer's export list follows the selection's report-root identity.
             var document = new DocumentViewModel(engine);
             await document.AdoptAsync(created, mad);
             Assert.True(await document.RefreshAsync(), document.ErrorText);
+
+            // The node restriction is still the reason after a real refresh: it is not
+            // confused with missing data before or after the result exists.
+            var childAfterRefresh = await Assert.ThrowsAsync<MadEngineException>(
+                () => engine.ExportAsync(created.Handle, "json-report", child));
+            AssertNodeUnsupportedRefusal(childAfterRefresh, "child json-report after refresh");
+
+            // The document-level (root) json-report works after the explicit refresh.
+            string rootReport = await engine.ExportAsync(created.Handle, "json-report");
+            using (JsonDocument parsed = JsonDocument.Parse(rootReport))
+            {
+                Assert.Equal(3, parsed.RootElement.GetProperty("query").GetProperty("rowCount").GetInt32());
+                Assert.Equal(3, parsed.RootElement.GetProperty("rows").GetArrayLength());
+            }
 
             Assert.True(document.Viewer.IsNodeReportRoot);
             Assert.Contains(document.Viewer.AvailableExportFormats, f => f.Format == "json-report");
@@ -276,6 +347,112 @@ public sealed class CompositionNodeReportsTests
         }
         finally
         {
+            if (File.Exists(invoices)) File.Delete(invoices);
+            if (File.Exists(mad)) File.Delete(mad);
+        }
+    }
+
+    [Fact]
+    public async Task ZeroRowReport_ExportsNormally_UnlikeACleanFirstUse()
+    {
+        string invoices = CopyFixture("invoices-empty.sqlite");
+        string mad = Path.Combine(Path.GetTempPath(), $"mad-node-{Guid.NewGuid():N}.mad");
+        try
+        {
+            await using var engine = new EngineService();
+            OpenResult created = await engine.CreateAsync(mad, Sqlite(invoices));
+            long single = (await engine.DocumentInfoAsync(created.Handle)).Queries[0].Id;
+            await engine.AddTableAsync(created.Handle, "invoices", single);
+
+            LayoutModel layout = await engine.LayoutModelAsync(created.Handle, single);
+            long body = layout.Sections.Single(s => s.Type == SectionType.Body).Id;
+            LayoutModel withElement = await engine.AddElementAsync(created.Handle, "data-field", body, 16, 10);
+            long element = withElement.Elements.MaxBy(e => e.Id)!.Id;
+            await engine.SetElementContentAsync(created.Handle, element,
+                new ElementContent(Field: layout.Fields.First().Id));
+
+            var before = await Assert.ThrowsAsync<MadEngineException>(
+                () => engine.ExportAsync(created.Handle, "json-report"));
+            AssertNotRefreshedRefusal(before, "zero-row report before refresh");
+
+            RefreshResult refresh = await engine.RefreshAsync(created.Handle);
+            Assert.Equal(0, refresh.RowCount);
+
+            string json = await engine.ExportAsync(created.Handle, "json");
+            using (JsonDocument parsed = JsonDocument.Parse(json))
+            {
+                Assert.Equal(0, parsed.RootElement.GetProperty("query").GetProperty("rowCount").GetInt32());
+                Assert.Equal(0, parsed.RootElement.GetProperty("rows").GetArrayLength());
+                Assert.True(parsed.RootElement.GetProperty("columns").GetArrayLength() > 0);
+            }
+
+            string report = await engine.ExportAsync(created.Handle, "json-report");
+            using (JsonDocument parsed = JsonDocument.Parse(report))
+            {
+                Assert.Equal(0, parsed.RootElement.GetProperty("query").GetProperty("rowCount").GetInt32());
+                Assert.Equal(0, parsed.RootElement.GetProperty("rows").GetArrayLength());
+                Assert.True(parsed.RootElement.GetProperty("report").GetProperty("pages").GetArrayLength() > 0);
+            }
+
+            string html = await engine.ExportAsync(created.Handle, "html");
+            Assert.Contains("<div class=\"page\"", html);
+            string csv = await engine.ExportAsync(created.Handle, "csv");
+            string[] lines = csv.Split("\r\n");
+            Assert.Equal(2, lines.Length);
+            Assert.False(string.IsNullOrWhiteSpace(lines[0]));
+        }
+        finally
+        {
+            if (File.Exists(invoices)) File.Delete(invoices);
+            if (File.Exists(mad)) File.Delete(mad);
+        }
+    }
+
+    [Fact]
+    public async Task ExportBeforeRefresh_DoesNotOpenTheSource_AndRefreshIsThePositiveControl()
+    {
+        string invoices = CopyFixture("invoices.sqlite");
+        string mad = Path.Combine(Path.GetTempPath(), $"mad-node-{Guid.NewGuid():N}.mad");
+        string tracePath = Path.Combine(Path.GetTempPath(), $"mad-node-trace-{Guid.NewGuid():N}.tsv");
+        string? previousTrace = Environment.GetEnvironmentVariable("MAD_CLI_TEST_TRACE");
+        File.WriteAllText(tracePath, "");
+        Environment.SetEnvironmentVariable("MAD_CLI_TEST_TRACE", tracePath);
+        try
+        {
+            await using var engine = new EngineService();
+            OpenResult created = await engine.CreateAsync(mad, Sqlite(invoices));
+            long single = (await engine.DocumentInfoAsync(created.Handle)).Queries[0].Id;
+            await engine.AddTableAsync(created.Handle, "invoices", single);
+            LayoutModel layout = await engine.LayoutModelAsync(created.Handle, single);
+            long body = layout.Sections.Single(s => s.Type == SectionType.Body).Id;
+            LayoutModel withElement = await engine.AddElementAsync(created.Handle, "data-field", body, 16, 10);
+            long element = withElement.Elements.MaxBy(e => e.Id)!.Id;
+            await engine.SetElementContentAsync(created.Handle, element,
+                new ElementContent(Field: layout.Fields.First().Id));
+
+            File.WriteAllText(tracePath, "");
+            var refusal = await Assert.ThrowsAsync<MadEngineException>(
+                () => engine.ExportAsync(created.Handle, "html"));
+            AssertNotRefreshedRefusal(refusal, "cold export");
+            string trace = File.ReadAllText(tracePath);
+            Assert.DoesNotContain("source-open", trace, StringComparison.Ordinal);
+            Assert.DoesNotContain("secret-acquire", trace, StringComparison.Ordinal);
+
+            File.WriteAllText(tracePath, "");
+            RefreshResult refresh = await engine.RefreshAsync(created.Handle);
+            Assert.Equal(3, refresh.RowCount);
+            trace = File.ReadAllText(tracePath);
+            Assert.Contains("source-open", trace, StringComparison.Ordinal);
+
+            File.WriteAllText(tracePath, "");
+            string html = await engine.ExportAsync(created.Handle, "html");
+            Assert.NotEmpty(html);
+            Assert.DoesNotContain("source-open", File.ReadAllText(tracePath), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("MAD_CLI_TEST_TRACE", previousTrace);
+            try { if (File.Exists(tracePath)) File.Delete(tracePath); } catch { /* test cleanup */ }
             if (File.Exists(invoices)) File.Delete(invoices);
             if (File.Exists(mad)) File.Delete(mad);
         }

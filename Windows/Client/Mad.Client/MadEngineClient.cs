@@ -44,6 +44,11 @@ public sealed class MadEngineError
 	public int Code { get; set; }
 	public string Message { get; set; } = "";
 
+	/// <summary>The stable machine reason when the engine supplies one (for example
+	/// `not_refreshed`, `node_not_refreshed` or `node_unsupported`).  Null when the
+	/// error has no reason member.</summary>
+	public string? Reason { get; set; }
+
 	/// <summary>The failing composition source, when `refresh` reported one.</summary>
 	public MadEngineErrorSource? Source { get; set; }
 }
@@ -162,6 +167,14 @@ public sealed class MadEngineResponse
 		}
 		message = messageValue.GetString() ?? "";
 		var parsed = new MadEngineError { Code = code, Message = message };
+		if (error.TryGetProperty("reason", out var reasonValue))
+		{
+			if (reasonValue.ValueKind != JsonValueKind.String)
+			{
+				throw MalformedResponse(method, "the error member reason was not a string");
+			}
+			parsed.Reason = reasonValue.GetString();
+		}
 		if (error.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object)
 		{
 			parsed.Source = new MadEngineErrorSource
@@ -192,7 +205,8 @@ public sealed class MadEngineResponse
 	{
 		if (!Ok)
 		{
-			throw new MadEngineException(Error?.Code ?? -1, Error?.Message ?? "the engine reported an error", Error?.Source);
+			throw new MadEngineException(Error?.Code ?? -1, Error?.Message ?? "the engine reported an error",
+				Error?.Source, Error?.Reason);
 		}
 	}
 }
@@ -208,10 +222,15 @@ public sealed class MadEngineException : Exception
 	/// runtime's assembly name and must not be shadowed.</summary>
 	public MadEngineErrorSource? SourceInfo { get; }
 
-	public MadEngineException(int code, string message, MadEngineErrorSource? source = null) : base(message)
+	/// <summary>The stable machine reason supplied by the engine, or null when the
+	/// response carried none.</summary>
+	public string? Reason { get; }
+
+	public MadEngineException(int code, string message, MadEngineErrorSource? source = null, string? reason = null) : base(message)
 	{
 		Code = code;
 		SourceInfo = source;
+		Reason = reason;
 	}
 }
 

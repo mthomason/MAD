@@ -279,6 +279,8 @@ CSV、JSON 和 NDJSON 是数据格式：它们携带结果页中的每一行，�
 
 `mad export` 刷新文档，除非 `--cached` 或 `--generation` 选择已发布的结果。对于现代 MADQL 文档，实时刷新路径接受 `--param NAME=JSON` 和 `--params FILE`；`--cached`/`--generation` 读取会验证收据的参数身份，并拒绝不匹配，而不是重用另一组参数。在刷新之前，它会解析格式、检查可用性和必需选项、拒绝以文档本身、目录或指向文档的硬链接作为目标、创建父目录并验证其可以接受文件。因此，目标失败不会改动先前的代。然后它通过导出器注册表写出（§5.3）：每种格式都是一个向 `MADReportExporterRegistry` 注册的类，用法文本会列出构建中已有的格式。
 
+**直接结果导出的资格。** `mad export --cached`/`--generation`、`mad result` 和 `serve export` 绝不会隐式刷新。从未成功执行的报表没有可导出的结果：这些直接导出会在产生有效负载或替换目标文件之前拒绝，并返回 `E_NO_RESULT`（`reason` 为 `not_refreshed`；`serve` 返回退出码 5、`reason: "not_refreshed"` 以及可操作的刷新指引）。成功执行但返回零行是有效结果，会正常导出其投影列、表头、空表示和渲染布局。没有保留结果的非根节点会以 `E_NO_RESULT` 拒绝（`serve` 的 `reason` 为 `node_not_refreshed`）；无法导出特定节点的格式（`json-report`）会先保留节点限制（`serve` 的 `reason` 为 `node_unsupported`），而不是报告缺少结果。这些直接导出不会连接源，也不会请求凭据。不带 `--cached`/`--generation` 的 `mad export` 仍会先刷新，原生查看器的“导出”在应用显式刷新的地方也是如此。
+
 | 格式 | 写出内容 | 运行位置 |
 |---|---|---|
 | `pdf` | 渲染后的报表（页面，已绘制） | Apple：Core Graphics；Linux 和 Windows：Cairo 和 FreeType；写出器缺失时说明原因 |

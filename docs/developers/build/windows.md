@@ -141,6 +141,33 @@ CMake-ready inventory with exclusion reasons), and `build.ps1` reads them back
 so the two cannot drift; a real CMake build can consume them unchanged once
 CMake's Windows Objective-C support lands.
 
+### 3.1 Fast workstation checks and the pinned CI engine
+
+The hosted Windows job runs the .NET suites against the engine asset pinned in
+`.github/workflows/windows.yml`; it does not compile the engine. Engine behavior
+changes reach that job only when the pin is refreshed (see
+`docs/project/build/DEVELOPER.md`, "The Windows engine asset"). Use two
+complementary checks:
+
+* **Targeted fresh-source check** — for a change touching engine, CLI, `serve`,
+  export/cache/refresh semantics or Windows test expectations, build the engine
+  from the exact commit (`pwsh -File .\Windows\Engine\build.ps1 -SkipToolchain
+  -NoTest`) and run the focused suites
+  (`dotnet test Windows\App\Mad.Designer.Windows.Tests\Mad.Designer.Windows.Tests.csproj
+  --filter "FullyQualifiedName~CompositionNodeReportsTests|FullyQualifiedName~ViewerOpenResultTests"`).
+  Reuse `--no-build` only when the test assembly is current; a stale build is
+  not evidence. Prove source identity with `mad.exe version --json`
+  (`sourceCommit` equals HEAD and `sourceDirty` is false); when a build has no
+  `.git`, compare engine source hashes instead of claiming identity. A measured
+  targeted run takes seconds with a reusable engine and built tests; the clean
+  engine build is the expensive part, so rebuild only when the engine source or
+  build inputs changed.
+* **Full fresh-source comparison** — at engine milestones (for example before
+  updating the pinned asset), run both full .NET suites
+  (`dotnet test Windows\App\Mad.Designer.Windows.slnx` and
+  `dotnet test Windows\Client\Mad.Client.Tests`) against the fresh source build
+  and record any divergence from the pinned-engine results.
+
 ---
 
 ## 4. What compiles, and the Windows shims
@@ -360,8 +387,8 @@ and runs the ported suites plus the smoke test, and the CLI process suites
 `MADQLDocumentPersistenceTests` engine suite run against that binary as part of
 the same handoff. The hosted `.github/workflows/windows.yml`
 does not build the engine: it downloads the prebuilt `mad-windows-x64.zip` from
-the CI-only prerelease `ci-windows-engine-f645c14d`, built from clean commit
-`f645c14d98cd3ec90c9e1bba4ec3facd26c65e9b` (engine 9.1 r5695, serve protocol 2).
+the CI-only prerelease `ci-windows-engine-758ad693`, built from clean commit
+`758ad6930dd33c25408b84cbfa18ffc8ce685d0c` (engine 9.1 r5986, serve protocol 2).
 Before the .NET suites, its compatibility gate drives `mad.exe serve`, compares
 `engine-info`'s `protocolVersion` with `Versions.yml`'s
 `serve_protocol_version`, and requires `query-composition` plus the recovery
@@ -525,6 +552,8 @@ way the one-shot verbs do, so a checked-in document can run against a different 
 for the session. `write` now serializes the live session document rather than re-opening
 `sourceURL`, so a connection applied in-session is persisted. End-of-file on standard
 input is a clean shutdown, as is `shutdown`.
+
+**Export eligibility and refusal reasons.** `export` requires an eligible execution result. A report that has never successfully executed refuses with `error.code` 5, `reason: "not_refreshed"`, and actionable Refresh guidance before writing data or replacing a destination; a successful zero-row execution exports normally with its schema, headers, empty representation and rendered layout. A non-root node without a retained result refuses with `reason: "node_not_refreshed"`; `json-report` on a non-root node keeps the node restriction `reason: "node_unsupported"` before any missing-result check. Direct `export` never refreshes implicitly and never opens a source or requests credentials.
 
 The `query-model`/`add-table`/…/`apply-sql` methods are the Phase 6b Query workspace
 extension. The original `serve` contract exposed the query only as its generated `sql`,
@@ -992,8 +1021,8 @@ the page is present in all six languages under the documentation contract
 (`docs/project/localization/LOCALIZATION.md`). The Windows verification workflow
 (`.github/workflows/windows.yml`) tests the .NET suites against the
 `mad-windows-x64.zip` asset from the CI-only prerelease
-`ci-windows-engine-f645c14d`, built from clean commit
-`f645c14d98cd3ec90c9e1bba4ec3facd26c65e9b` (engine 9.1 r5695, serve protocol 2).
+`ci-windows-engine-758ad693`, built from clean commit
+`758ad6930dd33c25408b84cbfa18ffc8ce685d0c` (engine 9.1 r5986, serve protocol 2).
 Its compatibility gate drives `mad.exe serve` (`engine-info` and
 `recovery-list`), compares the reported protocol with
 `Versions.yml`'s `serve_protocol_version`, and requires `query-composition` plus

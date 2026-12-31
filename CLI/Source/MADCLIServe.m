@@ -3293,7 +3293,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		// render the root for a non-root query.
 		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
 		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-		MADCLIServeWriteError(requestID, MADCLIExitUsage,
+		MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, MADReportExportReasonNodeUnsupported,
 			[NSString stringWithFormat: @"--format %@ cannot export a specific node.", format]);
 		return;
 	} else {
@@ -3312,7 +3312,12 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		MADCLIServeCloseVerifiedSource(verifiedSource);
 		NSString *message = verifiedPath && error != nil
 			? MADCLIVerifiedDetailText(error) : MADCLIDescriptionForError(error);
-		MADCLIServeWriteError(requestID, MADCLIExitExportFailed, message);
+		id reason = (!verifiedPath && error != nil) ? error.userInfo[MADReportExportReasonErrorKey] : nil;
+		if ([reason isKindOfClass: [NSString class]] && ((NSString *)reason).length > 0) {
+			MADCLIServeWriteStructuredError(requestID, MADCLIExitExportFailed, reason, message);
+		} else {
+			MADCLIServeWriteError(requestID, MADCLIExitExportFailed, message);
+		}
 		return;
 	}
 

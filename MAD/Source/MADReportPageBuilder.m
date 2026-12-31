@@ -23,6 +23,7 @@
 #import "MADPrintPageElement.h"
 #import "MADPrintPageElement+Constructor.h"
 #import "MADReportFormatter.h"
+#import "MADReportExportSource.h"
 #import "MADReportLineRepresentation.h"
 #import "MADReportPageRepresentation.h"
 #import "MADReportSectionRepresentation.h"
@@ -349,6 +350,25 @@ static uint64_t MADPreparedTableSchemaFingerprint(MADDataTableFast *table) {
 	BOOL preparedRootPin = NO;
 	MADReportFormatter *reportFormatter = document.reportFormatter;
 	NSString *previousOverrideIdentifier = reportFormatter.overrideIdentifier;
+	// A rendered result export needs positive evidence of an executed result for
+	// the selected root or node before the layout is built.  An explicit export pin
+	// (a node result or a source already validated by the exporter) is positive
+	// evidence itself.  A clean first use refuses with the shared no-result error
+	// instead of relying on a row-read failure from an empty table.
+	if (explicitlyPinned) {
+		if (document.pinnedRenderResult == nil) {
+			if (error != NULL) *error = [MADReportExportSource errorForNoResult];
+			return NO;
+		}
+	} else {
+		NSError *eligibilityError = nil;
+		if (![MADReportExportSource validateExportEligibilityForDocument: document
+																	query: nodeScoped ? renderQuery : nil
+																	error: &eligibilityError]) {
+			if (error != NULL) *error = eligibilityError;
+			return NO;
+		}
+	}
 	// Windows Clang 20.1.8 + GNUstep-2.2 + ARC skips @finally on the normal return
 	// path; clean up in @catch and again after the block instead (MADQLExecutor).
 	@try {

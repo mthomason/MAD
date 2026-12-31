@@ -2849,6 +2849,26 @@ static BOOL MADWinMakePrivateSecurityAttributes(const MADWinIdentity *identity,
 	return YES;
 }
 
+static NSString *MADWinLongComparablePath(NSString *path) {
+	if (path.length == 0) return MADPrivateComparablePath(path);
+	wchar_t *wide = MADWinWidePath(path);
+	if (wide == NULL) return MADPrivateComparablePath(path);
+	NSString *longPath = nil;
+	DWORD needed = GetLongPathNameW(wide, NULL, 0);
+	if (needed > 0) {
+		wchar_t *buffer = calloc((size_t)needed + 2, sizeof(wchar_t));
+		if (buffer != NULL) {
+			DWORD length = GetLongPathNameW(wide, buffer, needed + 1);
+			if (length > 0 && length <= needed) {
+				longPath = [[NSString alloc] initWithCharacters: buffer length: length];
+			}
+			free(buffer);
+		}
+	}
+	free(wide);
+	return MADPrivateComparablePath(longPath ?: path);
+}
+
 static BOOL MADWinHandleFinalPathMatches(HANDLE handle, NSString *expectedPath, NSString *errorPath, NSError **error) {
 	DWORD needed = GetFinalPathNameByHandleW(handle, NULL, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
 	if (needed == 0) {
@@ -2875,7 +2895,7 @@ static BOOL MADWinHandleFinalPathMatches(HANDLE handle, NSString *expectedPath, 
 	if ([resolved hasPrefix: @"\\\\?\\"]) resolved = [resolved substringFromIndex: 4];
 	if ([resolved hasPrefix: @"\\\\?\\UNC\\"]) resolved = [@"\\\\" stringByAppendingString: [resolved substringFromIndex: 8]];
 	NSString *resolvedComparable = MADPrivateComparablePath(resolved);
-	NSString *expectedComparable = MADPrivateComparablePath(expectedPath);
+	NSString *expectedComparable = MADWinLongComparablePath(expectedPath);
 	if (![resolvedComparable isEqualToString: expectedComparable]) {
 		if (error) *error = MADPrivateError(MADPrivateStorageErrorSymbolicLink,
 			@"The result cache path resolves through a symbolic link, junction or reparse point; it was refused without following or modifying its target.",
@@ -3279,6 +3299,145 @@ static BOOL MADWinCheckOrTightenHandle(HANDLE handle,
 	return YES;
 }
 
+/// Ensures the supported per-user root used as an anchor exists, mirroring the
+/// missing-anchor creation in MADPosixOpenAnchor.  A fresh Windows profile may
+/// not have ~/GNUstep/Library/Caches yet; create only missing components with
+/// the private security descriptor and never modify an existing root.
+static BOOL MADWinPrepareAnchorDirectory(NSString *anchor,
+										 BOOL create,
+										 NSString *errorPath,
+										 NSError **error) {
+	NSArray<NSString *> *parts = MADPrivatePathParts(anchor);
+	if (parts.count == 0) {
+		if (error) *error = MADPrivateError(MADPrivateStorageErrorInvalidPath,
+			@"The managed result cache root path cannot be represented.", errorPath, nil);
+		return NO;
+	}
+	MADWinIdentity identity;
+	if (!MADWinIdentityInit(&identity)) {
+		if (error) *error = MADPrivateError(MADPrivateStorageErrorIO,
+			@"The current Windows user identity could not be read for cache protection.", errorPath, nil);
+		return NO;
+	}
+	NSError *localError = nil;
+	BOOL ok = NO;
+	NSString *current = nil;
+	for (NSUInteger i = 0; i < parts.count; i++) {
+		NSString *part = parts[i];
+		if (i == 0 && part.length == 2 && [part characterAtIndex: 1] == ':') {
+			current = [part stringByAppendingString: @"\\"];
+		} else if (current == nil) {
+			current = part;
+		} else {
+			current = [current stringByAppendingPathComponent: part];
+		}
+		wchar_t *wide = MADWinWidePath(current);
+		if (wide == NULL) {
+			localError = MADPrivateError(MADPrivateStorageErrorInvalidPath,
+				@"The managed result cache root path cannot be represented.", errorPath, nil);
+			break;
+		}
+		DWORD attributes = GetFileAttributesW(wide);
+		if (attributes != INVALID_FILE_ATTRIBUTES) {
+			if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+				localError = MADPrivateError(MADPrivateStorageErrorSymbolicLink,
+					@"The managed result cache root path contains a symbolic link, junction or reparse point; it was refused without following or modifying its target.", errorPath, nil);
+			} else if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+				localError = MADPrivateError(MADPrivateStorageErrorUnexpectedFileType,
+					@"A non-directory file occupies part of the managed result cache root path; it was left unchanged.", errorPath, nil);
+			} else {
+				free(wide);
+				continue;
+			}
+			free(wide);
+			break;
+		}
+		DWORD code = GetLastError();
+		if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND) {
+			localError = MADPrivateSystemError(@"The managed result cache root could not be inspected.", errorPath, (int)code);
+			free(wide);
+			break;
+		}
+		if (!create) {
+			localError = MADPrivateError(MADPrivateStorageErrorNotFound,
+				@"The managed result cache root does not exist yet.", errorPath, nil);
+			free(wide);
+			break;
+		}
+		SECURITY_ATTRIBUTES sa;
+		PSECURITY_DESCRIPTOR descriptor = NULL;
+		if (!MADWinMakePrivateSecurityAttributes(&identity, YES, &sa, &descriptor, &localError, errorPath)) {
+			free(wide);
+			break;
+		}
+		BOOL created = CreateDirectoryW(wide, &sa) != 0;
+		DWORD createCode = created ? 0 : GetLastError();
+		LocalFree(descriptor);
+		if (!created && createCode != ERROR_ALREADY_EXISTS) {
+			localError = MADPrivateSystemError(@"The managed result cache root could not be created privately.", errorPath, (int)createCode);
+			free(wide);
+			break;
+		}
+		if (created) {
+			HANDLE handle = MADWinOpenExistingObject(wide, errorPath, YES, NO, NULL, &localError);
+			if (handle == INVALID_HANDLE_VALUE) {
+				RemoveDirectoryW(wide);
+				free(wide);
+				break;
+			}
+			BOOL finalOK = MADWinHandleFinalPathMatches(handle, current, errorPath, &localError);
+			BOOL wasPrivate = NO;
+			BOOL privateOK = finalOK && MADWinCheckOrTightenHandle(handle, errorPath, YES, NO, &identity, &wasPrivate, &localError);
+			CloseHandle(handle);
+			if (!finalOK || !privateOK || !wasPrivate) {
+				if (finalOK && privateOK && !wasPrivate && localError == nil) {
+					localError = MADPrivateError(MADPrivateStorageErrorInsecurePermissions,
+						@"The managed result cache root could not be verified as owner-private.", errorPath, nil);
+				}
+				RemoveDirectoryW(wide);
+				free(wide);
+				break;
+			}
+		}
+		free(wide);
+	}
+	if (localError == nil) {
+		wchar_t *wideAnchor = MADWinWidePath(anchor);
+		if (wideAnchor == NULL) {
+			localError = MADPrivateError(MADPrivateStorageErrorInvalidPath,
+				@"The managed result cache root path cannot be represented.", errorPath, nil);
+		} else {
+			HANDLE handle = MADWinOpenExistingObject(wideAnchor, errorPath, YES, NO, NULL, &localError);
+			free(wideAnchor);
+			if (handle == INVALID_HANDLE_VALUE) {
+				localError = localError ?: MADPrivateError(MADPrivateStorageErrorIO,
+					@"The managed result cache root could not be opened.", errorPath, nil);
+			} else {
+				PSID owner = NULL;
+				PSECURITY_DESCRIPTOR sd = NULL;
+				DWORD result = GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+					&owner, NULL, NULL, NULL, &sd);
+				BOOL ownerOK = result == ERROR_SUCCESS && MADWinOwnerIsAcceptable(owner, &identity);
+				BOOL finalOK = MADWinHandleFinalPathMatches(handle, anchor, errorPath, &localError);
+				CloseHandle(handle);
+				if (sd != NULL) LocalFree(sd);
+				if (!ownerOK) {
+					localError = MADPrivateError(MADPrivateStorageErrorOwnershipMismatch,
+						@"The managed result cache root is owned by another account.", errorPath, nil);
+				} else if (!finalOK) {
+					localError = localError ?: MADPrivateError(MADPrivateStorageErrorSymbolicLink,
+						@"The managed result cache root resolves through a symbolic link, junction or reparse point.", errorPath, nil);
+				} else {
+					ok = YES;
+				}
+			}
+		}
+	}
+	MADWinIdentityFree(&identity);
+	if (!ok && error) *error = localError;
+	return ok;
+}
+
 /// Validates the safe path chain from a supported anchor to the leaf's parent.
 /// `createMissingParents` creates missing intermediate directories with the
 /// private security descriptor (only recognized managed names).
@@ -3307,6 +3466,10 @@ static BOOL MADWinResolveParent(NSString *path,
 		!(relative.count == 1 && MADPrivateAnchorIsCallerTemporary(anchor))) {
 		if (error) *error = MADPrivateError(MADPrivateStorageErrorUnsupportedLocation,
 			@"The MAD result cache file is not inside a managed namespace directory; it was not modified.", path, nil);
+		return NO;
+	}
+	if (!MADWinPrepareAnchorDirectory(anchor, createMissingParents, path, &localError)) {
+		if (error) *error = localError;
 		return NO;
 	}
 	NSString *current = anchor;

@@ -76,16 +76,18 @@ elevated Windows workstation (Visual Studio, MSYS2, Clang, GNUstep from source �
 see `docs/developers/build/windows.md`), so the workflow downloads the
 `mad-windows-x64.zip` asset from a release and runs the .NET suites against it.
 The pinned asset is attached to a **CI-only prerelease** at
-`https://github.com/mthomason/MAD/releases/tag/ci-windows-engine-f645c14d`, not
+`https://github.com/mthomason/MAD/releases/tag/ci-windows-engine-758ad693`, not
 to a product release. It is a Windows verification dependency, not a product
 download; the latest stable release remains `v0.8.0`. The asset was built from
-clean commit `f645c14d98cd3ec90c9e1bba4ec3facd26c65e9b` (PR #123 product
-revision; engine 9.1, revision r5695, serve protocol 2). Two values in the
-workflow pin that asset:
+clean commit `758ad6930dd33c25408b84cbfa18ffc8ce685d0c` (branch
+`fix/export-correctness-contract`, engine 9.1, revision r5986, serve protocol
+2). The earlier `ci-windows-engine-7ce8b859`, `ci-windows-engine-b647e394` and
+`ci-windows-engine-f645c14d` prereleases remain published intact as superseded
+CI-only assets. Two values in the workflow pin that asset:
 
 ```yaml
-MAD_ENGINE_TAG: ci-windows-engine-f645c14d
-MAD_ENGINE_SHA256: 8b3db723f38276786260230e850aca7dc5c7be0ce8c6cf05e1cefd691166aa7f
+MAD_ENGINE_TAG: ci-windows-engine-758ad693
+MAD_ENGINE_SHA256: e030fea7029cd6da8bc45712847d9701bcf0e6f4869c95fa5bebb46c13056d90
 ```
 
 The checksum is verified before extraction, so a replaced, truncated, or
@@ -107,19 +109,49 @@ to `serve`'s protocol or required methods/capabilities, document/cache/query/
 layout/export behavior exercised by the Windows client, recovery or composition
 semantics, or a runtime/compiler/library change that alters the shipped engine.
 A WPF-only or test-only change that does not alter that contract does not need a
-new asset; the source-revision warning keeps the distinction visible. This is
-the checklist:
+new asset; the source-revision warning keeps the distinction visible.
 
-1. On the elevated workstation, from a clean checkout of the intended merged
-   commit (an isolated worktree is fine): if the GNUstep toolchain is already
-   built, `pwsh -File .\Windows\Engine\build.ps1 -SkipToolchain` (otherwise run
-   it without `-SkipToolchain`), then `pwsh -File .\Windows\package.ps1
-   -OutputDir <distinct-output-dir>`. The second produces
-   `mad-windows-x64.zip` and its `.sha256` beside the app's release zip.
+**Workstation checks.** Two complementary checks cover Windows without new CI
+infrastructure:
+
+* **Targeted fresh-source check** — for changes touching the engine, CLI,
+  `serve`, export/cache/refresh semantics or Windows test expectations, build
+  the engine from the exact commit
+  (`pwsh -File .\Windows\Engine\build.ps1 -SkipToolchain -NoTest`) and run
+  the focused suites
+  (`dotnet test Windows\App\Mad.Designer.Windows.Tests\Mad.Designer.Windows.Tests.csproj
+  --filter "FullyQualifiedName~CompositionNodeReportsTests|FullyQualifiedName~ViewerOpenResultTests"`).
+  With a reusable engine and already-built test assembly this took 13.6 s;
+  rebuild the engine only when engine/CLI/Windows Engine source or build inputs
+  differ from the last built revision. Use `--no-build` only when the test
+  assembly is current; stale `--no-build` output is not proof of changed code.
+  Prove source identity with `mad.exe version --json` (`sourceCommit` equals
+  HEAD, `sourceDirty` is false); when a build has no `.git`, compare engine
+  source hashes against the tested commit instead of claiming identity.
+* **Full fresh-source comparison** — at engine milestones (and before relying
+  on the pin for a contract change), run both full .NET suites
+  (`dotnet test Windows/App/Mad.Designer.Windows.slnx` and
+  `dotnet test Windows/Client/Mad.Client.Tests`) against the fresh source build
+  and against the pinned/extracted asset, and record divergence, skip counts
+  and exact revisions. Do not swap binaries during a test run; use isolated
+  source and extraction paths.
+
+This is the checklist:
+
+1. On the elevated workstation, from a clean checkout of the intended commit
+   (an isolated clone at the exact SHA with history): if the GNUstep toolchain
+   is already built, `pwsh -File .\Windows\Engine\build.ps1 -SkipToolchain`
+   (otherwise run it without `-SkipToolchain`), then `pwsh -File
+   .\Windows\package.ps1 -OutputDir <distinct-output-dir>`. The second produces
+   `mad-windows-x64.zip` and its `.sha256` beside the app's release zip. A clean
+   build may reuse third-party `Windows/Engine/build/libs` outputs produced from
+   the same pinned libraries; engine sources, the build script and packaging
+   inputs must be the clean commit. Record the executable and archive hashes
+   separately.
 2. Verify the packaged engine's `mad.exe version --json` reports the intended
-   `sourceCommit`, `sourceDirty: false`, engine version/revision, and protocol,
-   and run the Windows client and WPF tests against a clean extraction before
-   publishing it.
+   `sourceCommit`, `sourceDirty: false`, engine version/revision, protocol and
+   capabilities, and run the Windows client and WPF tests against the fresh
+   source build and a clean extraction in isolated paths before publishing it.
 3. Publish a dedicated GitHub **prerelease** for a CI dependency (non-version
    tag, `--prerelease --latest=false`, clear CI-only title/notes); do not tag a
    stable release or overwrite an existing tag or asset. Upload only

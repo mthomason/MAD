@@ -209,6 +209,7 @@ public sealed class MadEngineClientTests
 		client.Start();
 
 		int handle = client.Open(London);
+		client.CallOk("refresh", Dict("handle", handle));
 		string outPath = Path.Combine(Path.GetTempPath(), $"mad-serve-pdf-{Guid.NewGuid():N}.pdf");
 		try
 		{
@@ -635,6 +636,7 @@ public sealed class MadEngineClientTests
 	[InlineData("{\"id\":1,\"ok\":false,\"error\":{\"code\":\"1\",\"message\":\"x\"}}")]
 	[InlineData("{\"id\":1,\"ok\":false,\"error\":{\"code\":1}}")]
 	[InlineData("{\"id\":1,\"ok\":false,\"error\":{\"code\":1,\"message\":1}}")]
+	[InlineData("{\"id\":1,\"ok\":false,\"error\":{\"code\":1,\"message\":\"x\",\"reason\":7}}")]
 	[InlineData("{\"id\":1,\"ok\":true,\"result\":{},\"ok\":true}")]
 	[InlineData("{\"id\":1,\"ok\":true,\"result\":{},\"id\":2}")]
 	[InlineData("{\"id\":1,\"ok\":true,\"result\":{}} trailing")]
@@ -660,6 +662,26 @@ public sealed class MadEngineClientTests
 		Assert.Equal("bad document", failure.Error.Message);
 		Assert.Equal("leaf", failure.Error.Source!.Name);
 		Assert.Equal(7, failure.Error.Source.QueryId);
+		Assert.Null(failure.Error.Reason);
+	}
+
+	[Fact]
+	public void ResponseParse_ReadsOptionalErrorReason_AndCarriesItOnTheException()
+	{
+		var failure = MadEngineResponse.Parse(
+			"{\"id\":5,\"ok\":false,\"error\":{\"code\":5,\"reason\":\"not_refreshed\",\"message\":\"This report has no result to export.\"}}");
+		Assert.False(failure.Ok);
+		Assert.Equal(5, failure.Error!.Code);
+		Assert.Equal("not_refreshed", failure.Error.Reason);
+		MadEngineException exception = Assert.Throws<MadEngineException>(() => failure.EnsureOk());
+		Assert.Equal(5, exception.Code);
+		Assert.Equal("not_refreshed", exception.Reason);
+		Assert.Equal("This report has no result to export.", exception.Message);
+
+		var legacy = MadEngineResponse.Parse(
+			"{\"id\":6,\"ok\":false,\"error\":{\"code\":2,\"message\":\"bad document\"}}");
+		Assert.Null(legacy.Error!.Reason);
+		Assert.Null(Assert.Throws<MadEngineException>(() => legacy.EnsureOk()).Reason);
 	}
 
 }
