@@ -4206,6 +4206,8 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	int receivedSignalValue = 0;
 #endif
 	[MADReportExportCancellation pushCurrentCancellation: exportCancellation];
+	BOOL verifiedCleanedUp = NO;
+	NSString *verifiedPublishedAt = nil;
 	@try {
 		if (getenv("MAD_CLI_TEST_FAIL_EXPORT") != NULL) {
 			exportError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
@@ -4284,10 +4286,26 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 				exportError = MADCLIVerifiedDeliveryError(verifiedRevalidateError, @"output");
 			}
 		}
-	} @catch (NSException *exception) {
-		MADCLICleanupVerifiedExport(verifiedSource, verifiedRenderBinding, verifiedDelivery);
-		@throw;
+		if (verifiedPath) {
+			if (!exported && exportError == nil) {
+				if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
+					exportError = ((id <MADDocumentRenderProtocol>)document).reportFormatter.renderError;
+				}
+				if (exportError == nil && [document respondsToSelector: @selector(verifiedRenderFailure)]) {
+					exportError = [(id <MADVerifiedRenderHostInspection>)document verifiedRenderFailure];
+				}
+				if (exportError == nil && verifiedRenderBinding != nil && verifiedRenderBinding.failureError != nil) {
+					exportError = verifiedRenderBinding.failureError;
+				}
+			}
+			if (verifiedDelivery != nil) verifiedPublishedAt = verifiedDelivery.publishedAt;
+			MADCLICleanupVerifiedExport(verifiedSource, verifiedRenderBinding, verifiedDelivery);
+			verifiedCleanedUp = YES;
+		}
 	} @finally {
+		if (!verifiedCleanedUp) {
+			MADCLICleanupVerifiedExport(verifiedSource, verifiedRenderBinding, verifiedDelivery);
+		}
 		[MADReportExportCancellation popCurrentCancellation];
 		if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
 			MADReportFormatter *formatter = ((id <MADDocumentRenderProtocol>)document).reportFormatter;
@@ -4297,18 +4315,6 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		receivedSignalValue = [signalMonitor finish];
 #endif
 	}
-	if (!exported && exportError == nil && verifiedPath) {
-		if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
-			exportError = ((id <MADDocumentRenderProtocol>)document).reportFormatter.renderError;
-		}
-		if (exportError == nil && [document respondsToSelector: @selector(verifiedRenderFailure)]) {
-			exportError = [(id <MADVerifiedRenderHostInspection>)document verifiedRenderFailure];
-		}
-		if (exportError == nil && verifiedRenderBinding != nil && verifiedRenderBinding.failureError != nil) {
-			exportError = verifiedRenderBinding.failureError;
-		}
-	}
-	MADCLICleanupVerifiedExport(verifiedSource, verifiedRenderBinding, verifiedDelivery);
 #if !defined(_WIN32)
 	if (receivedSignalValue != 0) {
 		MADCLIReraiseExportInterrupt(receivedSignalValue);
@@ -4341,8 +4347,8 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 				availableObject = @{
 					@"generation": verifiedGeneration ?: @"",
 					@"rowCount": count ?: @0,
-					@"publishedAt": verifiedDelivery.publishedAt.length > 0
-						? verifiedDelivery.publishedAt : [NSNull null],
+					@"publishedAt": verifiedPublishedAt.length > 0
+						? verifiedPublishedAt : [NSNull null],
 				};
 			}
 		} else {
