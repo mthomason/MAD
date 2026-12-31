@@ -54,6 +54,10 @@
 static NSString * const MADHarnessErrorDomain = @"MADVerifiedDeliveryHarness";
 static NSString * const MADHarnessStageKey = @"MADHarnessStage";
 
+static void MADHarnessSleepSeconds(double seconds) {
+	if (seconds > 0) [NSThread sleepForTimeInterval:seconds];
+}
+
 static NSString *MADHarnessString(id value) {
 	return [value isKindOfClass: [NSString class]] ? (NSString *)value : nil;
 }
@@ -380,12 +384,12 @@ static NSDictionary *MADHarnessCaptureRecord(MADReceiptV3CapturedExecution *capt
 				NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:limit];
 				while (![[NSFileManager defaultManager] fileExistsAtPath:rule.path] &&
 					   [deadline timeIntervalSinceNow] > 0) {
-					usleep(10000);
+					MADHarnessSleepSeconds(0.01);
 				}
 			}
 		} else if ([rule.action isEqualToString:@"sleep"]) {
 			double seconds = rule.timeout > 0 ? rule.timeout : 0.1;
-			usleep((useconds_t)(seconds * 1e6));
+			MADHarnessSleepSeconds(seconds);
 		} else if ([rule.action isEqualToString:@"kill_self"]) {
 			_exit(137);
 		} else if ([rule.action isEqualToString:@"mutate_candidate_row"] || [rule.action isEqualToString:@"delete_candidate_lease"]) {
