@@ -54437,6 +54437,48 @@
         }
       }
     },
+    "The refreshed result could not be published with complete execution evidence.": {
+      "comment": "Publication failure when execution evidence cannot be captured.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das aktualisierte Ergebnis konnte nicht mit vollständigen Ausführungsnachweisen veröffentlicht werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The refreshed result could not be published with complete execution evidence."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo publicar el resultado actualizado con pruebas de ejecución completas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新された結果を完全な実行根拠とともに公開できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível publicar o resultado atualizado com evidências de execução completas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法随完整执行证据一起发布刷新后的结果。"
+          }
+        }
+      }
+    },
     "The report changed on disk while it was refreshing. Refresh the report again to publish a verified result.": {
       "comment": "Refresh refusal when the saved report changed between preparation and publication.",
       "extractionState": "manual",
