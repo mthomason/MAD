@@ -15,6 +15,7 @@
 #endif
 
 #import "MADReportExporterPDF.h"
+#import "MADVerifiedResultDelivery.h"
 
 #import "MADReportExportSource.h"
 #import "MADReportExporterRegistry.h"
@@ -227,6 +228,10 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 	return YES;
 }
 
++ (BOOL)supportsVerifiedRendering {
+	return YES;
+}
+
 + (BOOL)isAvailable {
 	// Apple draws it with Core Graphics; Linux and Windows draw the same walked
 	// pages with Cairo and FreeType (MADReportExporterPDFCairo).
@@ -245,6 +250,27 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 	if (query == nil || [query isLayoutRootInDocument: document.activeDocumentModel] ||
 		![document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
 		return [self exportDocument: document toURL: url options: options error: error];
+	}
+	MADVerifiedRenderBinding *verifiedBinding = MADVerifiedRenderBindingForObject(document);
+	if (verifiedBinding != nil) {
+		NSString *requestedIdentifier = [MADVerifiedResultDelivery queryIdentifierForQuery: query
+																				  document: document];
+		if (![verifiedBinding.queryIdentifier isEqualToString:requestedIdentifier]) {
+			if (error != NULL) *error = [MADReportExportSource errorForUnrefreshedNode: query];
+			return NO;
+		}
+		id <MADDocumentRenderProtocol> renderDocument = (id <MADDocumentRenderProtocol>)document;
+		int64_t saved = renderDocument.renderQueryIdentifier;
+		renderDocument.renderQueryIdentifier = query.identifier;
+		BOOL ok = NO;
+		@try {
+			ok = [self exportDocument: document toURL: url options: options error: error];
+		} @catch (NSException *exception) {
+			renderDocument.renderQueryIdentifier = saved;
+			@throw;
+		}
+		renderDocument.renderQueryIdentifier = saved;
+		return ok;
 	}
 	MADDataResult *nodeResult = document.nodeResults[@(query.identifier)];
 	if (nodeResult == nil) {

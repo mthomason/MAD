@@ -12,6 +12,8 @@
 #endif
 
 #import "MADReportExporterJSONReport.h"
+#import "MADVerifiedResultDelivery.h"
+#import <MADSqlite3/MADDataTableFast.h>
 
 #import "MADReportExportSource.h"
 #import "MADReportExporterRegistry.h"
@@ -45,6 +47,13 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 	return name;
 }
 
+@interface MADReportExporterJSON (MADVerifiedRenderJSONReportAccess)
+- (BOOL)writeJSONWithSource:(MADReportExportSource *)source
+					  toURL:(nullable NSURL *)url
+					options:(MADReportExportOptions)options
+					  error:(NSError * _Nullable __autoreleasing *)error;
+@end
+
 @implementation MADReportExporterJSONReport
 
 + (void)load {
@@ -57,6 +66,10 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 
 + (BOOL)supportsVerifiedDataExport {
 	return NO;
+}
+
++ (BOOL)supportsVerifiedRendering {
+	return YES;
 }
 
 + (NSString *)formatDescription {
@@ -116,6 +129,24 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 		return NO;
 	}
 
+	MADVerifiedRenderBinding *verifiedBinding = MADVerifiedRenderBindingForObject(document);
+	if (verifiedBinding != nil) {
+		if (![verifiedBinding.queryIdentifier isEqualToString:@"0"]) {
+			if (error != NULL) *error = [NSError errorWithDomain:@"MADReportExport" code:3 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"json-report cannot export a specific node.", @"Error when json-report is asked for a non-root node."),
+				MADReportExportReasonErrorKey: MADReportExportReasonNodeUnsupported }];
+			return NO;
+		}
+		NSError *sourceError = nil;
+		MADReportExportSource *source = [verifiedBinding newExportSourceWithDocument:document query:nil error:&sourceError];
+		if (source == nil) {
+			if (error != NULL) *error = sourceError;
+			return NO;
+		}
+		BOOL ok = [self writeJSONWithSource:source toURL:url options:options error:error];
+		[source.fallbackTable closeConnections];
+		return ok;
+	}
 	return [super exportDocument: document toURL: url options: options error: error];
 }
 
@@ -132,7 +163,9 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 		renderDocument = (id <MADDocumentRenderProtocol>)source.document;
 	}
 	BOOL pinned = NO;
-	if ([renderDocument respondsToSelector: @selector(pinRenderResult:)] &&
+	BOOL verifiedRender = MADVerifiedRenderBindingForObject(source.document) != nil;
+	if (!verifiedRender &&
+		[renderDocument respondsToSelector: @selector(pinRenderResult:)] &&
 		[renderDocument respondsToSelector: @selector(unpinRenderResult)]) {
 		MADDataResult *pinResult = source.result;
 		if (pinResult == nil && source.fallbackTable != nil) {

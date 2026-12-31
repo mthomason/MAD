@@ -54,6 +54,8 @@ NSString * const MADVerifiedResultFailureCategoryErrorKey = @"MADVerifiedResultF
 NSString * const MADVerifiedResultReasonErrorKey = @"MADVerifiedResultReason";
 NSString * const MADVerifiedResultEntryGenerationErrorKey = @"MADVerifiedResultEntryGeneration";
 NSString * const MADVerifiedResultVerificationStateErrorKey = @"MADVerifiedResultVerificationState";
+NSString * const MADVerifiedLayoutVerificationClassContentVerified = @"content-verified";
+NSString * const MADVerifiedLayoutVerificationClassUnbound = @"unbound";
 
 // The retained column map is parsed into memory; refuse an implausibly large
 // map rather than allocating it from an untrusted receipt length.
@@ -1424,6 +1426,45 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 @property (nonatomic, readwrite) uint64_t observedColumnMapBytes;
 @end
 
+@implementation MADVerifiedEntryIdentity
+
+- (instancetype)initWithQueryIdentifier:(NSString *)queryIdentifier
+                             generation:(NSString *)generation
+                          rowFileSha256:(NSString *)rowFileSha256
+                           rowFileBytes:(uint64_t)rowFileBytes
+                        columnMapSha256:(NSString *)columnMapSha256
+                         columnMapBytes:(uint64_t)columnMapBytes
+                          publicationId:(NSString *)publicationId
+                         metadataSha256:(NSString *)metadataSha256
+                       rowStorageFormat:(NSString *)rowStorageFormat
+                      rowStorageVersion:(NSInteger)rowStorageVersion
+                   requiredCapabilities:(NSArray<NSString *> *)requiredCapabilities
+                 columnContractTokens:(NSArray<NSString *> *)columnContractTokens
+           parameterDeclarationDigest:(NSString *)parameterDeclarationDigest
+        parameterValueFingerprintDigest:(NSString *)parameterValueFingerprintDigest
+                     verificationClass:(NSString *)verificationClass {
+	if (self = [super init]) {
+		_queryIdentifier = [queryIdentifier copy] ?: @"";
+		_generation = [generation copy] ?: @"";
+		_rowFileSha256 = [rowFileSha256 copy];
+		_rowFileBytes = rowFileBytes;
+		_columnMapSha256 = [columnMapSha256 copy];
+		_columnMapBytes = columnMapBytes;
+		_publicationId = [publicationId copy];
+		_metadataSha256 = [metadataSha256 copy];
+		_rowStorageFormat = [rowStorageFormat copy];
+		_rowStorageVersion = rowStorageVersion;
+		_requiredCapabilities = [(requiredCapabilities ?: @[]) copy];
+		_columnContractTokens = [(columnContractTokens ?: @[]) copy];
+		_parameterDeclarationDigest = [parameterDeclarationDigest copy];
+		_parameterValueFingerprintDigest = [parameterValueFingerprintDigest copy];
+		_verificationClass = [verificationClass copy] ?: MADVerifiedLayoutVerificationClassUnbound;
+	}
+	return self;
+}
+
+@end
+
 @implementation MADVerifiedResultEntry
 @end
 
@@ -2403,6 +2444,61 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 	MADVerifiedResultEntry *entry = state != nil ? [self snapshotForState:state] : nil;
 	[_lock unlock];
 	return entry;
+}
+
+static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
+	if (column == nil) return @"";
+	return [NSString stringWithFormat:@"%@\x1f%@\x1f%@\x1f%@\x1f%ld",
+		column.key ?: @"", column.type ?: @"", column.encoding ?: @"",
+		column.hasScale ? @"1" : @"0", column.hasScale ? (long)column.scale : 0L];
+}
+
+- (nullable MADVerifiedEntryIdentity *)layoutEntryIdentityForQueryIdentifier:(NSString *)queryIdentifier {
+	if (queryIdentifier.length == 0) return nil;
+	[_lock lock];
+	MADVerifiedEntryState *state = _entriesByQueryIdentifier[queryIdentifier];
+	MADReceiptV3Receipt *receipt = _receipt;
+	BOOL live = !_closed && !_closing && !_invalidated && _metadataValidated;
+	BOOL verified = live && state != nil && !state.invalid && state.digestVerified &&
+		state.structureState == MADVerifiedResultStructureStateValid && state.rowContentVerified;
+	NSString *publicationId = [_publicationId copy];
+	NSString *metadataSha = [_metadataSha256 copy];
+	NSString *generation = [state.generation copy];
+	NSString *role = [state.queryIdentifier copy];
+	MADReceiptV3ResultEntry *receiptEntry = state.receiptEntry;
+	NSString *observedRowSha = [state.observedRowFileSha256 copy];
+	uint64_t observedRowBytes = state.observedRowFileBytes;
+	NSString *observedMapSha = [state.observedColumnMapSha256 copy];
+	uint64_t observedMapBytes = state.observedColumnMapBytes;
+	[_lock unlock];
+	if (state == nil || receipt == nil || receiptEntry == nil) return nil;
+	NSString *rowSha = observedRowSha ?: receiptEntry.integrity.rowFileSha256;
+	uint64_t rowBytes = observedRowSha != nil ? observedRowBytes : receiptEntry.integrity.rowFileBytes;
+	NSString *mapSha = observedMapSha ?: receiptEntry.integrity.columnMapSha256;
+	uint64_t mapBytes = observedMapSha != nil ? observedMapBytes : receiptEntry.integrity.columnMapBytes;
+	NSMutableArray<NSString *> *tokens = [NSMutableArray arrayWithCapacity:receiptEntry.columns.count];
+	for (MADReceiptV3Column *column in receiptEntry.columns) {
+		[tokens addObject:MADVerifiedColumnContractToken(column)];
+	}
+	NSArray<NSString *> *capabilities = [receipt.requiredCapabilities sortedArrayUsingSelector:@selector(compare:)] ?: @[];
+	MADReceiptV3ParameterIdentity *parameter = receipt.parameter;
+	return [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:role
+				 generation:generation
+			  rowFileSha256:rowSha
+			   rowFileBytes:rowBytes
+			columnMapSha256:mapSha
+			 columnMapBytes:mapBytes
+			  publicationId:publicationId
+			 metadataSha256:metadataSha
+		   rowStorageFormat:receipt.rowStorageFormat
+		  rowStorageVersion:receipt.rowStorageVersion
+	   requiredCapabilities:capabilities
+	 columnContractTokens:tokens
+	   parameterDeclarationDigest:parameter.declarationDigest
+	parameterValueFingerprintDigest:parameter.valueFingerprint.digest
+			 verificationClass:(verified ? MADVerifiedLayoutVerificationClassContentVerified
+										 : MADVerifiedLayoutVerificationClassUnbound)];
 }
 
 - (NSArray<MADVerifiedResultLease *> *)snapshotLeasesForEntry:(MADVerifiedEntryState *)state {

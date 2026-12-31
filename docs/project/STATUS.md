@@ -509,6 +509,33 @@ cooperative cancellation/test synchronization).
   R1.0B 457/0, D3B 205/0/0, D3C 141/0/0, export 254/0, and hook→shipping
   cache switch-back removing harness/marker with no writer/diagnostics strings.
 
+- **R1.0D5 verified rendering and derived layout identity v2 (review-ready on
+  branch `feat/r10d5-verified-rendering`; base merged master
+  `d83d45b382266a863db311011884bd71691fea9e`, which includes PR #164;
+  internal/test-only verified provider, no public v3 activation).** The shared
+  renderer binds one authorized operation to fresh whole-entry `ConsumeRows`
+  verification before layout lookup or acceptance, owns the verified
+  result/table through formatter, page, print and supported rendered export
+  routes (`json-report`, HTML, HTML-flow, PDF), keeps errors sticky with
+  null-or-valued diagnostic slots, revalidates binding lifetime at page/print
+  boundaries without per-page re-hashing and restores prior render state/pins
+  on unbind. `MAD-LAYOUT-DEPENDENCY-V2` frames verification class plus
+  canonical consumed-entry identity (role/query, generation, row/map SHA-256
+  and lengths, publication/metadata identity, storage/capability/column/
+  parameter-contract tokens) without credentials, raw parameter values or
+  private context keys; identity stays independent of receipt/page-record/
+  document/protocol versions. BUG-080's reproduction is retained in private D5
+  evidence: the internal verified path refuses same-length row mutation even
+  with a healthy layout, derived-only damage recovers once from verified rows
+  without changing authoritative receipt/map/row bytes, persistent damage
+  surfaces `MADReportRenderErrorDerivedLayoutCorrupt`, and cancellation/close/
+  path replacement/concurrent publication keep bounded ownership. Shipping
+  v1/v2 behavior, public CLI/`serve`/apps v3 refusal without fallback,
+  `DESIGN-014` public activation and native withdrawal/context/legacy policy
+  remain unchanged and pending; `BUG-080` remains open for shipping exposure.
+  Design details are in `docs/project/design/MAD_LAYOUT_CACHE.md`; platform,
+  sanitizer, performance and register evidence are recorded in the private D5
+  engineering review and its PR artifact (not in this repository).
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in
   the merged fact above; no further D3B work is open.

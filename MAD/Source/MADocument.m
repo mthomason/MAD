@@ -42,6 +42,7 @@
 #import "MADocumentState.h"
 #import "MADReportFormatter.h"
 #import "MADDocumentRenderDataSource.h"
+#import <MAD/MADVerifiedResultDelivery.h>
 #import "MADNotificationDidFormatPage.h"
 #import "RptqDocument.h"
 #import "RptqBorder.h"
@@ -1633,6 +1634,25 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		_renderDataSource = [[MADDocumentRenderDataSource alloc] initWithDocument: self];
 	}
 	return _renderDataSource;
+}
+
+- (nullable MADVerifiedRenderBinding *)verifiedRenderBinding {
+	id<MADVerifiedRenderHostInspection> host = (id<MADVerifiedRenderHostInspection>)self.renderDataSource;
+	if (![host respondsToSelector:@selector(verifiedRenderBinding)]) return nil;
+	return [host verifiedRenderBinding];
+}
+
+- (nullable NSError *)verifiedRenderFailure {
+	id<MADVerifiedRenderHostInspection> host = (id<MADVerifiedRenderHostInspection>)self.renderDataSource;
+	if (![host respondsToSelector:@selector(verifiedRenderFailure)]) return nil;
+	return [host verifiedRenderFailure];
+}
+
+- (void)noteVerifiedRenderFailure:(NSError *)error {
+	id<MADVerifiedRenderHostInspection> host = (id<MADVerifiedRenderHostInspection>)self.renderDataSource;
+	if ([host respondsToSelector:@selector(noteVerifiedRenderFailure:)]) {
+		[host noteVerifiedRenderFailure:error];
+	}
 }
 
 - (void)pinRenderResultToCurrentResult {

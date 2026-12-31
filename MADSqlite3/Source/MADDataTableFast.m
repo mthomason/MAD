@@ -2961,7 +2961,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																	   dropRowID:NO
 																		 columns:self.columns];
 	if (self.verifiedBinding != nil) {
-		BOOL fresh = (limit == NSNotFound);
+		BOOL fresh = (limit == NSNotFound) && !self.verifiedStreamReusesFreshEpoch;
 		NSError *leaseError = nil;
 		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:fresh error:&leaseError];
 		if (lease == nil) {
@@ -3007,7 +3007,8 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	NSArray <__kindof NSString *> *columnKeys = [[NSArray alloc] initWithObjects: MADIdentifierROWID, nil];
 	if (self.verifiedBinding != nil) {
 		NSError *leaseError = nil;
-		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
+		BOOL fresh = !self.verifiedStreamReusesFreshEpoch;
+		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:fresh error:&leaseError];
 		if (lease == nil) {
 			NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
 			return [[MADDataTableSingleColumnEnumerator alloc] initWithError:failure];
@@ -3049,7 +3050,8 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																		 columns:self.columns];
 	if (self.verifiedBinding != nil) {
 		NSError *leaseError = nil;
-		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
+		BOOL fresh = !self.verifiedStreamReusesFreshEpoch;
+		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:fresh error:&leaseError];
 		if (lease == nil) {
 			NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
 			return [[MADDataTableObjectEnumerator alloc] initWithError:failure];
@@ -3082,7 +3084,8 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	
 	if (self.verifiedBinding != nil) {
 		NSError *leaseError = nil;
-		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
+		BOOL fresh = !self.verifiedStreamReusesFreshEpoch;
+		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:fresh error:&leaseError];
 		if (lease == nil) {
 			NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
 			return [[MADDataTableObjectEnumerator alloc] initWithError:failure];
@@ -3476,7 +3479,8 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																columns:self.columns];
 	if (self.verifiedBinding != nil) {
 		NSError *leaseError = nil;
-		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
+		BOOL fresh = !self.verifiedStreamReusesFreshEpoch;
+		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:fresh error:&leaseError];
 		if (lease == nil) {
 			NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
 			return [[MADDataTableObjectEnumerator alloc] initWithError:failure];

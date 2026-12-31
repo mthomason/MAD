@@ -297,6 +297,10 @@ static NSString * const MTCachedSizeVertical = @"MTCachedSizeVertical";
 withTransparentBackground:(BOOL)transparentBackground
 				  error:(NSError * __autoreleasing *)error {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_renderer_draws);
+	if (self.renderError != nil) {
+		if (error != NULL) *error = self.renderError;
+		return NO;
+	}
 	CGContextRef ctx = MADRendererGetCurrentContext();
 	if (ctx == NULL) {
 		MAD_AGGREGATE_DIAG_INC(MADDiag_renderer_draw_failures);
@@ -328,6 +332,7 @@ withTransparentBackground:(BOOL)transparentBackground
 - (void)drawPageAtIndex:(NSUInteger)pageIndex
 			withContext:(CGContextRef)ctx
 			 inPageRect:(CGRect)pageRect {
+	if (self.renderError != nil) return;
 	NSError *error = nil;
 	[self buildPageAtIndex: pageIndex context: ctx inPageRect: pageRect error: &error];
 	if (error != nil) {
@@ -371,7 +376,10 @@ withTransparentBackground:(BOOL)transparentBackground
 										  context:(CGContextRef)ctx
 									   inPageRect:(CGRect)pageRect
 											 error:(NSError * __autoreleasing *)error {
-
+	if (self.renderError != nil) {
+		if (error != NULL) *error = self.renderError;
+		return nil;
+	}
 	MADReportPageBuilder *builder = self.pageBuilder;
 	builder.styler = self;
 

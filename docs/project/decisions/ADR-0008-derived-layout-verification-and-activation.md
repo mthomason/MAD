@@ -82,6 +82,17 @@ defect.
   R1.0D2A (2026-12-27, implementation commit `20d42fafe`, in review) adds only
   receipt v3 metadata infrastructure and makes no derived layout storage or
   identity changes; `BUG-080` remains open and D5 pending.
+- **R1.0D5 internal progress (2026-12-31, branch `feat/r10d5-verified-rendering`,
+  base master `d83d45b382266a863db311011884bd71691fea9e`, in review; not
+  merged):** implements the internal rendering direction for the test-only
+  verified provider: fresh whole-entry verification before layout
+  lookup/acceptance, bound render result/table ownership through formatter,
+  page, print and supported rendered export delivery, sticky refusals, bounded
+  derived-layout recovery, and `MAD-LAYOUT-DEPENDENCY-V2` verification-class
+  and canonical consumed-entry identity (see `MAD_LAYOUT_CACHE.md`). Shipping
+  v1/v2 behavior, v3 refusal without fallback and public surfaces are
+  unchanged; production v3 activation, native withdrawal and the remaining
+  activation prerequisites in this ADR remain pending owner approval.
 
 ### Deferred or unresolved
 

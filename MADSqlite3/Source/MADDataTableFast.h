@@ -184,6 +184,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// YES while this table is attached to a verified result source.
 @property (nonatomic, readonly) BOOL isVerifiedResult;
 
+/// Engine-internal (R1.0D5): when YES, a verified full-stream enumerator
+/// created by this table reuses the fresh whole-entry verification epoch that
+/// the verified-result delivery established for the current render operation
+/// instead of hashing the row file again. Defaults to NO (fresh on first
+/// stream). Set only by the verified-result delivery and only for an operation
+/// that already completed fresh ConsumeRows content verification; it never
+/// grants verification status or bypasses entry/lease checks.
+@property (nonatomic, assign) BOOL verifiedStreamReusesFreshEpoch;
+
 /// Fast non-finite validation for the refresh path.  Walks only the numeric
 /// columns through one raw SQLite cursor, without materializing row dictionaries
 /// or sorting, and reports the same detail text as the enumerator walk.  `handled`

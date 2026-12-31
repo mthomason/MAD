@@ -30,6 +30,11 @@ FOUNDATION_EXPORT NSString *MADCLIVerifiedSafeMessage(NSError * _Nullable error)
 /// engine errors use the category mapping above.
 FOUNDATION_EXPORT NSString *MADCLIVerifiedDetailText(NSError * _Nullable error);
 FOUNDATION_EXPORT BOOL MADCLIVerifiedErrorIsCancellation(NSError * _Nullable error);
+/// YES for a non-cancellation verified-result integrity/identity/context failure
+/// (verified error code or category/reason token in the error chain). Used by
+/// rendered verified exports to preserve E_GENERATION for integrity failures
+/// while ordinary render/output errors keep their existing code.
+FOUNDATION_EXPORT BOOL MADCLIVerifiedErrorIsIntegrityFailure(NSError * _Nullable error);
 /// Wraps a verified-result failure in the CLI error contract:
 /// cancellation becomes E_CANCELLED, other verification/structure/binding
 /// failures become E_GENERATION (exit 4).

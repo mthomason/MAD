@@ -9,12 +9,19 @@ rows, publication receipts, definitions and exports are unchanged.
 
 `MADReportFormatter` derives a canonical 64-character lowercase hexadecimal
 SHA-256 digest (`layoutDependencyDigest`) from the versioned domain
-`MAD-LAYOUT-DEPENDENCY-V1`. A layout is reused only under the same digest; a
+`MAD-LAYOUT-DEPENDENCY-V2`. A layout is reused only under the same digest; a
 different digest is a different derived namespace. Length-prefixed, tagged,
 big-endian canonical records make the serialization unambiguous. Credentials
 are not part of the store-graph serialization. The digest is cached against the
 store context and edit revision and recomputed after an edit (including unsaved
 edits, undo and redo, which mutate the live backing objects).
+
+The V1 domain described below was introduced by PR #133 and included the
+pinned result generation/row count but no row content or per-node consumption.
+V2 keeps every pagination input below and adds the verification class and the
+canonical consumed-entry digest described in "Verified dependency identity v2";
+because the domain is part of the digest, V1 namespaces are never accepted as
+V2 hits and are rebuilt as disposable derived data.
 
 | Pagination input | Canonical source in the digest | Notes |
 |---|---|---|
@@ -28,7 +35,66 @@ edits, undo and redo, which mutate the live backing objects).
 | Runtime presentation | Current locale where it affects formatting | Locale change invalidates conservatively. |
 | MADQL relational grouping | Query group/sort descriptors are part of the effective definition graph and result schema/query context | Relational MADQL grouping is never rewritten as Designer report bands. |
 
-The layout namespace is deliberately conservative: an edit that does not change
+### Verified dependency identity v2
+
+R1.0D5 adds two framed inputs to the V2 digest after the existing pagination
+inputs (tag `0x4d` verification class, tag `0x4e` consumed-entry digest):
+
+- **Verification class:** `content-verified` only when the active render
+  binding belongs to a live verified-result handle whose metadata is validated,
+  whose entry structure is valid and whose row content was freshly verified for
+  this operation. Shipping v1/v2, legacy, session, preview, unbound and
+  historical render paths use `unbound` and cannot acquire `content-verified`
+  status because there is no verified render binding.
+- **Consumed-entry digest:** `MADLayoutDependencyConsumedEntriesDigestV1`
+  (domain `MAD-LAYOUT-CONSUMED-ENTRIES-V1`) canonicalizes the consumed entries
+  in ascending decimal query-identifier order and frames every value with an
+  explicit length/absence marker. Each consumed `MADVerifiedEntryIdentity`
+  contributes role/`queryIdentifier`, generation, row-file SHA-256 and byte
+  length, retained column-map SHA-256 and byte length, publication identity,
+  metadata SHA-256, row storage format/version, sorted required capabilities,
+  column-contract tokens, parameter declaration digest and parameter value
+  fingerprint digest. No credentials, raw parameter values or private context
+  keys enter the identity; opaque digests are hashed into the final layout
+  digest, never persisted in layout records. An empty/absent list and nil
+  fields have deterministic framed encodings. The digest is independent of
+  receipt, page-record, document and protocol format versions.
+
+The render operation resolves the verified result before accepting any layout
+hit: `MADVerifiedResultDelivery -newRenderBindingForQueryIdentifier:document:query:error:`
+requires an active delivery/handle and query-to-entry agreement, performs a
+fresh `ConsumeRows` whole-entry verification over the authorized descriptor or
+private snapshot, creates a verified table bound to that verification epoch,
+checks the retained column contract against the document declaration and
+records the content-verified entry identity. The binding installs a verified
+render result on `MADDocumentRenderDataSource`; the datasource returns that
+result/table for rows, grouping and aggregates, and clears aggregate and
+column caches on install/uninstall. The formatter refuses layout cache lookup
+and page validation if the binding is missing, inactive, mismatched to the
+render node or stale; page building revalidates lifetime at page boundaries
+without re-hashing rows. Print and rendered export (`json-report`, HTML,
+HTML-flow, PDF) consume the same bound operation, and node-scoped exports
+require the binding's query identifier to match the exported node. Unsupported
+node/format combinations remain explicit refusals (for example node-scoped
+`json-report`).
+
+Dependencies are therefore never discovered lazily from layout pages: every
+consumed entry is freshly authorized before the layout identity is computed,
+so a late/random page request cannot skip verification of an earlier page's
+rows. A warm layout hit still pays one fresh whole-entry verification per
+operation (descriptor hash and map validation bounded by the entry bytes, with
+at most one private snapshot copy), amortized across all pages and aggregates in
+that operation; no full-result hash or copy is repeated per page. Each later
+operation independently verifies its inputs instead of trusting a prior epoch.
+
+Unbound/session preview layouts remain separate namespaces and cannot match a
+content-verified digest. Seeded old-identity files are ignored and preserved.
+When a render operation is active, preview/export scratch isolation and explicit
+pins keep their previous semantics while the verified binding owns the result
+and table lease; unbinding restores prior state and closes the lease exactly
+once. The test-only harness adds layout trace/rebuild-failure/cancellation hooks
+only under `MAD_TEST_HOOKS`; shipping builds expose no selector, environment
+switch or test API for v3 activation.
 pagination may cause one local reformat, but no stale layout can be reused
 without an identity match. Existing result receipts, legacy-result policy,
 `E_STALE` export checks and provider SQL are unchanged. CLI export continues to
@@ -156,6 +222,16 @@ whole. There are no retry loops, omitted sections, mixed generations, blank
 successes or partial exports. The last valid result, receipt, timestamps and
 existing output destination are preserved (export writes only after successful
 rendering, and the failure test verifies a sentinel destination is unchanged).
+For a verified render operation, authoritative refusal precedes derived-layout
+recovery: damaged rows/maps stop the operation without rebuilding or deleting a
+healthy layout namespace. Cancellation during a layout rebuild propagates the
+cancellation rather than derived-corruption wrapping, leaves no completed
+`completed=1` layout publication, and a clean retry rebuilds the same identity
+from verified rows. A real integrated provider run exercises open-validation
+failure (incomplete manifest), damaged decoded layout/index pages, sibling
+layout isolation in composed documents, one maintained rebuild, cancelled
+rebuild and persistent rebuild failure (`MADReportRenderErrorDerivedLayoutCorrupt`)
+without changing authoritative receipt/map/row bytes.
 PageBuilder returns the validated layout/error; all page views/export formats
 see the same failure path.
 

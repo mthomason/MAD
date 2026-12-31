@@ -59597,6 +59597,48 @@
         }
       }
     },
+    "The verified report result could not be rendered.": {
+      "comment": "Error when a verified render operation is no longer bound to its authorized publication.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das verifizierte Berichtsergebnis konnte nicht gerendert werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The verified report result could not be rendered."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo renderizar el resultado verificado del informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検証済みのレポート結果をレンダリングできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível renderizar o resultado verificado do relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法渲染已验证的报告结果。"
+          }
+        }
+      }
+    },
     "The verified result cannot be bound to a query the document does not define.": {
       "comment": "Error when a verified result column cannot be bound to a document query declaration.",
       "extractionState": "manual",

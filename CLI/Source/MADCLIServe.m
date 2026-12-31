@@ -2464,6 +2464,12 @@ static void MADCLIServeCloseVerifiedSource(MADReportExportSource * _Nullable sou
 	if (source != nil) [source.fallbackTable closeConnections];
 }
 
+static void MADCLIServeCloseVerifiedExport(MADReportExportSource * _Nullable source,
+										   MADVerifiedRenderBinding * _Nullable binding) {
+	MADCLIServeCloseVerifiedSource(source);
+	if (binding != nil) [binding unbind];
+}
+
 static NSMutableArray<NSDictionary *> *MADCLIServeSourceColumns(MADReportExportSource *source, BOOL exactValues) {
 	NSMutableArray <NSDictionary *> *columns = [NSMutableArray arrayWithCapacity: source.columnKeys.count];
 	for (NSString *key in source.columnKeys) {
@@ -2960,6 +2966,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	NSError *cacheError = nil;
 	MADVerifiedResultDelivery *verifiedDelivery = nil;
 	MADVerifiedResultView *verifiedConsumeView = nil;
+	MADVerifiedRenderBinding *verifiedRenderBinding = nil;
 	MADReportExportSource *verifiedSource = nil;
 	BOOL verifiedPath = NO;
 	if (entry.verifiedDelivery != nil || entry.verifiedDeliveryError != nil) {
@@ -2987,31 +2994,45 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 				MADCLIVerifiedDetailText(verifiedError));
 			return;
 		}
-		BOOL supportsVerified = [exporterClass respondsToSelector: @selector(supportsVerifiedDataExport)] &&
+		BOOL supportsVerifiedData = [exporterClass respondsToSelector: @selector(supportsVerifiedDataExport)] &&
 			[exporterClass supportsVerifiedDataExport];
-		if (!supportsVerified) {
+		BOOL supportsVerifiedRender = MADVerifiedRenderingSupportsExporterClass(exporterClass);
+		if (!supportsVerifiedData && !supportsVerifiedRender) {
 			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
 				[NSString stringWithFormat:
-					@"export: verified delivery supports data formats only; --format %@ is unavailable.", format]);
+					@"export: verified delivery supports data and rendered report formats only; --format %@ is unavailable.", format]);
 			return;
 		}
-		verifiedConsumeView = [verifiedDelivery consumeViewForQueryIdentifier: queryIdentifier
-																freshContent: YES error: &verifiedError];
-		if (!verifiedConsumeView.mayConsumeRows || verifiedConsumeView.failureError != nil ||
-			verifiedConsumeView.cancelled) {
-			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
-				MADCLIVerifiedDetailText(verifiedConsumeView.failureError ?: verifiedError));
-			return;
-		}
-		verifiedSource = [verifiedDelivery newExportSourceForQueryIdentifier: queryIdentifier
-																	document: document
-																	   query: verifiedExportQuery
-																 consumeView: verifiedConsumeView
-																	   error: &verifiedError];
-		if (verifiedSource == nil) {
-			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
-				MADCLIVerifiedDetailText(verifiedError));
-			return;
+		if (supportsVerifiedData) {
+			verifiedConsumeView = [verifiedDelivery consumeViewForQueryIdentifier: queryIdentifier
+																	freshContent: YES error: &verifiedError];
+			if (!verifiedConsumeView.mayConsumeRows || verifiedConsumeView.failureError != nil ||
+				verifiedConsumeView.cancelled) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					MADCLIVerifiedDetailText(verifiedConsumeView.failureError ?: verifiedError));
+				return;
+			}
+			verifiedSource = [verifiedDelivery newExportSourceForQueryIdentifier: queryIdentifier
+																		document: document
+																		   query: verifiedExportQuery
+																	 consumeView: verifiedConsumeView
+																		   error: &verifiedError];
+			if (verifiedSource == nil) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					MADCLIVerifiedDetailText(verifiedError));
+				return;
+			}
+		} else {
+			verifiedRenderBinding = [verifiedDelivery newRenderBindingForQueryIdentifier: queryIdentifier
+																			   document: document
+																				  query: verifiedExportQuery
+																				  error: &verifiedError];
+			if (verifiedRenderBinding == nil) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					MADCLIVerifiedDetailText(verifiedError));
+				return;
+			}
+			verifiedConsumeView = verifiedRenderBinding.consumeView;
 		}
 	} else if (requestedGeneration != nil) {
 		// A reviewed generation is exported as reviewed.  A session that already
@@ -3251,7 +3272,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		}
 	}
 	if (!MADCLIServeResultIsCurrent(entry, &cacheError)) {
-		MADCLIServeCloseVerifiedSource(verifiedSource);
+		MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
 		return;
 	}
@@ -3266,7 +3287,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 									  withIntermediateDirectories: YES
 														attributes: nil
 															 error: &directoryError]) {
-			MADCLIServeCloseVerifiedSource(verifiedSource);
+			MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 			MADCLIServeWriteError(requestID, MADCLIExitUsage,
 				[NSString stringWithFormat: @"export: cannot create %@: %@",
 					destinationURL.URLByDeletingLastPathComponent.path, directoryError.localizedDescription]);
@@ -3280,16 +3301,32 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	if (exactValues) exportOptions |= MADReportExportOptionsExactValues;
 	BOOL ok = NO;
 	if (verifiedPath) {
-		if ([exporter respondsToSelector: @selector(exportDocument:query:exportSource:toURL:options:error:)]) {
+		if (verifiedSource != nil &&
+			[exporter respondsToSelector: @selector(exportDocument:query:exportSource:toURL:options:error:)]) {
 			ok = [exporter exportDocument: document
 									query: rootNode ? nil : query
 							 exportSource: verifiedSource
 									toURL: outURL
 								  options: exportOptions
 									error: &error];
+		} else if ([exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
+			ok = [exporter exportDocument: document
+									query: rootNode ? nil : query
+									toURL: outURL
+								  options: exportOptions
+									error: &error];
+		} else if (!rootNode) {
+			if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+			if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+			MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
+			MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, MADReportExportReasonNodeUnsupported,
+				[NSString stringWithFormat: @"--format %@ cannot export a specific node.", format]);
+			return;
+		} else if ([exporter respondsToSelector: @selector(exportDocument:toURL:options:error:)]) {
+			ok = [exporter exportDocument: document toURL: outURL options: exportOptions error: &error];
 		} else {
 			error = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
-				@"This exporter cannot consume a verified result source.", @"export", nil, nil);
+				@"This exporter cannot consume a verified result.", @"export", nil, nil);
 			ok = NO;
 		}
 	} else if ([exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
@@ -3313,14 +3350,21 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	}
 	if (!ok) {
 		if (error == nil && formatterError != nil) error = formatterError;
+		if (error == nil && [document respondsToSelector: @selector(verifiedRenderFailure)]) {
+			error = [(id <MADVerifiedRenderHostInspection>)document verifiedRenderFailure];
+		}
+		if (error == nil && verifiedRenderBinding.failureError != nil) error = verifiedRenderBinding.failureError;
 		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
 		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-		MADCLIServeCloseVerifiedSource(verifiedSource);
+		MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 		NSString *message = verifiedPath && error != nil
 			? MADCLIVerifiedDetailText(error) : MADCLIDescriptionForError(error);
 		id reason = (!verifiedPath && error != nil) ? error.userInfo[MADReportExportReasonErrorKey] : nil;
 		if ([reason isKindOfClass: [NSString class]] && ((NSString *)reason).length > 0) {
 			MADCLIServeWriteStructuredError(requestID, MADCLIExitExportFailed, reason, message);
+		} else if (verifiedPath && verifiedRenderBinding != nil && error != nil &&
+				   (MADCLIVerifiedErrorIsIntegrityFailure(error) || MADCLIVerifiedErrorIsCancellation(error))) {
+			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, message);
 		} else {
 			MADCLIServeWriteError(requestID, MADCLIExitExportFailed, message);
 		}
@@ -3340,17 +3384,21 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		 ![exportedGeneration isEqualToString: requestedGeneration])) {
 		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
 		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-		MADCLIServeCloseVerifiedSource(verifiedSource);
+		MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
 			@"The reviewed generation changed while the export ran; export again.");
 		return;
 	}
 	if (verifiedPath) {
 		NSError *verifiedRevalidateError = nil;
-		if (![verifiedDelivery revalidateView: verifiedConsumeView error: &verifiedRevalidateError]) {
+		BOOL viewValid = [verifiedDelivery revalidateView: verifiedConsumeView error: &verifiedRevalidateError];
+		if (viewValid && verifiedRenderBinding != nil) {
+			viewValid = [verifiedRenderBinding revalidateWithError: &verifiedRevalidateError];
+		}
+		if (!viewValid) {
 			if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
 			if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-			MADCLIServeCloseVerifiedSource(verifiedSource);
+			MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
 				MADCLIVerifiedDetailText(verifiedRevalidateError));
 			return;
@@ -3360,7 +3408,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		NSError *publishError = nil;
 		if (!MADCLIServePublishExportFile(stagedURL, destinationURL, &publishError)) {
 			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-			MADCLIServeCloseVerifiedSource(verifiedSource);
+			MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
 				MADCLIDescriptionForError(publishError));
 			return;
@@ -3382,18 +3430,18 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		NSString *data = bytes.length > 0
 			? [[NSString alloc] initWithData: bytes encoding: NSUTF8StringEncoding] : @"";
 		if (bytes == nil || data == nil) {
-			MADCLIServeCloseVerifiedSource(verifiedSource);
+			MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
 				[NSString stringWithFormat: @"export: --format %@ did not produce readable text output.", format]);
 			return;
 		}
-		MADCLIServeCloseVerifiedSource(verifiedSource);
+		MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 		MADCLIServeWriteResult(requestID, @{ @"format": format, @"data": data,
 											@"generation": exportedGeneration,
 											@"publishedAt": publishedAt });
 	} else {
 		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: destinationURL.path error: NULL];
-		MADCLIServeCloseVerifiedSource(verifiedSource);
+		MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 		MADCLIServeWriteResult(requestID, @{
 			@"format": format,
 			@"path": path,

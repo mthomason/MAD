@@ -27,6 +27,7 @@
 #import "MADDatabase+Constructor.h"
 #import "MADDatabaseConnection+Constructor.h"
 #import "MADDocumentRenderDataSource.h"
+#import <MAD/MADVerifiedResultDelivery.h>
 #import "MADQueryFull.h"
 #import "MADRefreshTelemetry.h"
 #import "MADReportFormatter.h"
@@ -918,6 +919,25 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 		_renderDataSource = [[MADDocumentRenderDataSource alloc] initWithDocument: self];
 	}
 	return _renderDataSource;
+}
+
+- (nullable MADVerifiedRenderBinding *)verifiedRenderBinding {
+	id<MADVerifiedRenderHostInspection> host = (id<MADVerifiedRenderHostInspection>)self.renderDataSource;
+	if (![host respondsToSelector:@selector(verifiedRenderBinding)]) return nil;
+	return [host verifiedRenderBinding];
+}
+
+- (nullable NSError *)verifiedRenderFailure {
+	id<MADVerifiedRenderHostInspection> host = (id<MADVerifiedRenderHostInspection>)self.renderDataSource;
+	if (![host respondsToSelector:@selector(verifiedRenderFailure)]) return nil;
+	return [host verifiedRenderFailure];
+}
+
+- (void)noteVerifiedRenderFailure:(NSError *)error {
+	id<MADVerifiedRenderHostInspection> host = (id<MADVerifiedRenderHostInspection>)self.renderDataSource;
+	if ([host respondsToSelector:@selector(noteVerifiedRenderFailure:)]) {
+		[host noteVerifiedRenderFailure:error];
+	}
 }
 
 - (void)pinRenderResultToCurrentResult {

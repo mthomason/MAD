@@ -112,6 +112,7 @@ typedef struct {
 // error-recording path is exercised without a live formatter.
 @interface MADRendererFailingBuild : MADPrintPageRenderer
 @property (nonatomic, strong) NSError *failure;
+@property (nonatomic, assign) NSUInteger buildCalls;
 @end
 
 @implementation MADRendererFailingBuild
@@ -120,6 +121,7 @@ typedef struct {
 										  context:(CGContextRef)ctx
 									   inPageRect:(CGRect)pageRect
 											 error:(NSError * __autoreleasing *)error {
+	self.buildCalls += 1;
 	if (error != NULL) *error = self.failure;
 	return nil;
 }
@@ -364,6 +366,44 @@ typedef struct {
 	XCTAssertEqualObjects(renderer.renderError.domain, MADReportRenderErrorDomain);
 	XCTAssertEqual(renderer.renderError.code, MADReportRenderErrorPageBuildFailed);
 	XCTAssertEqualObjects(renderer.renderError.localizedDescription, @"Injected page build failure");
+}
+
+- (void)testRenderErrorIsStickyAcrossFurtherVoidAndErrorDrawsAndBuilds {
+	MADRendererTestSource *source = [[MADRendererTestSource alloc] init];
+	MADRendererFailingBuild *renderer = [[MADRendererFailingBuild alloc] initWithDataSource:source];
+	NSError *failure = [NSError errorWithDomain:MADReportRenderErrorDomain
+											code:MADReportRenderErrorDerivedLayoutCorrupt
+										userInfo:@{ NSLocalizedDescriptionKey: @"Injected sticky render failure" }];
+	renderer.failure = failure;
+
+	[self pixelAfterDrawing:^ {
+		[renderer drawPageAtIndex:(NSInteger)0 inRect:CGRectMake(0.0, 0.0, 1.0, 1.0)];
+	}];
+	XCTAssertEqual(renderer.buildCalls, (NSUInteger)1);
+	XCTAssertEqualObjects(renderer.renderError, failure);
+
+	// Further void and BOOL draw callbacks must not rebuild or clear the failure.
+	[self pixelAfterDrawing:^ {
+		[renderer drawPageAtIndex:(NSInteger)1 inRect:CGRectMake(0.0, 0.0, 1.0, 1.0)];
+	}];
+	NSError *drawError = nil;
+	BOOL drew = [renderer drawPageAtIndex:(NSUInteger)2
+								   inRect:CGRectMake(0.0, 0.0, 1.0, 1.0)
+			 withTransparentBackground:NO
+									error:&drawError];
+	XCTAssertFalse(drew);
+	XCTAssertEqualObjects(drawError, failure);
+	// Both draw entry points stay blocked before reaching the page build.
+	XCTAssertEqual(renderer.buildCalls, (NSUInteger)1);
+	// A direct build call reports the recorded sticky error and yields no page.
+	NSError *buildError = nil;
+	MADReportPageRepresentation *page = [renderer buildPageAtIndex:(NSUInteger)3
+														  context:NULL
+													   inPageRect:CGRectMake(0.0, 0.0, 1.0, 1.0)
+															 error:&buildError];
+	XCTAssertNil(page);
+	XCTAssertEqualObjects(buildError, failure);
+	XCTAssertEqualObjects(renderer.renderError, failure);
 }
 
 - (void)testSuccessfulPageDrawLeavesRenderErrorNil {
