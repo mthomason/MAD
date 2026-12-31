@@ -287,9 +287,12 @@ and `TODO.md` is never edited by agents.
   localized Refresh guidance before payload or destination changes; successful
   zero-row results export normally; populated, reviewed, legacy, session and
   verified paths are preserved; `json-report` keeps the node restriction.
-  `BUG-101` records the confirmed defect, `BUG-100` its branch fix, and the
-  Windows CI engine pin is refreshed to a tested CI-only prerelease. No
-  persistent format, D4 activation or new CI infrastructure.
+  `BUG-101` records the confirmed defect, `BUG-100` its branch fix, and
+  `BUG-102` the fresh Windows profile cache-root creation fix exposed by the
+  refreshed engine; the Windows CI engine pin is refreshed to the CI-only
+  prerelease `ci-windows-engine-7ce8b859` built from `7ce8b8599` (engine 9.1
+  r5984, earlier assets intact). No persistent format, D4 activation or new CI
+  infrastructure.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,

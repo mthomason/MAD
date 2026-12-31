@@ -417,10 +417,15 @@ cooperative cancellation/test synchronization).
   newly confirmed silent-empty defect and `BUG-100` its branch fix; the two
   Windows BUG-100 tests now assert the stable refusal before refresh, real
   output after explicit refresh, the child restriction before and after
-  refresh, a genuine zero-row control and a source-access trace control. The
-  Windows CI engine pin is refreshed to a tested CI-only prerelease built from a
-  clean commit on this branch; no persistent format, D4 writer/receipt
-  activation, legacy policy change or new CI infrastructure is introduced.
+  refresh, a genuine zero-row control and a source-access trace control.
+  `BUG-102` records the fresh Windows profile cache-root creation defect exposed
+  when the newer engine ran on a hosted runner; the Windows private-storage
+  anchor now creates a missing per-user root privately and validates an existing
+  root's ownership/final path, matching the POSIX path. The Windows CI engine
+  pin is refreshed to the CI-only prerelease `ci-windows-engine-7ce8b859` built
+  from `7ce8b8599` (engine 9.1 r5984); earlier CI assets remain intact. No
+  persistent format, D4 writer/receipt activation, legacy policy change or new
+  CI infrastructure is introduced.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in

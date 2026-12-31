@@ -351,9 +351,9 @@ procesos de la CLI (`CLI/Tests/run-cli-tests.sh`, `run-authoring-tests.sh`,
 `MADQLDocumentPersistenceTests` se ejecutan contra ese binario como parte del mismo
 traspaso. El flujo de trabajo alojado
 `.github/workflows/windows.yml` no compila el motor: descarga el `mad-windows-x64.zip`
-precompilado de la versión preliminar exclusiva de CI `ci-windows-engine-f645c14d`,
-compilada a partir del commit limpio `f645c14d98cd3ec90c9e1bba4ec3facd26c65e9b`
-(motor 9.1 r5695, protocolo de serve 2). Antes de las suites .NET, su compuerta de
+precompilado de la versión preliminar exclusiva de CI `ci-windows-engine-7ce8b859`,
+compilada a partir del commit limpio `7ce8b8599ac6aef75cf5284cdb9bf45e330012d4`
+(motor 9.1 r5984, protocolo de serve 2). Antes de las suites .NET, su compuerta de
 compatibilidad ejecuta `mad.exe serve`, compara el `protocolVersion` de `engine-info`
 con el `serve_protocol_version` de `Versions.yml` y exige `query-composition` más las
 capacidades de recuperación que invoca el cliente (`recovery-list`, `recovery-checkpoint`,
@@ -949,8 +949,8 @@ la página está presente en los seis idiomas bajo el contrato de documentación
 (`docs/project/localization/LOCALIZATION.md`). El flujo de trabajo de verificación de Windows
 (`.github/workflows/windows.yml`) prueba las suites .NET contra el
 activo `mad-windows-x64.zip` de la versión preliminar exclusiva de CI
-`ci-windows-engine-f645c14d`, compilada a partir del commit limpio
-`f645c14d98cd3ec90c9e1bba4ec3facd26c65e9b` (motor 9.1 r5695, protocolo de serve 2).
+`ci-windows-engine-7ce8b859`, compilada a partir del commit limpio
+`7ce8b8599ac6aef75cf5284cdb9bf45e330012d4` (motor 9.1 r5984, protocolo de serve 2).
 Su compuerta de compatibilidad ejecuta `mad.exe serve` (`engine-info` y
 `recovery-list`), compara el protocolo informado con `serve_protocol_version` de
 `Versions.yml` y exige `query-composition` más las capacidades de recuperación

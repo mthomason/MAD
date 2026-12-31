@@ -76,17 +76,18 @@ elevated Windows workstation (Visual Studio, MSYS2, Clang, GNUstep from source â
 see `docs/developers/build/windows.md`), so the workflow downloads the
 `mad-windows-x64.zip` asset from a release and runs the .NET suites against it.
 The pinned asset is attached to a **CI-only prerelease** at
-`https://github.com/mthomason/MAD/releases/tag/ci-windows-engine-b647e394`, not
+`https://github.com/mthomason/MAD/releases/tag/ci-windows-engine-7ce8b859`, not
 to a product release. It is a Windows verification dependency, not a product
 download; the latest stable release remains `v0.8.0`. The asset was built from
-clean commit `b647e3941d56ee6471828458cbecb48577699fed` (branch
-`fix/export-correctness-contract`, engine 9.1, revision r5980, serve protocol
-2). The earlier `ci-windows-engine-f645c14d` prerelease remains published intact
-as a superseded CI-only asset. Two values in the workflow pin that asset:
+clean commit `7ce8b8599ac6aef75cf5284cdb9bf45e330012d4` (branch
+`fix/export-correctness-contract`, engine 9.1, revision r5984, serve protocol
+2). The earlier `ci-windows-engine-b647e394` and
+`ci-windows-engine-f645c14d` prereleases remain published intact as superseded
+CI-only assets. Two values in the workflow pin that asset:
 
 ```yaml
-MAD_ENGINE_TAG: ci-windows-engine-b647e394
-MAD_ENGINE_SHA256: a36018d3d5648f90c8ea814efeb92f65d9cba9b6247b0a5049a768a29e8f390b
+MAD_ENGINE_TAG: ci-windows-engine-7ce8b859
+MAD_ENGINE_SHA256: 66288cc35eea0d63c7d4d42f369bb46dec9101c238421c9d92e9337ba781141e
 ```
 
 The checksum is verified before extraction, so a replaced, truncated, or
