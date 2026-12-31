@@ -238,6 +238,72 @@ class Harness:
         return proc, report
 
 
+class StagingSession:
+    """Test-only interactive harness process for persistent staging-ownership tests."""
+
+    def __init__(self, harness: Harness, case: Path, home: Path, spec: dict, tag: str, extra_env=None):
+        self.harness = harness
+        self.spec_path = case / f"staging-spec-{tag}.json"
+        self.report_path = case / f"staging-report-{tag}.json"
+        self.spec_path.write_text(json.dumps(spec), encoding="utf-8")
+        self.proc = subprocess.Popen(
+            [str(harness.binary), "--spec", str(self.spec_path), "--report", str(self.report_path), "--staging-session"],
+            cwd=str(case), env=harness.env(home, extra_env), stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.stderr_lines = []
+        threading.Thread(target=self._drain, daemon=True).start()
+
+    def _drain(self):
+        try:
+            for line in self.proc.stderr:
+                self.stderr_lines.append(line)
+                if len(self.stderr_lines) > 300:
+                    del self.stderr_lines[:150]
+        except Exception:
+            pass
+
+    def request(self, cmd: str, **params):
+        message = {"cmd": cmd}
+        message.update(params)
+        try:
+            self.proc.stdin.write(json.dumps(message) + "\n")
+            self.proc.stdin.flush()
+            line = self.proc.stdout.readline()
+        except Exception as exc:
+            return {"cmd": cmd, "__write_error__": str(exc), "stderr": "".join(self.stderr_lines)[-800:]}
+        if not line:
+            return {"cmd": cmd, "__empty__": "".join(self.stderr_lines)[-800:]}
+        try:
+            return json.loads(line)
+        except Exception:
+            return {"cmd": cmd, "__raw__": line[:800]}
+
+    def close(self):
+        report = {}
+        try:
+            if self.proc.poll() is None:
+                self.request("quit")
+                self.proc.wait(timeout=15)
+        except Exception:
+            try:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+            except Exception:
+                pass
+        if self.report_path.exists():
+            try:
+                report = json.loads(self.report_path.read_text(encoding="utf-8"))
+            except Exception:
+                report = {}
+        return report
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
 class ServeHarness:
     def __init__(self, harness: Harness, case: Path, home: Path, spec: dict, tag: str, extra_env=None):
         self.harness = harness
@@ -2695,6 +2761,744 @@ def section_save_promotion(mad: d3b.Mad, harness: Harness, work: Path):
 
 
 # ---------------------------------------------------------------------------
+# L: persistent-process staging ownership lifecycle
+# ---------------------------------------------------------------------------
+
+def section_staging_lifecycle(mad: d3b.Mad, harness: Harness, work: Path):
+    def stage_clean(diag: dict) -> bool:
+        return diag.get("activeStageTotal") == 0 and (diag.get("activeStageRegistrations") or {}) == {}
+
+    def stage_markers(cache: Path) -> list[str]:
+        return sorted(p.name for p in cache.iterdir() if p.name.startswith(".mad-stage-"))
+
+    def all_files_present(cache: Path, generations: list[str]) -> bool:
+        return all((cache / f"{gen}.{ext}").is_file()
+                   for gen in generations for ext in ("maddb", "mdcache"))
+
+    def no_files_present(cache: Path, generations: list[str]) -> bool:
+        return not any((cache / f"{gen}.{ext}").exists()
+                       for gen in generations for ext in ("maddb", "mdcache"))
+
+    def read_report(session: StagingSession) -> dict:
+        path = Path(session.report_path)
+        if not path.exists():
+            return {}
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    # --- Ordinary report: repeated successful publications, retention, pins and pruning ---
+    ordinary = Fixture(mad, work, "L-ordinary")
+    clean_cache(ordinary)
+    ord_steps = []
+    ord_pin = {}
+    ord_after3 = {}
+    ord_after5 = {}
+    ord_after6 = {}
+    ord_close = {}
+    with StagingSession(harness, ordinary.case, ordinary.home, {}, "L-ordinary") as session:
+        opened = session.request("open", id="ord", path=str(ordinary.doc.resolve()), writer=WRITER_A)
+        for index in range(1, 7):
+            update_source_label(ordinary, f"L_ORD_{index}")
+            resp = session.request("refresh", doc="ord")
+            receipt, errs = verify_publication(
+                ordinary, f"L-ordinary-{index}", expected_parameterized=False, expect_nodes=[])
+            record = {
+                "index": index,
+                "resp": resp,
+                "receipt": receipt,
+                "errors": errs,
+                "writer": resp.get("writerResult") or {},
+                "document": resp.get("document") or {},
+                "diagnostics": resp.get("diagnostics") or {},
+            }
+            ord_steps.append(record)
+            if index == 3:
+                gens = [r["receipt"].get("generation", "") for r in ord_steps]
+                ord_after3 = {
+                    "receiptsValid": all(not r["errors"] for r in ord_steps),
+                    "firstPruned": no_files_present(ordinary.cache, gens[:1]),
+                    "previousAndCurrentPresent": all_files_present(ordinary.cache, gens[1:3]),
+                }
+            if index == 4:
+                pin_generation = ord_steps[2]["receipt"].get("generation", "")
+                pin_resp = session.request(
+                    "pin", cache=str(ordinary.cache), generation=pin_generation, id="ord-pin")
+                ord_pin = {
+                    "resp": pin_resp,
+                    "marker": Path(pin_resp.get("pinMarkerPath") or "").is_file(),
+                    "diagnostics": pin_resp.get("diagnostics") or {},
+                    "generation": pin_generation,
+                }
+            if index == 5:
+                gens = [r["receipt"].get("generation", "") for r in ord_steps]
+                pinned = ord_pin.get("generation", "")
+                ord_after5 = {
+                    "obsoletePinnedSurvives": all_files_present(ordinary.cache, [pinned]),
+                    "previousAndCurrentPresent": all_files_present(ordinary.cache, gens[3:5]),
+                    "olderPruned": no_files_present(ordinary.cache, gens[:2]),
+                    "protectedIncludesPinnedAndCurrent": pinned in (
+                        ord_steps[4]["diagnostics"].get("protectedGenerations") or [])
+                        and gens[4] in (ord_steps[4]["diagnostics"].get("protectedGenerations") or []),
+                }
+                release_resp = session.request("release-pin", id="ord-pin")
+                release_diag = release_resp.get("diagnostics") or {}
+                ord_pin["releaseResp"] = release_resp
+                ord_pin["releaseDiagnostics"] = release_diag
+            if index == 6:
+                gens = [r["receipt"].get("generation", "") for r in ord_steps]
+                ord_after6 = {
+                    "pinnedAndObsoletePruned": no_files_present(ordinary.cache, gens[2:4]),
+                    "previousAndCurrentPresent": all_files_present(ordinary.cache, gens[4:6]),
+                    "protectedCurrentOnly": sorted(ord_steps[5]["diagnostics"].get("protectedGenerations") or [])
+                        == sorted([gens[5]]),
+                }
+        close_resp = session.request("close", doc="ord")
+        diag_after_close = session.request("diagnostics").get("diagnostics") or {}
+        ord_close = {"resp": close_resp, "diagnostics": diag_after_close}
+    ord_report = read_report(session)
+    ord_reader_proc, _ = run_reader_cli(harness, ordinary, ["result", ordinary.doc.name, "--json"],
+                                        tag="L-ord-read")
+    ord_reader = d3b.run_json(ord_reader_proc)
+    ord_gens = [r["receipt"].get("generation", "") for r in ord_steps]
+    ord_conditions = {
+        "opened": opened.get("ok") is True,
+        "sixCommitted": all(
+            r["resp"].get("ok") is True and r["writer"].get("outcome") == "committed"
+            and r["writer"].get("committed") is True and not r["errors"]
+            and r["writer"].get("generation") == r["receipt"].get("generation")
+            and r["writer"].get("publicationId") == r["receipt"].get("publicationId")
+            and r["document"].get("rootGeneration") == r["receipt"].get("generation")
+            and stage_clean(r["diagnostics"]) and not stage_markers(ordinary.cache)
+            for r in ord_steps),
+        "distinctGenerations": len(set(ord_gens)) == 6 and all(ord_gens),
+        "previousLinks": all(
+            ord_steps[i]["writer"].get("previousPublicationId") == ord_steps[i - 1]["receipt"].get("publicationId")
+            for i in range(1, 6)),
+        "after3": all(ord_after3.values()),
+        "pin": (ord_pin.get("resp", {}).get("ok") is True and ord_pin.get("marker") is True
+                and stage_clean(ord_pin.get("diagnostics") or {})
+                and ord_pin.get("generation") in (ord_pin.get("diagnostics") or {}).get("protectedGenerations", [])),
+        "after5": all(ord_after5.values()),
+        "pinRelease": (ord_pin.get("releaseResp", {}).get("ok") is True
+                       and ord_pin.get("generation") not in
+                       (ord_pin.get("releaseDiagnostics") or {}).get("protectedGenerations", [])
+                       and stage_clean(ord_pin.get("releaseDiagnostics") or {})),
+        "after6": all(ord_after6.values()),
+        "closed": (ord_close["resp"].get("ok") is True and stage_clean(ord_close["diagnostics"])
+                   and (ord_close["diagnostics"].get("protectedGenerations") or []) == []),
+        "reportBaseline": stage_clean((ord_report.get("stagingDiagnostics") or {})),
+        "reader": (ord_reader_proc.returncode == 0 and ord_reader.get("ok") is True
+                   and ord_reader.get("rows") == expected_plain_machine_rows(rows_with_first_label("L_ORD_6"))
+                   and ord_reader.get("generation") == ord_gens[-1]),
+    }
+    check("L ordinary report: six in-process publications keep staging baseline, prune obsolete generations, honor pins and restore baseline after close",
+          all(ord_conditions.values()),
+          {"failed": [k for k, v in ord_conditions.items() if not v],
+           "conditions": ord_conditions, "after3": ord_after3, "after5": ord_after5,
+           "after6": ord_after6, "pin": {k: ord_pin.get(k) for k in ("marker", "diagnostics")},
+           "close": ord_close, "reader": ord_reader.get("rows"), "gens": ord_gens})
+
+    # --- Composed report: repeated successful publications of root and node entries ---
+    composed = Fixture(mad, work, "L-composed", composed=True)
+    clean_cache(composed)
+    _, facts_c, _ = definition_facts(harness, composed, composed.doc)
+    required_nodes = sorted([str(x) for x in (facts_c.get("requiredNodeIdentifiers") or [])], key=int)
+    comp_steps = []
+    comp_pins = []
+    comp_after3 = {}
+    comp_after5 = {}
+    comp_after6 = {}
+    comp_close = {}
+    comp_final_amount = "306.00"
+    with StagingSession(harness, composed.case, composed.home, {}, "L-composed") as session:
+        opened = session.request("open", id="comp", path=str(composed.doc.resolve()), writer=WRITER_A)
+        for index in range(1, 7):
+            amount = f"{300 + index}.00"
+            if index == 6:
+                comp_final_amount = amount
+            update_composed_source(composed, amount)
+            resp = session.request("refresh", doc="comp")
+            receipt, errs = verify_publication(
+                composed, f"L-composed-{index}", expected_parameterized=False, expect_nodes=required_nodes)
+            record = {
+                "index": index,
+                "resp": resp,
+                "receipt": receipt,
+                "errors": errs,
+                "writer": resp.get("writerResult") or {},
+                "document": resp.get("document") or {},
+                "diagnostics": resp.get("diagnostics") or {},
+                "generations": all_receipt_generations(receipt),
+            }
+            comp_steps.append(record)
+            if index == 3:
+                comp_after3 = {
+                    "receiptsValid": all(not r["errors"] for r in comp_steps),
+                    "firstPruned": no_files_present(composed.cache, comp_steps[0]["generations"]),
+                    "previousAndCurrentPresent": all_files_present(
+                        composed.cache, comp_steps[1]["generations"] + comp_steps[2]["generations"]),
+                }
+            if index == 4:
+                for pin_index, generation in enumerate(comp_steps[2]["generations"]):
+                    pin_id = f"comp-pin-{pin_index}"
+                    pin_resp = session.request(
+                        "pin", cache=str(composed.cache), generation=generation, id=pin_id)
+                    comp_pins.append({
+                        "id": pin_id,
+                        "generation": generation,
+                        "resp": pin_resp,
+                        "marker": Path(pin_resp.get("pinMarkerPath") or "").is_file(),
+                        "diagnostics": pin_resp.get("diagnostics") or {},
+                    })
+            if index == 5:
+                pinned_gens = [p["generation"] for p in comp_pins]
+                comp_after5 = {
+                    "pinnedObsoleteSurvive": all_files_present(composed.cache, pinned_gens),
+                    "previousAndCurrentPresent": all_files_present(
+                        composed.cache, comp_steps[3]["generations"] + comp_steps[4]["generations"]),
+                    "olderPruned": no_files_present(
+                        composed.cache, comp_steps[0]["generations"] + comp_steps[1]["generations"]),
+                }
+                for pin in comp_pins:
+                    pin["releaseResp"] = session.request("release-pin", id=pin["id"])
+                    pin["releaseDiagnostics"] = pin["releaseResp"].get("diagnostics") or {}
+            if index == 6:
+                current_gens = comp_steps[5]["generations"]
+                comp_after6 = {
+                    "olderIncludingReleasedPinsPruned": no_files_present(
+                        composed.cache, comp_steps[2]["generations"] + comp_steps[3]["generations"]),
+                    "previousAndCurrentPresent": all_files_present(
+                        composed.cache, comp_steps[4]["generations"] + current_gens),
+                    "protectedCurrentOnly": sorted(
+                        comp_steps[5]["diagnostics"].get("protectedGenerations") or []) == sorted(current_gens),
+                }
+        close_resp = session.request("close", doc="comp")
+        diag_after_close = session.request("diagnostics").get("diagnostics") or {}
+        comp_close = {"resp": close_resp, "diagnostics": diag_after_close}
+    comp_report = read_report(session)
+    comp_reader_proc, _ = run_reader_cli(harness, composed, ["result", composed.doc.name, "--json"],
+                                         tag="L-comp-read")
+    comp_reader = d3b.run_json(comp_reader_proc)
+    comp_node_qid = str(composed.query_ids_by_name.get("invoice_rates") or "")
+    comp_node_proc, _ = run_reader_cli(
+        harness, composed, ["result", composed.doc.name, "--query", comp_node_qid, "--json"],
+        tag="L-comp-node-read")
+    comp_node = d3b.run_json(comp_node_proc)
+    comp_expected_root = [[1, comp_final_amount, "2.00", 5],
+                          [2, "250.00", "3.00", -2], [3, "50.00", "4.00", 10]]
+    comp_expected_node = [[1, comp_final_amount, "2.00"],
+                          [2, "250.00", "3.00"], [3, "50.00", "4.00"]]
+    comp_conditions = {
+        "opened": opened.get("ok") is True,
+        "requiredNodes": bool(required_nodes) and comp_node_qid != "",
+        "sixCommitted": all(
+            r["resp"].get("ok") is True and r["writer"].get("outcome") == "committed"
+            and r["writer"].get("committed") is True and not r["errors"]
+            and sorted((r["receipt"].get("nodes") or {}).keys(), key=int) == required_nodes
+            and len(r["generations"]) == 1 + len(required_nodes)
+            and stage_clean(r["diagnostics"]) and not stage_markers(composed.cache)
+            and (r["document"].get("rootGeneration") == r["receipt"].get("generation"))
+            and sorted(v.get("generation", "") for v in (r["document"].get("nodes") or {}).values())
+                == sorted((r["receipt"].get("nodes") or {})[k].get("generation", "") for k in required_nodes)
+            for r in comp_steps),
+        "distinctGenerations": len({g for r in comp_steps for g in r["generations"]}) ==
+            6 * (1 + len(required_nodes)) and all(
+                g for r in comp_steps for g in r["generations"]),
+        "previousLinks": all(
+            comp_steps[i]["writer"].get("previousPublicationId") ==
+            comp_steps[i - 1]["receipt"].get("publicationId") for i in range(1, 6)),
+        "after3": all(comp_after3.values()),
+        "pins": all(p["resp"].get("ok") is True and p["marker"] is True
+                    and stage_clean(p["diagnostics"]) for p in comp_pins),
+        "after5": all(comp_after5.values()),
+        "pinRelease": all(p["releaseResp"].get("ok") is True
+                          and stage_clean(p["releaseDiagnostics"])
+                          and p["generation"] not in
+                              (p["releaseDiagnostics"].get("protectedGenerations") or [])
+                          for p in comp_pins),
+        "after6": all(comp_after6.values()),
+        "closed": (comp_close["resp"].get("ok") is True and stage_clean(comp_close["diagnostics"])
+                   and (comp_close["diagnostics"].get("protectedGenerations") or []) == []),
+        "reportBaseline": stage_clean((comp_report.get("stagingDiagnostics") or {})),
+        "reader": (comp_reader_proc.returncode == 0 and comp_reader.get("ok") is True
+                   and comp_reader.get("rows") == comp_expected_root
+                   and comp_reader.get("generation") == comp_steps[-1]["receipt"].get("generation")),
+        "nodeReader": (comp_node_proc.returncode == 0 and comp_node.get("ok") is True
+                       and comp_node.get("rows") == comp_expected_node
+                       and comp_node.get("generation") ==
+                           ((comp_steps[-1]["receipt"].get("nodes") or {}).get(comp_node_qid) or {}).get("generation")),
+    }
+    check("L composed report: six in-process root+node publications keep staging baseline, prune all obsolete entries, honor pins and restore baseline after close",
+          all(comp_conditions.values()),
+          {"failed": [k for k, v in comp_conditions.items() if not v],
+           "conditions": comp_conditions, "after3": comp_after3, "after5": comp_after5,
+           "after6": comp_after6, "pins": [{k: p.get(k) for k in ("marker", "diagnostics")} for p in comp_pins],
+           "close": comp_close, "reader": comp_reader.get("rows"), "nodeReader": comp_node.get("rows")})
+
+    # --- Cancellation, failed preparation and failed publication release ordinary staging ownership ---
+    failure_conditions = {}
+    failure_details = {}
+    for label, writer_override, expected_reason, with_base in [
+        ("cancel", {**WRITER_A, "interlocks": [
+            {"stage": "map_prepare_before", "after": 1, "action": "cancel"}]}, "cancelled", False),
+        ("preparation", {**WRITER_A, "faults": [
+            {"stage": "preparation_begin", "reason": "injected_preparation_failure"}]},
+         "injected_preparation_failure", False),
+        ("publication", {**WRITER_A, "faults": [
+            {"stage": "receipt_rename", "reason": "injected_publication_failure"}]},
+         "injected_publication_failure", True),
+    ]:
+        fixture = Fixture(mad, work, f"L-fail-{label}")
+        clean_cache(fixture)
+        base_bytes = b""
+        base_generation = ""
+        if with_base:
+            with StagingSession(harness, fixture.case, fixture.home, {}, f"L-base-{label}") as base_session:
+                base_open = base_session.request(
+                    "open", id="base", path=str(fixture.doc.resolve()), writer=WRITER_A)
+                update_source_label(fixture, "L_BASE")
+                base_refresh = base_session.request("refresh", doc="base")
+                base_session.request("close", doc="base")
+            base_receipt = json.loads((fixture.cache / "generation.json").read_text(encoding="utf-8")) \
+                if (fixture.cache / "generation.json").exists() else {}
+            base_bytes = (fixture.cache / "generation.json").read_bytes() \
+                if (fixture.cache / "generation.json").exists() else b""
+            base_generation = base_receipt.get("generation", "")
+            failure_details[f"base-{label}"] = {
+                "open": base_open.get("ok"), "refresh": base_refresh.get("ok"),
+                "outcome": (base_refresh.get("writerResult") or {}).get("outcome"),
+            }
+        with StagingSession(harness, fixture.case, fixture.home, {}, f"L-fail-{label}") as session:
+            opened = session.request("open", id="doc", path=str(fixture.doc.resolve()), writer=writer_override)
+            update_source_label(fixture, f"L_FAIL_{label}")
+            resp = session.request("refresh", doc="doc")
+            writer_result = resp.get("writerResult") or {}
+            diagnostics = resp.get("diagnostics") or {}
+            candidate = writer_result.get("generation", "")
+            close_resp = session.request("close", doc="doc")
+            after_close = session.request("diagnostics").get("diagnostics") or {}
+            receipt_path = fixture.cache / "generation.json"
+            expected_previous = (not with_base and not receipt_path.exists()) or (
+                with_base and base_bytes and receipt_path.exists() and
+                receipt_path.read_bytes() == base_bytes)
+            candidate_files_absent = candidate == "" or no_files_present(fixture.cache, [candidate])
+            previous_survives = True if not with_base else (
+                bool(base_generation) and all_files_present(fixture.cache, [base_generation]))
+            failure_conditions[label] = {
+                "open": opened.get("ok") is True,
+                "refreshFailed": resp.get("ok") is False and writer_result.get("outcome") == "failed_before_commit"
+                    and writer_result.get("committed") is False
+                    and writer_result.get("possiblyCommitted") is False
+                    and (writer_result.get("error") or {}).get("reason") == expected_reason,
+                "noStageLeak": stage_clean(diagnostics) and stage_clean(after_close)
+                    and not stage_markers(fixture.cache),
+                "noCandidateLeftovers": candidate_files_absent
+                    and not any(p.name.startswith(".mad-receipt-") or p.name.startswith(".mad-stable-")
+                                for p in fixture.cache.iterdir()),
+                "previousState": expected_previous and previous_survives,
+                "close": close_resp.get("ok") is True,
+            }
+            failure_details[label] = {
+                "writer": writer_result, "diagnostics": diagnostics,
+                "afterClose": after_close, "files": sorted(p.name for p in fixture.cache.iterdir()),
+            }
+    failure_conditions = {k: all(v.values()) if isinstance(v, dict) else v for k, v in failure_conditions.items()}
+    check("L cancellation, failed preparation and failed publication leave no ordinary staging ownership or candidate files",
+          all(failure_conditions.values()),
+          {"failed": [k for k, v in failure_conditions.items() if not v],
+           "conditions": failure_conditions, "details": failure_details})
+
+    # --- Unconfirmed publication retains protection until safely reconciled ---
+    uncertain = Fixture(mad, work, "L-unconfirmed")
+    clean_cache(uncertain)
+    previous_path = uncertain.case / "L-unconfirmed-previous.json"
+    with StagingSession(harness, uncertain.case, uncertain.home, {}, "L-uncertain-base") as session:
+        opened_base = session.request("open", id="base", path=str(uncertain.doc.resolve()), writer=WRITER_A)
+        update_source_label(uncertain, "L_UNC_BASE")
+        base_refresh = session.request("refresh", doc="base")
+        base_receipt = json.loads((uncertain.cache / "generation.json").read_text(encoding="utf-8"))
+        previous_path.write_bytes((uncertain.cache / "generation.json").read_bytes())
+        close_base = session.request("close", doc="base")
+    base_generation = base_receipt.get("generation", "")
+    base_publication = base_receipt.get("publicationId", "")
+    unc = {}
+    with StagingSession(harness, uncertain.case, uncertain.home, {}, "L-uncertain") as session:
+        opened = session.request("open", id="doc", path=str(uncertain.doc.resolve()),
+                                 writer={**WRITER_A, "faults": [
+                                     {"stage": "receipt_rename_visible_failure", "reason": "injected_visible"}]})
+        update_source_label(uncertain, "L_UNC_B")
+        resp = session.request("refresh", doc="doc")
+        wr = resp.get("writerResult") or {}
+        diag = resp.get("diagnostics") or {}
+        visible = json.loads((uncertain.cache / "generation.json").read_text(encoding="utf-8")) \
+            if (uncertain.cache / "generation.json").exists() else {}
+        new_generation = visible.get("generation", "")
+        lease_after_initial = (uncertain.cache / f".mad-stage-{new_generation}").exists()
+        same_process_recover = session.request(
+            "recover", cache=str(uncertain.cache), stableMap=str(stable_map(uncertain)),
+            doc="doc", previousManifestPath=str(previous_path))
+        recover_diag = session.request("diagnostics").get("diagnostics") or {}
+        lease_after_recover = (uncertain.cache / f".mad-stage-{new_generation}").exists()
+        close_resp = session.request("close", doc="doc")
+        close_diag = session.request("diagnostics").get("diagnostics") or {}
+        lease_after_close = (uncertain.cache / f".mad-stage-{new_generation}").exists()
+        files_after_close = {
+            "old": all_files_present(uncertain.cache, [base_generation]),
+            "new": all_files_present(uncertain.cache, [new_generation]),
+        }
+    unc_report = read_report(session)
+    fresh_recover = recover_cache(
+        harness, uncertain, "L-uncertain-fresh-recover", doc=uncertain.doc,
+        extra={"previousManifestPath": str(previous_path)})
+    fresh_proc, fresh_rep = fresh_recover
+    lease_after_fresh = (uncertain.cache / f".mad-stage-{new_generation}").exists()
+    old_files_fresh = all_files_present(uncertain.cache, [base_generation])
+    new_files_fresh = all_files_present(uncertain.cache, [new_generation])
+    receipt_fresh = json.loads((uncertain.cache / "generation.json").read_text(encoding="utf-8")) \
+        if (uncertain.cache / "generation.json").exists() else {}
+    unc_conditions = {
+        "base": opened_base.get("ok") is True and base_refresh.get("ok") is True
+            and close_base.get("ok") is True,
+        "unconfirmed": resp.get("ok") is False
+            and wr.get("outcome") == "unconfirmed_possibly_committed"
+            and wr.get("possiblyCommitted") is True and wr.get("committed") is False
+            and (wr.get("error") or {}).get("reason") == "rename_ambiguous"
+            and visible.get("version") == 3 and visible.get("publicationId") == wr.get("publicationId")
+            and visible.get("publicationId") != base_publication
+            and not receipt_entry_files_match(uncertain.cache, visible)
+            and all_files_present(uncertain.cache, [base_generation, new_generation]),
+        "retainedProtection": (not stage_clean(diag)) and lease_after_initial
+            and new_generation in (diag.get("protectedGenerations") or []),
+        "sameProcessRecoveryPreserves": (
+            same_process_recover.get("ok") is True and same_process_recover.get("reconciled") is True
+            and (same_process_recover.get("inspection") or {}).get("publicationId") == wr.get("publicationId")
+            and lease_after_recover is True
+            and not stage_clean(recover_diag)
+            and new_generation in (recover_diag.get("protectedGenerations") or [])),
+        "closeRetainsProtection": (close_resp.get("ok") is True and lease_after_close is True
+                                   and not stage_clean(close_diag)
+                                   and files_after_close["old"] and files_after_close["new"]),
+        "reportRetainsProtection": not stage_clean(unc_report.get("stagingDiagnostics") or {}),
+        "freshRecoveryReconciles": (
+            fresh_proc.returncode == 0 and fresh_rep.get("ok") is True
+            and fresh_rep.get("reconciled") is True
+            and (fresh_rep.get("inspection") or {}).get("publicationId") == wr.get("publicationId")
+            and lease_after_fresh is False
+            and receipt_fresh.get("publicationId") == wr.get("publicationId")
+            and old_files_fresh and new_files_fresh),
+    }
+    check("L unconfirmed publication retains required staging protection in-process and after same-process recovery until fresh-process reconciliation",
+          all(unc_conditions.values()),
+          {"failed": [k for k, v in unc_conditions.items() if not v], "conditions": unc_conditions,
+           "writer": wr, "diagnostics": diag, "recover": same_process_recover,
+           "recoverDiag": recover_diag, "closeDiag": close_diag,
+           "freshRecover": fresh_rep, "newGeneration": new_generation})
+
+    # --- Composed unconfirmed publication preserves root and node staging ownership ---
+    comp_unc_f = Fixture(mad, work, "L-composed-unconfirmed", composed=True)
+    clean_cache(comp_unc_f)
+    comp_unc_prev = comp_unc_f.case / "L-composed-unconfirmed-previous.json"
+    with StagingSession(harness, comp_unc_f.case, comp_unc_f.home, {}, "L-comp-unc-base") as session:
+        opened = session.request("open", id="base", path=str(comp_unc_f.doc.resolve()), writer=WRITER_A)
+        update_composed_source(comp_unc_f, "411.00")
+        resp = session.request("refresh", doc="base")
+        base_ok = opened.get("ok") is True and resp.get("ok") is True
+        comp_unc_prev.write_bytes((comp_unc_f.cache / "generation.json").read_bytes())
+    comp_unc_base = json.loads(comp_unc_prev.read_text(encoding="utf-8"))
+    comp_unc = {}
+    with StagingSession(harness, comp_unc_f.case, comp_unc_f.home, {}, "L-comp-unc") as session:
+        opened = session.request(
+            "open", id="doc", path=str(comp_unc_f.doc.resolve()),
+            writer={**WRITER_A, "faults": [
+                {"stage": "receipt_rename_visible_failure", "reason": "injected_visible"}]})
+        update_composed_source(comp_unc_f, "422.00")
+        resp = session.request("refresh", doc="doc")
+        wr = resp.get("writerResult") or {}
+        diag = resp.get("diagnostics") or {}
+        visible = json.loads((comp_unc_f.cache / "generation.json").read_text(encoding="utf-8")) \
+            if (comp_unc_f.cache / "generation.json").exists() else {}
+        new_gens = all_receipt_generations(visible)
+        old_gens = all_receipt_generations(comp_unc_base)
+        new_active = {g: sum(int(v) for k, v in (diag.get("activeStageRegistrations") or {}).items()
+                             if k.endswith("\n" + g)) for g in new_gens}
+        markers_before = [f".mad-stage-{g}" for g in new_gens if (comp_unc_f.cache / f".mad-stage-{g}").exists()]
+        recover_resp = session.request(
+            "recover", cache=str(comp_unc_f.cache), stableMap=str(stable_map(comp_unc_f)),
+            doc="doc", previousManifestPath=str(comp_unc_prev))
+        recover_diag = session.request("diagnostics").get("diagnostics") or {}
+        markers_after_recover = [f".mad-stage-{g}" for g in new_gens
+                                 if (comp_unc_f.cache / f".mad-stage-{g}").exists()]
+        close_resp = session.request("close", doc="doc")
+        close_diag = session.request("diagnostics").get("diagnostics") or {}
+        markers_after_close = [f".mad-stage-{g}" for g in new_gens
+                               if (comp_unc_f.cache / f".mad-stage-{g}").exists()]
+        comp_unc = {
+            "open": opened.get("ok"), "resp": resp, "writer": wr, "diag": diag,
+            "visible": visible, "newGens": new_gens, "oldGens": old_gens, "newActive": new_active,
+            "markersBefore": markers_before, "recover": recover_resp, "recoverDiag": recover_diag,
+            "markersAfterRecover": markers_after_recover, "close": close_resp,
+            "closeDiag": close_diag, "markersAfterClose": markers_after_close,
+            "filesBefore": all_files_present(comp_unc_f.cache, old_gens + new_gens),
+            "filesAfterClose": all_files_present(comp_unc_f.cache, old_gens + new_gens),
+        }
+    comp_fresh_proc, comp_fresh_rep = recover_cache(
+        harness, comp_unc_f, "L-comp-unc-fresh", doc=comp_unc_f.doc,
+        extra={"previousManifestPath": str(comp_unc_prev)})
+    comp_fresh_receipt = json.loads((comp_unc_f.cache / "generation.json").read_text(encoding="utf-8")) \
+        if (comp_unc_f.cache / "generation.json").exists() else {}
+    comp_fresh_markers = [p.name for p in comp_unc_f.cache.iterdir() if p.name.startswith(".mad-stage-")]
+    comp_unc_conditions = {
+        "base": base_ok,
+        "unconfirmed": comp_unc["resp"].get("ok") is False
+            and comp_unc["writer"].get("outcome") == "unconfirmed_possibly_committed"
+            and comp_unc["writer"].get("possiblyCommitted") is True
+            and comp_unc["writer"].get("committed") is False
+            and (comp_unc["writer"].get("error") or {}).get("reason") == "rename_ambiguous"
+            and comp_unc["visible"].get("version") == 3
+            and comp_unc["visible"].get("publicationId") == comp_unc["writer"].get("publicationId")
+            and len(comp_unc["newGens"]) > 1,
+        "allEntriesProtected": (
+            comp_unc["filesBefore"]
+            and len(comp_unc["markersBefore"]) == len(comp_unc["newGens"])
+            and all(comp_unc["newActive"].get(g, 0) == 1 for g in comp_unc["newGens"])
+            and all(g in (comp_unc["diag"].get("protectedGenerations") or [])
+                    for g in comp_unc["newGens"])),
+        "sameProcessRecoveryPreserves": (
+            comp_unc["recover"].get("ok") is True and comp_unc["recover"].get("reconciled") is True
+            and (comp_unc["recover"].get("inspection") or {}).get("publicationId")
+                == comp_unc["writer"].get("publicationId")
+            and len(comp_unc["markersAfterRecover"]) == len(comp_unc["newGens"])
+            and all(comp_unc["recoverDiag"].get("activeStageRegistrations", {})
+                    .get(k, 0) >= 1 for k, v in comp_unc["recoverDiag"]
+                    .get("activeStageRegistrations", {}).items() if any(k.endswith("\n" + g)
+                                                                       for g in comp_unc["newGens"]))
+            and len(comp_unc["recoverDiag"].get("activeStageRegistrations") or {}) >= len(comp_unc["newGens"])),
+        "closeRetainsProtection": (
+            comp_unc["close"].get("ok") is True
+            and len(comp_unc["markersAfterClose"]) == len(comp_unc["newGens"])
+            and comp_unc["filesAfterClose"]),
+        "freshRecoveryReconciles": (
+            comp_fresh_proc.returncode == 0 and comp_fresh_rep.get("ok") is True
+            and comp_fresh_rep.get("reconciled") is True
+            and (comp_fresh_rep.get("inspection") or {}).get("publicationId")
+                == comp_unc["writer"].get("publicationId")
+            and comp_fresh_receipt.get("publicationId") == comp_unc["writer"].get("publicationId")
+            and comp_fresh_receipt.get("version") == 3
+            and not comp_fresh_markers
+            and all_files_present(comp_unc_f.cache, comp_unc["oldGens"] + comp_unc["newGens"])),
+    }
+    check("L composed unconfirmed publication preserves root and node leases/protection in-process until fresh-process reconciliation",
+          all(comp_unc_conditions.values()),
+          {"failed": [k for k, v in comp_unc_conditions.items() if not v],
+           "conditions": comp_unc_conditions,
+           "newActive": comp_unc["newActive"], "markersBefore": comp_unc["markersBefore"],
+           "markersAfterRecover": comp_unc["markersAfterRecover"],
+           "markersAfterClose": comp_unc["markersAfterClose"],
+           "freshMarkers": comp_fresh_markers, "freshRecover": comp_fresh_rep})
+
+    # --- Same-process recovery cannot remove an active writer's lease ---
+    active_f = Fixture(mad, work, "L-active-recovery")
+    clean_cache(active_f)
+    active_writer = {**WRITER_A, "stableMapURL": str(stable_map(active_f)), "interlocks": [
+        {"stage": "preparation_before_digest", "after": 1, "action": "run_recovery",
+         "path": str(active_f.cache), "stableMapURL": str(stable_map(active_f))},
+    ]}
+    with StagingSession(harness, active_f.case, active_f.home, {}, "L-active-recovery") as session:
+        opened = session.request("open", id="doc", path=str(active_f.doc.resolve()), writer=active_writer)
+        resp = session.request("refresh", doc="doc")
+        wr = resp.get("writerResult") or {}
+        diag = resp.get("diagnostics") or {}
+        close_resp = session.request("close", doc="doc")
+    active_report = read_report(session)
+    active_events = [e for e in (active_report.get("interlockEvents") or [])
+                     if e.get("kind") == "writer" and e.get("action") == "run_recovery"]
+    active_receipt, active_errs = verify_publication(
+        active_f, "L-active-recovery", expected_parameterized=False, expect_nodes=[])
+    active_read_proc, _ = run_reader_cli(harness, active_f, ["result", active_f.doc.name, "--json"],
+                                         tag="L-active-read")
+    active_read = d3b.run_json(active_read_proc)
+    active_conditions = {
+        "opened": opened.get("ok") is True,
+        "committed": resp.get("ok") is True and wr.get("outcome") == "committed" and not active_errs,
+        "recoveryPreservedLease": len(active_events) == 1
+            and active_events[0].get("recoveryOK") is True
+            and active_events[0].get("reconciled") is True
+            and active_events[0].get("activeLeaseBefore") is True
+            and active_events[0].get("activeLeaseAfter") is True
+            and active_events[0].get("activeFilesAfter") is True
+            and active_events[0].get("recoveryInspectionState") == "absent",
+        "baselineAfterCommit": stage_clean(diag) and not stage_markers(active_f.cache)
+            and stage_clean(active_report.get("stagingDiagnostics") or {}),
+        "reader": active_read_proc.returncode == 0 and active_read.get("ok") is True
+            and active_read.get("rows") == expected_plain_machine_rows(ROWS),
+        "close": close_resp.get("ok") is True,
+    }
+    check("L same-process recovery during an active writer preserves its lease and files, and the writer commits",
+          all(active_conditions.values()),
+          {"failed": [k for k, v in active_conditions.items() if not v],
+           "conditions": active_conditions, "events": active_events, "writer": wr,
+           "errors": active_errs, "reader": active_read.get("rows")})
+
+    # --- Direct nested staging registration: marker survives until the final release ---
+    nested_f = Fixture(mad, work, "L-nested-stage")
+    clean_cache(nested_f)
+    nested_generation = str(uuid.uuid4())
+    nested = {}
+    with StagingSession(harness, nested_f.case, nested_f.home, {}, "L-nested-stage") as session:
+        for step, cmd in [("begin1", "stage-begin"), ("begin2", "stage-begin"),
+                          ("end1", "stage-end"), ("end2", "stage-end"), ("end3", "stage-end")]:
+            nested[step] = session.request(
+                cmd, cache=str(nested_f.cache), generation=nested_generation)
+    nested_report = read_report(session)
+    nested_marker = nested_f.cache / f".mad-stage-{nested_generation}"
+    nested_conditions = {
+        "begin1": nested["begin1"].get("ok") is True and nested["begin1"].get("markerExists") is True
+            and (nested["begin1"].get("diagnostics") or {}).get("activeStageTotal") == 1
+            and nested_generation in (nested["begin1"].get("diagnostics") or {}).get("protectedGenerations", []),
+        "begin2": nested["begin2"].get("ok") is True and nested["begin2"].get("markerExists") is True
+            and (nested["begin2"].get("diagnostics") or {}).get("activeStageTotal") == 2,
+        "end1KeepsMarker": nested["end1"].get("ok") is True and nested["end1"].get("markerExists") is True
+            and (nested["end1"].get("diagnostics") or {}).get("activeStageTotal") == 1
+            and nested_generation in (nested["end1"].get("diagnostics") or {}).get("protectedGenerations", []),
+        "end2RemovesMarker": nested["end2"].get("ok") is True and nested["end2"].get("markerExists") is False
+            and not nested_marker.exists()
+            and (nested["end2"].get("diagnostics") or {}).get("activeStageTotal") == 0
+            and nested_generation not in (nested["end2"].get("diagnostics") or {}).get("protectedGenerations", []),
+        "end3Idempotent": nested["end3"].get("ok") is True and nested["end3"].get("markerExists") is False
+            and (nested["end3"].get("diagnostics") or {}).get("activeStageTotal") == 0
+            and stage_clean(nested["end3"].get("diagnostics") or {}),
+        "reportBaseline": stage_clean(nested_report.get("stagingDiagnostics") or {}),
+    }
+    check("L nested staging registrations keep the physical marker and protection until the final release",
+          all(nested_conditions.values()),
+          {"failed": [k for k, v in nested_conditions.items() if not v],
+           "conditions": nested_conditions,
+           "responses": {k: {"ok": v.get("ok"), "marker": v.get("markerExists"),
+                             "diagnostics": v.get("diagnostics")} for k, v in nested.items()}})
+
+    # --- Preview promotion: repeated in-process promotions balance staging and retain current/previous ---
+    promotion = Fixture(mad, work, "L-promotion")
+    clean_cache(promotion)
+    promo_steps = []
+    with ServeHarness(harness, promotion.case, promotion.home, writer_spec(promotion.doc), "L-promotion") as serve:
+        opened = serve.request("open", {"path": str(promotion.doc.resolve())})
+        handle = (opened.get("result") or {}).get("handle")
+        for index in range(1, 4):
+            layout = serve.request("layout-model", {"handle": handle}).get("result") or {}
+            detail = next(s for s in layout.get("sections", []) if s.get("title") == "Report Detail")
+            edit = serve.request("set-section", {"handle": handle, "section": detail["id"],
+                                                 "height": detail["height"] + index})
+            update_source_label(promotion, f"L_PROMO_{index}")
+            preview = serve.request("refresh", {"handle": handle})
+            saved = serve.request("write", {"handle": handle, "out": str(promotion.doc.resolve())})
+            receipt, errs = verify_publication(
+                promotion, f"L-promotion-{index}", expected_parameterized=False, expect_nodes=[])
+            promo_steps.append({
+                "edit": edit,
+                "preview": preview,
+                "saved": saved,
+                "receipt": receipt,
+                "errors": errs,
+                "previewGeneration": (preview.get("result") or {}).get("generation"),
+                "activeStageMarkers": stage_markers(promotion.cache),
+            })
+            if index == 3:
+                promo_final_gen = receipt.get("generation", "")
+                promo_final_publication = receipt.get("publicationId", "")
+    promo_report = read_report(serve)
+    promo_reader_proc, _ = run_reader_cli(harness, promotion, ["result", promotion.doc.name, "--json"],
+                                          tag="L-promotion-read")
+    promo_reader = d3b.run_json(promo_reader_proc)
+    promo_gens = [s["receipt"].get("generation", "") for s in promo_steps]
+    promo_conditions = {
+        "opened": opened.get("ok") is True,
+        "threePromotions": all(
+            s["edit"].get("ok") is True and s["preview"].get("ok") is True
+            and (s["preview"].get("result") or {}).get("published") is False
+            and s["saved"].get("ok") is True and (s["saved"].get("result") or {}).get("promoted") is True
+            and not (s["saved"].get("result") or {}).get("promotionError")
+            and s["receipt"].get("version") == 3 and not s["errors"]
+            and s["receipt"].get("generation") == s["previewGeneration"]
+            and not s["activeStageMarkers"]
+            for s in promo_steps),
+        "distinctPublications": len(set(s["receipt"].get("publicationId") for s in promo_steps)) == 3
+            and len(set(promo_gens)) == 3 and all(promo_gens),
+        "retention": promo_steps[2]["receipt"].get("generation") == promo_final_gen
+            and no_files_present(promotion.cache, promo_gens[:1])
+            and all_files_present(promotion.cache, promo_gens[1:3]),
+        "reportBaseline": (len(promo_report.get("writerResults") or []) == 3
+                           and all(r.get("outcome") == "committed" for r in promo_report.get("writerResults") or [])
+                           and stage_clean(promo_report.get("stagingDiagnostics") or {})),
+        "reader": (promo_reader_proc.returncode == 0 and promo_reader.get("ok") is True
+                   and promo_reader.get("rows") == expected_plain_machine_rows(
+                       rows_with_first_label("L_PROMO_3"))
+                   and promo_reader.get("generation") == promo_final_gen),
+    }
+    check("L preview promotion: three in-process promotions keep staging baseline, prune obsolete generations and preserve current/previous",
+          all(promo_conditions.values()),
+          {"failed": [k for k, v in promo_conditions.items() if not v],
+           "conditions": promo_conditions,
+           "steps": [{"preview": (s["preview"].get("result") or {}).get("generation"),
+                      "promoted": (s["saved"].get("result") or {}).get("promoted"),
+                      "errors": s["errors"]} for s in promo_steps],
+           "report": promo_report.get("stagingDiagnostics")})
+
+    # --- Shipping v1/v2 regression controls for the shared publication primitives ---
+    ship = Fixture(mad, work, "L-shipping-v12")
+    clean_cache(ship)
+    ship_steps = []
+    for index in range(1, 4):
+        update_source_label(ship, f"L_SHIP_{index}")
+        proc = mad.run(["refresh", ship.doc.name, "--json"], ship.case, ship.home)
+        receipt = json.loads((ship.cache / "generation.json").read_text(encoding="utf-8")) \
+            if (ship.cache / "generation.json").exists() else {}
+        read_proc = mad.run(["result", ship.doc.name, "--json"], ship.case, ship.home)
+        payload = d3b.run_json(read_proc)
+        ship_steps.append({
+            "refresh": proc.returncode,
+            "version": receipt.get("version"),
+            "receipt": receipt,
+            "read": read_proc.returncode,
+            "rows": payload.get("rows"),
+            "markers": stage_markers(ship.cache),
+        })
+    ship_composed = Fixture(mad, work, "L-shipping-composed", composed=True)
+    clean_cache(ship_composed)
+    update_composed_source(ship_composed, "321.00")
+    ship_comp_proc = mad.run(["refresh", ship_composed.doc.name, "--json"], ship_composed.case, ship_composed.home)
+    ship_comp_receipt = json.loads((ship_composed.cache / "generation.json").read_text(encoding="utf-8")) \
+        if (ship_composed.cache / "generation.json").exists() else {}
+    ship_comp_read_proc = mad.run(["result", ship_composed.doc.name, "--json"],
+                                  ship_composed.case, ship_composed.home)
+    ship_comp_payload = d3b.run_json(ship_comp_read_proc)
+    ship_conditions = {
+        "threeRefreshes": all(
+            s["refresh"] == 0 and s["version"] in (1, 2) and s["read"] == 0
+            and s["rows"] == expected_plain_machine_rows(rows_with_first_label(f"L_SHIP_{i + 1}"))
+            and not s["markers"]
+            and s["receipt"].get("version") in (1, 2)
+            for i, s in enumerate(ship_steps)),
+        "composed": ship_comp_proc.returncode == 0 and ship_comp_receipt.get("version") in (1, 2)
+            and ship_comp_read_proc.returncode == 0 and ship_comp_payload.get("ok") is True
+            and ship_comp_payload.get("rows") == [[1, "321.00", "2.00", 5],
+                                                  [2, "250.00", "3.00", -2],
+                                                  [3, "50.00", "4.00", 10]]
+            and not stage_markers(ship_composed.cache),
+    }
+    check("L shipping mad keeps emitting and reading v1/v2 publications across repeated ordinary and composed refreshes without staging leftovers",
+          all(ship_conditions.values()),
+          {"failed": [k for k, v in ship_conditions.items() if not v],
+           "steps": [{"refresh": s["refresh"], "version": s["version"], "read": s["read"],
+                      "markers": s["markers"]} for s in ship_steps],
+           "composed": {"refresh": ship_comp_proc.returncode,
+                        "version": ship_comp_receipt.get("version"),
+                        "read": ship_comp_read_proc.returncode,
+                        "rows": ship_comp_payload.get("rows")}})
+
+
+# ---------------------------------------------------------------------------
 # N: cache namespace stability and filesystem case policy controls
 # ---------------------------------------------------------------------------
 
@@ -3173,7 +3977,7 @@ def main():
     parser.add_argument("--harness", default=os.environ.get("MAD_HARNESS_BIN") or
                         str(Path(__file__).resolve().parents[2] / "Mac/build/mad-cli-test-hooks/mad-verified-delivery-harness"))
     parser.add_argument("--work", default=None)
-    parser.add_argument("--sections", default="NRMCFSPX",
+    parser.add_argument("--sections", default="NRMCFSPXL",
                         help="subset of section letters to run (default: all)")
     args = parser.parse_args()
     mad_bin = Path(args.mad)
@@ -3200,6 +4004,8 @@ def main():
         section_failure_cancellation(mad, harness, work)
     if "S" in sections:
         section_save_promotion(mad, harness, work)
+    if "L" in sections:
+        section_staging_lifecycle(mad, harness, work)
     if "X" in sections:
         section_scaling(mad, harness, work)
     print(f"\n{PASS} passed, {FAIL} failed")

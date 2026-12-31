@@ -1196,6 +1196,7 @@ $allObjects = New-Object System.Collections.Generic.List[string]
 # and a later normal build drops the hook copies and the test-only harness.
 $hookSensitiveObjects = @(
 	"mad_MADDocumentExecution.obj", "mad_MADOperationRefresh.obj", "mad_MADReceiptV3Writer.obj",
+	"mad_MADPublication.obj", "mad_MADReportFormatter.obj",
 	"cli_MADCLIPublication.obj", "cli_MADCLIReportCommands.obj", "cli_MADCLIVerifiedDelivery.obj",
 	"cli_MADCLIServe.obj", "cli_MADCLIParser.obj", "harness_MADVerifiedDeliveryHarness.obj"
 )

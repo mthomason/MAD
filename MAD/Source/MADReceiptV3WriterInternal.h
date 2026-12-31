@@ -57,8 +57,13 @@ FOUNDATION_EXPORT MADReceiptV3CapturedExecution * _Nullable
 /// Publishes already-staged root and node results through the receipt-v3
 /// writer with captured `provenance`.  The caller has checked supersession,
 /// holds the document publication gate and pins, and performs in-memory
-/// installation from the returned result.  `resultOut` is populated for a
-/// confirmed, failed (before commit), or unconfirmed outcome.
+/// installation from the returned result.  For an ordinary refresh the caller
+/// owns the active staging registrations for every entry until publication
+/// succeeds or the caller discards the staging; the writer validates those
+/// leases under the publication lock and never releases caller-owned leases
+/// itself.  Promotion creates and releases its own target-cache leases.
+/// `resultOut` is populated for a confirmed, failed (before commit), or
+/// unconfirmed outcome.
 FOUNDATION_EXPORT BOOL MADReceiptV3WriterPublishStagedResult(id<MADDocumentDataProtocol> document,
 															   NSURL *cacheDirectory,
 															   NSURL *stableMapURL,
@@ -77,6 +82,12 @@ FOUNDATION_EXPORT MADDocumentExecution * _Nullable MADReceiptV3WriterExecutionFo
 #if defined(MAD_TEST_HOOKS)
 /// Test-only barrier invoked before recovery acquires the publication lock.
 FOUNDATION_EXPORT void MADReceiptV3WriterSetRecoveryInterlock(void (^ _Nullable block)(NSString *stage, NSUInteger attempt));
+
+/// Test-only inspection of in-process staging registrations and protected
+/// generations.  Compiled only in explicit MAD_TEST_HOOKS builds; never a
+/// shipping symbol or public header contract.
+FOUNDATION_EXPORT NSDictionary<NSString *, NSNumber *> *MADPublicationActiveStageRegistrationsForTesting(void);
+FOUNDATION_EXPORT NSArray<NSString *> *MADPublicationProtectedGenerationsForTesting(void);
 #endif
 
 NS_ASSUME_NONNULL_END

@@ -430,6 +430,19 @@ if (NOT MAD_TEST_HOOKS)
 	# Internal receipt-v3 writer headers are compiled and exposed only by the
 	# explicit test-hooks build.
 	list(FILTER _mad_headers EXCLUDE REGEX "/MADReceiptV3Writer(Internal)?[.]h$")
+	# Reconfiguring the same build directory from MAD_TEST_HOOKS=ON to OFF must
+	# not leave the test-only header symlinks, compiled writer objects or
+	# harness executable behind.
+	foreach (_writer_header IN ITEMS "MADReceiptV3Writer.h" "MADReceiptV3WriterInternal.h")
+		file(REMOVE "${SHIM_DIR}/MAD/${_writer_header}")
+	endforeach()
+	file(REMOVE "${CMAKE_BINARY_DIR}/mad-verified-delivery-harness")
+	file(REMOVE_RECURSE "${CMAKE_BINARY_DIR}/CMakeFiles/mad-verified-delivery-harness.dir")
+	file(GLOB_RECURSE _stale_writer_objects
+		"${CMAKE_BINARY_DIR}/CMakeFiles/mad.dir/*MADReceiptV3Writer.m.o*")
+	if (_stale_writer_objects)
+		file(REMOVE ${_stale_writer_objects})
+	endif()
 endif()
 foreach (_mad_header IN LISTS _mad_headers)
 	get_filename_component(_mad_header_name "${_mad_header}" NAME)

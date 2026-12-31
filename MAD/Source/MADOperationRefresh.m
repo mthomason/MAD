@@ -1427,10 +1427,14 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 
 	NSError *commitError = nil;
 	if (![self commitStagedPublicationWithError: &commitError]) {
+		BOOL preserveRollback = [commitError.userInfo[@"MADCLIPublicationRollbackFailed"] boolValue];
 		NSError *pendingCleanup = [document discardPendingResult: pending];
 		_stagingDiscarded = YES;
-		NSMutableArray<NSError *> *cleanup = [NSMutableArray arrayWithArray:
-			[self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]]];
+		NSMutableArray<NSError *> *cleanup = [NSMutableArray array];
+		if (!preserveRollback) {
+			[cleanup addObjectsFromArray:
+				[self registerCleanupErrors: [self discardIntermediateResults: resultsByIdentifier]]];
+		}
 		[self recordCleanupError: pendingCleanup into: cleanup];
 		if (commitError != nil && MADOperationRefreshIsCancellationError(commitError)) {
 			[self finishCancelledWithCleanup: cleanup];

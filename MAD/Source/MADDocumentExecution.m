@@ -60,6 +60,8 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 @interface MADDocumentExecution ()
 - (nullable NSError *)executionErrorWithCode:(MADDocumentExecutionErrorCode)code message:(NSString *)message;
 - (void)releaseInstalledPins;
+- (void)releaseStagedOwnershipForResult:(MADDataResult *)result
+								  nodes:(nullable NSDictionary<NSNumber *, MADDataResult *> *)nodes;
 @end
 
 @implementation MADDocumentExecution
@@ -654,6 +656,7 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 			self->_currentPublicationManifest = committedManifest;
 			installed = YES;
 			[self->_publicationStateLock unlock];
+			[self releaseStagedOwnershipForResult:pendingResult nodes:nodeResults];
 			if (didCommit != NULL) didCommit(cacheDirectory, pendingResult.identifier);
 		} else {
 			if (publishError == nil) publishError = v3Error ?: v3Result.error;
@@ -754,6 +757,20 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	for (MADPublicationPin *pin in oldNodePins.allValues) [pin releasePin];
 	[oldRootPin releasePin];
 	return YES;
+}
+
+- (void)releaseStagedOwnershipForResult:(MADDataResult *)result
+								  nodes:(nullable NSDictionary<NSNumber *, MADDataResult *> *)nodes {
+	if (result == nil) return;
+	NSMutableSet<NSString *> *generations = [NSMutableSet set];
+	if (result.identifier.length > 0) [generations addObject:result.identifier];
+	for (MADDataResult *node in nodes.allValues) {
+		if (node.identifier.length > 0) [generations addObject:node.identifier];
+	}
+	NSURL *cacheDirectory = self.cacheDirectory;
+	for (NSString *generation in generations) {
+		MADPublicationEndStaging(cacheDirectory, generation);
+	}
 }
 
 - (void)preserveStagedFilesForResult:(MADDataResult *)pending

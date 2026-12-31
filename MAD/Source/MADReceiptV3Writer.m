@@ -651,11 +651,6 @@ static BOOL MADV3LeasePathOwned(NSURL *cacheDirectory, NSString *generation) {
 	return YES;
 }
 
-static void MADV3ReleaseOwnedLease(NSURL *cacheDirectory, NSString *generation) {
-	if (!MADV3LeasePathOwned(cacheDirectory, generation)) return;
-	MADPublicationEndStaging(cacheDirectory, generation);
-}
-
 static BOOL MADV3GenerationIsActiveInProcess(NSString *generation) {
 	return generation.length > 0 &&
 		[MADRefreshProtectedGenerationIdentifiers() containsObject:generation];
@@ -670,7 +665,11 @@ static void MADV3ReleaseOwnedOrphanLease(NSURL *cacheDirectory, NSString *genera
 	MADPublicationEndStaging(cacheDirectory, generation);
 }
 
-static BOOL MADV3BeginOwnedLease(NSURL *cacheDirectory, NSString *generation, NSError **error) {
+static BOOL MADV3BeginOwnedLease(NSURL *cacheDirectory,
+								 NSString *generation,
+								 BOOL *outAcquired,
+								 NSError **error) {
+	if (outAcquired != NULL) *outAcquired = NO;
 	if (MADPublicationDirectoryIsUnpublished(cacheDirectory)) return YES;
 	NSError *leaseError = nil;
 	if (!MADPublicationBeginStaging(cacheDirectory, generation, &leaseError)) {
@@ -680,6 +679,7 @@ static BOOL MADV3BeginOwnedLease(NSURL *cacheDirectory, NSString *generation, NS
 		}
 		return NO;
 	}
+	if (outAcquired != NULL) *outAcquired = YES;
 	return YES;
 }
 
@@ -1067,6 +1067,7 @@ static BOOL MADV3ResolveTargetParameterIdentity(id<MADDocumentDataProtocol> docu
 @property (nonatomic, copy) NSString *mapSha256;
 @property (nonatomic) BOOL rowCreatedByWriter;
 @property (nonatomic) BOOL mapCreatedByWriter;
+@property (nonatomic) BOOL leaseAcquired;
 @end
 
 @implementation MADV3StagedEntry
@@ -1878,9 +1879,9 @@ static BOOL MADV3PrepareAttempt(MADV3Attempt *attempt, NSError **error) {
 			return NO;
 		}
 		if (attempt.promotion) {
-			if (!MADV3BeginOwnedLease(attempt.cacheDirectory, entry.generation, error)) return NO;
-		} else {
-			if (!MADV3BeginOwnedLease(attempt.cacheDirectory, entry.generation, error)) return NO;
+			BOOL acquired = NO;
+			if (!MADV3BeginOwnedLease(attempt.cacheDirectory, entry.generation, &acquired, error)) return NO;
+			entry.leaseAcquired = acquired;
 		}
 		MADV3Interlock(config, @"finalize_row_before_close");
 		if (MADV3Fault(config, @"finalize_row_before_close", error)) return NO;
@@ -2446,6 +2447,15 @@ static BOOL MADV3CommitAttempt(MADV3Attempt *attempt, NSError **error) {
 
 #pragma mark - Failure cleanup
 
+static void MADV3ReleaseAcquiredPromotionLeases(MADV3Attempt *attempt) {
+	if (!attempt.promotion) return;
+	for (MADV3StagedEntry *entry in attempt.entries) {
+		if (!entry.leaseAcquired) continue;
+		entry.leaseAcquired = NO;
+		MADPublicationEndStaging(attempt.cacheDirectory, entry.generation);
+	}
+}
+
 static void MADV3CleanupUncommittedCandidate(MADV3Attempt *attempt) {
 	for (MADV3StagedEntry *entry in attempt.entries) [entry closeDescriptors];
 	MADV3BaseState *current = MADV3CaptureBaseState(attempt.cacheDirectory);
@@ -2461,14 +2471,16 @@ static void MADV3CleanupUncommittedCandidate(MADV3Attempt *attempt) {
 	}
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (MADV3StagedEntry *entry in attempt.entries) {
-		if (entry.generation.length == 0 || [protected containsObject:entry.generation]) continue;
-		for (NSString *path in @[entry.mapPath ?: @"", entry.rowPath ?: @""]) {
-			if (path.length == 0) continue;
-			MADV3FileIdentity identity = MADV3IdentityFromPathNoFollow(path);
-			if (identity.valid && identity.regular) [fileManager removeItemAtPath:path error:NULL];
+		if (entry.generation.length == 0) continue;
+		if (![protected containsObject:entry.generation]) {
+			for (NSString *path in @[entry.mapPath ?: @"", entry.rowPath ?: @""]) {
+				if (path.length == 0) continue;
+				MADV3FileIdentity identity = MADV3IdentityFromPathNoFollow(path);
+				if (identity.valid && identity.regular) [fileManager removeItemAtPath:path error:NULL];
+			}
 		}
-		MADV3ReleaseOwnedLease(attempt.cacheDirectory, entry.generation);
 	}
+	MADV3ReleaseAcquiredPromotionLeases(attempt);
 }
 
 #pragma mark - Post-commit maintenance
@@ -2609,9 +2621,6 @@ static void MADV3PerformMaintenance(MADV3Attempt *attempt) {
 		[attempt.maintenanceWarnings addObject:@"maintenance_lock_failed"];
 		if (stableTempPath != nil) [[NSFileManager defaultManager] removeItemAtPath:stableTempPath error:NULL];
 	}
-	for (MADV3StagedEntry *entry in attempt.entries) {
-		MADV3ReleaseOwnedLease(attempt.cacheDirectory, entry.generation);
-	}
 	attempt.result.maintenanceWarnings = [attempt.maintenanceWarnings copy];
 	attempt.result.maintenancePending = attempt.maintenanceWarnings.count > 0;
 }
@@ -2666,6 +2675,7 @@ static BOOL MADV3ExecuteAttempt(MADV3Attempt *attempt, MADReceiptV3WriterResult 
 		} @catch (NSException *exception) {
 			[attempt.maintenanceWarnings addObject:@"maintenance_exception"];
 		}
+		MADV3ReleaseAcquiredPromotionLeases(attempt);
 		result.maintenanceWarnings = [attempt.maintenanceWarnings copy];
 		result.maintenancePending = attempt.maintenanceWarnings.count > 0;
 	} else if (result.outcome == MADReceiptV3WriterOutcomeUnconfirmedPossiblyCommitted) {
