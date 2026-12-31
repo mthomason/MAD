@@ -481,7 +481,33 @@ cooperative cancellation/test synchronization).
   CLI/serve regressions R1.0A 535/0/0, R1.0B 457/0, D3B 205/0/0, D3C 141/0/0
   and export 254/0; BUG-107 base-versus-candidate comparison shows the same
   pre-existing OWNER RIGHTS failure and normal-workspace pass on both engines
-  with permissions unchanged.
+  with permissions unchanged. The second PR #164 staging-lifecycle corrective
+  pass (`702cd2c5d1bd053ffffdc19abd59e5b8b7dce110`) removes duplicate writer
+  staging registration for ordinary/composed refresh (callers own the lease;
+  `MADDocumentExecution` releases root/node ownership after confirmed v3
+  install; promotion owns/releases target leases with an explicit acquired
+  flag; composed uncertain commits preserve node staging), makes
+  `MADPublicationEndStaging` keep the physical marker and protection until the
+  final nested release, and cleans stale writer header symlinks, harness and
+  objects when switching a Linux build directory from `MAD_TEST_HOOKS=ON` to
+  shipping (and includes the hook-gated publication/formatter objects in the
+  Windows hook-build cache cleanup). Persistent-process section `L` tests cover ordinary/composed
+  successive publications, pins, pruning without restart, cancellation/failed
+  preparation/failed publication, unconfirmed ordinary/composed/promotion
+  retention, active-writer same-process recovery, nested staging, repeated
+  preview promotion and shipping v1/v2 controls; `BUG-109` and `BUG-110`
+  record the fixes pending merge. Verification at `702cd2c5d`: macOS
+  `NRMCFSPL` 133/0 (1 mount-fixture skip), macOS/iOS `MADTests` 1029/0 and
+  1099/0, Linux clean shipping `ctest` 138/138, Linux privileged `NRMCFSPL`
+  135/0, Linux ASan/UBSan `NRMCFSL` 127/0 clean, Linux unit `MADReceiptV3Tests`
+  17/4,063/0, Linux host-mount regressions R1.0A 535/0/0, R1.0B 457/0, D3B
+  205/0/0, D3C 141/0/0, export 254/0, and Linux hook→shipping build switch
+  headers/harness/objects/symbols clean; Windows final-source shipping/native
+  build 138 executables/0 failures (137 suites, 1,733 tests, 13 needs, 56
+  skips, 0 failed), D4 `RMCFSL` 120/0 + documented `fcntl` skip, small scaling
+  5/0, isolation `P` 7/0 + Linux-only link skip, regressions R1.0A 535/0/0,
+  R1.0B 457/0, D3B 205/0/0, D3C 141/0/0, export 254/0, and hook→shipping
+  cache switch-back removing harness/marker with no writer/diagnostics strings.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in
