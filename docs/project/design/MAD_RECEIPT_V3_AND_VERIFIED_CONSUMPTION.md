@@ -2291,11 +2291,13 @@ snapshot.
 
 On branch `feat/r10d4-receipt-v3-writer` (base merged master
 `82eb191ad0b2633e9c34e00c13e7c53f229c8264`, which includes PR #163;
-implementation commit `8dca369d4ba121089cc676edb6d08c8a476bc591`;
-review-ready, not merged), the internal receipt-v3 writer and publication
-commit lifecycle are implemented under the owner's approval of DESIGN-014
-§11 items 1, 4 and 7 only. No persistent wire/storage schema, public response
-field, native UI workflow or production activation is changed.
+implementation commit `8dca369d4ba121089cc676edb6d08c8a476bc591`; test-only
+harness portable-sleep fix `0cdd60777`; Windows local source path
+canonicalization `b0e9c7f9ea888eb21d392fb624e492c6e1187170`; review-ready, not
+merged), the internal receipt-v3 writer and publication commit lifecycle are
+implemented under the owner's approval of DESIGN-014 §11 items 1, 4 and 7
+only. No persistent wire/storage schema, public response field, native UI
+workflow or production activation is changed.
 
 - **Writer and capture.** `MAD/Source/MADReceiptV3Writer.{h,m}` and
   `MADReceiptV3WriterInternal.h` implement the internal writer.
@@ -2358,7 +2360,14 @@ field, native UI workflow or production activation is changed.
   numbers decoded as floating `NSNumber` values were rejected by publication
   marker parsing and v3 receipt classification; exact integral representations
   are now accepted for marker/receipt routing while strict canonical receipt
-  parsing still validates integer syntax and bytes.
+  parsing still validates integer syntax and bytes. `BUG-106`: equivalent
+  Windows local SQLite path spellings (forward versus backslash separators and
+  drive-letter case) produced different D3C source-context digests and opaque
+  source identities; canonical local-path normalization in
+  `MADExecutionDefinition` now yields one identity. Test-only harness updates
+  replace POSIX-only `usleep` with portable `NSThread` sleeping and route
+  spawned writer output through files with UTF-8 test streams so Windows pipe
+  buffers and console encodings cannot deadlock interlocks or diagnostics.
 - **Acceptance evidence.** Independent acceptance tests in
   `CLI/Tests/run-result-integrity-r10d4-tests.py` compute canonical receipt
   bytes, metadata digests, parameter declaration/value HMACs, map/row
@@ -2371,8 +2380,11 @@ field, native UI workflow or production activation is changed.
   `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1`) sections NRMCFSP pass 100/0
   with no sanitizer findings. Shared `MADReceiptV3Tests` writer configuration/
   inspection/recovery coverage passes on Linux (17 tests, 4,063 checks),
-  native macOS `MADTests` passes 1,030 tests/0 failures and iOS Simulator
-  `MADTests` passes 1,100 tests/0 failures. Full multi-GB scaling on Apple M4
+  native macOS `MADTests` passes 1,030 tests/0 failures, iOS Simulator
+  `MADTests` passes 1,100 tests/0 failures and the native macOS app smoke test
+  reports 80 PASS/0 FAIL. The clean Linux full gate (`./Linux/build.sh` from
+  head `2c3e63488`) passes 138/138 ctest tests with 0 failures (9 existing
+  documented NEED skips). Full multi-GB scaling on Apple M4
   (10-core, 16 GiB, macOS 26.7.5) with 135,000 rows and 2,350,178,304-byte row
   files measured preparation 1.219–1.259 s, lock wait 0.32 ms, lock hold
   1.92–2.03 ms and peak RSS 37,248–37,280 KiB across two runs; a paused

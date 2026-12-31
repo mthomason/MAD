@@ -431,8 +431,8 @@ cooperative cancellation/test synchronization).
 
 - **R1.0D4 internal receipt-v3 writer and publication lifecycle (review-ready
   on branch `feat/r10d4-receipt-v3-writer`; base merged master `82eb191ad`,
-  which includes PR #163; implementation commit `8dca369d4`; PR open, not
-  merged).** The internal engine writer is reached at real refresh, session
+  which includes PR #163; implementation commit `8dca369d4`; tested source
+  `b0e9c7f9e`; PR open, not merged).** The internal engine writer is reached at real refresh, session
   preview/save and promotion entry points only through the test-only compiled
   `mad-verified-delivery-harness` trusted provider; shipping builds still
   emit/read v1/v2 and refuse v3 without fallback and expose no selector,
@@ -450,7 +450,8 @@ cooperative cancellation/test synchronization).
   only. `BUG-104` records the directory-first case-probe fix resolving the
   R1.0B host-mount preview-promotion discrepancy; `BUG-105` records GNUstep
   integral JSON marker/receipt parsing (v3 paths also generate canonical
-  RFC 4122 v4 identifiers). Public activation, shipping v3 reader coverage,
+  RFC 4122 v4 identifiers); `BUG-106` records Windows local source-path
+  canonicalization for D3C source-context identity. Public activation, shipping v3 reader coverage,
   safe rendering/verified bypass, invalid-result withdrawal, context/legacy
   policy and platform gaps remain outstanding. Evidence is in the PR, its
   sanitized artifacts and the private engineering review.
