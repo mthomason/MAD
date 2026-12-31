@@ -54437,6 +54437,48 @@
         }
       }
     },
+    "The publication committed but its in-memory manifest could not be established; refresh the report.": {
+      "comment": "Publication failure when the committed manifest is unavailable.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Veröffentlichung wurde übernommen, aber ihr Manifest im Arbeitsspeicher konnte nicht ermittelt werden; aktualisieren Sie den Bericht."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The publication committed but its in-memory manifest could not be established; refresh the report."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La publicación se confirmó, pero no se pudo establecer su manifiesto en memoria; actualice el informe."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開は確定しましたが、メモリ内のマニフェストを確立できませんでした。レポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A publicação foi confirmada, mas seu manifesto em memória não pôde ser estabelecido; atualize o relatório."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发布已提交，但无法确定其内存中的清单；请刷新报告。"
+          }
+        }
+      }
+    },
     "The refreshed result could not be published with complete execution evidence.": {
       "comment": "Publication failure when execution evidence cannot be captured.",
       "extractionState": "manual",
