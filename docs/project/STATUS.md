@@ -5,7 +5,7 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-30. **Integrated master at this date:** `db55984a4` (PR #162 merged R1.0D3E at `db55984a4`; PR #161 merged CI diagnostics at `250eb7e92`; PR #160 merged designer test reliability at `be8681ffb`; PR #159 merged Compressor lock ownership at `8000e7099`; PR #158 merged the TSV report exporter at `5a3a61d36`; PR #156 merged R1.0D3D native selection and verified data export at `4d6bb8bc1`; PR #152 merged the maintainer wishlist views/refresh and continuity notes at `0c090a379` from reviewed head `d1fd29af8`; PR #151 merged the R1.0D3A internal shared verified-result availability observation and consumption work at `bfae2a299`; PR #148 merged the R1.0D2B internal verified-result ownership and SQLite connection work at `301be271e`; PR #150 merged an unrelated issue-chooser configuration at `6412be583`; PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
+**Snapshot date:** 2026-12-31. **Integrated master at this date:** `82eb191ad` (PR #163 merged export correctness and Windows alignment at `82eb191ad`; PR #162 merged R1.0D3E at `db55984a4`; PR #161 merged CI diagnostics at `250eb7e92`; PR #160 merged designer test reliability at `be8681ffb`; PR #159 merged Compressor lock ownership at `8000e7099`; PR #158 merged the TSV report exporter at `5a3a61d36`; PR #156 merged R1.0D3D native selection and verified data export at `4d6bb8bc1`; PR #152 merged the maintainer wishlist views/refresh and continuity notes at `0c090a379` from reviewed head `d1fd29af8`; PR #151 merged the R1.0D3A internal shared verified-result availability observation and consumption work at `bfae2a299`; PR #148 merged the R1.0D2B internal verified-result ownership and SQLite connection work at `301be271e`; PR #150 merged an unrelated issue-chooser configuration at `6412be583`; PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
 R1.0D1.5 Architecture Decision Records and independent receipt
 conformance fixtures; PR #143 merged R1.0D1 shared streaming SHA-256 and
 revision-3 design clarifications; PR #142 merged the R1.0C
@@ -429,6 +429,32 @@ cooperative cancellation/test synchronization).
   persistent format, D4 writer/receipt activation, legacy policy change or new
   CI infrastructure is introduced.
 
+- **R1.0D4 internal receipt-v3 writer and publication lifecycle (review-ready
+  on branch `feat/r10d4-receipt-v3-writer`; base merged master `82eb191ad`,
+  which includes PR #163; implementation commit `8dca369d4`; PR open, not
+  merged).** The internal engine writer is reached at real refresh, session
+  preview/save and promotion entry points only through the test-only compiled
+  `mad-verified-delivery-harness` trusted provider; shipping builds still
+  emit/read v1/v2 and refuse v3 without fallback and expose no selector,
+  environment variable, preference or command option. It captures execution
+  provenance at production, stages privately under leases, prepares and
+  streams whole-file digests outside the publication lock, revalidates
+  ownership/base/definition/parameters/context/source/nodes under a short lock,
+  finalizes `publishedAt`/`metadataSha256` immediately before atomic receipt
+  replacement, distinguishes failed-before-commit, unconfirmed-possible-commit
+  and committed-with-maintenance-warnings outcomes, reconciles auxiliary state
+  against authoritative receipt identity without rollback, and supports
+  inspection/restart recovery and preview promotion (new publication identity/
+  time preserving execution identity/time, no silent re-execution).
+  Owner-approved DESIGN-014 §11 items 1, 4 and 7 apply to this internal scope
+  only. `BUG-104` records the directory-first case-probe fix resolving the
+  R1.0B host-mount preview-promotion discrepancy; `BUG-105` records GNUstep
+  integral JSON marker/receipt parsing (v3 paths also generate canonical
+  RFC 4122 v4 identifiers). Public activation, shipping v3 reader coverage,
+  safe rendering/verified bypass, invalid-result withdrawal, context/legacy
+  policy and platform gaps remain outstanding. Evidence is in the PR, its
+  sanitized artifacts and the private engineering review.
+
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in
   the merged fact above; no further D3B work is open.
@@ -496,12 +522,14 @@ cooperative cancellation/test synchronization).
   (base `02ac9a19b`; internal/test-only provider, no public v3 activation); R1.0D3E open the last successful local
   result merged in PR #162 at `db55984a4` (base `250eb7e92`; existing verified
   cache rendering on all native viewers, no public v3 activation);
-  export correctness and Windows alignment review-ready on
-  `fix/export-correctness-contract` (base `db55984a4`; deterministic direct
-  result-export eligibility and refreshed CI engine pin); R1.0D3 remaining
-  native consumption and
-  public activation prerequisites;
-  R1.0D4 gated writer/commit activation; R1.0D5 derived layout identity and
+  export correctness and Windows alignment merged in PR #163 at `82eb191ad`
+  (base `db55984a4`; deterministic direct result-export eligibility and
+  refreshed CI engine pin); R1.0D4 internal receipt-v3 writer/publication
+  lifecycle review-ready on `feat/r10d4-receipt-v3-writer` (base `82eb191ad`;
+  internal/test-only harness, no public v3 activation); R1.0D3 remaining
+  native consumption and public activation prerequisites; R1.0D4 activation
+  remains gated on shipping reader coverage, safe rendering/verified bypass,
+  invalid-result withdrawal, context/legacy policy and platform closure; R1.0D5 derived layout identity and
   safe withdrawal; R1.0D publication content integrity implementation
   (`BUG-073`, `BUG-079`, `BUG-080`); R1.0E pinned verification and durability/
   performance acceptance bounded around credible failures (`DEBT-016`,

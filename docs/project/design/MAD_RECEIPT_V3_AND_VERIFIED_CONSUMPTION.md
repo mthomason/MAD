@@ -2287,6 +2287,109 @@ test-only follow-up (`8f2ffca`) additionally verifies absent-destination and
 sentinel/staging cleanup for warm cancellation on descriptor and private
 snapshot.
 
+### 7.7 R1.0D4 internal writer and publication commit lifecycle (2026-12-31)
+
+On branch `feat/r10d4-receipt-v3-writer` (base merged master
+`82eb191ad0b2633e9c34e00c13e7c53f229c8264`, which includes PR #163;
+implementation commit `8dca369d4ba121089cc676edb6d08c8a476bc591`;
+review-ready, not merged), the internal receipt-v3 writer and publication
+commit lifecycle are implemented under the owner's approval of DESIGN-014
+§11 items 1, 4 and 7 only. No persistent wire/storage schema, public response
+field, native UI workflow or production activation is changed.
+
+- **Writer and capture.** `MAD/Source/MADReceiptV3Writer.{h,m}` and
+  `MADReceiptV3WriterInternal.h` implement the internal writer.
+  `MADDocumentExecution` captures an immutable `MADReceiptV3CapturedExecution`
+  when a result is produced (root and required node generations, document URL,
+  document revision SHA-256, D3C definition/context/source snapshots, effective
+  typed parameter declaration/fingerprint, fresh execution ID and UTC
+  `executedAt`); complete evidence is required for published results and
+  unavailable/inconsistent evidence refuses before publication. Session
+  previews retain the snapshot for save-time promotion.
+- **Private staging and outside-lock preparation.** Each staged generation is
+  written under a live staging lease; row SQLite connections are closed,
+  WAL/journals checkpointed and sidecars refused, row and retained-map files
+  are synced, and retained maps carry `madPublication` markers. Preparation
+  copies/maps as required, holds owned read-only descriptors and file
+  identities, streams exact lengths and SHA-256 digests with bounded buffers
+  and cooperative cancellation, and builds/validates the provisional receipt
+  template outside the shared publication lock.
+- **Commit authority.** Under the short shared publication lock the writer
+  revalidates the expected base receipt or absence, ownership/file identities/
+  sidecars, lease presence, generation/publication-ID uniqueness, execution
+  definition, trusted context/source identities, effective typed parameters,
+  document commit validation, required node completeness and candidate bytes;
+  it finalizes `publishedAt` and `metadataSha256` immediately before durable
+  atomic replacement of `generation.json`. Outcomes distinguish
+  `failed_before_commit` (previous publication/absence remains authoritative),
+  `unconfirmed_possibly_committed` (new receipt may be visible; inspect/
+  recover, never report nothing published) and `committed` (maintenance
+  warnings do not roll back). Commit-attempt `publishedAt` is separate from
+  execution `executedAt`.
+- **Post-commit maintenance and recovery.** Stable compatibility map, format
+  marker, telemetry sidecar and pruning are reconciled only after re-reading
+  the authoritative receipt and confirming its publication ID and metadata
+  digest under the lock; a delayed maintenance pass after a newer publication
+  is superseded and never overwrites newer state. `MADReceiptV3WriterInspectCache`
+  classifies absent/legacy/valid-v3/invalid-modern state without modifying
+  files or contacting sources; `MADReceiptV3WriterRecoverCache` refuses invalid
+  modern state without modification, never rolls back a confirmed receipt,
+  removes only dead owned leases/temporaries, and restores auxiliary state
+  from the receipt. `MADReceiptV3WriterPromoteCapturedResult` implements §7
+  preview promotion: a distinct publication ID/commit time, preserved
+  execution ID/`executedAt`/definition/context/parameter facts with target
+  cache parameter key re-fingerprinting, no re-execution, explicit refresh when
+  provenance is missing, and refusal for Save As (different path).
+- **Test-only boundary and production isolation.** Configurations and trusted
+  synthetic identity fixtures are attached only by the test-only compiled
+  `mad-verified-delivery-harness` provider (`MADCLIAttachReceiptV3WriterConfiguration`
+  bridges the optional provider at document open/create/Save As and promotion);
+  shipping `mad` passes no provider, keeps writing/reading v1/v2 receipts,
+  refuses v3 without fallback and exposes no option, environment variable,
+  preference or runtime switch. Test configurations also make v3 generation
+  tokens canonical lowercase RFC 4122 v4 identifiers via platform secure random
+  bytes (GNUstep `NSUUID` is not RFC 4122 v4).
+- **Branch defect corrections.** `BUG-104`: `MADDocumentStoreVolumeIsCaseInsensitive`
+  now probes stable directory components before falling back to file-component
+  probing, resolving the R1.0B host-mount preview-promotion discrepancy where a
+  stale alternate-case dentry after same-path atomic replacement changed the
+  cache namespace hash; independent case-insensitive/case-sensitive controls
+  confirm folding and namespace stability. `BUG-105`: GNUstep JSON integral
+  numbers decoded as floating `NSNumber` values were rejected by publication
+  marker parsing and v3 receipt classification; exact integral representations
+  are now accepted for marker/receipt routing while strict canonical receipt
+  parsing still validates integer syntax and bytes.
+- **Acceptance evidence.** Independent acceptance tests in
+  `CLI/Tests/run-result-integrity-r10d4-tests.py` compute canonical receipt
+  bytes, metadata digests, parameter declaration/value HMACs, map/row
+  integrity, mutations, failure boundaries and timing expectations in Python.
+  On macOS and Linux host-mount, sections `N R M P C F S` pass 100/0 (the
+  unchanged base binary fails the `N` namespace-stability control); Linux
+  container-local case-sensitive storage passes `N` 4/0 and R1.0B 457/0;
+  Linux host-mount R1.0B 457/0, R1.0A 535/0, D3B 205/0, D3C 141/0 and export
+  eligibility 254/0; Linux ASan/UBSan (`mad-linux:asan`,
+  `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1`) sections NRMCFSP pass 100/0
+  with no sanitizer findings. Shared `MADReceiptV3Tests` writer configuration/
+  inspection/recovery coverage passes on Linux (17 tests, 4,063 checks),
+  native macOS `MADTests` passes 1,030 tests/0 failures and iOS Simulator
+  `MADTests` passes 1,100 tests/0 failures. Full multi-GB scaling on Apple M4
+  (10-core, 16 GiB, macOS 26.7.5) with 135,000 rows and 2,350,178,304-byte row
+  files measured preparation 1.219–1.259 s, lock wait 0.32 ms, lock hold
+  1.92–2.03 ms and peak RSS 37,248–37,280 KiB across two runs; a paused
+  outside-lock hash allowed an independent verified read in 0.069–0.076 s
+  while the writer stayed alive, and cancellation during preparation stopped
+  at 0.176–0.209 s with cleanup (single large fixture per run, two
+  repetitions, local SSD; not a broad benchmark campaign). Linux host-mount
+  scaling at 3,000 rows/52,142,080-byte row file (6 vCPU container) also
+  passed 5/0 with 1.169 s preparation, 16.6 ms lock hold and 62,200 KiB peak
+  RSS (one repetition).
+- **Unchanged activation boundary.** Public receipt-v3 writing/consumption,
+  shipping reader coverage, D5 safe rendering/verified bypass, D6
+  invalid-result withdrawal, legacy/context policy and remaining owner
+  decisions are not activated or decided by this progress. PR evidence and
+  the private engineering review record the tested revisions, platform matrix
+  and remaining limitations.
+
 ---
 
 ## 8. Receipt metadata integrity, historical results and compatibility
