@@ -2295,7 +2295,8 @@ implementation commit `8dca369d4ba121089cc676edb6d08c8a476bc591`; test-only
 harness portability/determinism fixes `0cdd60777` and `5d499d6ac`; Windows
 local source path canonicalization and Windows writer sharing/peak-RSS fixes
 `b0e9c7f9ea888eb21d392fb624e492c6e1187170` and
-`a18a8dcf9b04e4301f31cd4f5e4b2c83318a66a4`; review-ready, not merged), the internal receipt-v3 writer and publication commit lifecycle are
+`a18a8dcf9b04e4301f31cd4f5e4b2c83318a66a4`; test-only export serve stderr
+fix `ee6ba2f85`; review-ready, not merged), the internal receipt-v3 writer and publication commit lifecycle are
 implemented under the owner's approval of DESIGN-014 §11 items 1, 4 and 7
 only. No persistent wire/storage schema, public response field, native UI
 workflow or production activation is changed.
@@ -2396,7 +2397,17 @@ workflow or production activation is changed.
   R1.0D4 suite passes 99/0 with the documented `fcntl` lock-timeout skip and
   small scaling passes 5/0 (3,000 rows, 52,142,080-byte row file, 0.934 s
   preparation, 35.3 ms lock hold, 49,184 KiB peak RSS, cancellation
-  preparation 0.149 s; 40-logical-CPU Windows workstation). Full multi-GB scaling on Apple M4
+  preparation 0.149 s; 40-logical-CPU Windows workstation). Windows CLI/serve
+  regressions pass in a normal-ACL workspace: R1.0A 535/0/0, R1.0B 457/0,
+  D3B 205/0/0, D3C 141/0/0 and export eligibility 254/0; Windows .NET suites
+  pass (`Mad.Client.Tests` 43/0, `Mad.Designer.Windows.Tests` 408/0). The
+  default Python 3.13 temp workspace creates an `OWNER RIGHTS` owner-only DACL
+  that `MADWinSidIsAllowed` currently refuses for rendered-layout scratch
+  caches (`BUG-107`, confirmed open; proposed ACL allow-list relaxation was
+  not applied without owner security approval), causing rendered-format
+  failures in the default-workspace R1.0B/export runs; the test-only export
+  serve helper also had an undrained Windows stderr pipe deadlock fixed in
+  `ee6ba2f85`. Full multi-GB scaling on Apple M4
   (10-core, 16 GiB, macOS 26.7.5) with 135,000 rows and 2,350,178,304-byte row
   files measured preparation 1.219–1.259 s, lock wait 0.32 ms, lock hold
   1.92–2.03 ms and peak RSS 37,248–37,280 KiB across two runs; a paused

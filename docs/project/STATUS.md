@@ -457,7 +457,11 @@ cooperative cancellation/test synchronization).
   sanitized artifacts and the private engineering review. Windows clean-source
   engine/native verification (138 executables, 1,734 native tests, 0 failures),
   R1.0D4 Windows suite (99/0 with the documented `fcntl` lock-timeout skip) and
-  small Windows scaling (5/0) also pass.
+  small Windows scaling (5/0) also pass. In a normal-ACL workspace, Windows
+  R1.0A (535/0/0), R1.0B (457/0), D3B (205/0/0), D3C (141/0/0), export
+  eligibility (254/0), `Mad.Client.Tests` (43/0) and
+  `Mad.Designer.Windows.Tests` (408/0) pass; the default Python temp workspace
+  still hits the open `BUG-107` OWNER RIGHTS DACL issue for rendered exports.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in
