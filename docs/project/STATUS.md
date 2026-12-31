@@ -431,8 +431,8 @@ cooperative cancellation/test synchronization).
 
 - **R1.0D4 internal receipt-v3 writer and publication lifecycle (review-ready
   on branch `feat/r10d4-receipt-v3-writer`; base merged master `82eb191ad`,
-  which includes PR #163; implementation commit `8dca369d4`; tested source
-  `5d499d6ac`; PR open, not merged).** The internal engine writer is reached at real refresh, session
+  which includes PR #163; implementation commit `8dca369d4`; corrective pass
+  `ed9171e4a0deb6818eaa18498ee0f659c234b22f`; PR open, not merged).** The internal engine writer is reached at real refresh, session
   preview/save and promotion entry points only through the test-only compiled
   `mad-verified-delivery-harness` trusted provider; shipping builds still
   emit/read v1/v2 and refuse v3 without fallback and expose no selector,
@@ -462,6 +462,26 @@ cooperative cancellation/test synchronization).
   eligibility (254/0), `Mad.Client.Tests` (43/0) and
   `Mad.Designer.Windows.Tests` (408/0) pass; the default Python temp workspace
   still hits the open `BUG-107` OWNER RIGHTS DACL issue for rendered exports.
+  The PR #164 corrective pass (`ed9171e4a0deb6818eaa18498ee0f659c234b22f`) revalidates recovery under the
+  publication lock (including active same-PID leases, referenced-file presence
+  and exact two-UUID temporary names), classifies uncertain replacements
+  conservatively from error-aware readback for ordinary refresh and promotion,
+  carries committed manifests through outcomes for live A after B wins, makes
+  the internal writer/fault hooks compile-time test-only across Apple/Linux/
+  Windows builds (shipping binaries, frameworks and headers expose no writer
+  API/symbol; normal consumers cannot compile or link it; shipping CLI/serve
+  refusal preserved), and stops document case probing at mount boundaries with
+  both-direction real Linux mount fixtures plus shared Apple/iOS path
+  normalization coverage. Corrective verification: macOS and Linux D4
+  `NRMCFSP` 124/0 and 126/0, Linux ASan/UBSan 118/0, clean Linux 138/138 ctest,
+  macOS/iOS `MADTests` 1029/0 and 1099/0; Windows final-source shipping/native
+  build 138 executables/0 failures (137 suites, 1,733 tests, 13 needs, 56
+  skips, 0 failed), D4 `RMCFS` 111/0 with the documented `fcntl` skip, small
+  scaling 5/0, isolation 7/0 with the Linux-only link-control skip, and
+  CLI/serve regressions R1.0A 535/0/0, R1.0B 457/0, D3B 205/0/0, D3C 141/0/0
+  and export 254/0; BUG-107 base-versus-candidate comparison shows the same
+  pre-existing OWNER RIGHTS failure and normal-workspace pass on both engines
+  with permissions unchanged.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
   facts above).** Delivery, test provisioning and verification are recorded in
