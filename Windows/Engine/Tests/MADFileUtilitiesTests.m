@@ -283,6 +283,29 @@ static void testDuplicateMissingSourceFailsWithoutRecreatingSource(void) {
 }
 
 
+static void testDuplicateSourceRenamedAfterAcquisitionPreservesRenamedSource(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = MADFileUtilitiesTestDirectory();
+	NSURL *source = [directory URLByAppendingPathComponent:@"Original.mad"];
+	NSURL *renamed = [directory URLByAppendingPathComponent:@"Renamed.mad"];
+	NSData *data = [@"acquisition-source-bytes" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PASS([data writeToURL:source options:0 error:NULL], "acquisition source written");
+	NSError *error = nil;
+	MADFileReservation *reservation = [[MADFileReservation reservationForDuplicateOfURL:source error:&error] retain];
+	MAD_PASS(reservation != nil, "duplicate reservation copied the source: %s", [[error description] UTF8String]);
+	MAD_PASS([manager moveItemAtURL:source toURL:renamed error:NULL], "source renamed after duplicate acquisition");
+	NSError *publishError = nil;
+	NSURL *published = [reservation publishWithError:&publishError];
+	MAD_PASS(published != nil && publishError == nil, "publishing after source rename succeeds");
+	MAD_PASS_EQUAL(published.lastPathComponent, @"Original 1.mad", "publication skips the removed source pathname");
+	MAD_PASS(![manager fileExistsAtPath:source.path], "removed source pathname is not recreated");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:published], data, "destination has the acquired source bytes");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:renamed], data, "renamed source file is preserved");
+	MAD_PASS(!MADFileUtilitiesHasStagingFile(directory), "publication leaves no staging file");
+	[reservation release];
+	[manager removeItemAtURL:directory error:NULL];
+}
+
 static void testDuplicateEmptySourceAndIdentitySeparation(void) {
 	NSFileManager *manager = [NSFileManager defaultManager];
 	NSURL *directory = MADFileUtilitiesTestDirectory();
@@ -488,6 +511,7 @@ MAD_TEST_MAIN("MADFileUtilitiesTests",
 	MAD_TEST(testConcurrentCreateFileAtURLOnlyOneWins),
 	MAD_TEST(testDuplicatePreservesSentinelAndHandlesConcurrentRequests),
 	MAD_TEST(testDuplicateEmptySourceAndIdentitySeparation),
+	MAD_TEST(testDuplicateSourceRenamedAfterAcquisitionPreservesRenamedSource),
 	MAD_TEST(testDuplicateRenamedSourceFailsWithoutRecreatingOldPath),
 	MAD_TEST(testDuplicateFailureCleanupAndRetry),
 	MAD_TEST(testDuplicateDirectorySourceFailsWithoutPartialDestination),

@@ -247,6 +247,29 @@ static BOOL MADFileUtilitiesSameFileIdentity(NSURL *first, NSURL *second) {
 	[manager removeItemAtURL:directory error:NULL];
 }
 
+- (void)testDuplicateSourceRenamedAfterAcquisitionPreservesRenamedSource {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = [self temporaryDirectory];
+	NSURL *source = [directory URLByAppendingPathComponent:@"Original.mad"];
+	NSURL *renamed = [directory URLByAppendingPathComponent:@"Renamed.mad"];
+	NSData *data = [@"acquisition-source-bytes" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([data writeToURL:source options:NSDataWritingAtomic error:NULL]);
+	NSError *error = nil;
+	MADFileReservation *reservation = [MADFileReservation reservationForDuplicateOfURL:source error:&error];
+	XCTAssertNotNil(reservation, @"%@", error);
+	XCTAssertTrue([manager moveItemAtURL:source toURL:renamed error:NULL]);
+	NSError *publishError = nil;
+	NSURL *published = [reservation publishWithError:&publishError];
+	XCTAssertNotNil(published);
+	XCTAssertNil(publishError);
+	XCTAssertEqualObjects(published.lastPathComponent, @"Original 1.mad");
+	XCTAssertFalse([manager fileExistsAtPath:source.path]);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:published], data);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:renamed], data);
+	XCTAssertFalse(MADFileUtilitiesHasStagingFile(directory));
+	[manager removeItemAtURL:directory error:NULL];
+}
+
 - (void)testDuplicateEmptySourceAndIdentitySeparation {
 	NSFileManager *manager = [NSFileManager defaultManager];
 	NSURL *directory = [self temporaryDirectory];
