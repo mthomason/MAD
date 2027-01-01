@@ -2488,6 +2488,208 @@ def section_serve_export_exception_safety(mad, harness, work):
         check("F serve capture exception scenario", False, repr(exc))
 
 
+def _response_observations(path: Path) -> list:
+    if not path.is_file():
+        return []
+    rows = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        row = {}
+        for part in line.split():
+            if "=" in part:
+                key, value = part.split("=", 1)
+                row[key] = value
+        if row:
+            rows.append(row)
+    return rows
+
+
+def _observations_clean(rows) -> bool:
+    keys = ("cleanupPending", "binding", "source", "temp", "staged")
+    return bool(rows) and all(all(row.get(key) == "0" for key in keys) for row in rows)
+
+
+def _tmp_names(home: Path) -> list:
+    tmp = home / "tmp"
+    return sorted(p.name for p in tmp.iterdir()) if tmp.is_dir() else []
+
+
+def section_export_response_ordering(mad, harness, work):
+    """G: ordinary serve export failures release owned resources before the error response."""
+    sentinel = b"G SERVE EXPORT SENTINEL\n"
+
+    # A. Natural ordinary failure after verified render binding acquisition:
+    # node-scoped json-report has no node render path; the exporter refuses with an NSError.
+    composed = D5Fixture(mad, harness, work, "G-response-node", composed=True)
+    child_qid = int(composed.query_layouts["inventory"])
+    node_spec = composed.reader_spec()
+    obs_node = composed.case / "g-obs-node.txt"
+    node_dir = composed.case / "g-node"
+    node_dir.mkdir()
+    node_dest = node_dir / "sentinel.json"
+    node_dest.write_bytes(sentinel)
+    node_retry = node_dir / "retry.html"
+    node_result = {}
+    try:
+        with d4.ServeHarness(harness, composed.case, composed.home, node_spec, "g-order-node",
+                             extra_env={"MAD_TEST_SERVE_EXPORT_OBSERVE": str(obs_node)}) as serve:
+            base_tmp = _tmp_names(composed.home)
+            opened = serve_open(serve, composed.doc)
+            handle = (opened.get("result") or {}).get("handle")
+            first = serve.request("export", {"handle": handle, "format": "json-report",
+                                             "path": str(node_dest), "query": child_qid})
+            tmp_new_after = [n for n in _tmp_names(composed.home) if n not in base_tmp]
+            staged_after = _export_files_in(node_dir)
+            sentinel_same = node_dest.read_bytes() == sentinel if node_dest.is_file() else False
+            obs_after_error = _response_observations(obs_node)
+            retry = serve_export(serve, handle, "html", path=node_retry)
+            retry_result = retry.get("result") or {}
+            retry_text = node_retry.read_text(encoding="utf-8", errors="replace") if node_retry.is_file() else ""
+            close_resp = serve.request("close", {"handle": handle})
+            serve.request("shutdown", {})
+        report_path = composed.case / "serve-report-g-order-node.json"
+        report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
+        obs_final = _response_observations(obs_node)
+        node_ok = (opened.get("ok") is True and first.get("ok") is False
+                   and (first.get("error") or {}).get("code") == 5
+                   and (first.get("error") or {}).get("message") == "The verified result could not be used."
+                   and sentinel_same and not staged_after and not tmp_new_after
+                   and _observations_clean(obs_after_error)
+                   and retry.get("ok") is True and retry_result.get("generation") == composed.root_generation
+                   and len(retry_text) > 0 and not _export_files_in(node_dir)
+                   and _observations_clean(obs_final) and _handles_clean(report))
+        node_result = {"opened": opened.get("ok"), "first": first, "sentinelSame": sentinel_same,
+                       "stagedAfter": staged_after, "tmpNewAfter": tmp_new_after,
+                       "obsAfterError": obs_after_error, "retryOk": retry.get("ok"),
+                       "retryGeneration": retry_result.get("generation"),
+                       "obsFinal": obs_final, "close": close_resp, "handles": report.get("handles")}
+        check("G node-scoped refusal cleans up before the error response is observable", node_ok, node_result)
+    except Exception as exc:
+        check("G node-scoped refusal scenario", False, repr(exc))
+
+    # B. Late ordinary finalization failure after staged output/scratch are written.
+    grouped = D5Fixture(mad, harness, work, "G-response-publish", layout_kind="grouped")
+    grouped_spec = grouped.reader_spec()
+    obs_pub = grouped.case / "g-obs-publish.txt"
+    pub_dir = grouped.case / "g-publish"
+    pub_dir.mkdir()
+    pub_sentinel = pub_dir / "sentinel.html"
+    pub_sentinel.write_bytes(sentinel)
+    pub_retry = pub_dir / "retry.html"
+    try:
+        with d4.ServeHarness(harness, grouped.case, grouped.home, grouped_spec, "g-order-publish",
+                             extra_env={"MAD_TEST_SERVE_EXPORT_OBSERVE": str(obs_pub),
+                                        "MAD_TEST_SERVE_EXPORT_FAIL_ONCE": "publish"}) as serve:
+            opened = serve_open(serve, grouped.doc)
+            handle = (opened.get("result") or {}).get("handle")
+            base_tmp = _tmp_names(grouped.home)
+            first = serve_export(serve, handle, "html", path=pub_sentinel)
+            tmp_new_after = [n for n in _tmp_names(grouped.home) if n not in base_tmp]
+            staged_after = _export_files_in(pub_dir)
+            sentinel_same = pub_sentinel.read_bytes() == sentinel if pub_sentinel.is_file() else False
+            obs_after_error = _response_observations(obs_pub)
+            retry = serve_export(serve, handle, "html", path=pub_retry)
+            retry_result = retry.get("result") or {}
+            retry_text = pub_retry.read_text(encoding="utf-8", errors="replace") if pub_retry.is_file() else ""
+            tmp_new_retry = [n for n in _tmp_names(grouped.home) if n not in base_tmp]
+            staged_retry = _export_files_in(pub_dir)
+            serve.request("close", {"handle": handle})
+            serve.request("shutdown", {})
+        report_path = grouped.case / "serve-report-g-order-publish.json"
+        report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
+        obs_final = _response_observations(obs_pub)
+        pub_ok = (opened.get("ok") is True and first.get("ok") is False
+                  and (first.get("error") or {}).get("code") == 5
+                  and "injected finalization failure" in str((first.get("error") or {}).get("message") or "")
+                  and sentinel_same and not staged_after and not tmp_new_after
+                  and _observations_clean(obs_after_error)
+                  and retry.get("ok") is True and retry_result.get("generation") == grouped.root_generation
+                  and "1155.36" in retry_text and "30.37" in retry_text
+                  and not staged_retry and not tmp_new_retry
+                  and _observations_clean(obs_final) and _handles_clean(report))
+        check("G finalization failure cleans staged output and scratch before the error response", pub_ok,
+              {"opened": opened.get("ok"), "first": first, "sentinelSame": sentinel_same,
+               "stagedAfter": staged_after, "tmpNewAfter": tmp_new_after,
+               "obsAfterError": obs_after_error, "retryOk": retry.get("ok"),
+               "retryGeneration": retry_result.get("generation"), "has1155": "1155.36" in retry_text,
+               "has3037": "30.37" in retry_text, "stagedRetry": staged_retry,
+               "tmpNewRetry": tmp_new_retry, "obsFinal": obs_final, "handles": report.get("handles")})
+    except Exception as exc:
+        check("G finalization failure scenario", False, repr(exc))
+
+    # C. Late ordinary capture failure after the exporter wrote its temporary output/scratch.
+    obs_cap = grouped.case / "g-obs-capture.txt"
+    try:
+        cap_opened = None
+        with d4.ServeHarness(harness, grouped.case, grouped.home, grouped_spec, "g-order-capture",
+                             extra_env={"MAD_TEST_SERVE_EXPORT_OBSERVE": str(obs_cap),
+                                        "MAD_TEST_SERVE_EXPORT_FAIL_ONCE": "capture"}) as serve:
+            cap_opened = serve_open(serve, grouped.doc)
+            handle = (cap_opened.get("result") or {}).get("handle")
+            base_tmp = _tmp_names(grouped.home)
+            first = serve.request("export", {"handle": handle, "format": "html"})
+            tmp_new_after = [n for n in _tmp_names(grouped.home) if n not in base_tmp]
+            obs_after_error = _response_observations(obs_cap)
+            retry = serve.request("export", {"handle": handle, "format": "html"})
+            retry_result = retry.get("result") or {}
+            retry_data = retry_result.get("data") or ""
+            tmp_new_retry = [n for n in _tmp_names(grouped.home) if n not in base_tmp]
+            serve.request("close", {"handle": handle})
+            serve.request("shutdown", {})
+        report_path = grouped.case / "serve-report-g-order-capture.json"
+        report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
+        obs_final = _response_observations(obs_cap)
+        cap_ok = (cap_opened.get("ok") is True and first.get("ok") is False
+                  and (first.get("error") or {}).get("code") == 5
+                  and "did not produce readable text output" in str((first.get("error") or {}).get("message") or "")
+                  and not tmp_new_after and _observations_clean(obs_after_error)
+                  and retry.get("ok") is True and retry_result.get("generation") == grouped.root_generation
+                  and "1155.36" in retry_data and "30.37" in retry_data
+                  and not tmp_new_retry and _observations_clean(obs_final) and _handles_clean(report))
+        check("G capture failure cleans temporary output and scratch before the error response", cap_ok,
+              {"opened": cap_opened.get("ok"), "first": first, "tmpNewAfter": tmp_new_after,
+               "obsAfterError": obs_after_error, "retryOk": retry.get("ok"),
+               "retryGeneration": retry_result.get("generation"),
+               "has1155": "1155.36" in retry_data, "has3037": "30.37" in retry_data,
+               "tmpNewRetry": tmp_new_retry, "obsFinal": obs_final, "handles": report.get("handles")})
+    except Exception as exc:
+        check("G capture failure scenario", False, repr(exc))
+
+    # D. Early error before the guard exists: no cleanup pending, no artifacts, valid retry.
+    obs_early = grouped.case / "g-obs-early.txt"
+    early_dir = grouped.case / "g-early"
+    early_dir.mkdir()
+    early_dest = early_dir / "sentinel.html"
+    early_dest.write_bytes(sentinel)
+    try:
+        with d4.ServeHarness(harness, grouped.case, grouped.home, grouped_spec, "g-order-early",
+                             extra_env={"MAD_TEST_SERVE_EXPORT_OBSERVE": str(obs_early)}) as serve:
+            opened = serve_open(serve, grouped.doc)
+            handle = (opened.get("result") or {}).get("handle")
+            base_tmp = _tmp_names(grouped.home)
+            first = serve_export(serve, handle, "not-a-format", path=early_dest)
+            tmp_new_after = [n for n in _tmp_names(grouped.home) if n not in base_tmp]
+            sentinel_same = early_dest.read_bytes() == sentinel if early_dest.is_file() else False
+            obs_after_error = _response_observations(obs_early)
+            retry = serve_export(serve, handle, "html", path=early_dir / "retry.html")
+            serve.request("close", {"handle": handle})
+            serve.request("shutdown", {})
+        report_path = grouped.case / "serve-report-g-order-early.json"
+        report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
+        obs_final = _response_observations(obs_early)
+        early_ok = (opened.get("ok") is True and first.get("ok") is False
+                    and (first.get("error") or {}).get("code") == 1
+                    and sentinel_same and not tmp_new_after
+                    and _observations_clean(obs_after_error)
+                    and retry.get("ok") is True and not _export_files_in(early_dir)
+                    and _observations_clean(obs_final) and _handles_clean(report))
+        check("G early error before guard creation emits clean response and permits retry", early_ok,
+              {"first": first, "sentinelSame": sentinel_same, "tmpNewAfter": tmp_new_after,
+               "obsAfterError": obs_after_error, "retryOk": retry.get("ok"),
+               "obsFinal": obs_final, "handles": report.get("handles")})
+    except Exception as exc:
+        check("G early error scenario", False, repr(exc))
+
+
 def configure_platform_fonts(mad_bin: Path):
     if os.name == "nt" and not os.environ.get("MAD_FONTS_DIR"):
         candidate = mad_bin.resolve().parent / "fonts"
@@ -2519,7 +2721,7 @@ def main():
     sections = args.sections.upper().replace(" ", "").split(",")
     wanted = set(sections)
     if "ALL" in wanted:
-        wanted = {"A", "A4", "B", "C", "D", "E", "F"}
+        wanted = {"A", "A4", "B", "C", "D", "E", "F", "G"}
     if "A" in wanted:
         section_positive_and_mutation(mad, harness, work)
     if "A4" in wanted:
@@ -2534,6 +2736,8 @@ def main():
         section_authority(mad, harness, work)
     if "F" in wanted:
         section_serve_export_exception_safety(mad, harness, work)
+    if "G" in wanted:
+        section_export_response_ordering(mad, harness, work)
     print(f"\n{PASS} passed, {FAIL} failed, {SKIP} skipped")
     return 0 if FAIL == 0 else 1
 

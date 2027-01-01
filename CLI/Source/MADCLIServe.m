@@ -614,7 +614,17 @@ static NSData *MADCLIServeJSONData(id object) {
 			dataUsingEncoding: NSUTF8StringEncoding];
 }
 
+#if defined(MAD_TEST_HOOKS)
+/// Test-only response-boundary observation for MADCLIServeExport cleanup
+/// ordering; implemented after MADCLIServeExportCleanup so it can report the
+/// active guard and its still-owned resources immediately before emission.
+static void MADCLIServeTestObserveResponse(NSDictionary *response);
+#endif
+
 static void MADCLIServeWrite(id requestID, NSDictionary *response) {
+#if defined(MAD_TEST_HOOKS)
+	MADCLIServeTestObserveResponse(response);
+#endif
 	NSData *data = MADCLIServeJSONData(response);
 	fwrite(data.bytes, 1, data.length, stdout);
 	fwrite("\n", 1, 1, stdout);
@@ -2497,6 +2507,22 @@ static void MADCLIServeExportTestInjectException(NSString *stage) {
 }
 #endif
 
+#if defined(MAD_TEST_HOOKS)
+/// Test-only ordinary (non-exception) failure injection for serve export
+/// cleanup ordering coverage: fails once per process for the named stage
+/// ("publish" for destination finalization or "capture" for reading the
+/// captured temporary output).  Compiled out of shipping builds.
+static BOOL MADCLIServeExportTestFailOnce(NSString *stage) {
+	const char *raw = getenv("MAD_TEST_SERVE_EXPORT_FAIL_ONCE");
+	if (raw == NULL || raw[0] == '\0') return NO;
+	if (strcmp(raw, stage.UTF8String) != 0) return NO;
+	static BOOL injected = NO;
+	if (injected) return NO;
+	injected = YES;
+	return YES;
+}
+#endif
+
 /// Owns every transient resource of one serve export request: the verified
 /// export source lease, the verified render binding installed on the live
 /// session document, the capture temporary file, the destination staging file
@@ -2517,6 +2543,10 @@ static void MADCLIServeExportTestInjectException(NSString *stage) {
 @property (nonatomic, assign) BOOL ran;
 - (void)run;
 @end
+
+#if defined(MAD_TEST_HOOKS)
+static __unsafe_unretained MADCLIServeExportCleanup *MADCLIServeTestActiveCleanup = nil;
+#endif
 
 @implementation MADCLIServeExportCleanup
 - (void)dealloc {
@@ -2553,8 +2583,41 @@ static void MADCLIServeExportTestInjectException(NSString *stage) {
 		}
 	}
 	self.renderDocument = nil;
+#if defined(MAD_TEST_HOOKS)
+	if (MADCLIServeTestActiveCleanup == self) MADCLIServeTestActiveCleanup = nil;
+#endif
 }
 @end
+
+#if defined(MAD_TEST_HOOKS)
+/// Test-only response-boundary observation for MADCLIServeExport cleanup
+/// ordering.  When MAD_TEST_SERVE_EXPORT_OBSERVE names a file, each response is
+/// appended immediately before it is emitted with the active guard state and
+/// whether its owned binding/source/temporary/staged resources are still live.
+/// Compiled out of shipping builds.
+static void MADCLIServeTestObserveResponse(NSDictionary *response) {
+	const char *path = getenv("MAD_TEST_SERVE_EXPORT_OBSERVE");
+	if (path == NULL || path[0] == '\0') return;
+	FILE *stream = fopen(path, "a");
+	if (stream == NULL) return;
+	MADCLIServeExportCleanup *cleanup = MADCLIServeTestActiveCleanup;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	BOOL pending = (cleanup != nil && !cleanup.ran);
+	BOOL binding = (cleanup != nil && cleanup.verifiedBinding != nil && cleanup.verifiedBinding.isActive);
+	BOOL source = (cleanup != nil && cleanup.verifiedSource != nil);
+	BOOL temporary = (cleanup != nil && cleanup.temporaryURL != nil &&
+					  [fileManager fileExistsAtPath: cleanup.temporaryURL.path]);
+	BOOL staged = (cleanup != nil && cleanup.stagedURL != nil &&
+				   [fileManager fileExistsAtPath: cleanup.stagedURL.path]);
+	id rawID = response[@"id"];
+	long long identifier = [rawID isKindOfClass: [NSNumber class]] ? [rawID longLongValue] : -1;
+	BOOL ok = [response[@"ok"] isKindOfClass: [NSNumber class]] && [response[@"ok"] boolValue];
+	fprintf(stream, "id=%lld ok=%d cleanupPending=%d binding=%d source=%d temp=%d staged=%d\n",
+			identifier, ok ? 1 : 0, pending ? 1 : 0, binding ? 1 : 0, source ? 1 : 0,
+			temporary ? 1 : 0, staged ? 1 : 0);
+	fclose(stream);
+}
+#endif
 
 static NSMutableArray<NSDictionary *> *MADCLIServeSourceColumns(MADReportExportSource *source, BOOL exactValues) {
 	NSMutableArray <NSDictionary *> *columns = [NSMutableArray arrayWithCapacity: source.columnKeys.count];
@@ -2918,6 +2981,12 @@ static BOOL MADCLIServeReviewedGeneration(NSDictionary *params, NSString **out, 
 /// Publishes a fully written export beside its destination.  The exporter never
 /// writes the destination directly, so a failure leaves an existing file intact.
 static BOOL MADCLIServePublishExportFile(NSURL *staged, NSURL *destination, NSError **error) {
+#if defined(MAD_TEST_HOOKS)
+	if (MADCLIServeExportTestFailOnce(@"publish")) {
+		if (error) *error = MADCLIServeUsageError(@"export: injected finalization failure.");
+		return NO;
+	}
+#endif
 #if defined(_WIN32)
 	wchar_t wideStaged[32768], wideDestination[32768];
 	if (MultiByteToWideChar(CP_UTF8, 0, staged.path.UTF8String, -1, wideStaged, 32768) <= 0 ||
@@ -3056,6 +3125,9 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	MADReportExportSource *verifiedSource = nil;
 	BOOL verifiedPath = NO;
 	MADCLIServeExportCleanup *exportCleanup = [[MADCLIServeExportCleanup alloc] init];
+#if defined(MAD_TEST_HOOKS)
+	MADCLIServeTestActiveCleanup = exportCleanup;
+#endif
 	exportCleanup.ownerEntry = entry;
 	entry.activeExportCleanup = exportCleanup;
 	exportCleanup.stagedURL = stagedURL;
@@ -3512,7 +3584,14 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	}
 	NSDictionary *resultPayload = nil;
 	if (capture) {
-		NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL];
+		NSData *bytes = nil;
+#if defined(MAD_TEST_HOOKS)
+		if (!MADCLIServeExportTestFailOnce(@"capture")) {
+			bytes = [NSData dataWithContentsOfURL: temporaryURL];
+		}
+#else
+		bytes = [NSData dataWithContentsOfURL: temporaryURL];
+#endif
 		NSString *data = bytes.length > 0
 			? [[NSString alloc] initWithData: bytes encoding: NSUTF8StringEncoding] : @"";
 		if (bytes == nil || data == nil) {
