@@ -334,7 +334,14 @@ static BOOL MADCompatApplyDACL(NSString *path, NSString *sddl, BOOL protect) {
 	BOOL present = NO, defaulted = NO;
 	BOOL ok = GetSecurityDescriptorDacl(descriptor, &present, &dacl, &defaulted);
 	SECURITY_INFORMATION info = DACL_SECURITY_INFORMATION;
-	if (protect) info |= PROTECTED_DACL_SECURITY_INFORMATION;
+	if (protect) {
+		info |= PROTECTED_DACL_SECURITY_INFORMATION;
+	} else {
+		// SetNamedSecurityInfoW preserves an existing protected flag unless the
+		// unprotected control is requested explicitly; clear it so the fixture
+		// really carries an unprotected/inheritable DACL.
+		info |= UNPROTECTED_DACL_SECURITY_INFORMATION;
+	}
 	DWORD result = ok ? SetNamedSecurityInfoW(widePath, SE_FILE_OBJECT, info, NULL, NULL, dacl, NULL) : ERROR_INVALID_SECURITY_DESCR;
 	LocalFree(descriptor);
 	free(widePath);
