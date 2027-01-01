@@ -28,9 +28,15 @@
 + (void)migrateLocalFiles:(NSString *)groupID toCloud:(NSString *)ubiquityID
 				extension:(NSString *)extension;
 
+/// Creates the exact URL with an initial archive payload.  The destination is
+/// claimed exclusively; an existing file/link/directory is refused unchanged
+/// and only this operation's own new reservation is removed on failure.
 + (void)createFileAtURL:(NSURL *)url
 			 completion:(void (^)(NSError *error))completion;
 
+/// Duplicates a regular file to an atomically reserved unique sibling.  An
+/// existing sibling or sentinel is never replaced; concurrent duplicates get
+/// distinct names and a failed copy removes only the new reservation.
 + (void)duplicateFileAtURL:(NSURL *)url
 				completion:(void (^)(NSURL *result, NSError *error))completion;
 
@@ -41,9 +47,15 @@
 + (void)removeFileAtURL:(NSURL *)url
 			 completion:(void (^)(NSError *error))completion;
 
+/// Renames to the first available "name N" destination using an exclusive
+/// no-replace move, retrying the next suggestion only when the candidate was
+/// claimed concurrently.  Existing files are preserved byte for byte.
 + (void)renameFileAtURL:(NSURL *)source toName:(NSString *)name
 			 completion:(void (^)(NSURL *sourceURL, NSURL *newURL, NSError *error))completion;
 
+/// Moves to `destination` only when it does not already exist; a move never
+/// replaces an existing file (explicit overwrite operations use their own
+/// replacement paths).
 + (void)moveFileAtURL:(NSURL *)source
 				toUrl:(NSURL *)destination
 		   completion:(void (^)(NSURL *result, NSError *error))completion;

@@ -757,6 +757,15 @@ static BOOL MADRecoveryTestCreateDirectoryLink(NSURL *linkURL, NSURL *targetURL)
 		MultiByteToWideChar(CP_UTF8, 0, targetUTF8, -1, targetWide, targetLength) > 0) {
 		ok = CreateSymbolicLinkW(linkWide, targetWide,
 								 SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0;
+		if (!ok) {
+			// Directory junctions are reparse points creatable without the
+			// symbolic-link privilege; use one as the disposable fixture.
+			wchar_t command[4096];
+			if (swprintf(command, 4096, L"cmd.exe /c mklink /J \"%ls\" \"%ls\"",
+						 linkWide, targetWide) > 0) {
+				ok = _wsystem(command) == 0 && GetFileAttributesW(linkWide) != INVALID_FILE_ATTRIBUTES;
+			}
+		}
 	}
 	free(linkWide);
 	free(targetWide);

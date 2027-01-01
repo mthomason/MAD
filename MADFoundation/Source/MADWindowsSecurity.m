@@ -169,11 +169,15 @@ wchar_t *MADWinCopyLocalAppDataPath(void) {
 	};
 	typedef HRESULT (WINAPI *MADSHGetKnownFolderPathFunction)(const void *, DWORD, HANDLE, PWSTR *);
 	typedef void (WINAPI *MADCoTaskMemFreeFunction)(void *);
-	HMODULE shell = GetModuleHandleW(L"shell32.dll");
+	// Load the libraries explicitly: a console process does not necessarily
+	// have shell32/ole32 loaded yet, and GetModuleHandleW would then report the
+	// Known Folder API as unavailable.  LoadLibraryW leaves the modules loaded
+	// for the process lifetime, matching normal shell initialization.
+	HMODULE shell = LoadLibraryW(L"shell32.dll");
 	if (shell == NULL) return NULL;
 	MADSHGetKnownFolderPathFunction getPath = (MADSHGetKnownFolderPathFunction)
 		GetProcAddress(shell, "SHGetKnownFolderPath");
-	HMODULE ole = GetModuleHandleW(L"ole32.dll");
+	HMODULE ole = LoadLibraryW(L"ole32.dll");
 	MADCoTaskMemFreeFunction freeTask = ole != NULL ? (MADCoTaskMemFreeFunction)
 		GetProcAddress(ole, "CoTaskMemFree") : NULL;
 	if (getPath == NULL || freeTask == NULL) return NULL;

@@ -236,6 +236,11 @@
 	XCTAssertGreaterThan(refused.errors.count, (NSUInteger)0);
 	XCTAssertEqualObjects([NSData dataWithContentsOfURL:suggested], sentinel,
 						  @"the intervening file is preserved byte for byte");
+	NSArray<NSString *> *refusedNames = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory.path error:NULL] ?: @[];
+	for (NSString *name in refusedNames) {
+		XCTAssertFalse([name hasPrefix:@".mad-create-"] || [name hasPrefix:@".mads-"] || [name hasPrefix:@".madb-"],
+					   @"failed exclusive creation cleans temporary archive files: %@", name);
+	}
 
 	MADOperationUniqueUrlForFilename *retrySuggestion;
 	retrySuggestion = [[MADOperationUniqueUrlForFilename alloc] initWithDesiredFilename:@"Report"

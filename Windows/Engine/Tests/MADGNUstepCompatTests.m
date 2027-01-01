@@ -539,6 +539,16 @@ static void testOwnerRightsValidationPolicy(void) {
 	_putenv_s("TEMP", oldTemp != nil ? oldTemp.UTF8String : "");
 	[manager removeItemAtPath:root error:NULL];
 }
+
+static void testKnownFolderLocalAppDataPath(void) {
+	// The Known Folder helper must work in a console process where shell32 and
+	// ole32 were not preloaded; under the isolated environment it resolves to
+	// the redirected LocalAppData spelling.
+	wchar_t *path = MADWinCopyLocalAppDataPath();
+	MAD_PASS(path != NULL && wcslen(path) >= 3 && path[1] == L':' && path[2] == L'\\',
+			 "the LocalAppData Known Folder path is available and absolute");
+	if (path != NULL) free(path);
+}
 #endif
 
 MAD_TEST_MAIN("MADGNUstepCompatTests",
@@ -554,5 +564,6 @@ MAD_TEST_MAIN("MADGNUstepCompatTests",
 	MAD_TEST(testNonASCIIFileRoundTrip)
 #if defined(_WIN32)
 	, MAD_TEST(testOwnerRightsValidationPolicy)
+	, MAD_TEST(testKnownFolderLocalAppDataPath)
 #endif
 	);
