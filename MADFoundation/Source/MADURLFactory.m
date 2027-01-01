@@ -177,8 +177,8 @@ static NSURL * _Nullable MADURLUniqueCandidate(NSURL *originalURL, NSInteger cou
 	return nil;
 }
 
-static NSString * const MADURLNoFreeFilenameMessage = @"No free filename could be reserved.";
-static NSString * const MADURLNoFreeDirectoryMessage = @"No free directory name could be reserved.";
+static NSString *MADURLNoFreeFilenameMessage(void) { return NSLocalizedString(@"No free filename could be reserved.", @"Reservation error after all filename collisions."); }
+static NSString *MADURLNoFreeDirectoryMessage(void) { return NSLocalizedString(@"No free directory name could be reserved.", @"Reservation error after all directory collisions."); }
 
 static NSError *MADURLReservationError(NSString *message) {
 	return [NSError errorWithDomain: MADURLFactoryErrorDomain
@@ -189,19 +189,19 @@ static NSError *MADURLReservationError(NSString *message) {
 + (nullable NSURL *)reserveUniqueFileURLForDesiredURL:(NSURL *)desiredURL
 												error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	if (desiredURL == nil || desiredURL.path.length == 0) {
-		if (error) *error = MADURLReservationError(@"A file destination path is required.");
+		if (error) *error = MADURLReservationError(NSLocalizedString(@"A file destination path is required.", @"Reservation error when no file path is supplied."));
 		return nil;
 	}
 #if defined(_WIN32)
 	MADWinIdentity identity;
 	if (!MADWinIdentityInit(&identity)) {
-		if (error) *error = MADURLReservationError(@"The current Windows user identity could not be read.");
+		if (error) *error = MADURLReservationError(NSLocalizedString(@"The current Windows user identity could not be read.", @"Reservation error when Windows identity is unavailable."));
 		return nil;
 	}
 	PSECURITY_DESCRIPTOR descriptor = NULL;
 	if (!MADWinMakePrivateSecurityDescriptor(&identity, NO, &descriptor, NULL)) {
 		MADWinIdentityFree(&identity);
-		if (error) *error = MADURLReservationError(@"The private file security could not be prepared.");
+		if (error) *error = MADURLReservationError(NSLocalizedString(@"The private file security could not be prepared.", @"Reservation error when private file security cannot be created."));
 		return nil;
 	}
 	SECURITY_ATTRIBUTES attributes;
@@ -215,7 +215,7 @@ static NSError *MADURLReservationError(NSString *message) {
 		if (wide == NULL) {
 			LocalFree(descriptor);
 			MADWinIdentityFree(&identity);
-			if (error) *error = MADURLReservationError(@"The destination path could not be encoded.");
+			if (error) *error = MADURLReservationError(NSLocalizedString(@"The destination path could not be encoded.", @"Reservation error when a path cannot be encoded."));
 			return nil;
 		}
 		HANDLE handle = CreateFileW(wide, GENERIC_WRITE, 0, &attributes, CREATE_NEW,
@@ -234,14 +234,14 @@ static NSError *MADURLReservationError(NSString *message) {
 		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 												code: MADURLFactoryErrorReservationFailed
 											userInfo: @{ NSLocalizedDescriptionKey:
-			[NSString stringWithFormat: @"The file could not be reserved (Windows error %lu).", (unsigned long)code] }];
+			[NSString stringWithFormat: NSLocalizedString(@"The file could not be reserved (Windows error %lu).", @"Reservation error with Windows error code."), (unsigned long)code] }];
 		return nil;
 	}
 	LocalFree(descriptor);
 	MADWinIdentityFree(&identity);
 	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 											code: MADURLFactoryErrorTooManyCollisions
-										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeFilenameMessage }];
+										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeFilenameMessage() }];
 	return nil;
 #else
 	for (NSInteger counter = 0; counter < 100000; counter++) {
@@ -261,7 +261,7 @@ static NSError *MADURLReservationError(NSString *message) {
 				if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 														code: MADURLFactoryErrorReservationFailed
 													userInfo: @{ NSLocalizedDescriptionKey:
-					[NSString stringWithFormat: @"The reserved file could not be made owner-private: %s.", strerror(code)] }];
+					[NSString stringWithFormat: NSLocalizedString(@"The reserved file could not be made owner-private: %s.", @"Reservation error when file permissions cannot be set."), strerror(code)] }];
 				return nil;
 			}
 			close(descriptor);
@@ -272,12 +272,12 @@ static NSError *MADURLReservationError(NSString *message) {
 		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 												code: MADURLFactoryErrorReservationFailed
 											userInfo: @{ NSLocalizedDescriptionKey:
-			[NSString stringWithFormat: @"The file could not be reserved: %s.", strerror(code)] }];
+			[NSString stringWithFormat: NSLocalizedString(@"The file could not be reserved: %s.", @"Reservation error with POSIX error text."), strerror(code)] }];
 		return nil;
 	}
 	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 											code: MADURLFactoryErrorTooManyCollisions
-										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeFilenameMessage }];
+										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeFilenameMessage() }];
 	return nil;
 #endif
 }
@@ -285,19 +285,19 @@ static NSError *MADURLReservationError(NSString *message) {
 + (nullable NSURL *)reserveFileURLForDesiredURL:(NSURL *)desiredURL
 										  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	if (desiredURL == nil || desiredURL.path.length == 0) {
-		if (error) *error = MADURLReservationError(@"A file destination path is required.");
+		if (error) *error = MADURLReservationError(NSLocalizedString(@"A file destination path is required.", @"Reservation error when no file path is supplied."));
 		return nil;
 	}
 #if defined(_WIN32)
 	MADWinIdentity identity;
 	if (!MADWinIdentityInit(&identity)) {
-		if (error) *error = MADURLReservationError(@"The current Windows user identity could not be read.");
+		if (error) *error = MADURLReservationError(NSLocalizedString(@"The current Windows user identity could not be read.", @"Reservation error when Windows identity is unavailable."));
 		return nil;
 	}
 	PSECURITY_DESCRIPTOR descriptor = NULL;
 	if (!MADWinMakePrivateSecurityDescriptor(&identity, NO, &descriptor, NULL)) {
 		MADWinIdentityFree(&identity);
-		if (error) *error = MADURLReservationError(@"The private file security could not be prepared.");
+		if (error) *error = MADURLReservationError(NSLocalizedString(@"The private file security could not be prepared.", @"Reservation error when private file security cannot be created."));
 		return nil;
 	}
 	SECURITY_ATTRIBUTES attributes;
@@ -308,7 +308,7 @@ static NSError *MADURLReservationError(NSString *message) {
 	if (wide == NULL) {
 		LocalFree(descriptor);
 		MADWinIdentityFree(&identity);
-		if (error) *error = MADURLReservationError(@"The destination path could not be encoded.");
+		if (error) *error = MADURLReservationError(NSLocalizedString(@"The destination path could not be encoded.", @"Reservation error when a path cannot be encoded."));
 		return nil;
 	}
 	HANDLE handle = CreateFileW(wide, GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -321,18 +321,18 @@ static NSError *MADURLReservationError(NSString *message) {
 	if (code == ERROR_FILE_EXISTS || code == ERROR_ALREADY_EXISTS) {
 		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 												code: MADURLFactoryErrorAlreadyExists
-											userInfo: @{ NSLocalizedDescriptionKey: @"A file already exists at the destination path." }];
+											userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"A file already exists at the destination path.", @"Reservation error when a destination already exists.") }];
 		return nil;
 	}
 	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 											code: MADURLFactoryErrorReservationFailed
 										userInfo: @{ NSLocalizedDescriptionKey:
-		[NSString stringWithFormat: @"The file could not be reserved (Windows error %lu).", (unsigned long)code] }];
+		[NSString stringWithFormat: NSLocalizedString(@"The file could not be reserved (Windows error %lu).", @"Reservation error with Windows error code."), (unsigned long)code] }];
 	return nil;
 #else
 	const char *path = desiredURL.path.fileSystemRepresentation;
 	if (path == NULL) {
-		if (error) *error = MADURLReservationError(@"The destination path could not be encoded.");
+		if (error) *error = MADURLReservationError(NSLocalizedString(@"The destination path could not be encoded.", @"Reservation error when a path cannot be encoded."));
 		return nil;
 	}
 	int descriptor = -1;
@@ -344,13 +344,13 @@ static NSError *MADURLReservationError(NSString *message) {
 		if (code == EEXIST) {
 			if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 													code: MADURLFactoryErrorAlreadyExists
-												userInfo: @{ NSLocalizedDescriptionKey: @"A file already exists at the destination path." }];
+												userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"A file already exists at the destination path.", @"Reservation error when a destination already exists.") }];
 			return nil;
 		}
 		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 												code: MADURLFactoryErrorReservationFailed
 											userInfo: @{ NSLocalizedDescriptionKey:
-			[NSString stringWithFormat: @"The file could not be reserved: %s.", strerror(code)] }];
+			[NSString stringWithFormat: NSLocalizedString(@"The file could not be reserved: %s.", @"Reservation error with POSIX error text."), strerror(code)] }];
 		return nil;
 	}
 	if (fchmod(descriptor, 0600) != 0) {
@@ -360,7 +360,7 @@ static NSError *MADURLReservationError(NSString *message) {
 		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 												code: MADURLFactoryErrorReservationFailed
 											userInfo: @{ NSLocalizedDescriptionKey:
-			[NSString stringWithFormat: @"The reserved file could not be made owner-private: %s.", strerror(code)] }];
+			[NSString stringWithFormat: NSLocalizedString(@"The reserved file could not be made owner-private: %s.", @"Reservation error when file permissions cannot be set."), strerror(code)] }];
 		return nil;
 	}
 	close(descriptor);
@@ -371,19 +371,19 @@ static NSError *MADURLReservationError(NSString *message) {
 + (nullable NSURL *)reserveUniqueDirectoryURLForDesiredURL:(NSURL *)desiredURL
 													 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	if (desiredURL == nil || desiredURL.path.length == 0) {
-		if (error) *error = MADURLReservationError(@"A directory destination path is required.");
+		if (error) *error = MADURLReservationError(NSLocalizedString(@"A directory destination path is required.", @"Reservation error when no directory path is supplied."));
 		return nil;
 	}
 #if defined(_WIN32)
 	MADWinIdentity identity;
 	if (!MADWinIdentityInit(&identity)) {
-		if (error) *error = MADURLReservationError(@"The current Windows user identity could not be read.");
+		if (error) *error = MADURLReservationError(NSLocalizedString(@"The current Windows user identity could not be read.", @"Reservation error when Windows identity is unavailable."));
 		return nil;
 	}
 	PSECURITY_DESCRIPTOR descriptor = NULL;
 	if (!MADWinMakePrivateSecurityDescriptor(&identity, YES, &descriptor, NULL)) {
 		MADWinIdentityFree(&identity);
-		if (error) *error = MADURLReservationError(@"The private directory security could not be prepared.");
+		if (error) *error = MADURLReservationError(NSLocalizedString(@"The private directory security could not be prepared.", @"Reservation error when private directory security cannot be created."));
 		return nil;
 	}
 	SECURITY_ATTRIBUTES attributes;
@@ -409,14 +409,14 @@ static NSError *MADURLReservationError(NSString *message) {
 		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 												code: MADURLFactoryErrorReservationFailed
 											userInfo: @{ NSLocalizedDescriptionKey:
-			[NSString stringWithFormat: @"The directory could not be reserved (Windows error %lu).", (unsigned long)code] }];
+			[NSString stringWithFormat: NSLocalizedString(@"The directory could not be reserved (Windows error %lu).", @"Directory reservation error with Windows error code."), (unsigned long)code] }];
 		return nil;
 	}
 	LocalFree(descriptor);
 	MADWinIdentityFree(&identity);
 	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 											code: MADURLFactoryErrorTooManyCollisions
-										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeDirectoryMessage }];
+										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeDirectoryMessage() }];
 	return nil;
 #else
 	for (NSInteger counter = 0; counter < 100000; counter++) {
@@ -433,12 +433,12 @@ static NSError *MADURLReservationError(NSString *message) {
 		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 												code: MADURLFactoryErrorReservationFailed
 											userInfo: @{ NSLocalizedDescriptionKey:
-			[NSString stringWithFormat: @"The directory could not be reserved: %s.", strerror(code)] }];
+			[NSString stringWithFormat: NSLocalizedString(@"The directory could not be reserved: %s.", @"Directory reservation error with POSIX error text."), strerror(code)] }];
 		return nil;
 	}
 	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 											code: MADURLFactoryErrorTooManyCollisions
-										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeDirectoryMessage }];
+										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeDirectoryMessage() }];
 	return nil;
 #endif
 }

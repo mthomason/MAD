@@ -47,14 +47,14 @@ static NSString * const MADPathComponentData       = @"Data";
 static NSError *MADFileDestinationExistsError(NSString *path) {
 	return [NSError errorWithDomain:NSCocoaErrorDomain
 							   code:NSFileWriteFileExistsError
-						   userInfo:@{ NSLocalizedDescriptionKey: @"A file or directory already exists at the destination path.",
+						   userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"A file or directory already exists at the destination path.", @"Error when a destination already exists."),
 									   NSFilePathErrorKey: path ?: @"" }];
 }
 
 static NSError *MADFileIOError(NSString *path, int code) {
 	return [NSError errorWithDomain:NSPOSIXErrorDomain
 							   code:code
-						   userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"The file operation failed: %s.", strerror(code)],
+						   userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat: NSLocalizedString(@"The file operation failed: %s.", @"File operation error with POSIX error text."), strerror(code)],
 									   NSFilePathErrorKey: path ?: @"" }];
 }
 
@@ -71,7 +71,7 @@ static BOOL MADFileErrorIndicatesExistingDestination(NSError *error, NSURL *dest
 static BOOL MADFileExclusiveMoveItemAtURL(NSURL *source, NSURL *destination, NSError **error) {
 	if (source.path.length == 0 || destination.path.length == 0) {
 		if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError
-											userInfo:@{ NSLocalizedDescriptionKey: @"A source and destination path are required." }];
+											userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"A source and destination path are required.", @"Move error when paths are missing.") }];
 		return NO;
 	}
 #if defined(_WIN32)
@@ -98,7 +98,7 @@ static BOOL MADFileExclusiveMoveItemAtURL(NSURL *source, NSURL *destination, NSE
 		*error = exists ? MADFileDestinationExistsError(destination.path)
 			: [NSError errorWithDomain:NSPOSIXErrorDomain code:(NSInteger)code
 							userInfo:@{ NSLocalizedDescriptionKey:
-				[NSString stringWithFormat:@"The item could not be moved (Windows error %lu).", (unsigned long)code],
+				[NSString stringWithFormat: NSLocalizedString(@"The item could not be moved (Windows error %lu).", @"Move error with Windows error code."), (unsigned long)code],
 				NSFilePathErrorKey: destination.path ?: @"" }];
 	}
 	return NO;
@@ -116,7 +116,7 @@ static BOOL MADFileExclusiveMoveItemAtURL(NSURL *source, NSURL *destination, NSE
 	const char *to = destination.path.fileSystemRepresentation;
 	if (from == NULL || to == NULL) {
 		if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadInvalidFileNameError
-											userInfo:@{ NSLocalizedDescriptionKey: @"The path cannot be encoded." }];
+											userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"The path cannot be encoded.", @"Error when a path cannot be encoded.") }];
 		return NO;
 	}
 #if defined(__linux__) && defined(SYS_renameat2)
@@ -140,7 +140,7 @@ static BOOL MADFileExclusiveMoveItemAtURL(NSURL *source, NSURL *destination, NSE
 	}
 	if (!S_ISREG(info.st_mode)) {
 		if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnsupportedSchemeError
-											userInfo:@{ NSLocalizedDescriptionKey: @"Only regular files can be moved without replacing a destination on this platform." }];
+											userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"Only regular files can be moved without replacing a destination on this platform.", @"Move error for non-regular files.") }];
 		return NO;
 	}
 	if (link(from, to) != 0) {
@@ -190,7 +190,7 @@ static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestina
 	NSDictionary *sourceAttributes = [manager attributesOfItemAtPath:source.path error:NULL];
 	if (sourceAttributes != nil && ![sourceAttributes[NSFileType] isEqualToString:NSFileTypeRegular]) {
 		if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnsupportedSchemeError
-											userInfo:@{ NSLocalizedDescriptionKey: @"Only regular files can be duplicated without replacing an existing destination." }];
+											userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"Only regular files can be duplicated without replacing an existing destination.", @"Duplicate error for non-regular files.") }];
 		return NO;
 	}
 	BOOL scoped = [source startAccessingSecurityScopedResource];
@@ -200,7 +200,7 @@ static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestina
 	NSError *copyError = nil;
 	if (!copied) {
 		copyError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadUnknownError
-								   userInfo:@{ NSLocalizedDescriptionKey: @"The source or reserved destination could not be opened for copying." }];
+								   userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"The source or reserved destination could not be opened for copying.", @"Copy error when source or destination cannot be opened.") }];
 	} else {
 		@try {
 			[output truncateFileAtOffset:0];
@@ -214,7 +214,7 @@ static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestina
 			copied = NO;
 			copyError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError
 									   userInfo:@{ NSLocalizedDescriptionKey:
-				exception.reason ?: @"The file copy failed while reading or writing." }];
+				exception.reason ?: NSLocalizedString(@"The file copy failed while reading or writing.", @"Copy error fallback when no exception reason exists.") }];
 		}
 		@try { [input closeFile]; } @catch (__unused NSException *exception) { }
 		@try { [output closeFile]; } @catch (__unused NSException *exception) { }
@@ -318,7 +318,7 @@ static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestina
 			 completion:(void (^)(NSError *))completion {
 	if (url == nil || url.path.length == 0) {
 		if (completion) completion([NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError
-												   userInfo:@{ NSLocalizedDescriptionKey: @"A destination URL is required." }]);
+												   userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"A destination URL is required.", @"Create error when no destination is supplied.") }]);
 		return;
 	}
 	NSFileCoordinator *fileCoordinator = [[NSFileCoordinator alloc] init];
@@ -340,7 +340,7 @@ static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestina
 		if (archiveError != nil || serializedListData == nil) {
 			os_log_error(OS_LOG_DEFAULT, "%s: Error archiving object: %@", __PRETTY_FUNCTION__, archiveError);
 			if (completion) completion(archiveError ?: [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError
-																	  userInfo:@{ NSLocalizedDescriptionKey: @"The file contents could not be prepared." }]);
+																	  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"The file contents could not be prepared.", @"Create error when initial contents cannot be archived.") }]);
 			return;
 		}
 		// Exact-name creation: claim the user-chosen path without ever
@@ -377,7 +377,7 @@ static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestina
 	if (source == nil || name.length == 0) {
 		if (completion) completion(source, nil, [NSError errorWithDomain:NSCocoaErrorDomain
 																   code:NSFileWriteInvalidFileNameError
-															   userInfo:@{ NSLocalizedDescriptionKey: @"A source and new name are required." }]);
+															   userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"A source and new name are required.", @"Rename error when source or name is missing.") }]);
 		return;
 	}
 	NSString *pathExtension = source.lastPathComponent.pathExtension;
@@ -409,7 +409,7 @@ static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestina
 		}
 		if (lastError == nil) {
 			lastError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError
-									   userInfo:@{ NSLocalizedDescriptionKey: @"No available destination name could be acquired." }];
+									   userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"No available destination name could be acquired.", @"Rename error after all retry attempts.") }];
 		}
 		if (completion != nil) completion(source, nil, lastError);
 	};
@@ -444,7 +444,7 @@ static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestina
 				completion:(void (^)(NSURL *result, NSError *error))completion {
 	if (url == nil) {
 		if (completion) completion(nil, [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError
-													   userInfo:@{ NSLocalizedDescriptionKey: @"A source URL is required." }]);
+													   userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"A source URL is required.", @"Duplicate error when source is missing.") }]);
 		return;
 	}
 	// Claim a unique destination atomically before reading the source.  The
