@@ -93,7 +93,6 @@ set(MAD_SOURCES
 	"${SOURCE_DIR}/MADOperationUniqueUrlForFilename.m"
 	"${SOURCE_DIR}/MADPageOptions.m"
 	"${SOURCE_DIR}/MADParameters+QueryCacheAggregate.m"
-	"${SOURCE_DIR}/MADPathUtilities.m"
 	"${SOURCE_DIR}/MADQuery+Extras.m"
 	"${SOURCE_DIR}/MADQueryActiveQueryFields.m"
 	"${SOURCE_DIR}/MADQueryCacheAggregateFunction.m"

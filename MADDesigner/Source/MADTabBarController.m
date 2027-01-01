@@ -19,6 +19,7 @@
 #import <UIKit/UIResponder.h>
 #import <UIKit/UIStoryboard.h>
 #import <UIKit/UITabBarItem.h>
+#import "MADApplication+UIKit.h"
 
 @interface MADTabBarController () <UITabBarControllerDelegate>
 

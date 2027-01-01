@@ -22,6 +22,7 @@
 #import "MADFeature.h"
 #import "NSDateFormatter+RFC_3339.h"
 #import "UIColor+PaperPatterns.h"
+#import "MADApplication+UIKit.h"
 
 @interface MADReceiptViewController ()
 

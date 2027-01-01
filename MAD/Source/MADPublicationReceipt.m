@@ -85,6 +85,7 @@
 #if defined(_WIN32)
 #include <io.h>
 #include <windows.h>
+#include "MADCompatPath.h"
 #define MADPubReceiptClose _close
 #else
 #include <sys/stat.h>
@@ -600,7 +601,11 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 #endif
 	if (!ok) {
 #if defined(_WIN32)
-		_unlink(path.UTF8String);
+		wchar_t *widePath = MADCompatPathCopyWideUTF8(path.UTF8String);
+		if (widePath != NULL) {
+			_wunlink(widePath);
+			free(widePath);
+		}
 #else
 		unlink(path.fileSystemRepresentation);
 #endif
@@ -614,7 +619,11 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 	NSError *createdError = nil;
 	if (!MADReceiptValidateParameterKeyURL(keyURL, &createdExists, &createdError) || !createdExists) {
 #if defined(_WIN32)
-		_unlink(path.UTF8String);
+		wchar_t *widePath = MADCompatPathCopyWideUTF8(path.UTF8String);
+		if (widePath != NULL) {
+			_wunlink(widePath);
+			free(widePath);
+		}
 #else
 		unlink(path.fileSystemRepresentation);
 #endif

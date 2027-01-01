@@ -10,7 +10,7 @@
 #  shim, one mad_add_framework call, and its tests.
 #
 #  The variables this relies on come from Linux/CMakeLists.txt: SHIM_DIR,
-#  MAD_COMPAT_DIR, MAD_OBJC_PRELUDE, GNUSTEP_BASE_LIBS and TESTING_INCLUDE.
+#  MAD_COMPAT_INCLUDE_DIRS, MAD_OBJC_PRELUDE, GNUSTEP_BASE_LIBS and TESTING_INCLUDE.
 #
 
 # mad_make_include_shim(<Framework> <source-dir>)
@@ -33,7 +33,7 @@ endfunction()
 function(mad_add_framework library sources_var)
 	add_library(${library} STATIC
 		${${sources_var}})
-	target_include_directories(${library} PUBLIC "${SHIM_DIR}" PRIVATE "${MAD_COMPAT_DIR}")
+	target_include_directories(${library} PUBLIC "${SHIM_DIR}" PRIVATE ${MAD_COMPAT_INCLUDE_DIRS})
 	target_compile_definitions(${library} PRIVATE $<$<CONFIG:Debug>:DEBUG=1>)
 	target_compile_options(${library} PRIVATE
 		-Wall
@@ -62,7 +62,7 @@ function(mad_add_test name library)
 		target_compile_definitions(${name} PRIVATE MAD_TEST_HOOKS=1)
 	endif()
 	target_include_directories(${name} PRIVATE
-		"${SHIM_DIR}" "${MAD_COMPAT_DIR}" "${TESTING_INCLUDE}"
+		"${SHIM_DIR}" ${MAD_COMPAT_INCLUDE_DIRS} "${TESTING_INCLUDE}"
 		"${CMAKE_CURRENT_SOURCE_DIR}/Tests/Support")
 	target_compile_options(${name} PRIVATE
 		-Wall

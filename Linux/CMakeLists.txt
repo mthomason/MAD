@@ -91,21 +91,47 @@ set(MAD_OBJC_PRELUDE
 	"-Wno-format-security"
 	"-Wno-unused-command-line-argument")
 
-# Shims the Linux build supplies without touching the framework: NSOperation's
-# missing `name` property and the NSFileManager ubiquity methods.  See Compat/.
-set(MAD_COMPAT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Compat")
-set(MAD_COMPAT_SOURCES
-	"${MAD_COMPAT_DIR}/NSOperation+Name.m"
-	"${MAD_COMPAT_DIR}/NSFileManager+Ubiquity.m"
-	"${MAD_COMPAT_DIR}/NSFileCoordinator+Presenter.m"
-	"${MAD_COMPAT_DIR}/NSURL+SecurityScope.m"
-	"${MAD_COMPAT_DIR}/NSURL+FileSystem.m"
-	"${MAD_COMPAT_DIR}/NSData+ReadingOptions.m"
-	"${MAD_COMPAT_DIR}/NSKeyedUnarchiver+TopLevel.m"
-	"${MAD_COMPAT_DIR}/NSCoder+TopLevel.m"
-	"${MAD_COMPAT_DIR}/NSUndoManager+Handler.m"
-	"${MAD_COMPAT_DIR}/NSValue+Geometry.m"
-	"${MAD_COMPAT_DIR}/NSPropertyListSerialization+Stream.m")
+# GNUstep compatibility shims live in the shared GNUstepCompat tree: Common/
+# compiled by both headless builds, Linux/ and Windows/ small overlays.  One
+# inventory (GNUstepCompat/sources.txt) feeds this build and Windows
+# build.ps1; scripts/dev/check_gnustep_compat.py checks omissions, duplicate
+# registrations and platform drift.  Apple targets never compile it.
+set(GNUSTEPCOMPAT_DIR "${REPO_ROOT}/GNUstepCompat")
+set(MAD_COMPAT_DIR "${GNUSTEPCOMPAT_DIR}/Linux")
+set(MAD_COMPAT_COMMON_DIR "${GNUSTEPCOMPAT_DIR}/Common")
+set(MAD_COMPAT_INCLUDE_DIRS "${MAD_COMPAT_DIR}" "${MAD_COMPAT_COMMON_DIR}")
+set(MAD_COMPAT_SOURCES "")
+set(_compat_section "")
+set(_compat_seen "")
+file(STRINGS "${GNUSTEPCOMPAT_DIR}/sources.txt" _compat_inventory)
+foreach(_line IN LISTS _compat_inventory)
+	string(STRIP "${_line}" _line)
+	if("${_line}" STREQUAL "" OR "${_line}" MATCHES "^#")
+		continue()
+	elseif("${_line}" STREQUAL "[common]" OR "${_line}" STREQUAL "[linux]" OR "${_line}" STREQUAL "[windows]")
+		set(_compat_section "${_line}")
+	else()
+		if(NOT "${_compat_section}" STREQUAL "[common]" AND NOT "${_compat_section}" STREQUAL "[linux]")
+			continue()
+		endif()
+		if(NOT "${_line}" MATCHES "\\.m$")
+			message(FATAL_ERROR "GNUstepCompat/sources.txt: unexpected entry '${_line}'")
+		endif()
+		set(_compat_file "${GNUSTEPCOMPAT_DIR}/${_line}")
+		if(NOT EXISTS "${_compat_file}")
+			message(FATAL_ERROR "GNUstepCompat/sources.txt names a missing source: ${_line}")
+		endif()
+		list(FIND _compat_seen "${_line}" _compat_duplicate)
+		if(NOT _compat_duplicate EQUAL -1)
+			message(FATAL_ERROR "GNUstepCompat/sources.txt lists '${_line}' more than once")
+		endif()
+		list(APPEND _compat_seen "${_line}")
+		list(APPEND MAD_COMPAT_SOURCES "${_compat_file}")
+	endif()
+endforeach()
+if(NOT MAD_COMPAT_SOURCES)
+	message(FATAL_ERROR "GNUstepCompat/sources.txt produced no Linux sources")
+endif()
 
 # The framework imports itself as <MADFoundation/Foo.h> in 100+ places; a
 # symlinked directory named MADFoundation on the include path satisfies that
@@ -161,7 +187,7 @@ include(cmake/MADLinuxFramework.cmake)
 # can be whole-archived like any other code.  (Found by the CLI: mad refresh over
 # MySQL aborted because .objc_category_MADMySQLFetchDataTable was never linked in.)
 add_library(madcompat STATIC ${MAD_COMPAT_SOURCES})
-target_include_directories(madcompat PUBLIC "${SHIM_DIR}" "${MAD_COMPAT_DIR}")
+target_include_directories(madcompat PUBLIC "${SHIM_DIR}" ${MAD_COMPAT_INCLUDE_DIRS})
 target_compile_options(madcompat PRIVATE
 	-Wall
 	$<$<COMPILE_LANGUAGE:OBJC,OBJCXX>:-fobjc-arc>
@@ -173,6 +199,7 @@ include(cmake/MADFoundationSources.cmake)
 mad_make_include_shim(MADFoundation "${SOURCE_DIR}")
 mad_add_framework(madfoundation MADFOUNDATION_SOURCES
 	madlogTests
+	MADGNUstepCompatTests
 	MADProgressTests
 	MADStringUtilitiesTests
 	NSDataComparisonTests
@@ -567,7 +594,7 @@ target_link_libraries(madtdsclient PUBLIC madtds madapi madcocoaextensions madfo
 # The probe is ARC (proving the ARC environment is the point) and links the
 # library for its link-check block.  It is a report, not a unit test.
 add_executable(ToolchainProbe Tests/ToolchainProbe.m)
-target_include_directories(ToolchainProbe PRIVATE "${SHIM_DIR}" "${MAD_COMPAT_DIR}")
+target_include_directories(ToolchainProbe PRIVATE "${SHIM_DIR}" ${MAD_COMPAT_INCLUDE_DIRS})
 target_compile_options(ToolchainProbe PRIVATE
 	-Wall
 	$<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>
@@ -603,7 +630,7 @@ install(FILES "${REPO_ROOT}/CLI/Resources/Messages.json"
 # send, so the linker would otherwise drop their archive members.  It also carries
 # MADDriverLinkage, which is what registers the drivers.
 target_include_directories(mad-cli PRIVATE
-	"${SHIM_DIR}" "${MAD_COMPAT_DIR}"
+	"${SHIM_DIR}" ${MAD_COMPAT_INCLUDE_DIRS}
 	"${CLI_SOURCE_DIR}" "${CLI_SOURCE_DIR}/Core" "${CLI_SOURCE_DIR}/Commands"
 	"${CLI_SOURCE_DIR}/Output" "${CLI_SOURCE_DIR}/Credentials" "${CLI_SOURCE_DIR}/Authoring"
 	"${REPO_ROOT}/MAD/Source" "${REPO_ROOT}/MAD/Source/MADQL")
@@ -633,7 +660,7 @@ if (MAD_TEST_HOOKS)
 		"${REPO_ROOT}/CLI/Tests/MADVerifiedDeliveryHarness.m")
 	target_compile_definitions(mad-verified-delivery-harness PRIVATE MAD_TEST_HOOKS=1)
 	target_include_directories(mad-verified-delivery-harness PRIVATE
-		"${SHIM_DIR}" "${MAD_COMPAT_DIR}"
+		"${SHIM_DIR}" ${MAD_COMPAT_INCLUDE_DIRS}
 		"${CLI_SOURCE_DIR}" "${CLI_SOURCE_DIR}/Core" "${CLI_SOURCE_DIR}/Commands"
 		"${CLI_SOURCE_DIR}/Output" "${CLI_SOURCE_DIR}/Credentials" "${CLI_SOURCE_DIR}/Authoring"
 		"${REPO_ROOT}/MAD/Source" "${REPO_ROOT}/MAD/Source/MADQL")

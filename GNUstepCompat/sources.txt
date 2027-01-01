@@ -1,0 +1,30 @@
+# GNUstepCompat source inventory -- the single list both headless builds read.
+#
+# Sections:
+#   [common]   compiled by every headless platform (Linux and Windows)
+#   [linux]    Linux overlay, compiled only by the Linux build
+#   [windows]  Windows overlay, compiled only by the Windows build
+#
+# Paths are relative to GNUstepCompat/ and use forward slashes.  Headers are
+# found through the include directories (Common first, then the platform
+# overlay); the Python checker scripts/dev/check_gnustep_compat.py verifies
+# that every implementation file is listed once and every prelude import has
+# a header.  Apple targets never compile anything in this directory.
+#
+# Both Linux/CMakeLists.txt and Windows/Engine/build.ps1 parse this file.
+
+[common]
+Common/NSFileCoordinator+Presenter.m
+Common/NSFileManager+Ubiquity.m
+Common/NSKeyedUnarchiver+TopLevel.m
+Common/NSOperation+Name.m
+Common/NSPropertyListSerialization+Stream.m
+Common/NSURL+FileSystem.m
+Common/NSURL+SecurityScope.m
+Common/NSUndoManager+Handler.m
+Common/NSValue+Geometry.m
+
+[linux]
+Linux/NSData+ReadingOptions.m
+
+[windows]

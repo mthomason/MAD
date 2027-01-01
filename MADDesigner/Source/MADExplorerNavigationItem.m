@@ -10,6 +10,7 @@
 #import <MADFoundation/MADApplication.h>
 #import <MADCocoaExtensions/MADLabelTitle.h>
 #import <UIKit/UIAccessibility.h>
+#import "MADApplication+UIKit.h"
 
 @implementation MADExplorerNavigationItem
 

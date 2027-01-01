@@ -46,7 +46,7 @@
 		4CDA7A0100000000000000A1 /* MADDataTableRegressionTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0100000000000000B1 /* MADDataTableRegressionTests.m */; };
 		4CDA7A0300000000000000A1 /* MADCoreLogicTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0300000000000000B1 /* MADCoreLogicTests.m */; };
 		4CDA7A0B00000000000000A1 /* MADQuerySimpleTypesTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0B00000000000000B1 /* MADQuerySimpleTypesTests.m */; };
-		4CDA7A0C00000000000000A1 /* MADPathAndLaunchContextTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0C00000000000000B1 /* MADPathAndLaunchContextTests.m */; };
+		4CDA7A0C00000000000000A1 /* MADAppLaunchContextTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0C00000000000000B1 /* MADAppLaunchContextTests.m */; };
 		4CDA7A0D00000000000000A1 /* MADModelValueTypesTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0D00000000000000B1 /* MADModelValueTypesTests.m */; };
 		4CDA7A0E00000000000000A1 /* MADQueryPredicateTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0E00000000000000B1 /* MADQueryPredicateTests.m */; };
 		4CDA7A0F00000000000000A1 /* MADQueryCacheAggregateFunctionTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA7A0F00000000000000B1 /* MADQueryCacheAggregateFunctionTests.m */; };
@@ -354,8 +354,6 @@
 		4C8278BC1DB76BFD005313F5 /* MADNotificationFileUpdate.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C8278BA1DB76BFD005313F5 /* MADNotificationFileUpdate.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C8278BD1DB76BFD005313F5 /* MADNotificationFileUpdate.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C8278BB1DB76BFD005313F5 /* MADNotificationFileUpdate.m */; };
 		4C8278C01DB76E19005313F5 /* MADNotificationProtocol.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C8278BE1DB76E19005313F5 /* MADNotificationProtocol.h */; settings = {ATTRIBUTES = (Public, ); }; };
-		4C82C9801CF0B08A00F244F6 /* MADPathUtilities.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C82C97E1CF0B08A00F244F6 /* MADPathUtilities.h */; };
-		4C82C9811CF0B08A00F244F6 /* MADPathUtilities.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C82C97F1CF0B08A00F244F6 /* MADPathUtilities.m */; };
 		4C85A1281E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C85A1261E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C85A1291E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C85A1271E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.m */; };
 		4C875F891E349FA40086C506 /* MADModel.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C875F871E349FA40086C506 /* MADModel.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -716,7 +714,7 @@
 		4CDA7A0100000000000000B1 /* MADDataTableRegressionTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADDataTableRegressionTests.m; sourceTree = "<group>"; };
 		4CDA7A0300000000000000B1 /* MADCoreLogicTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADCoreLogicTests.m; sourceTree = "<group>"; };
 		4CDA7A0B00000000000000B1 /* MADQuerySimpleTypesTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQuerySimpleTypesTests.m; sourceTree = "<group>"; };
-		4CDA7A0C00000000000000B1 /* MADPathAndLaunchContextTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADPathAndLaunchContextTests.m; sourceTree = "<group>"; };
+		4CDA7A0C00000000000000B1 /* MADAppLaunchContextTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADAppLaunchContextTests.m; sourceTree = "<group>"; };
 		4CDA7A0D00000000000000B1 /* MADModelValueTypesTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADModelValueTypesTests.m; sourceTree = "<group>"; };
 		4CDA7A0E00000000000000B1 /* MADQueryPredicateTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQueryPredicateTests.m; sourceTree = "<group>"; };
 		4CDA7A0F00000000000000B1 /* MADQueryCacheAggregateFunctionTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADQueryCacheAggregateFunctionTests.m; sourceTree = "<group>"; };
@@ -1026,8 +1024,6 @@
 		4C8278BA1DB76BFD005313F5 /* MADNotificationFileUpdate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADNotificationFileUpdate.h; sourceTree = "<group>"; };
 		4C8278BB1DB76BFD005313F5 /* MADNotificationFileUpdate.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADNotificationFileUpdate.m; sourceTree = "<group>"; };
 		4C8278BE1DB76E19005313F5 /* MADNotificationProtocol.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADNotificationProtocol.h; sourceTree = "<group>"; };
-		4C82C97E1CF0B08A00F244F6 /* MADPathUtilities.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADPathUtilities.h; sourceTree = "<group>"; };
-		4C82C97F1CF0B08A00F244F6 /* MADPathUtilities.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADPathUtilities.m; sourceTree = "<group>"; };
 		4C85A1261E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "RptqDocumentElementGroupKey+Extras.h"; sourceTree = "<group>"; };
 		4C85A1271E3F322600545E94 /* RptqDocumentElementGroupKey+Extras.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = "RptqDocumentElementGroupKey+Extras.m"; sourceTree = "<group>"; };
 		4C875F871E349FA40086C506 /* MADModel.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADModel.h; sourceTree = "<group>"; };
@@ -1655,8 +1651,6 @@
 				4C4F127B1D0A956A0002294E /* MADQuerySelectExpressionAllFields.m */,
 				4C4F127E1D0A95810002294E /* MADQuerySelectExpressionActiveFields.h */,
 				4C4F127F1D0A95810002294E /* MADQuerySelectExpressionActiveFields.m */,
-				4C82C97E1CF0B08A00F244F6 /* MADPathUtilities.h */,
-				4C82C97F1CF0B08A00F244F6 /* MADPathUtilities.m */,
 				4C7C00CE1EE289BA00E7A5B1 /* NSPredicate+Creators.h */,
 				4C7C00CF1EE289BA00E7A5B1 /* NSPredicate+Creators.m */,
 				4C8278BA1DB76BFD005313F5 /* MADNotificationFileUpdate.h */,
@@ -2057,7 +2051,7 @@
 				4CDA7A0100000000000000B1 /* MADDataTableRegressionTests.m */,
 				4CDA7A0300000000000000B1 /* MADCoreLogicTests.m */,
 				4CDA7A0B00000000000000B1 /* MADQuerySimpleTypesTests.m */,
-				4CDA7A0C00000000000000B1 /* MADPathAndLaunchContextTests.m */,
+				4CDA7A0C00000000000000B1 /* MADAppLaunchContextTests.m */,
 				4CDA7A0D00000000000000B1 /* MADModelValueTypesTests.m */,
 				4CDA7A0E00000000000000B1 /* MADQueryPredicateTests.m */,
 				4CDA7A0F00000000000000B1 /* MADQueryCacheAggregateFunctionTests.m */,
@@ -2461,7 +2455,6 @@
 				4C7C00D01EE289BA00E7A5B1 /* NSPredicate+Creators.h in Headers */,
 				4CDFC9931EDB92F1008E1AD6 /* MADSectionGroupLayout.h in Headers */,
 				4C3002481E2B8F0000B3E224 /* MADActivityIndicatorLabel.h in Headers */,
-				4C82C9801CF0B08A00F244F6 /* MADPathUtilities.h in Headers */,
 				4C5939831E3EF7E400582271 /* RptqDocumentElementImage.h in Headers */,
 				4CB98DB91F43F0A00043B583 /* MADOperationCreateDocumentCreateDocument.h in Headers */,
 				4C47544D1CF3672500BC9E02 /* MADAggregateFunctionInputType.h in Headers */,
@@ -2729,7 +2722,6 @@
 				4C24809D1C8B20E00058E6B4 /* MADFonts.m in Sources */,
 				4CC9827F1F4BB98300E0496A /* MADDesignerViewer.m in Sources */,
 				4C4F12891D0B948D0002294E /* MADQueryFullTableEnumerator.m in Sources */,
-				4C82C9811CF0B08A00F244F6 /* MADPathUtilities.m in Sources */,
 				4C994F471BE2B1320058627A /* MADReportSectionRepresentation.m in Sources */,
 				4C5939841E3EF7E400582271 /* RptqDocumentElementImage.m in Sources */,
 				4CF6AA361F5454FF0061B0C6 /* MADDatabaseConnection+Constructor.m in Sources */,
@@ -2871,7 +2863,7 @@
 				4CDA7A0100000000000000A1 /* MADDataTableRegressionTests.m in Sources */,
 				4CDA7A0300000000000000A1 /* MADCoreLogicTests.m in Sources */,
 				4CDA7A0B00000000000000A1 /* MADQuerySimpleTypesTests.m in Sources */,
-				4CDA7A0C00000000000000A1 /* MADPathAndLaunchContextTests.m in Sources */,
+				4CDA7A0C00000000000000A1 /* MADAppLaunchContextTests.m in Sources */,
 				4CDA7A0D00000000000000A1 /* MADModelValueTypesTests.m in Sources */,
 				4CDA7A0E00000000000000A1 /* MADQueryPredicateTests.m in Sources */,
 				4CDA7A0F00000000000000A1 /* MADQueryCacheAggregateFunctionTests.m in Sources */,

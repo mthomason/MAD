@@ -111,7 +111,7 @@ frameworks:
   cabeçalhos como `<MAD/Foo.h>`), mais quatro shims de cabeçalhos de bibliotecas
   (`<MADSqlite3/sqlite3.h>`, `<MADTds/sybdb.h>`, o umbrella do MADTdsClient e
   `<MADPostgres/libpq-fe.h>`);
-* um cabeçalho de prelúdio (`Compat/MADCompat.h`) contendo as lacunas de plataforma que são
+* um cabeçalho de prelúdio (`GNUstepCompat/Linux/MADCompat.h`) contendo as lacunas de plataforma que são
   macros ou typedefs;
 * vinculação whole-archive (equivalente ao `-ObjC` da Apple), sem a qual as
   categorias Objective-C dos frameworks seriam descartadas silenciosamente das bibliotecas estáticas;
@@ -145,7 +145,7 @@ Adicionar um novo driver requer apenas uma entrada de link em `Linux/CMakeLists.
 
 ## Os shims de compatibilidade ficam em uma biblioteca própria — e o motivo
 
-Anteriormente, cada biblioteca estática de framework embutia `Compat/*.m`. Isso fazia com que vincular duas
+Anteriormente, cada biblioteca estática de framework embutia `GNUstepCompat/*/*.m`. Isso fazia com que vincular duas
 delas com whole-archive gerasse erro de símbolos duplicados. A CLI revelou o custo
 dessa abordagem quando `mad refresh` contra um servidor MySQL ativo **abortava** (SIGABRT)
 porque `MADMySQLFetch (DataTable)` — o método que executa o
@@ -174,7 +174,7 @@ suas categorias estarão silenciosamente ausentes em tempo de execução.
   retorna `nil` sem erro; por isso, os caminhos de código que precisam rodar fora da Apple — o cache de renderização `.madac` em `MADArrayCaching`,
   o conjunto de chaves de grupo em `MADDataTableFast` e os arquivos de `MADFileUtilities` — usam fallback para
   `requiringSecureCoding:NO` fora de `#if __APPLE__`. Na leitura (unarchiving), `unarchivedObjectOfClass:fromData:error:`
-  funciona normalmente no GNUstep, enquanto `+unarchiveTopLevelObjectWithData:error:` é implementado via shim em `Compat/` sobre `+unarchiveObjectWithData:`.
+  funciona normalmente no GNUstep, enquanto `+unarchiveTopLevelObjectWithData:error:` é implementado via shim em `GNUstepCompat/Common/` sobre `+unarchiveObjectWithData:`.
 * **`-localizedCaseInsensitiveCompare:` diferencia maiúsculas e minúsculas no GNUstep** — resolvido em 2026-10-25. A collation do SQLite
   registrada por `MADDatabaseSqlite3` (`compare_string_utf8_localized_asc_collation`),
   os seletores de ordenação em memória e o comparador de strings do formatador de relatórios agora
@@ -189,7 +189,7 @@ suas categorias estarão silenciosamente ausentes em tempo de execução.
   passou a construir sua URL com `+fileURLWithPath:` em vez de `-initWithString:`, resolvendo a diferença em ambas as plataformas.
 * **Objetos do libdispatch são ponteiros C comuns fora do Darwin** (`os/object.h` desativa suporte a ObjC e recusa `OS_OBJECT_USE_OBJC=1`), portanto o ARC não pode gerenciá-los como objetos Objective-C: propriedades dispatch usam `assign` fora da Apple.
 * **Lacunas menores tratadas com shims ou guardas:** `NSOperation.name`,
-  `NSOperation.cancelled` e `NSOperation.asynchronous`, métodos de ubiquidade (iCloud) do `NSFileManager`, `-initWithFilePresenter:` e `-coordinateAccessWithIntents:queue:byAccessor:` no `NSFileCoordinator`, acesso com escopo de segurança e `-fileSystemRepresentation` em `NSURL`, leitores `-options:error:` de `NSData`, `-decodeTopLevelObjectOfClasses:forKey:error:` em `NSCoder`, `-registerUndoWithTarget:handler:` em `NSUndoManager`, `+propertyListWithStream:options:format:error:`, métodos `CG*Value` em `NSValue`, macros `CF_ENUM`/`CFAvailability`, funções de extração de `CFNumber`, `copyfile(3)`, `htonll`, escalares MacTypes (`Float64`, `SInt32`…`UInt64`, `Boolean`), `NS_RETURNS_INNER_POINTER`, `__nullable`, `NSOperation.qualityOfService`, `NSDataWritingFileProtection*`, `containerURLForSecurityApplicationGroupIdentifier:` e `QOS_CLASS_DEFAULT`.
+  `NSOperation.cancelled` e `NSOperation.asynchronous`, métodos de ubiquidade (iCloud) do `NSFileManager`, `-initWithFilePresenter:` e `-coordinateAccessWithIntents:queue:byAccessor:` no `NSFileCoordinator`, acesso com escopo de segurança e `-fileSystemRepresentation` em `NSURL`, leitores `-options:error:` de `NSData`, `-registerUndoWithTarget:handler:` em `NSUndoManager`, `+propertyListWithStream:options:format:error:`, métodos `CG*Value` em `NSValue`, macros `CF_ENUM`/`CFAvailability`, funções de extração de `CFNumber`, `htonll`, escalares MacTypes (`Float64`, `SInt32`…`UInt64`, `Boolean`), `NS_RETURNS_INNER_POINTER`, `__nullable`, `NSOperation.qualityOfService`, `NSDataWritingFileProtection*`, `containerURLForSecurityApplicationGroupIdentifier:` e `QOS_CLASS_DEFAULT`.
 * **Verificados e funcionando perfeitamente:** ARC e weak zeroing, blocos, exceções,
   `@synchronized`, KVO (chaves manuais e dependentes), KVO da máquina de estados de `NSOperation`, `NSPredicate predicateWithFormat:@"error != nil"`, libdispatch (once/queues/groups/semaphores), drenagem da fila principal em executável comum, JSON, UUID, datas, plists, sort descriptors, streams, `NSDecimalNumber`, `NSCalendar` e keyed archiving no caminho permissivo.
 

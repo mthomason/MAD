@@ -113,7 +113,7 @@ PowerShell，`cmd /c` 是正确的。`Engine/toolchain/bootstrap.ps1` 封装了
    `Engine/libraries.conf` 下载 3.53.3 amalgamation，校验其 sha256，解压，按 `Compressor/sqlite3.xcconfig` 选项列表编译 `sqlite3.c`，并用 `llvm-lib` 把它归档为
    COFF `sqlite3.lib`。
 4. **框架构建**——编译 MADDataStructures、MADFoundation、MADAPI 和
-   MADSqlite3（加上 `Engine/Compat` shim）。
+   MADSqlite3（加上 `GNUstepCompat` shim）。
 5. **测试构建**——为每个移植的测试文件编译并链接一个可执行文件（加上
    冒烟测试）。
 6. **测试运行**——运行冒烟测试和每个套件；任何
@@ -156,7 +156,7 @@ CMake 就绪的清单，带排除原因），且 `build.ps1` 读回它们
 | MADAPI | 11 个中的 8 | 三个连接视图控制器（`MADConnectionViewController`、`MADConnectionSQLGenericViewController`）——UIKit，非无头。不是 Phase 2b 自身的交付物；MADSqlite3 的传递依赖。 |
 | MADSqlite3 | 全部 26 | 五个孤儿 `.m` 文件也不在 Xcode 目标中（在 `Engine/cmake/MADSqlite3Sources.cmake` 中命名） |
 
-`Windows/Engine/Compat/` 是 `Linux/Compat` 的副本，为 Windows 调整：
+无头兼容垫片位于共享的 `GNUstepCompat/` 树中：`Common/` 由两个无头构建共同编译，`Linux/` 和 `Windows/` 是小型覆盖层，`GNUstepCompat/sources.txt` 是两个构建共用的单一清单。Windows 特有的部分如下：
 
 * **`syslog.h`**——空操作的 `syslog()` 和 `LOG_*` 常量，用于 `madlog` 的
   非 Apple 分支（`madlog.h` 在未定义 `__APPLE__` 时包含 `<syslog.h>`）。
@@ -259,7 +259,7 @@ Phase 3a 构建其余无头框架、`.mad` 容器的 C
 ### 6b.1 两个仅 Windows 的运行时修复（Phase 3a 最终）
 
 * **`write --reproducible`（116 字节的存储读取）。** 归档写出器的
-  `open`/`read` 经过 `Windows/Engine/Compat/unistd.h`，其 `open`
+  `open`/`read` 经过 `GNUstepCompat/Windows/unistd.h`，其 `open`
   映射到 UCRT 的 `_open`——默认是*文本*模式。一个 SQLite 存储在
   偏移 116 处包含一个 `0x1A`（Ctrl-Z）字节；文本模式的 `_read` 在此停止
   作为 EOF，因此写出器看到 663552 字节中的 116，并发出一个 518 字节的归档。
@@ -268,7 +268,7 @@ Phase 3a 构建其余无头框架、`.mad` 容器的 C
   不变。由 `MADArchiveManagerTests` 锁定（5 个测试，0 个需求）。
 * **同一用户中重复的 `export`（`.mdcache` 重命名）。** 行缓存
   `.mdcache` 是一个经 `NSInputStream` 读取、然后原子重写的 plist。
-  `Compat/NSPropertyListSerialization+Stream.m` 第二次打开已经打开的流；
+  `GNUstepCompat/Common/NSPropertyListSerialization+Stream.m` 第二次打开已经打开的流；
   GNUstep 的 win32 `GSFileInputStream -open` 每次都调用 `CreateFileW`
   （`FILE_SHARE_READ`）并覆盖 `_loopID`，泄漏第一个
   句柄。该句柄阻塞了随后对 `.mdcache` 的 `MoveFileEx`

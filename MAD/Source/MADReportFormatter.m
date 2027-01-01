@@ -68,7 +68,7 @@
 #include <stdlib.h>
 
 // The page's margins, and nothing else from UIKit: this file is in the Linux build
-// too now, where the four-edge struct comes from the compat shim (Linux/Compat).
+// too now, where the four-edge struct comes from the compat shim (GNUstepCompat/Common).
 #include <TargetConditionals.h>
 #if !(defined(__APPLE__) && TARGET_OS_OSX)
 #import <UIKit/UIGeometry.h>

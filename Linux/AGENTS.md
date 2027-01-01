@@ -45,12 +45,16 @@ locally, `./Linux/build.sh --verify` is the repeatable check.
     (`mad_make_include_shim`, `mad_add_framework`, `mad_add_test`) every
     framework is added through. The per-framework source list lives beside it
     (`cmake/MADFoundationSources.cmake`, with per-file exclusion reasons).
-*   **`Compat/`** -- the Linux-only shims. `MADCompat.h` is the force-included
-    prelude (the compat categories and the macro/typedef gaps); `Compat/`
-    also holds `CoreGraphics/` (the CG geometry functions), `CoreFoundation/`
-    (`CFNumber.h`, `CFAvailability.h`), `objc/NSObject.h` and
-    `UIKit/UIGeometry.h` -- directory shims so the frameworks' Apple imports
-    resolve unchanged. The shims compile into **`madcompat`**, one static
+*   **`../GNUstepCompat/`** -- the shared headless compatibility tree (not
+    under `Linux/`): `Common/` holds the code both headless builds compile --
+    the compat categories, the macro/typedef gaps, and directory shims
+    (`CoreGraphics/`, `CoreFoundation/`, `objc/NSObject.h`,
+    `UIKit/UIGeometry.h`) so the frameworks' Apple imports resolve unchanged;
+    `Linux/` is the small Linux overlay (`MADCompat.h`, the NSData
+    options/error reader) and `Windows/` the Windows overlay.
+    `GNUstepCompat/sources.txt` is the one inventory both builds read (checked
+    by `scripts/dev/check_gnustep_compat.py`). The shims compile into
+    **`madcompat`**, one static
     library of their own, whole-archived by every executable; they used to be
     copied into each framework archive, which made whole-archiving two archives
     a duplicate-symbol error and cost the CLI a missing category (README.md).
@@ -92,7 +96,7 @@ The recipe MADFoundation was built with, in the order it was done:
         SRC=/repo/MADFoundation/Source
         mkdir -p /tmp/audit/shim && ln -sfn "$SRC" /tmp/audit/shim/MADFoundation
         clang $(gnustep-config --objc-flags) -fobjc-arc -fsyntax-only \
-            -I /tmp/audit/shim -I /repo/Linux/Compat \
+            -I /tmp/audit/shim -I /repo/GNUstepCompat/Linux -I /repo/GNUstepCompat/Common \
             -include NSOperation+Name.h \
             -D__unused=__attribute__\(\(unused\)\) tu.m
 
@@ -149,8 +153,8 @@ The recipe MADFoundation was built with, in the order it was done:
     this build, check its imports; the check is a script away — list each
     framework's header names, compare every `<Framework/Name>` import against
     them, and any near-miss is the bug.
-*   `Compat/` is the only place a platform gap may be answered without a
-    framework edit. A gap that needs a source guard instead is `#if __APPLE__`
+*   `GNUstepCompat/` (Common plus the Linux overlay) is the only place a
+    platform gap may be answered without a framework edit. A gap that needs a source guard instead is `#if __APPLE__`
     (never a `TARGET_OS_*` spelling GNUstep does not define), with a comment
     naming what the Apple branch does.
 *   `toolchain.conf` component names must be valid shell identifiers

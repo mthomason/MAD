@@ -20,11 +20,6 @@
 #define LC_CTYPE_MASK (1 << LC_CTYPE)
 #endif
 #import <sys/stat.h>
-#if __APPLE__
-#import <copyfile.h>
-#else
-#import <MADCompatFileCopy.h>
-#endif
 
 #import <MADFoundation/madlog.h>
 

@@ -15,7 +15,7 @@
 //  failing later with a nil.  On Apple a linked framework's +load runs by itself;
 //  a static link only pulls what something references, so a static host states its
 //  drivers by referring to their classes (the Linux build does that in
-//  Linux/Compat/MADDriverLinkage.m, and nothing in the frameworks does).
+//  GNUstepCompat/Common/MADDriverLinkage.m, and nothing in the frameworks does).
 //
 
 #ifndef MADAPI_MADDatabaseDriverRegistry_h

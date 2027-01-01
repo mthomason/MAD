@@ -32,7 +32,7 @@
 //    - -removeFileAtURL: crashed the process: GNUstep's
 //      -coordinateAccessWithIntents:queue:byAccessor: faults when it runs the
 //      accessor.  The Compat category calls the accessor on the given queue
-//      instead (Linux/Compat/NSFileCoordinator+Presenter.m).
+//      instead (GNUstepCompat/Common/NSFileCoordinator+Presenter.m).
 //
 
 #import "MADTestSupport.h"

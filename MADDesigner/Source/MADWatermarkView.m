@@ -14,6 +14,7 @@
 #import <UIKit/NSStringDrawing.h>
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADApplicationProtocol.h>
+#import "MADApplication+UIKit.h"
 
 typedef void (^MADWatermarkAddLabel)(CGRect, NSAttributedString *, UIView *);
 

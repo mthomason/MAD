@@ -15,6 +15,10 @@
 #import <Foundation/NSException.h>
 #import <Foundation/NSValue.h>
 #import <sys/stat.h>
+#if defined(_WIN32)
+#import <windows.h>
+#import "MADCompatPath.h"
+#endif
 #import "MADMetaDataLocal.h"
 #import "MADMetaDataCloud.h"
 
@@ -145,10 +149,31 @@ NSException *exceptionNotImplemented(SEL thwoingSelector) {
 }
 
 - (unsigned long long)st_ino {
+#if defined(_WIN32)
+	// The UCRT's narrow stat() reads the UTF-8 path in the ANSI code page and
+	// fails for non-ASCII names.  Ask the wide file handle for its volume file
+	// index, the Windows equivalent of an inode.
+	NSString *path = self.URL.path;
+	if (path.length == 0) return 0;
+	wchar_t *wide = MADCompatPathCopyWideUTF8(path.UTF8String);
+	if (wide == NULL) return 0;
+	HANDLE handle = CreateFileW(wide, FILE_READ_ATTRIBUTES,
+								FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+								NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	free(wide);
+	if (handle == INVALID_HANDLE_VALUE) return 0;
+	BY_HANDLE_FILE_INFORMATION information;
+	BOOL ok = GetFileInformationByHandle(handle, &information);
+	CloseHandle(handle);
+	if (!ok) return 0;
+	return (((unsigned long long)information.nFileIndexHigh << 32) |
+			(unsigned long long)information.nFileIndexLow);
+#else
 	struct stat sa;
 	if (stat(self.URL.path.UTF8String, &sa) < 0)
 		return 0;
 	return sa.st_ino;
+#endif
 }
 
 - (BOOL)sameFile:(MADMetaData *)unknown {

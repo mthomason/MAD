@@ -704,7 +704,7 @@ static void testVirtualTableCacheAndReloadFromDisk(void) {
 	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath:url.path], "the cache file is written");
 
 	// -loadFromCacheWithUrl: reads through +propertyListWithStream:, which
-	// GNUstep implements as a stub; the shim in Linux/Compat reads the stream
+	// GNUstep implements as a stub; the shim in GNUstepCompat/Common reads the stream
 	// and defers to +propertyListWithData:, so the path runs on both platforms
 	// and is asserted on both.
 	MADDataTableVirtual *restored = [[MADDataTableVirtual alloc] initWithId:11];

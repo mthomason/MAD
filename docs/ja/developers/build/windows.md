@@ -72,7 +72,7 @@ _EMIT_STL_ERROR(STL1000, "Unexpected compiler version, expected Clang 22 or newe
 1. **前提条件チェック** — Clang 20.1.8、lld、CMake、Ninja、MSYS2、git、curl、tar、`llvm-lib`、VS 2026、Windows SDK、NASM。
 2. **冪等なツールチェーンブートストラップ** — `Engine/toolchain/bootstrap.ps1`が固定ドライバをクローンし、2つのパッチファイルを適用し、GNUstepをソースから`C:\GNUstep`にビルドします（設定可能。初回実行で約20〜30分）。
 3. **SQLiteライブラリビルド** — `Engine/libraries.conf`から3.53.3アマルガメーションをダウンロードし、sha256を検証し、展開し、`Compressor/sqlite3.xcconfig`のオプションリストで`sqlite3.c`をコンパイルし、`llvm-lib`でCOFF `sqlite3.lib`にアーカイブします。
-4. **フレームワークビルド** — MADDataStructures、MADFoundation、MADAPI、MADSqlite3（および`Engine/Compat`シム）をコンパイルします。
+4. **フレームワークビルド** — MADDataStructures、MADFoundation、MADAPI、MADSqlite3（および`GNUstepCompat`シム）をコンパイルします。
 5. **テストビルド** — ポーティングされたテストファイルごとに1つの実行ファイル（およびスモークテスト）をコンパイル・リンクします。
 6. **テスト実行** — スモークテストとすべてのスイートを実行し、失敗があれば非ゼロで終了します。
 
@@ -98,7 +98,7 @@ _EMIT_STL_ERROR(STL1000, "Unexpected compiler version, expected Clang 22 or newe
 | MADAPI | 11中8 | 3つの接続ビューコントローラ（`MADConnectionViewController`、`MADConnectionSQLGenericViewController`）——UIKitで、ヘッドレスではない。Phase 2b独自の成果物ではなく、MADSqlite3の推移的依存 |
 | MADSqlite3 | 26すべて | Xcodeターゲットにもない5つの孤立`.m`ファイル（`Engine/cmake/MADSqlite3Sources.cmake`に名指し） |
 
-`Windows/Engine/Compat/`は`Linux/Compat`のコピーで、Windows向けに適応されています。
+ヘッドレス互換シムは共有の`GNUstepCompat/`ツリーにあります。`Common/`は両方のヘッドレスビルドがコンパイルし、`Linux/`と`Windows/`は小さなオーバーレイで、`GNUstepCompat/sources.txt`が両ビルドの読む単一のインベントリです。Windows固有の部分は次のとおりです。
 
 * **`syslog.h`** — `madlog`のApple以外分岐用のノーオペレーション`syslog()`と`LOG_*`定数（`madlog.h`は`__APPLE__`が定義されていないとき`<syslog.h>`をインクルードする）。
 * **`pthread.h`** — `MADOperation.m`の状態ロック用の、Windows `CRITICAL_SECTION`上の`pthread_mutex_t`（再帰）。
@@ -150,8 +150,8 @@ Phase 3aは残りのヘッドレスフレームワーク、`.mad`コンテナの
 
 ### 6b.1 2つのWindows専用ランタイム修正（Phase 3a最終）
 
-* **`write --reproducible`（116バイトのストア読み取り）。** アーカイブライターの`open`/`read`は`Windows/Engine/Compat/unistd.h`を通り、その`open`はUCRT `_open`にマップされていました——それはデフォルトで*テキスト*モードです。SQLiteストアはオフセット116に`0x1A`（Ctrl-Z）バイトを含み、テキストモードの`_read`はそこでEOFとして止まるため、ライターは663552バイトのうち116バイトだけを見て518バイトのアーカイブを出力しました。シムは今`_O_BINARY`をフラグにORするので、`open`/`read`はPOSIXのバイト単位動作です。Windowsシムにガードされ、Apple/Linuxのバイトは変わりません。`MADArchiveManagerTests`で固定（5テスト、0ニーズ）。
-* **1ユーザーでの繰り返し`export`（`.mdcache`名前変更）。** 行キャッシュ`.mdcache`は`NSInputStream`で読み、その後アトミックに書き換えられるplistです。`Compat/NSPropertyListSerialization+Stream.m`がすでに開いているストリームを2度目に開きました。GNUstepのwin32 `GSFileInputStream -open`は毎回`CreateFileW`（`FILE_SHARE_READ`）を呼び、`_loopID`を上書きして最初のハンドルをリークします。そのハンドルが後の`.mdcache`上の`MoveFileEx`をブロックし（`"being used by another process"`）、2回目のエクスポートが失敗しました。シムは今、開いているストリームを再オープンせずに読み（Appleの契約）、1ユーザーでの2回のエクスポートが両方成功します。
+* **`write --reproducible`（116バイトのストア読み取り）。** アーカイブライターの`open`/`read`は`GNUstepCompat/Windows/unistd.h`を通り、その`open`はUCRT `_open`にマップされていました——それはデフォルトで*テキスト*モードです。SQLiteストアはオフセット116に`0x1A`（Ctrl-Z）バイトを含み、テキストモードの`_read`はそこでEOFとして止まるため、ライターは663552バイトのうち116バイトだけを見て518バイトのアーカイブを出力しました。シムは今`_O_BINARY`をフラグにORするので、`open`/`read`はPOSIXのバイト単位動作です。Windowsシムにガードされ、Apple/Linuxのバイトは変わりません。`MADArchiveManagerTests`で固定（5テスト、0ニーズ）。
+* **1ユーザーでの繰り返し`export`（`.mdcache`名前変更）。** 行キャッシュ`.mdcache`は`NSInputStream`で読み、その後アトミックに書き換えられるplistです。`GNUstepCompat/Common/NSPropertyListSerialization+Stream.m`がすでに開いているストリームを2度目に開きました。GNUstepのwin32 `GSFileInputStream -open`は毎回`CreateFileW`（`FILE_SHARE_READ`）を呼び、`_loopID`を上書きして最初のハンドルをリークします。そのハンドルが後の`.mdcache`上の`MoveFileEx`をブロックし（`"being used by another process"`）、2回目のエクスポートが失敗しました。シムは今、開いているストリームを再オープンせずに読み（Appleの契約）、1ユーザーでの2回のエクスポートが両方成功します。
 
 ### 6b.2 テストインベントリ
 

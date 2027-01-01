@@ -143,7 +143,9 @@ document's bzip2/tar body.
 
 The per-framework source lists, with the exclusion reasons, are
 `Engine/cmake/<Name>Sources.cmake`, mirroring `Linux/cmake/`. The Windows shims
-live in `Engine/Compat/` (a copy of `Linux/Compat` adapted for Windows):
+live in the shared `GNUstepCompat/` tree: `Common/` is compiled by both headless
+builds, `Windows/` is the Windows overlay, and `GNUstepCompat/sources.txt` is
+the one inventory both builds read. The Windows-specific pieces are:
 
 * `syslog.h` — no-op `syslog()` and the `LOG_*` constants, for `madlog`'s
   off-Apple branch.
@@ -207,7 +209,7 @@ writes the same 16261-byte document the Mac and Linux write
 (`09815b24e91e03b6e526008f7c2700074fed10679771b9e1ee4609e54a1192f5`).
 `export` refreshes the document itself and rewrites the row cache; repeated
 exports in the same user work (the `.mdcache` rename issue is fixed — see
-`Engine/Compat/NSPropertyListSerialization+Stream.m`).
+`GNUstepCompat/Common/NSPropertyListSerialization+Stream.m`).
 
 **The Stage 1 command surface is in the same `mad.exe`.** `build.ps1` compiles
 `CLI/Source` recursively — `Core/`, `Commands/`, `Credentials/` and `Output/` — and

@@ -38,8 +38,10 @@ container-backed run, 0 failures; measured 2026-12-13).
 *   **`Engine/cmake/<Name>Sources.cmake`** — the per-framework source lists and
     exclusion reasons, mirroring `Linux/cmake/`. These are the canonical file
     inventory; `build.ps1` reads them back so the two cannot drift.
-*   **`Engine/Compat/`** — the Windows shims, a copy of `Linux/Compat` adapted
-    for Windows: `syslog.h` (no-op), `pthread.h` (`CRITICAL_SECTION` mutex),
+*   **`GNUstepCompat/`** — the shared headless compatibility tree (not under
+    `Windows/Engine/`): `Common/` is compiled by both headless builds and
+    `Windows/` is the small Windows overlay; `GNUstepCompat/sources.txt` is the
+    one inventory both builds read. The Windows-specific pieces are: `syslog.h` (no-op), `pthread.h` (`CRITICAL_SECTION` mutex),
     the `NSData+ReadingOptions` shim dropped, `NSPropertyListSerialization+Stream.m`
     (reads the already-open stream — never re-opens it), `unistd.h` (`open`
     with `_O_BINARY`), `dirent.h`/`libgen.h`/`sys/{unistd,fcntl,inotify}.h`,
@@ -88,12 +90,15 @@ real CMake build can consume them once CMake's Windows ObjC support lands.
     behaviour-neutral on Apple/Linux; both are enumerated in
     `docs/developers/build/windows.md` §5. The `NSPropertyListSerialization+Stream.m`
     `NSData.h` import and the `strlcat`/UTF-8 `fileSystemRepresentation` shims
-    live in `Windows/Engine/Compat`, not in shared source. Prefer a
-    `Windows/Engine/Compat` shim before editing a shared framework source; a gap
+    live in `GNUstepCompat/Windows`, not in shared source. Prefer a
+    `GNUstepCompat/Windows` overlay before editing a shared framework source; a gap
     that needs a source guard is `#if __APPLE__` (never a `TARGET_OS_*` spelling
     GNUstep does not define).
-*   `Engine/Compat/` mirrors `Linux/Compat/`. When a Linux shim changes, port
-    the change to the Windows copy (or record why it does not apply).
+*   Shared shims live once in `GNUstepCompat/Common/`; platform differences
+    belong in `GNUstepCompat/Linux/` or `GNUstepCompat/Windows/` (or an
+    explicit `#if defined(_WIN32)` in the common source). Keep
+    `GNUstepCompat/sources.txt` and `scripts/dev/check_gnustep_compat.py`
+    current when a shim is added or removed.
 *   `.mm` files compile with `-std=gnu++20` and
     `-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`; `MADVectorBool.mm` also gets
     `-fno-objc-arc` (the file enforces it itself). `madlib.c` compiles as

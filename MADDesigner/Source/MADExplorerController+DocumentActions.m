@@ -11,6 +11,7 @@
 #endif
 
 #import "MADExplorerController+DocumentActions.h"
+#import "MADApplication+UIKit.h"
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wobjc-protocol-method-implementation"

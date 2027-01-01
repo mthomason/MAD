@@ -115,7 +115,7 @@ all three.
    with the `Compressor/sqlite3.xcconfig` option list, and archive it into a
    COFF `sqlite3.lib` with `llvm-lib`.
 4. **Framework build** — compile MADDataStructures, MADFoundation, MADAPI and
-   MADSqlite3 (plus the `Engine/Compat` shims).
+   MADSqlite3 (plus the `GNUstepCompat` shims).
 5. **Test build** — compile and link one executable per ported test file (plus
    the smoke test).
 6. **Test run** — run the smoke test and every suite; exit non-zero on any
@@ -179,7 +179,7 @@ complementary checks:
 | MADAPI | 8 of 11 | the three connection view controllers (`MADConnectionViewController`, `MADConnectionSQLGenericViewController`) — UIKit, not headless. Not a Phase 2b deliverable of its own; MADSqlite3's transitive dependency. |
 | MADSqlite3 | all 26 | five orphan `.m` files not in the Xcode target either (named in `Engine/cmake/MADSqlite3Sources.cmake`) |
 
-`Windows/Engine/Compat/` is a copy of `Linux/Compat`, adapted for Windows:
+The headless compatibility shims live in the shared `GNUstepCompat/` tree: `Common/` is compiled by both headless builds, `Linux/` and `Windows/` are small overlays, and `GNUstepCompat/sources.txt` is the one inventory both builds read. The Windows-specific pieces are:
 
 * **`syslog.h`** — no-op `syslog()` and the `LOG_*` constants, for `madlog`'s
   off-Apple branch (`madlog.h` includes `<syslog.h>` when `__APPLE__` is not
@@ -287,7 +287,7 @@ libraries, and `mad.exe`:
 ### 6b.1 The two Windows-only runtime fixes (Phase 3a final)
 
 * **`write --reproducible` (the 116-byte store read).** The archive writer's
-  `open`/`read` went through `Windows/Engine/Compat/unistd.h`, whose `open`
+  `open`/`read` went through `GNUstepCompat/Windows/unistd.h`, whose `open`
   mapped to the UCRT `_open` — which defaults to *text* mode.  A SQLite store
   contains a `0x1A` (Ctrl-Z) byte at offset 116; text-mode `_read` stops there
   as EOF, so the writer saw 116 of 663552 bytes and emitted a 518-byte archive.
@@ -296,7 +296,7 @@ libraries, and `mad.exe`:
   are unchanged.  Pinned by `MADArchiveManagerTests` (5 tests, 0 needs).
 * **Repeated `export` in one user (the `.mdcache` rename).** The row-cache
   `.mdcache` is a plist read through `NSInputStream` then rewritten atomically.
-  `Compat/NSPropertyListSerialization+Stream.m` opened the already-open stream
+  `GNUstepCompat/Common/NSPropertyListSerialization+Stream.m` opened the already-open stream
   a second time; GNUstep's win32 `GSFileInputStream -open` calls `CreateFileW`
   (`FILE_SHARE_READ`) every time and overwrites `_loopID`, leaking the first
   handle.  That handle blocked the later `MoveFileEx` over the `.mdcache`
