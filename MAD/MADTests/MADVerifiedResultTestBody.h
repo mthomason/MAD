@@ -10,6 +10,7 @@
 
 #import <MAD/MADVerifiedResult.h>
 #import <MAD/MADVerifiedResultDelivery.h>
+#import "../Source/MADVerifiedRenderingInternal.h"
 #import <MAD/MADPublication.h>
 #import <MAD/MADPublicationReceipt.h>
 #import <MAD/MADReportExporting.h>
@@ -8641,6 +8642,12 @@ static MADVerifiedEntryIdentity *MADVRRenderIdentity(NSString *qid, NSString *ge
 			 verificationClass:cls];
 }
 
+// Digest-only framing coverage for MAD-LAYOUT-CONSUMED-ENTRIES-V1: these checks
+// exercise the canonical digest helper with synthetic multi-entry arrays and
+// must not be read as an end-to-end multi-entry render.  End-to-end verified
+// render bindings are single-entry (one query per binding, see
+// docs/project/design/MAD_LAYOUT_CACHE.md); the end-to-end multi-entry/role
+// behavior is covered by the D5 harness authority and identity cases.
 static void testVerifiedRenderLayoutDependencyIdentityV2(void) {
 	NSString *verified = MADVerifiedLayoutVerificationClassContentVerified;
 	NSString *unbound = MADVerifiedLayoutVerificationClassUnbound;

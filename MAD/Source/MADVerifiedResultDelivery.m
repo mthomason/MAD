@@ -8,6 +8,7 @@
 //
 
 #import "MADVerifiedResultDelivery.h"
+#import "MADVerifiedRenderingInternal.h"
 
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADPublicationReceipt.h>
@@ -20,6 +21,7 @@
 #import <MAD/MADDocumentRenderDataSource.h>
 #import <MADFoundation/MADSHA256.h>
 #import <MADSqlite3/MADDataTableFast.h>
+#import "../../MADSqlite3/Source/MADDataTableFastInternal.h"
 
 @interface MADVerifiedResultView ()
 @property (nonatomic, readwrite) MADVerifiedResultOperation operation;
@@ -934,7 +936,12 @@ BOOL MADVerifiedRenderingSupportsExporterClass(Class _Nullable exporterClass) {
 			@"verified_table_load_failed", @"The verified result table could not be loaded.", entry.generation);
 		return nil;
 	}
-	table.verifiedStreamReusesFreshEpoch = YES;
+	if (![table adoptFreshEpochForVerifiedEntryGeneration:entry.generation]) {
+		[table closeConnections];
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"verified_epoch_reuse_refused", @"The verified stream epoch could not be bound to this render operation.", entry.generation);
+		return nil;
+	}
 	int64_t numericIdentifier = root ? 0 : (int64_t)queryIdentifier.longLongValue;
 	NSError *validationError = nil;
 	if (![MADReportExportSource validateResultTable:table

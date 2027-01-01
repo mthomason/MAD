@@ -95,6 +95,47 @@ and table lease; unbinding restores prior state and closes the lease exactly
 once. The test-only harness adds layout trace/rebuild-failure/cancellation hooks
 only under `MAD_TEST_HOOKS`; shipping builds expose no selector, environment
 switch or test API for v3 activation.
+
+**One-query-per-binding assumption (R1.0D5 corrective clarification).** A
+verified render binding authorizes rendering of exactly one verified publication
+entry: the render node's own query entry (`"0"` for the report root, otherwise
+the node's decimal query identifier). Every row, group-key, formula, aggregate
+and First/Last value read by a supported render is served from that bound
+entry's verified table; a composition joins its upstream child data during
+refresh and materializes the joined result into the rendering node's own entry,
+and MAD has no subreport element that reads a second independent entry while
+rendering. End to end, `consumedEntryIdentities` therefore contains exactly that
+one identity (root renders bind `"0"`, node-scoped renders bind the node's own
+identifier), and a binding used with a different render role is refused with
+`render_dependency_mismatch`. `MADLayoutDependencyConsumedEntriesDigestV1`
+accepts a deterministic array and its shared unit test exercises synthetic
+multi-entry arrays; those are digest-framing checks only, not an end-to-end
+multi-entry render. A future feature that consumes another entry must extend the
+binding to verify and bind every consumed entry or refuse the unsupported mix.
+
+**Formatter pass authority (R1.0D5 corrective).** Each formatter format/load
+pass records whether it ran under a verified render binding (and which binding)
+or ordinary unbound rows. Page and cached row-ID requests revalidate that same
+recorded pass authority: after unbind (which restores the previous ordinary
+result), handle close/invalidation, rebinding or a same-role generation swap,
+a stale page or cached row-ID request is refused (`render_pass_stale` or the
+binding's inactive/revalidation error) instead of pairing the recorded layout
+and index with restored ordinary rows or another operation's rows. An ordinary
+pass likewise refuses if a verified binding appears before a new format. A later
+format pass records its own authority; nothing is inherited implicitly. A newly
+authorized format for the same content-verified identity still gets a normal
+warm layout hit, and plain unbound rendering is unchanged.
+
+**Internal control boundary (R1.0D5 corrective).** The render binding,
+installation surface, exporter capability and host-inspection declarations are
+engine-internal in `MAD/Source/MADVerifiedRenderingInternal.h`; they are not in
+the distributed `MAD/MADVerifiedResultDelivery.h` public header. The verified
+stream fresh-epoch reuse control is not a public `MADDataTableFast` property: the
+table declares it privately and exposes only the engine-internal,
+operation-scoped `-adoptFreshEpochForVerifiedEntryGeneration:`, which accepts
+only the table's own verified binding entry generation. A normal external
+consumer compiling against installed framework headers cannot select the reuse
+shortcut or construct a render binding.
 pagination may cause one local reformat, but no stale layout can be reused
 without an identity match. Existing result receipts, legacy-result policy,
 `E_STALE` export checks and provider SQL are unchanged. CLI export continues to

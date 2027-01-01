@@ -13,6 +13,7 @@
 
 #import "MADReportExporterJSONReport.h"
 #import "MADVerifiedResultDelivery.h"
+#import "MADVerifiedRenderingInternal.h"
 #import <MADSqlite3/MADDataTableFast.h>
 
 #import "MADReportExportSource.h"

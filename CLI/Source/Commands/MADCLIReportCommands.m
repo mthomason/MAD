@@ -24,6 +24,7 @@
 #import "MADCLIAuthoringSupport.h"
 #import "MADCLIQueryCommands.h"
 #import "MADCLIVerifiedDelivery.h"
+#import "MADVerifiedRenderingInternal.h"
 
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MAD/MADDocumentDataProtocol.h>

@@ -28,6 +28,7 @@
 #import "MADDatabaseConnection+Constructor.h"
 #import "MADDocumentRenderDataSource.h"
 #import <MAD/MADVerifiedResultDelivery.h>
+#import "MADVerifiedRenderingInternal.h"
 #import "MADQueryFull.h"
 #import "MADRefreshTelemetry.h"
 #import "MADReportFormatter.h"

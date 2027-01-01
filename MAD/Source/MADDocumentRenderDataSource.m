@@ -37,6 +37,7 @@
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADVisiblePageAggregateScheduler.h>
 #import <MAD/MADVerifiedResultDelivery.h>
+#import "MADVerifiedRenderingInternal.h"
 
 // The key range a group level covers: levels 0...n.  MADocument's file-static helper,
 // moved with the reads that use it.

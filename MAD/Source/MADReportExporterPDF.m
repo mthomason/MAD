@@ -16,6 +16,7 @@
 
 #import "MADReportExporterPDF.h"
 #import "MADVerifiedResultDelivery.h"
+#import "MADVerifiedRenderingInternal.h"
 
 #import "MADReportExportSource.h"
 #import "MADReportExporterRegistry.h"

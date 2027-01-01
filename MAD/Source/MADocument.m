@@ -43,6 +43,7 @@
 #import "MADReportFormatter.h"
 #import "MADDocumentRenderDataSource.h"
 #import <MAD/MADVerifiedResultDelivery.h>
+#import "MADVerifiedRenderingInternal.h"
 #import "MADNotificationDidFormatPage.h"
 #import "RptqDocument.h"
 #import "RptqBorder.h"

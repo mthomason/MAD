@@ -14,6 +14,7 @@
 
 #import "MADReportPageBuilder.h"
 #import "MADVerifiedResultDelivery.h"
+#import "MADVerifiedRenderingInternal.h"
 
 #import "MADImageResource.h"
 #import "MADDocumentRenderProtocol.h"

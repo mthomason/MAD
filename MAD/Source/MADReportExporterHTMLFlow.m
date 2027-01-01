@@ -13,6 +13,7 @@
 
 #import "MADReportExporterHTMLFlow.h"
 #import "MADVerifiedResultDelivery.h"
+#import "MADVerifiedRenderingInternal.h"
 
 #import <MAD/MADDocumentRenderProtocol.h>
 #import <MAD/RptqQuery.h>

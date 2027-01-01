@@ -782,6 +782,24 @@ def section_identity_and_ownership(mad: d3b.Mad, harness: d4.Harness, work: Path
           {"rc": proc_rd.returncode, "binding": root_damaged_child.get("binding")})
     child_row.write_bytes(saved_child_row)
 
+    # One-query-per-binding: a binding for one entry must refuse a render scoped
+    # to a different role instead of reading another independent entry.
+    proc_mr, rec_mr, _, _ = render_trace(cf, cf.reader_spec(), "mixed-role-root-binding-child-render",
+                                         render={"queryIdentifier": child_qid,
+                                                 "bindingQueryIdentifier": "0", "pages": "none"})
+    proc_mr2, rec_mr2, _, _ = render_trace(cf, cf.reader_spec(), "mixed-role-child-binding-root-render",
+                                           render={"queryIdentifier": "0",
+                                                   "bindingQueryIdentifier": child_qid, "pages": "none"})
+    check("B1 a binding for one entry refuses a render scoped to another role",
+          proc_mr.returncode != 0 and rec_mr.get("ok") is False
+          and rec_mr.get("pages") in (None, []) and rec_mr.get("pageCount") in (None, 0)
+          and "render_dependency_mismatch" in _render_error_blob(rec_mr)
+          and proc_mr2.returncode != 0 and rec_mr2.get("ok") is False
+          and rec_mr2.get("pages") in (None, []) and rec_mr2.get("pageCount") in (None, 0)
+          and "render_dependency_mismatch" in _render_error_blob(rec_mr2),
+          {"rootBindingChildRender": {k: rec_mr.get(k) for k in ("ok", "error", "formatterError", "pageError", "binding")},
+           "childBindingRootRender": {k: rec_mr2.get(k) for k in ("ok", "error", "formatterError", "pageError", "binding")}})
+
     # B2: warm reuse with later-page dependencies and whole-entry verification.
     f = D5Fixture(mad, harness, work, "B2-grouped")
     spec = f.reader_spec()
@@ -2012,6 +2030,62 @@ def section_delivery(mad: d3b.Mad, harness: d4.Harness, work: Path, shipping_bin
               {"rc": proc_ship.returncode, "payload": ship_payload,
                "sentinelSame": ship_sent.read_bytes() == sentinel})
 
+        # Distributed Apple header boundary (R1.0D5 corrective): a normal
+        # external consumer sees the established public delivery surface but
+        # cannot select the verified stream-reuse shortcut or construct an
+        # internal render binding through installed headers.
+        clang_path = shutil.which("clang")
+        frameworks_dir = Path(shipping_bin).resolve().parent / "Frameworks"
+        if clang_path and sys.platform == "darwin" and (frameworks_dir / "MAD.framework").is_dir():
+            consumer_dir = cli.case / "header-boundary"
+            consumer_dir.mkdir(exist_ok=True)
+            mad_headers = frameworks_dir / "MAD.framework" / "Headers"
+            fast_headers = frameworks_dir / "MADSqlite3.framework" / "Headers"
+            internal_headers_absent = (not (mad_headers / "MADVerifiedRenderingInternal.h").exists()
+                                       and not (fast_headers / "MADDataTableFastInternal.h").exists())
+            positive = consumer_dir / "PublicConsumer.m"
+            positive.write_text(
+                "#import <MAD/MADVerifiedResultDelivery.h>\n"
+                "static void probe(MADVerifiedResultDelivery *delivery) {\n"
+                "  (void)delivery.documentURLPath;\n"
+                "  (void)delivery.publicationId;\n"
+                "}\n", encoding="utf-8")
+            pos_proc = subprocess.run(
+                [clang_path, "-fsyntax-only", "-fobjc-arc", "-F", str(frameworks_dir),
+                 "-framework", "Foundation", str(positive)], capture_output=True, text=True, timeout=60)
+            setter = consumer_dir / "SetterConsumer.m"
+            setter.write_text(
+                "#import <MADSqlite3/MADDataTableFast.h>\n"
+                "void probe(MADDataTableFast *table) { table.verifiedStreamReusesFreshEpoch = YES; }\n",
+                encoding="utf-8")
+            setter_proc = subprocess.run(
+                [clang_path, "-fsyntax-only", "-fobjc-arc", "-F", str(frameworks_dir),
+                 "-framework", "Foundation", "-framework", "MADSqlite3", str(setter)],
+                capture_output=True, text=True, timeout=60)
+            binding = consumer_dir / "BindingConsumer.m"
+            binding.write_text(
+                "#import <MAD/MADVerifiedResultDelivery.h>\n"
+                "void probe(MADVerifiedResultDelivery *delivery, id document) {\n"
+                "  (void)[delivery newRenderBindingForQueryIdentifier:@\"0\" document:document query:nil error:NULL];\n"
+                "}\n", encoding="utf-8")
+            binding_proc = subprocess.run(
+                [clang_path, "-fsyntax-only", "-fobjc-arc", "-F", str(frameworks_dir),
+                 "-framework", "Foundation", "-framework", "MAD", str(binding)],
+                capture_output=True, text=True, timeout=60)
+            binding_out = binding_proc.stderr + binding_proc.stdout
+            setter_out = setter_proc.stderr + setter_proc.stdout
+            check("C installed Apple headers hide the internal render-binding and stream-reuse controls",
+                  internal_headers_absent and pos_proc.returncode == 0
+                  and setter_proc.returncode != 0 and "verifiedStreamReusesFreshEpoch" in setter_out
+                  and binding_proc.returncode != 0
+                  and "newRenderBindingForQueryIdentifier" in binding_out,
+                  {"internalHeadersAbsent": internal_headers_absent,
+                   "positiveRc": pos_proc.returncode, "positiveOut": (pos_proc.stderr + pos_proc.stdout)[:300],
+                   "setterRc": setter_proc.returncode, "setterOut": setter_out[:400],
+                   "bindingRc": binding_proc.returncode, "bindingOut": binding_out[:400]})
+        else:
+            skip("C installed Apple header boundary check", "macOS frameworks or clang unavailable")
+
 
 # ---------------------------------------------------------------------------
 # D. Bounded work, verification amortization and counters
@@ -2101,6 +2175,319 @@ def section_counters(mad: d3b.Mad, harness: d4.Harness, work: Path):
           {"view": view_r2, "afterBind": ab_r2})
 
 
+def _authority_texts(step) -> list:
+    if not isinstance(step, dict):
+        return []
+    page = step.get("page")
+    if not isinstance(page, dict):
+        return []
+    out = []
+    for section in page.get("sections", []):
+        for row in section.get("rows", []):
+            for line in row:
+                out.append(line.get("text"))
+    return out
+
+
+def _authority_refused(step) -> bool:
+    error = step.get("error") if isinstance(step, dict) else None
+    formatter_error = step.get("formatterError") if isinstance(step, dict) else None
+    return (isinstance(step, dict) and step.get("pageReturned") is False
+            and step.get("ok") is False
+            and (isinstance(error, dict) and error.get("code") is not None
+                 or isinstance(formatter_error, dict) and formatter_error.get("code") is not None))
+
+
+def _authority_direct_refused(record) -> bool:
+    return (isinstance(record, dict) and record.get("validatedLayoutNil") is True
+            and record.get("rowIDsNil") is True
+            and record.get("builderNullErrorPageNil") is True
+            and isinstance(record.get("formatterError"), dict)
+            and record["formatterError"].get("code") is not None)
+
+
+def section_authority(mad, harness, work):
+    """E: one document, formatter and deferred page/print object across A/unbind/B."""
+    fixture = D5Fixture(mad, harness, work, "E-authority")
+    spec = fixture.reader_spec()
+    b_source = fixture.case / "ledger-b.sqlite3"
+    shutil.copyfile(fixture.base.source, b_source)
+    con = sqlite3.connect(str(b_source))
+    con.execute("UPDATE ledger SET amount = ?, region = ? WHERE entry_id = 2001", ("42.42", "R1"))
+    con.execute("UPDATE ledger SET amount = ? WHERE entry_id = 2012", ("11.11",))
+    con.commit()
+    con.close()
+    spec["writer"] = dict(d4.WRITER_A)
+    spec["sourceSwapFrom"] = str(b_source)
+    spec["sourceSwapTo"] = str(fixture.base.source)
+    spec_path = fixture.case / "spec-authority.json"
+    report_path = fixture.case / "report-authority.json"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    proc = subprocess.run([str(harness.binary), "--spec", str(spec_path), "--report", str(report_path),
+                           "--render-authority"], cwd=str(fixture.case), env=harness.env(fixture.home),
+                          input="", capture_output=True, text=True, timeout=600)
+    report = {}
+    if report_path.exists():
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except Exception:
+            report = {}
+    rec = report.get("renderMode") or {}
+
+    check("E authority sequence completes on one document with A formatted",
+          proc.returncode == 0 and report.get("exitStatus") == 0 and rec.get("ok") is True
+          and (rec.get("formatA") or {}).get("ok") is True
+          and (rec.get("formatA") or {}).get("pageCount", 0) >= 2
+          and (rec.get("bindingA") or {}).get("consumedEntries") == ["0"],
+          {"rc": proc.returncode, "stderr": proc.stderr[-400:],
+           "formatA": rec.get("formatA"), "bindingA": rec.get("bindingA"),
+           "error": rec.get("error"), "exception": rec.get("exception")})
+    a_first = _authority_texts(rec.get("readAFirst"))
+    a_last = _authority_texts(rec.get("readALast"))
+    check("E A reads the same and late page with coherent A values",
+          rec.get("readAFirst", {}).get("ok") is True and rec.get("readALast", {}).get("ok") is True
+          and "30.37" in a_first and "1155.36" in a_last and "74.13" in a_last,
+          {"first": a_first[:20], "last": a_last[:20]})
+
+    check("E ordinary result is restored/current after unbinding A and no binding remains",
+          rec.get("currentBindingAfterUnbindA", {}).get("present") is False
+          and rec.get("ordinaryResultPresent") is True
+          and rec.get("ordinaryResultIsCurrent") is True,
+          {"current": rec.get("currentBindingAfterUnbindA"),
+           "ordinary": rec.get("ordinaryResultPresent"), "currentResult": rec.get("ordinaryResultIsCurrent"),
+           "ordinaryError": rec.get("ordinaryError")})
+    check("E same and late page requests after unbind are refused (error and error:NULL paths)",
+          _authority_refused(rec.get("readAFirstStaleUnbound"))
+          and _authority_refused(rec.get("readALastStaleUnbound"))
+          and _authority_direct_refused(rec.get("directStaleUnbound")),
+          {"first": rec.get("readAFirstStaleUnbound"), "last": rec.get("readALastStaleUnbound"),
+           "direct": rec.get("directStaleUnbound")})
+    if sys.platform == "darwin" and rec.get("printAHealthy") is not None:
+        healthy_print = rec.get("printAHealthy") or {}
+        stale_print = rec.get("printStaleUnbound") or {}
+        check("E deferred print object draws A, then refuses the stale late page via void callback",
+              healthy_print.get("drawUnavailable") is False
+              and healthy_print.get("pageRecorded") is True and healthy_print.get("errorAfter") is None
+              and stale_print.get("pageRecorded") is False
+              and isinstance(stale_print.get("errorAfter"), dict)
+              and isinstance(rec.get("printRendererErrorAfterUnbind"), dict)
+              and (rec.get("printBuildSequence") or []) == [0, max((rec.get("formatA") or {}).get("pageCount", 1) - 1, 0)],
+              {"healthy": healthy_print, "stale": stale_print,
+               "rendererError": rec.get("printRendererErrorAfterUnbind"),
+               "sequence": rec.get("printBuildSequence")})
+    else:
+        skip("E deferred print object stale-page refusal", "MADPrintPageRenderer is Apple-only")
+
+    pub = rec.get("publishB") or {}
+    writer_result = pub.get("writerResult") if isinstance(pub.get("writerResult"), dict) else {}
+    check("E distinguishable publication B commits in-process",
+          (rec.get("sourceSwap") or {}).get("ok") is True and pub.get("ok") is True
+          and writer_result.get("outcome") == "committed"
+          and (rec.get("bindingB") or {}).get("isActive") is True
+          and (rec.get("bindingB") or {}).get("consumedEntries") == ["0"]
+          and (rec.get("bindingB") or {}).get("generation") != (rec.get("bindingA") or {}).get("generation"),
+          {"swap": rec.get("sourceSwap"), "publishB": pub, "bindingB": rec.get("bindingB")})
+    check("E stale A pages are refused after B is bound to the same role without reformatting",
+          rec.get("currentBindingWithB", {}).get("present") is True
+          and _authority_refused(rec.get("readAFirstStaleBindingB"))
+          and _authority_refused(rec.get("readALastStaleBindingB"))
+          and _authority_direct_refused(rec.get("directStaleBindingB")),
+          {"current": rec.get("currentBindingWithB"),
+           "first": rec.get("readAFirstStaleBindingB"),
+           "last": rec.get("readALastStaleBindingB"), "direct": rec.get("directStaleBindingB")})
+
+    digest_a = (rec.get("formatA") or {}).get("digest")
+    format_b = rec.get("formatB") or {}
+    digest_b = format_b.get("digest")
+    b_first = _authority_texts(rec.get("readBFirst"))
+    b_last = _authority_texts(rec.get("readBLast"))
+    check("E a newly formatted B pass succeeds with a distinct identity and coherent B values",
+          format_b.get("ok") is True and bool(digest_b) and digest_b != digest_a
+          and rec.get("readBFirst", {}).get("ok") is True and rec.get("readBLast", {}).get("ok") is True
+          and "42.42" in b_first and "252.67" in b_first
+          and "11.11" in b_last and "1104.39" in b_last
+          and "30.37" not in b_first and "90.37" not in b_first
+          and "74.13" not in b_last and "1155.36" not in b_last,
+          {"formatB": format_b, "first": b_first[:24], "last": b_last[:24], "digestA": digest_a})
+    warm_b = rec.get("formatBWarm") or {}
+    check("E warm reuse after the authorized B format hits B's layout and reads B values",
+          warm_b.get("ok") is True and (warm_b.get("trace") or []) == [f"hit {digest_b}"]
+          and rec.get("readBFirstWarm", {}).get("ok") is True
+          and "42.42" in _authority_texts(rec.get("readBFirstWarm")),
+          {"formatBWarm": warm_b, "texts": _authority_texts(rec.get("readBFirstWarm"))[:20]})
+
+    ordinary_format = rec.get("formatOrdinary") or {}
+    ordinary_first = _authority_texts(rec.get("readOrdinaryFirst"))
+    ordinary_last = _authority_texts(rec.get("readOrdinaryLast"))
+    check("E unbinding B restores the ordinary result and ordinary unbound rendering works",
+          rec.get("currentBindingAfterUnbindB", {}).get("present") is False
+          and rec.get("ordinaryRestoredAfterUnbindB") is True
+          and ordinary_format.get("ok") is True and rec.get("ordinaryPageCount", 0) >= 1
+          and rec.get("readOrdinaryFirst", {}).get("ok") is True
+          and "999.99" in ordinary_first and any("Z9" in (t or "") for t in ordinary_first)
+          and "30.37" not in ordinary_first and "42.42" not in ordinary_first
+          and "42.42" not in ordinary_last and "30.37" not in ordinary_last,
+          {"formatOrdinary": ordinary_format, "first": ordinary_first[:20], "last": ordinary_last[:20]})
+
+    format_b2 = rec.get("formatB2") or {}
+    check("E ordinary pages are refused when B is rebound without reformatting, then a new B format works",
+          (rec.get("bindingB2") or {}).get("isActive") is True
+          and _authority_refused(rec.get("readOrdinaryFirstStaleBindingB2"))
+          and _authority_refused(rec.get("readOrdinaryLastStaleBindingB2"))
+          and _authority_direct_refused(rec.get("directStaleBindingB2"))
+          and format_b2.get("ok") is True and (format_b2.get("trace") or []) == [f"hit {digest_b}"]
+          and rec.get("readB2First", {}).get("ok") is True
+          and "42.42" in _authority_texts(rec.get("readB2First"))
+          and "1104.39" in _authority_texts(rec.get("readB2Last")),
+          {"staleFirst": rec.get("readOrdinaryFirstStaleBindingB2"),
+           "staleLast": rec.get("readOrdinaryLastStaleBindingB2"),
+           "direct": rec.get("directStaleBindingB2"), "formatB2": format_b2,
+           "texts": _authority_texts(rec.get("readB2First"))[:20]})
+
+    format_a2 = rec.get("formatA2") or {}
+    check("E a new authorized A format reuses A's warm layout, and handle close refuses later pages",
+          (rec.get("bindingA2") or {}).get("isActive") is True
+          and format_a2.get("ok") is True and (format_a2.get("trace") or []) == [f"hit {digest_a}"]
+          and rec.get("readA2First", {}).get("ok") is True
+          and "30.37" in _authority_texts(rec.get("readA2First"))
+          and _authority_refused(rec.get("readA2AfterHandleClose"))
+          and _authority_direct_refused(rec.get("directAfterHandleClose")),
+          {"formatA2": format_a2, "stale": rec.get("readA2AfterHandleClose"),
+           "direct": rec.get("directAfterHandleClose"),
+           "texts": _authority_texts(rec.get("readA2First"))[:20]})
+    check("E authority sequence closes handles and leaves no active binding",
+          rec.get("bindingAfterCleanup", {}).get("present") is False
+          and _handles_clean(report),
+          {"binding": rec.get("bindingAfterCleanup"), "handles": report.get("handles"),
+           "metrics": rec.get("metricsAfter")})
+
+
+def _export_files_in(directory: Path) -> list:
+    return sorted(p.name for p in directory.iterdir()
+                  if p.name.startswith(".mad-export-") or p.name.startswith(".mad-serve-")
+                  or p.name.startswith("mad-report-") or p.name.startswith("mad-serve-"))
+
+
+def _serve_exception_scenario(mad, harness, fixture, spec, scenario: str, capture: bool):
+    sentinel = b"F SERVE EXPORT SENTINEL\n"
+    tag = f"d5-serve-throw-{scenario}-{'capture' if capture else 'dest'}"
+    dest = fixture.case / f"throw-{scenario}-{'capture' if capture else 'dest'}.html"
+    if not capture:
+        dest.write_bytes(sentinel)
+    result = {"scenario": scenario, "capture": capture}
+    with d4.ServeHarness(harness, fixture.case, fixture.home, spec, tag,
+                         extra_env={"MAD_TEST_SERVE_EXPORT_THROW_ONCE": scenario}) as serve:
+        report_path = serve.report_path
+        opened = serve_open(serve, fixture.doc)
+        handle = (opened.get("result") or {}).get("handle")
+        base_tmp = sorted(p.name for p in (fixture.home / "tmp").iterdir())
+        base_cache = sorted(p.name for p in fixture.cache.iterdir())
+        params = {"handle": handle, "format": "html"}
+        if not capture:
+            params["path"] = str(dest)
+        first = serve.request("export", params)
+        result["first"] = first
+        after_tmp = sorted(p.name for p in (fixture.home / "tmp").iterdir())
+        result["tmp_new_after_exception"] = [n for n in after_tmp if n not in base_tmp]
+        result["staged_after_exception"] = _export_files_in(fixture.case)
+        result["sentinel_same"] = (not capture and dest.read_bytes() == sentinel) if dest.exists() else capture
+        result["cache_after_exception"] = sorted(p.name for p in fixture.cache.iterdir())
+        retry = serve.request("export", params)
+        result["retry"] = retry
+        retry_result = retry.get("result") or {}
+        result["retry_generation_ok"] = retry.get("ok") is True and retry_result.get("generation") == fixture.root_generation
+        if capture:
+            data = retry_result.get("data") or ""
+            result["retry_values_ok"] = "1155.36" in data and "30.37" in data
+        else:
+            text = dest.read_text(encoding="utf-8", errors="replace") if dest.is_file() else ""
+            result["retry_values_ok"] = dest.is_file() and dest.stat().st_size > 0 and "1155.36" in text and "30.37" in text
+        after_retry_tmp = sorted(p.name for p in (fixture.home / "tmp").iterdir())
+        result["tmp_new_after_retry"] = [n for n in after_retry_tmp if n not in base_tmp]
+        result["staged_after_retry"] = _export_files_in(fixture.case)
+        result["cache_after_retry"] = sorted(p.name for p in fixture.cache.iterdir())
+        result["cache_unchanged"] = (result["cache_after_exception"] == base_cache
+                                     and result["cache_after_retry"] == base_cache)
+        serve.request("close", {"handle": handle})
+    report = {}
+    if report_path.exists():
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except Exception:
+            report = {}
+    result["handles_clean"] = _handles_clean(report)
+    result["handles"] = report.get("handles")
+    result["metrics"] = {"tempRenderDirs": report.get("stagingDiagnostics"),
+                         "maxRSSKiB": report.get("maxRSSKiB")}
+    return result
+
+
+def section_serve_export_exception_safety(mad, harness, work):
+    """F: MADCLIServeExport cleans up on injected exceptions and retries in-process."""
+    fixture = D5Fixture(mad, harness, work, "F-serve-cleanup")
+    spec = fixture.reader_spec()
+    try:
+        after_install = _serve_exception_scenario(mad, harness, fixture, spec, "after_install", False)
+        first = after_install.get("first") or {}
+        error = first.get("error") if isinstance(first.get("error"), dict) else {}
+        check("F serve export exception after binding install returns an error and cleans up",
+              first.get("ok") is False and "Injected serve export exception at after_install" in str(error.get("message") or "")
+              and after_install.get("sentinel_same") is True
+              and not after_install.get("staged_after_exception")
+              and not after_install.get("tmp_new_after_exception"),
+              {k: after_install.get(k) for k in ("first", "sentinel_same", "staged_after_exception",
+                                                  "tmp_new_after_exception", "cache_after_exception")})
+        check("F same-process retry after binding-install exception succeeds with correct values",
+              after_install.get("retry_generation_ok") is True and after_install.get("retry_values_ok") is True
+              and not after_install.get("staged_after_retry")
+              and not after_install.get("tmp_new_after_retry")
+              and after_install.get("cache_unchanged") is True,
+              {k: after_install.get(k) for k in ("retry_generation_ok", "retry_values_ok",
+                                                  "staged_after_retry", "tmp_new_after_retry", "cache_unchanged")})
+        check("F handles return to baseline after binding-install exception retry",
+              after_install.get("handles_clean") is True,
+              {"handles": after_install.get("handles")})
+    except Exception as exc:
+        check("F serve export after_install exception scenario", False, repr(exc))
+    try:
+        during = _serve_exception_scenario(mad, harness, fixture, spec, "during_output", False)
+        first = during.get("first") or {}
+        error = first.get("error") if isinstance(first.get("error"), dict) else {}
+        check("F serve export exception during staged output preserves destination and removes staging",
+              first.get("ok") is False and "Injected serve export exception at during_output" in str(error.get("message") or "")
+              and during.get("sentinel_same") is True
+              and not during.get("staged_after_exception")
+              and not during.get("tmp_new_after_exception"),
+              {k: during.get(k) for k in ("first", "sentinel_same", "staged_after_exception",
+                                           "tmp_new_after_exception", "cache_after_exception")})
+        check("F same-process retry after staged-output exception succeeds with correct values",
+              during.get("retry_generation_ok") is True and during.get("retry_values_ok") is True
+              and not during.get("staged_after_retry")
+              and not during.get("tmp_new_after_retry")
+              and during.get("cache_unchanged") is True,
+              {k: during.get(k) for k in ("retry_generation_ok", "retry_values_ok",
+                                           "staged_after_retry", "tmp_new_after_retry", "cache_unchanged")})
+        check("F handles return to baseline after staged-output exception retry",
+              during.get("handles_clean") is True, {"handles": during.get("handles")})
+    except Exception as exc:
+        check("F serve export during_output exception scenario", False, repr(exc))
+    try:
+        capture = _serve_exception_scenario(mad, harness, fixture, spec, "during_output", True)
+        first = capture.get("first") or {}
+        error = first.get("error") if isinstance(first.get("error"), dict) else {}
+        check("F serve capture exception cleans temporary output and preserves retry",
+              first.get("ok") is False and "Injected serve export exception at during_output" in str(error.get("message") or "")
+              and not capture.get("tmp_new_after_exception")
+              and capture.get("retry_generation_ok") is True and capture.get("retry_values_ok") is True
+              and not capture.get("tmp_new_after_retry")
+              and capture.get("cache_unchanged") is True
+              and capture.get("handles_clean") is True,
+              {k: capture.get(k) for k in ("first", "tmp_new_after_exception", "retry_generation_ok",
+                                            "retry_values_ok", "tmp_new_after_retry", "cache_unchanged", "handles")})
+    except Exception as exc:
+        check("F serve capture exception scenario", False, repr(exc))
+
+
 def configure_platform_fonts(mad_bin: Path):
     if os.name == "nt" and not os.environ.get("MAD_FONTS_DIR"):
         candidate = mad_bin.resolve().parent / "fonts"
@@ -2132,7 +2519,7 @@ def main():
     sections = args.sections.upper().replace(" ", "").split(",")
     wanted = set(sections)
     if "ALL" in wanted:
-        wanted = {"A", "A4", "B", "C", "D"}
+        wanted = {"A", "A4", "B", "C", "D", "E", "F"}
     if "A" in wanted:
         section_positive_and_mutation(mad, harness, work)
     if "A4" in wanted:
@@ -2143,7 +2530,11 @@ def main():
         section_delivery(mad, harness, work, shipping_bin=Path(args.shipping) if args.shipping else None)
     if "D" in wanted:
         section_counters(mad, harness, work)
-    print(f"\n{PASS} passed, {FAIL} failed")
+    if "E" in wanted:
+        section_authority(mad, harness, work)
+    if "F" in wanted:
+        section_serve_export_exception_safety(mad, harness, work)
+    print(f"\n{PASS} passed, {FAIL} failed, {SKIP} skipped")
     return 0 if FAIL == 0 else 1
 
 

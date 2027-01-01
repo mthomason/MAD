@@ -39,6 +39,7 @@
 #import "MADCLIQueryCommands.h"
 #import "MADCLIAuthoringSupport.h"
 #import "MADCLIVerifiedDelivery.h"
+#import "MADVerifiedRenderingInternal.h"
 
 #import <MAD/MADDatabaseConnection+Constructor.h>
 #import <MAD/MADDocumentDataProtocol.h>
@@ -276,8 +277,16 @@ static void MADCLIServeWriteMissingHandleError(id requestID, NSInteger handle) {
 /// One opened document, by integer handle.  The document is the same MADCLIDocument
 /// the one-shot verbs use (MADHeadlessDocument underneath, off Apple); the source URL
 /// is kept so `write` can re-open and copy the file the way `mad write` does.
+@class MADCLIServeExportCleanup;
+
 @interface MADCLIServeDocument : NSObject
 @property (nonatomic, strong) MADCLIDocument *document;
+/// The one in-flight serve export cleanup guard for this document, if any.
+/// Weak: the export body's strong local owns the guard, so a normal return
+/// releases it and its dealloc runs cleanup; if an exception unwinds through
+/// the dispatcher's catch while the guard is still alive, the catch runs it
+/// there.  Idempotent -run guarantees the cleanup happens exactly once.
+@property (nonatomic, weak, nullable) MADCLIServeExportCleanup *activeExportCleanup;
 @property (nonatomic, copy) NSURL *sourceURL;
 /// The source archive's digest when this session opened it.  A save compares it
 /// to the file on disk and refuses to overwrite a document another process
@@ -2470,6 +2479,83 @@ static void MADCLIServeCloseVerifiedExport(MADReportExportSource * _Nullable sou
 	if (binding != nil) [binding unbind];
 }
 
+#if defined(MAD_TEST_HOOKS)
+/// Test-only fault injection for serve export cleanup coverage.  Throws one
+/// exception per process for the named stage ("after_install" or
+/// "during_output"); ordinary runs never set the environment variable and
+/// shipping builds compile this out.
+static void MADCLIServeExportTestInjectException(NSString *stage) {
+	const char *raw = getenv("MAD_TEST_SERVE_EXPORT_THROW_ONCE");
+	if (raw == NULL || raw[0] == '\0') return;
+	if (strcmp(raw, stage.UTF8String) != 0) return;
+	static BOOL injected = NO;
+	if (injected) return;
+	injected = YES;
+	@throw [NSException exceptionWithName:@"MADTestInjectedServeExportException"
+								   reason:[NSString stringWithFormat:@"Injected serve export exception at %@.", stage]
+								 userInfo:nil];
+}
+#endif
+
+/// Owns every transient resource of one serve export request: the verified
+/// export source lease, the verified render binding installed on the live
+/// session document, the capture temporary file, the destination staging file
+/// and the operation-scoped formatter scratch.  -run is idempotent and is
+/// released when MADCLIServeExport returns (or unwinds) and registered on the
+/// session document so the request dispatcher's existing exception catch also
+/// runs it; both paths reach the idempotent -run exactly once, preserving the
+/// session delivery and the original destination.  No @try/@catch/@finally is
+/// added to the export body, so it compiles and unwinds on Windows Clang.
+@interface MADCLIServeExportCleanup : NSObject
+@property (nonatomic, strong, nullable) MADReportExportSource *verifiedSource;
+@property (nonatomic, strong, nullable) MADVerifiedRenderBinding *verifiedBinding;
+@property (nonatomic, copy, nullable) NSURL *temporaryURL;
+@property (nonatomic, copy, nullable) NSURL *stagedURL;
+@property (nonatomic, strong, nullable) id <MADDocumentRenderProtocol> renderDocument;
+@property (nonatomic, weak, nullable) MADCLIServeDocument *ownerEntry;
+@property (nonatomic, assign) BOOL discardFormatterScratch;
+@property (nonatomic, assign) BOOL ran;
+- (void)run;
+@end
+
+@implementation MADCLIServeExportCleanup
+- (void)dealloc {
+	// ARC releases this strong local on every normal return from the export
+	// body (and on the exception path after the dispatcher catch has run -run);
+	// -run is idempotent, so cleanup happens exactly once on every exit without
+	// relying on @finally, which the Windows Clang GNUstep ARC frontend can skip.
+	[self run];
+}
+
+- (void)run {
+	if (self.ran) return;
+	self.ran = YES;
+	MADCLIServeDocument *owner = self.ownerEntry;
+	self.ownerEntry = nil;
+	if (owner != nil) owner.activeExportCleanup = nil;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *temporary = self.temporaryURL;
+	self.temporaryURL = nil;
+	if (temporary != nil) [fileManager removeItemAtURL: temporary error: NULL];
+	NSURL *staged = self.stagedURL;
+	self.stagedURL = nil;
+	if (staged != nil) [fileManager removeItemAtURL: staged error: NULL];
+	MADReportExportSource *source = self.verifiedSource;
+	MADVerifiedRenderBinding *binding = self.verifiedBinding;
+	self.verifiedSource = nil;
+	self.verifiedBinding = nil;
+	MADCLIServeCloseVerifiedExport(source, binding);
+	if (self.discardFormatterScratch) {
+		self.discardFormatterScratch = NO;
+		id <MADDocumentRenderProtocol> renderDocument = self.renderDocument;
+		if (renderDocument != nil) {
+			[renderDocument.reportFormatter discardScratchCaches];
+		}
+	}
+	self.renderDocument = nil;
+}
+@end
+
 static NSMutableArray<NSDictionary *> *MADCLIServeSourceColumns(MADReportExportSource *source, BOOL exactValues) {
 	NSMutableArray <NSDictionary *> *columns = [NSMutableArray arrayWithCapacity: source.columnKeys.count];
 	for (NSString *key in source.columnKeys) {
@@ -2969,6 +3055,14 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	MADVerifiedRenderBinding *verifiedRenderBinding = nil;
 	MADReportExportSource *verifiedSource = nil;
 	BOOL verifiedPath = NO;
+	MADCLIServeExportCleanup *exportCleanup = [[MADCLIServeExportCleanup alloc] init];
+	exportCleanup.ownerEntry = entry;
+	entry.activeExportCleanup = exportCleanup;
+	exportCleanup.stagedURL = stagedURL;
+	exportCleanup.temporaryURL = temporaryURL;
+	if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
+		exportCleanup.renderDocument = (id <MADDocumentRenderProtocol>)document;
+	}
 	if (entry.verifiedDelivery != nil || entry.verifiedDeliveryError != nil) {
 		verifiedDelivery = entry.verifiedDelivery;
 		if (verifiedDelivery == nil) {
@@ -3017,6 +3111,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 																		   query: verifiedExportQuery
 																	 consumeView: verifiedConsumeView
 																		   error: &verifiedError];
+			exportCleanup.verifiedSource = verifiedSource;
 			if (verifiedSource == nil) {
 				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
 					MADCLIVerifiedDetailText(verifiedError));
@@ -3027,12 +3122,16 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 																			   document: document
 																				  query: verifiedExportQuery
 																				  error: &verifiedError];
+			exportCleanup.verifiedBinding = verifiedRenderBinding;
 			if (verifiedRenderBinding == nil) {
 				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
 					MADCLIVerifiedDetailText(verifiedError));
 				return;
 			}
 			verifiedConsumeView = verifiedRenderBinding.consumeView;
+#if defined(MAD_TEST_HOOKS)
+			MADCLIServeExportTestInjectException(@"after_install");
+#endif
 		}
 	} else if (requestedGeneration != nil) {
 		// A reviewed generation is exported as reviewed.  A session that already
@@ -3272,7 +3371,6 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		}
 	}
 	if (!MADCLIServeResultIsCurrent(entry, &cacheError)) {
-		MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
 		return;
 	}
@@ -3280,6 +3378,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		temporaryURL = [NSURL fileURLWithPath:
 			[NSTemporaryDirectory() stringByAppendingPathComponent:
 				[@"mad-serve-" stringByAppendingString: NSUUID.UUID.UUIDString]]];
+		exportCleanup.temporaryURL = temporaryURL;
 		outURL = temporaryURL;
 	} else if (destinationURL != nil) {
 		NSError *directoryError = nil;
@@ -3287,7 +3386,6 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 									  withIntermediateDirectories: YES
 														attributes: nil
 															 error: &directoryError]) {
-			MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 			MADCLIServeWriteError(requestID, MADCLIExitUsage,
 				[NSString stringWithFormat: @"export: cannot create %@: %@",
 					destinationURL.URLByDeletingLastPathComponent.path, directoryError.localizedDescription]);
@@ -3300,6 +3398,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	MADReportExportOptions exportOptions = deterministic ? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
 	if (exactValues) exportOptions |= MADReportExportOptionsExactValues;
 	BOOL ok = NO;
+	exportCleanup.discardFormatterScratch = YES;
 	if (verifiedPath) {
 		if (verifiedSource != nil &&
 			[exporter respondsToSelector: @selector(exportDocument:query:exportSource:toURL:options:error:)]) {
@@ -3316,9 +3415,6 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 								  options: exportOptions
 									error: &error];
 		} else if (!rootNode) {
-			if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
-			if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-			MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 			MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, MADReportExportReasonNodeUnsupported,
 				[NSString stringWithFormat: @"--format %@ cannot export a specific node.", format]);
 			return;
@@ -3334,19 +3430,19 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	} else if (!rootNode) {
 		// A format that has not learned to render a specific node must not silently
 		// render the root for a non-root query.
-		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
-		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
 		MADCLIServeWriteStructuredError(requestID, MADCLIExitUsage, MADReportExportReasonNodeUnsupported,
 			[NSString stringWithFormat: @"--format %@ cannot export a specific node.", format]);
 		return;
 	} else {
 		ok = [exporter exportDocument: document toURL: outURL options: exportOptions error: &error];
 	}
+#if defined(MAD_TEST_HOOKS)
+	MADCLIServeExportTestInjectException(@"during_output");
+#endif
 	NSError *formatterError = nil;
 	if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
 		MADReportFormatter *formatter = ((id <MADDocumentRenderProtocol>)document).reportFormatter;
 		formatterError = formatter.renderError;
-		[formatter discardScratchCaches];
 	}
 	if (!ok) {
 		if (error == nil && formatterError != nil) error = formatterError;
@@ -3354,9 +3450,6 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 			error = [(id <MADVerifiedRenderHostInspection>)document verifiedRenderFailure];
 		}
 		if (error == nil && verifiedRenderBinding.failureError != nil) error = verifiedRenderBinding.failureError;
-		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
-		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-		MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 		NSString *message = verifiedPath && error != nil
 			? MADCLIVerifiedDetailText(error) : MADCLIDescriptionForError(error);
 		id reason = (!verifiedPath && error != nil) ? error.userInfo[MADReportExportReasonErrorKey] : nil;
@@ -3382,9 +3475,6 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	if (requestedGeneration != nil &&
 		(![exportedGeneration isKindOfClass: [NSString class]] ||
 		 ![exportedGeneration isEqualToString: requestedGeneration])) {
-		if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
-		if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-		MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
 			@"The reviewed generation changed while the export ran; export again.");
 		return;
@@ -3396,9 +3486,6 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 			viewValid = [verifiedRenderBinding revalidateWithError: &verifiedRevalidateError];
 		}
 		if (!viewValid) {
-			if (temporaryURL) [[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
-			if (stagedURL) [[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-			MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
 				MADCLIVerifiedDetailText(verifiedRevalidateError));
 			return;
@@ -3407,13 +3494,12 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	if (stagedURL != nil) {
 		NSError *publishError = nil;
 		if (!MADCLIServePublishExportFile(stagedURL, destinationURL, &publishError)) {
-			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
-			MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
 				MADCLIDescriptionForError(publishError));
 			return;
 		}
 		stagedURL = nil;
+		exportCleanup.stagedURL = nil;
 	}
 
 	id publishedAt = nil;
@@ -3426,22 +3512,18 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	}
 	if (capture) {
 		NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL];
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
 		NSString *data = bytes.length > 0
 			? [[NSString alloc] initWithData: bytes encoding: NSUTF8StringEncoding] : @"";
 		if (bytes == nil || data == nil) {
-			MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
 				[NSString stringWithFormat: @"export: --format %@ did not produce readable text output.", format]);
 			return;
 		}
-		MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 		MADCLIServeWriteResult(requestID, @{ @"format": format, @"data": data,
 											@"generation": exportedGeneration,
 											@"publishedAt": publishedAt });
 	} else {
 		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: destinationURL.path error: NULL];
-		MADCLIServeCloseVerifiedExport(verifiedSource, verifiedRenderBinding);
 		MADCLIServeWriteResult(requestID, @{
 			@"format": format,
 			@"path": path,
@@ -6733,6 +6815,9 @@ static BOOL MADCLIServeDispatch(NSDictionary *request, NSMutableDictionary <NSNu
 				[NSString stringWithFormat: @"unknown method '%@'.", method]);
 		}
 	} @catch (NSException *exception) {
+		for (MADCLIServeDocument *entry in documents.allValues) {
+			[entry.activeExportCleanup run];
+		}
 		MADCLIServeWriteError(requestID, MADCLIExitUsage,
 			[NSString stringWithFormat: @"engine error: %@", exception.reason ?: exception.name]);
 	}
