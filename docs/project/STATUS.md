@@ -512,7 +512,14 @@ cooperative cancellation/test synchronization).
 - **R1.0D5 verified rendering and derived layout identity v2 (review-ready on
   branch `feat/r10d5-verified-rendering`; base merged master
   `d83d45b382266a863db311011884bd71691fea9e`, which includes PR #164;
-  internal/test-only verified provider, no public v3 activation).** The shared
+  internal/test-only verified provider, no public v3 activation).** The PR
+  #165 corrective pass (`95974627f`) binds each verified formatter pass to its
+  originating operation (stale page/cached row-ID requests refuse after unbind,
+  handle close/invalidation, rebinding or a same-role generation swap),
+  makes `MADCLIServeExport` cleanup exception-safe across normal and exceptional
+  exits, moves the new verified-rendering declarations and stream-reuse control
+  into engine-internal headers, and documents the one-query-per-binding
+  assumption. The shared
   renderer binds one authorized operation to fresh whole-entry `ConsumeRows`
   verification before layout lookup or acceptance, owns the verified
   result/table through formatter, page, print and supported rendered export
