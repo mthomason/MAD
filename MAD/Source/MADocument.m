@@ -1207,16 +1207,32 @@ static BOOL MADocumentPublishArchiveExclusively(NSURL *temporaryURL, NSURL *dest
 }
 
 - (void)saveToURL:(NSURL *)url
- forSaveOperation:(UIDocumentSaveOperation)saveOperation
+ forSaveOperation:(UIDocumentSaveOperation)__unused saveOperation
 completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	NSURL *target = url ?: (self.saveTargetURL ?: self.fileURL);
-	BOOL exclusiveCreation = (saveOperation == UIDocumentSaveForCreating);
-	BOOL success = [self writeStoreAndArchiveToURL:target exclusiveCreation:exclusiveCreation error:NULL];
+	BOOL success = [self writeStoreAndArchiveToURL:target error:NULL];
 	if (success) {
 		self.saveTargetURL = target;
 		// UIDocument's own save machinery records the write this way; without the
 		// modification date the document state stays Closed and the close flow
 		// treats it as already closed, skipping its save.
+		[self setFileModificationDate:[NSDate date]];
+		[self updateChangeCount:UIDocumentChangeCleared];
+	}
+	if (completionHandler != nil) completionHandler(success);
+}
+
+/// Exclusive creation entry used by the create-document operation.  Unlike an
+/// explicit Save As through -saveToURL:forSaveOperation: (which may deliberately
+/// overwrite an existing destination), a brand-new document must not replace an
+/// intervening file claimed at the same name; the caller reports the refusal
+/// and retries with a fresh unique suggestion.
+- (void)saveNewDocumentExclusivelyToURL:(NSURL *)url
+					  completionHandler:(void (^ __nullable)(BOOL))completionHandler {
+	NSURL *target = url ?: (self.saveTargetURL ?: self.fileURL);
+	BOOL success = [self writeStoreAndArchiveToURL:target exclusiveCreation:YES error:NULL];
+	if (success) {
+		self.saveTargetURL = target;
 		[self setFileModificationDate:[NSDate date]];
 		[self updateChangeCount:UIDocumentChangeCleared];
 	}

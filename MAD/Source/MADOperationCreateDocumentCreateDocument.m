@@ -22,6 +22,11 @@
 #import <MAD/MADocument.h>
 #import <MAD/MADOperationHoldsCredentialsProtocol.h>
 
+@interface MADocument (MADCreateExclusiveSave)
+- (void)saveNewDocumentExclusivelyToURL:(NSURL *)url
+					  completionHandler:(void (^)(BOOL))completionHandler;
+@end
+
 @interface MADOperationCreateDocumentCreateDocument () <MADocumentDelegate>
 
 @property (nonatomic, readwrite, strong) MADocument *document;
@@ -91,9 +96,8 @@
 	
 	if (self.cancelled) return [self finish];
 
-	[self.document saveToURL: self.url
-			forSaveOperation: UIDocumentSaveForCreating
-		   completionHandler: ^(BOOL success) {
+	[self.document saveNewDocumentExclusivelyToURL: self.url
+								 completionHandler: ^(BOOL success) {
 		if (success) {
 			[self finish];
 		} else {

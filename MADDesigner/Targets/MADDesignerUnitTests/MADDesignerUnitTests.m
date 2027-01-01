@@ -165,16 +165,13 @@
 + (NSAttributedString *)acknowledgementsAttributedText;
 @end
 
-@interface MADExplorerController (MADDesignerUnitTestPasteAction)
-- (IBAction)actionPaste:(id)sender;
-@end
-
 @interface MADExplorerController : UICollectionViewController
 @property (nonatomic, weak) UIBarButtonItem *barButtonItemAbout;
 @property (nonatomic, weak) UIBarButtonItem *barButtonItemAddNewDocument;
 - (IBAction)actionAbout:(id)sender;
 - (IBAction)actionCancel:(id)sender;
 - (IBAction)actionDone:(id)sender;
+- (IBAction)actionPaste:(id)sender;
 - (void)done:(id)sender;
 @end
 
