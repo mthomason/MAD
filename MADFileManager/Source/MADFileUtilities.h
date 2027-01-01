@@ -17,9 +17,6 @@
 
 + (NSOperationQueue *)queue;
 
-+ (void)deleteCoreDataFilesAtDirectory:(NSURL *)destinationUrl
-					   withCoordinator:(BOOL)coordinator;
-
 + (void)coordinateCreateDirectoryIfDoesNotExist:(NSURL *)url;
 
 /// The iCloud container's Documents directory, for the cloud browsing code below.

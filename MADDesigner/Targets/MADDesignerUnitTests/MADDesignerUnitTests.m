@@ -62,6 +62,12 @@
 #import <MAD/MADOperationUniqueUrlForFilename.h>
 #import <MADFoundation/MADOperationQueue.h>
 #import <MADFoundation/MADApplication.h>
+
+// Declared by the app target's MADApplication+UIKit category (reached through
+// the hosted test bundle rather than linked into this test target).
+@interface MADApplication (MADDesignerUnitTestUIKit)
++ (BOOL)isMADViewer;
+@end
 #import <MADFoundation/MADURLFactory.h>
 #import <UIKit/NSDataAsset.h>
 #import <objc/runtime.h>

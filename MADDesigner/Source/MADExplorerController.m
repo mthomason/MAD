@@ -12,6 +12,7 @@
 
 #import "MADExplorerController_Private.h"
 #import "MADExplorerController+DocumentActions.h"
+#import "MADApplication+UIKit.h"
 
 NSString * const MADUtiType                                     = @"com.everydayapps.productivity.mad";
 NSString * const MADUpgradeInstalledSamplesLondon               = @"MADUpgradeInstalledSamplesLondon";

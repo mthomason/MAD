@@ -10,7 +10,6 @@
 #import "MADPrivateStorage.h"
 
 #import <MADFoundation/MADApplication.h>
-#import <MADFoundation/MADApplicationProtocol.h>
 #import <MADFoundation/MADStringUtilities.h>
 
 #import <Foundation/NSFileManager.h>
@@ -120,24 +119,6 @@ static NSString * const MADPathComponentTemporary  = @"Temporary";
 	
 	return candidateURL;
 }
-
-+ (NSURL *)newURLSharedApplicationGroupContainer:(NSString *)groupIdentifier {
-#if __APPLE__
-	NSURL *url = [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:groupIdentifier];
-	NSAssert(url != nil, @"The shared application group container is unavailable. "
-								  @"Check your entitlements and provisioning profiles for "
-								  @"this target. Details on proper setup can be found in the "
-								  @"PDFs referenced from the README.");
-	return url;
-#else
-	// No app-group containers off Apple; nil is this method's "unavailable"
-	// answer on the platform that has none.
-	(void)groupIdentifier;
-	return nil;
-#endif
-}
-
-
 
 + (NSURL *)newURLUniqueUrlInDirectory:(NSURL *)directory
 					withDesiredHandle:(NSString *)desiredFileHandle
@@ -370,12 +351,6 @@ static NSURL *urlForCacheDirectory;
 	return [self newURLForLocalDirectoryForGroupIdentifier: groupIdentifier
 											 pathComponent: MADPathComponentAppSupport
 									   alternativeSelector: @selector(newURLForLocalApplicationSupportDirectory)];
-}
-
-+ (NSURL *)newURLForLocalTemporaryDirectoryForGroupIdentifier:(NSString *)groupIdentifier {
-	return [self newURLForLocalDirectoryForGroupIdentifier: groupIdentifier
-											 pathComponent: MADPathComponentTemporary
-									   alternativeSelector: @selector(newURLLocalTemporaryDirectory)];
 }
 
 @end

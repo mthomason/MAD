@@ -9,20 +9,18 @@
 #import "MADFileUtilities.h"
 #import <MADFoundation/madlog.h>
 #import <MADFoundation/MADURLFactory.h>
-#import <MADFoundation/MADPrivateStorage.h>
 
 #import <Foundation/NSException.h>
 #import <Foundation/NSError.h>
 #import <Foundation/FoundationErrors.h>
+#import <Foundation/NSBundle.h>
 #import <Foundation/NSFileManager.h>
 #import <Foundation/NSFileCoordinator.h>
-#import <Foundation/NSBundle.h>
 #import <Foundation/NSData.h>
 #import <Foundation/NSKeyedArchiver.h>
 #import <Foundation/NSOperation.h>
-#import <Foundation/NSValue.h>
-#import <Foundation/NSFileWrapper.h>
 #import <dispatch/dispatch.h>
+
 
 
 static NSString * const MADPathComponentDocuments  = @"Documents";
@@ -31,54 +29,7 @@ static NSString * const MADPathComponentAppSupport = @"Application Support";
 static NSString * const MADPathComponentTemporary  = @"Temporary";
 static NSString * const MADPathComponentData       = @"Data";
 
-/// Nothing calls these three yet.  They are declared here rather than in the public
-/// header so the framework's API surface stays honest, and the attribute records that
-/// leaving them unused is deliberate (AGENTS.md, code style guidance).
-@interface MADFileUtilities ()
-+ (BOOL)prepareCacheDirectoryForRemoval:(NSURL *)cachedDirectory;
-+ (void)deleteCoreDataFilesAtDirectory:(NSURL *)destinationUrl __attribute__((unused));
-+ (void)copyInitialFiles:(NSString *)fileExtension groupId:(NSString *)groupId __attribute__((unused));
-+ (void)readObjectOfClass:(Class)cls
-				  fromURL:(NSURL *)url
-			   completion:(void (^)(id object, NSError *error))completion __attribute__((unused));
-@end
-
 @implementation MADFileUtilities
-
-+ (void)deleteCoreDataFilesAtDirectory:(NSURL *)destinationUrl {
-	[self deleteCoreDataFilesAtDirectory:destinationUrl withCoordinator:YES];
-}
-
-+ (void)deleteCoreDataFilesAtDirectory:(NSURL *)destinationUrl
-					   withCoordinator:(BOOL)coordinator {
-	BOOL isDirectory;
-	
-	NSString *destinationPath = destinationUrl.path.copy;
-	BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath: destinationPath
-													   isDirectory: &isDirectory];
-	if (exists) {
-		if (isDirectory) {
-			
-			BOOL(^ErrorHandler)(NSURL *, NSError *) = ^BOOL(NSURL *__unused url, NSError *error) {
-				NSAssert(error != nil, @"%s : %@",__PRETTY_FUNCTION__, error);
-				return YES;
-			};
-			
-			NSArray *requestedKeys = [[NSArray alloc] initWithObjects:NSURLIsDirectoryKey, nil];
-			NSDirectoryEnumerator *enumerator = [[NSFileManager defaultManager] enumeratorAtURL: destinationUrl
-																	 includingPropertiesForKeys: requestedKeys
-																						options: NSDirectoryEnumerationSkipsPackageDescendants
-																				   errorHandler: ErrorHandler];
-			for (NSURL *fileURL in enumerator) {
-				NSURL *file = fileURL.copy;
-				[MADFileUtilities removeFileAtURL:file withCoordinator:coordinator];
-			}
-			
-			NSURL *file = destinationUrl.copy;
-			[MADFileUtilities removeFileAtURL:file withCoordinator:coordinator];
-		}
-	}
-}
 
 + (void)coordinateCreateDirectoryIfDoesNotExist:(NSURL *)url {
 	
@@ -102,21 +53,6 @@ static NSString * const MADPathComponentData       = @"Data";
 		}];
 		
 		NSAssert(error == nil, @"%s %@", __PRETTY_FUNCTION__, error);
-	}
-}
-
-+ (void)copyInitialFiles:(NSString *)fileExtension groupId:(NSString *)groupId {
-#if __APPLE__
-	NSArray *defaultListURLs = [[NSBundle mainBundle] URLsForResourcesWithExtension: fileExtension
-																	   subdirectory: @""];
-#else
-	// GNUstep's NSBundle has no -URLsForResourcesWithExtension:subdirectory:,
-	// and the headless engine has no bundled sample files to copy.
-	NSArray *defaultListURLs = @[];
-#endif
-
-	for (NSURL *url in defaultListURLs) {
-		[self copyURLToDocumentsDirectoryIfNotExist:url groupId:groupId];
 	}
 }
 
@@ -170,102 +106,6 @@ static NSString * const MADPathComponentData       = @"Data";
 	});
 }
 
-+ (void)readObjectOfClass:(Class)cls
-				  fromURL:(NSURL *)url
-			   completion:(void (^)(id object, NSError *error))completion {
-	
-	NSFileCoordinator *fileCoordinator = [[NSFileCoordinator alloc] init];
-	BOOL startedAccess = [url startAccessingSecurityScopedResource];
-	
-	NSFileAccessIntent *intent = [NSFileAccessIntent readingIntentWithURL:url
-																  options:NSFileCoordinatorReadingWithoutChanges];
-	
-	[fileCoordinator coordinateAccessWithIntents:@[intent]
-										   queue:[self queue]
-									  byAccessor:^(NSError *error) {
-		if (error) {
-			if (startedAccess) [url stopAccessingSecurityScopedResource];
-			if (completion != nil) completion(nil, error);
-			return;
-		}
-		
-		NSError *readError = nil;
-		NSData *data = [NSData dataWithContentsOfURL:intent.URL options:0 error:&readError];
-		if (!data || readError) {
-			if (startedAccess) [url stopAccessingSecurityScopedResource];
-			if (completion != nil) completion(nil, readError);
-			return;
-		}
-		
-		NSError *decodeError = nil;
-		id object = [NSKeyedUnarchiver unarchivedObjectOfClass:cls
-													  fromData:data
-														 error:&decodeError];
-		
-		if (startedAccess) [url stopAccessingSecurityScopedResource];
-		if (completion != nil) completion(object, decodeError);
-	}];
-}
-
-+ (void)writeObject:(__kindof NSObject<NSCopying, NSSecureCoding> *)object
-			  toURL:(NSURL *)url
-		 completion:(void (^)(NSError *error))completion {
-	
-	NSFileCoordinator *fileCoordinator = [[NSFileCoordinator alloc] init];
-	NSFileAccessIntent *intent = [NSFileAccessIntent writingIntentWithURL:url
-																  options:NSFileCoordinatorWritingForReplacing];
-	
-	[fileCoordinator coordinateAccessWithIntents:@[intent]
-										   queue:[self queue]
-									  byAccessor:^(NSError *error) {
-		if (error) {
-			if (completion != nil) completion(error);
-			return;
-		}
-		
-		NSError *archiveError = nil;
-#if __APPLE__
-		NSData *data = [NSKeyedArchiver archivedDataWithRootObject:object
-											 requiringSecureCoding:YES
-															 error:&archiveError];
-#else
-		// GNUstep has no secure coding and the strict archive is nil; the
-		// permissive archive is the same coder without the hardening.
-		NSData *data = [NSKeyedArchiver archivedDataWithRootObject:object
-											 requiringSecureCoding:NO
-															 error:&archiveError];
-#endif
-		if (archiveError != nil) {
-			os_log_error(OS_LOG_DEFAULT, "%s: Error archiving object: %@", __PRETTY_FUNCTION__, archiveError);
-			if (completion != nil) completion(archiveError);
-			return;
-		}
-		
-		NSError *writeError = nil;
-		BOOL success = [data writeToURL:intent.URL options:NSDataWritingAtomic error:&writeError];
-		
-		if (success) {
-			NSString *path = intent.URL.path;
-			NSError *setAttributesError = nil;
-			[[NSFileManager defaultManager] setAttributes:@{ NSFileExtensionHidden: @YES }
-											 ofItemAtPath:path
-													error:&setAttributesError];
-			if (setAttributesError != nil) {
-				if (completion != nil) completion(setAttributesError);
-				os_log_error(OS_LOG_DEFAULT, "%s: Error setting file attributes: %@", __PRETTY_FUNCTION__, setAttributesError);
-			}
-			
-		} else {
-			if (writeError != nil) {
-				os_log_error(OS_LOG_DEFAULT, "%s: Error writing data to file: %@", __PRETTY_FUNCTION__, writeError);
-			}
-		}
-
-		if (completion != nil) completion(writeError);
-	}];
-}
-
-/// FIXME: Unused, maybe doesn't work... archiving nothing.
 + (void)createFileAtURL:(NSURL *)url
 			 completion:(void (^)(NSError *))completion {
 	
@@ -462,19 +302,6 @@ static NSString * const MADPathComponentData       = @"Data";
 	[self removeFileAtURL:url completion:nil];
 }
 
-+ (void)removeFileAtURL:(NSURL *)url withCoordinator:(BOOL)coordinator {
-	if (coordinator) {
-		[self removeFileAtURL:url completion:nil];
-	} else {
-		NSFileManager *fileManager = [[NSFileManager alloc] init];
-		NSError *error = nil;
-		[fileManager removeItemAtURL:url error:&error];
-		if (error != nil) {
-			os_log_debug(GetFileManagerLog(), "Error: %@", error);
-		}
-	}
-}
-
 + (void)removeFileAtURL:(NSURL *)url completion:(void (^)(NSError *error))completion {
 	// A missing URL never reaches the coordinator's accessor, so the completion
 	// would never fire and a caller waiting on it (MADOperationDeleteFile) would
@@ -518,63 +345,6 @@ static NSString * const MADPathComponentData       = @"Data";
 
 #pragma mark - Convenience
 
-+ (void)copyURLToDocumentsDirectoryIfNotExist:(NSURL *)url groupId:(NSString *)groupId {
-	NSURL *localDocumentsDirectory = [MADURLFactory newURLLocalDocumentsDirectoryForGroupIdentifier:groupId];
-	NSString *lastPathComponent = url.lastPathComponent;
-	NSURL *toURL = [localDocumentsDirectory URLByAppendingPathComponent:lastPathComponent];
-	
-	// If the file already exists, don't attempt to copy the version from the bundle.
-	NSString *path = toURL.path;
-	if (path != nil && [[NSFileManager defaultManager] fileExistsAtPath:path]) {
-		return;
-	}
-	
-	NSFileCoordinator *fileCoordinator = [[NSFileCoordinator alloc] init];
-	__block NSError *error;
-	
-	BOOL successfulSecurityScopedResourceAccess = [url startAccessingSecurityScopedResource];
-	
-	NSFileAccessIntent *moving, *replacing;
-	moving    = [NSFileAccessIntent writingIntentWithURL: url
-												 options: NSFileCoordinatorWritingForMoving];
-	replacing = [NSFileAccessIntent writingIntentWithURL: toURL
-												 options: NSFileCoordinatorWritingForReplacing];
-	NSArray *intents = [[NSArray alloc] initWithObjects:moving, replacing, nil];
-	[fileCoordinator coordinateAccessWithIntents: intents
-										   queue: [self queue] byAccessor:^(NSError *accessError) {
-		if (accessError) {
-			// An error occured when trying to coordinate moving URL to toURL.
-			//  In your app, handle this gracefully.
-			os_log_debug(GetFileManagerLog(), "Error: %@", accessError);
-			return;
-		}
-		
-		NSFileManager *fileManager = [[NSFileManager alloc] init];
-		
-		BOOL success = [fileManager copyItemAtURL:moving.URL toURL:replacing.URL error:&error];
-		
-		if (success) {
-			NSDictionary <NSString *, NSNumber *> *fileAttributes;
-			fileAttributes = @{ NSFileExtensionHidden : @YES };
-			NSString *destinationPath = replacing.URL.path;
-			if (destinationPath) {
-				NSError *setAttributesError = nil;
-				[fileManager setAttributes:fileAttributes
-							  ofItemAtPath:destinationPath
-									 error:&setAttributesError];
-				if (setAttributesError != nil) {
-					os_log_error(OS_LOG_DEFAULT, "%s: Error setting file attributes: %@", __PRETTY_FUNCTION__, setAttributesError);
-				}
-			}
-		}
-		
-		if (successfulSecurityScopedResourceAccess) {
-			[url stopAccessingSecurityScopedResource];
-		}
-	}];
-}
-
-/// An internal queue to the \c AAPLListUtilities class that is used for \c NSFileCoordinator callbacks.
 + (NSOperationQueue *)queue {
 	static NSOperationQueue *queue;
 	static dispatch_once_t onceToken;
@@ -582,199 +352,6 @@ static NSString * const MADPathComponentData       = @"Data";
 		queue = [[NSOperationQueue alloc] init];
 	});
 	return queue;
-}
-
-+ (NSArray <NSURL *> *)contentsOfDocumentsDirectoryWithGroupIdentifier: (NSString *)groupIdentifier
-														  andExtention: (NSString *)extenstion {
-	NSURL *direcotry = [MADURLFactory newURLLocalDocumentsDirectoryForGroupIdentifier:groupIdentifier];
-	return [self contentsOfDirectory:direcotry withPathExtension:extenstion];
-}
-
-- (NSArray <__kindof NSURL *> *)contentOfDirectory:(NSURL *)directory withExtention:(NSString *)extenstion {
-	
-	NSMutableArray <__kindof NSURL *> *result = [[NSMutableArray alloc] init];
-	NSError *error = nil;
-	NSString *path = directory.path;
-	NSArray *directoryContents = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: path
-																					 error: &error];
-	for (NSString *filename in directoryContents) {
-		NSString *fullPath = [directory.path stringByAppendingPathComponent:filename];
-		NSURL *fileURL = [NSURL fileURLWithPath:fullPath];
-		BOOL isDirectory;
-		path = fileURL.path;
-		if ([[NSFileManager defaultManager] fileExistsAtPath: path isDirectory: &isDirectory]) {
-			if ([fileURL.pathExtension isEqualToString:extenstion]) {
-				[result addObject:fileURL];
-			}
-		}
-	}
-	return result;
-}
-
-
-+ (NSArray <__kindof NSURL *> *)contentOfLocalDocumentsDirectoryWithExtention:(NSString *)extenstion {
-	
-	NSMutableArray <__kindof NSURL *> *result = [[NSMutableArray alloc] init];
-	NSError *error = nil;
-	NSArray *docPaths;
-	docPaths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-	NSString *path = docPaths.firstObject;
-	NSArray *directoryContents = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:path
-																					 error:&error];
-	for (NSString *filename in directoryContents) {
-		NSString *fullPath = [docPaths.firstObject stringByAppendingPathComponent:filename];
-		NSURL *fileURL = [NSURL fileURLWithPath:fullPath];
-		BOOL isDirectory;
-		path = fileURL.path;
-		if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory]) {
-			if ([fileURL.pathExtension isEqualToString:extenstion]) {
-				[result addObject:fileURL];
-			}
-		}
-	}
-	return result;
-}
-
-+ (NSArray <NSURL *> *)contentsOfDirectory:(NSURL *)directory
-						 withPathExtension:(NSString *)extension {
-	NSMutableArray <NSURL *> *result = [[NSMutableArray alloc] init];
-	NSError *error = nil;
-	NSString *path = directory.path;
-	NSArray *directoryContents = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:path
-																					 error:&error];
-	for (NSString *filename in directoryContents) {
-		NSString *fullPath = [directory.path stringByAppendingPathComponent:filename];
-		NSURL *fileURL = [NSURL fileURLWithPath:fullPath];
-		BOOL isDirectory;
-		path = fileURL.path;
-		if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory]) {
-			if ([fileURL.pathExtension isEqualToString:extension]) {
-				[result addObject:fileURL];
-			}
-		}
-	}
-	return result;
-}
-
-+ (BOOL)createDirectoryForUrlIfItDoesNotExist:(NSURL *)url {
-	NSError *error = nil;
-	NSString *path;
-	if ((path = url.path) == nil) return NO;
-	BOOL directoryGood = [[NSFileManager defaultManager] createDirectoryAtPath: path
-												   withIntermediateDirectories: YES
-																	attributes: nil
-																		 error: &error];
-	if (error != nil) {
-		directoryGood = NO;
-		NSAssert(error, @"Error creating directory!  %@", error);
-	}
-	return directoryGood;
-}
-
-+ (BOOL)prepareCacheDirectoryForRemoval:(NSURL *)cachedDirectory {
-	if (cachedDirectory == nil || !cachedDirectory.isFileURL) return NO;
-	NSError *privacyError = nil;
-	if (![MADPrivateStorage prepareManagedDirectoryAtURL:cachedDirectory
-										 createIfMissing:NO
-												   error:&privacyError]) {
-		os_log_error(GetFileManagerLog(), "%s: refusing cache removal for a namespace that failed privacy validation: %@",
-					 __PRETTY_FUNCTION__, privacyError);
-		return NO;
-	}
-	return YES;
-}
-
-+ (void)removeCachedFileForDocumentUrl:(NSURL *)documentUrl {
-	NSError *error = nil;
-	NSURL *cachedDirectory = [MADURLFactory newURLForLocalCachedDirectoryForFileUrl: documentUrl];
-	if (![self prepareCacheDirectoryForRemoval:cachedDirectory]) return;
-	NSArray <NSURL *> *cachedFiles = [[NSFileManager defaultManager] contentsOfDirectoryAtURL: cachedDirectory
-																   includingPropertiesForKeys: nil
-																					  options: (NSDirectoryEnumerationOptions)0
-																						error: &error];
-	if (error != nil) {
-		os_log_error(GetFileManagerLog(), "%s: Error getting contents of directory: %@", __PRETTY_FUNCTION__, error);
-	}
-	NSURL *cachedFile;
-	for (cachedFile in cachedFiles) {
-		NSError *removeItemError = nil;
-		[[NSFileManager defaultManager] removeItemAtURL:cachedFile error:&removeItemError];
-		if (removeItemError != nil) {
-			os_log_error(GetFileManagerLog(), "%s: Error removing item at URL: %@", __PRETTY_FUNCTION__, removeItemError);
-		}
-	}
-	NSError *removeDirError = nil;
-	[[NSFileManager defaultManager] removeItemAtURL:cachedDirectory error:&removeDirError];
-	if (removeDirError != nil) {
-		os_log_error(GetFileManagerLog(), "%s: Error removing directory at URL: %@", __PRETTY_FUNCTION__, removeDirError);
-	}
-}
-
-+ (BOOL)removeCachedFileForDocumentUrl:(NSURL *)documentUrl
-					   groupIdentifier:(NSString *)groupIdentifier {
-	NSURL *cachedDirectory = [MADURLFactory newURLForLocalCacheDirectoryForGroupIdentifier: groupIdentifier
-																				   fileURL: documentUrl];
-	if (![self prepareCacheDirectoryForRemoval:cachedDirectory]) return NO;
-	return [MADFileUtilities removeContentsOfDirectory:cachedDirectory];
-}
-
-// Removes the directory itself as well as its contents, which the name does not say.
-// Deliberate: the only caller, -removeCachedFileForDocumentUrl:groupIdentifier: above,
-// tears the document's whole local cache directory down and needs it gone, not left
-// empty. Documented rather than changed -- see docs/project/registers/BUGS.md.
-+ (BOOL)removeContentsOfDirectory:(NSURL *)directory {
-	NSError *error = nil;
-	NSArray <NSURL *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtURL: directory
-															 includingPropertiesForKeys: nil
-																				options: (NSDirectoryEnumerationOptions)0
-																				  error: &error];
-	if (error != nil) {
-		os_log_error(GetFileManagerLog(), "%s: Error getting contents of directory: %@", __PRETTY_FUNCTION__, error);
-		return NO;
-	}
-	for (NSURL *file in files) {
-		NSError *removeItemError = nil;
-		[[NSFileManager defaultManager] removeItemAtURL: file error: &removeItemError];
-		if (removeItemError != nil) {
-			os_log_error(GetFileManagerLog(), "%s: Error removing item at URL: %@", __PRETTY_FUNCTION__, removeItemError);
-		}
-	}
-	NSError *removeDirError = nil;
-	[[NSFileManager defaultManager] removeItemAtURL: directory error: &removeDirError];
-	if (removeDirError != nil) {
-		os_log_error(GetFileManagerLog(), "%s: Error removing directory at URL: %@", __PRETTY_FUNCTION__, removeDirError);
-	}
-	return YES;
-}
-
-+ (BOOL)restoreFileWrapper:(NSURL *)originURL archiveURL:(NSURL *)archiveURL
-				 overwrite:(BOOL)overwrite {
-	BOOL success = NO;
-	NSError *fileWrapperError = nil;
-	NSFileWrapper *fileWrapper = [[NSFileWrapper alloc] initWithURL: originURL
-															options: NSFileWrapperReadingImmediate
-															  error: &fileWrapperError];
-	if (fileWrapperError != nil) {
-		os_log_error(GetFileManagerLog(), "%s: Error creating file wrapper from URL: %@", __PRETTY_FUNCTION__, fileWrapperError);
-	}
-	
-	if (fileWrapperError == nil) {
-		if (overwrite) {
-			NSData *data = fileWrapper.serializedRepresentation;
-			NSError *errorWriting = nil;
-			success = [data writeToURL: archiveURL
-							   options: NSDataWritingAtomic
-								 error: &errorWriting];
-			if (errorWriting != nil) {
-				os_log_error(GetFileManagerLog(), "%s: Error writing data to URL: %@", __PRETTY_FUNCTION__, errorWriting);
-			}
-		} else {
-			NSURL *resultUrl = [MADURLFactory newURLWithUniqueFilenameForURL:archiveURL];
-			NSData *data = fileWrapper.serializedRepresentation;
-			success = [data writeToURL:resultUrl atomically:YES];
-		}
-	}
-	return success;
 }
 
 @end

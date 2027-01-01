@@ -16,6 +16,7 @@
 #import "MTStoreKitController+NonRenewableLicensing.h"
 #import <MADCocoaExtensions/NSError+Constructors.h>
 #import <MADFoundation/MADApplication.h>
+#import "MADApplication+UIKit.h"
 
 @interface MTLicensingViewController ()
 

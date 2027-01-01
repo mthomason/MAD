@@ -4,102 +4,31 @@
 //
 //  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 //
-//  Coverage for the pure filesystem helpers on MADFileUtilities. Several of
-//  these are not declared in the public header; they are surfaced here via a
-//  test-only category. Documents that -removeContentsOfDirectory: also removes
-//  the directory itself, not just its contents.
+//  Coverage for the active filesystem helpers on MADFileUtilities.  The
+//  documentation-only and cached-file helpers were retired with their
+//  basename-keyed namespace; this suite keeps the queue singleton and the
+//  remove-completion error contract.
 //
 
 #import <XCTest/XCTest.h>
 
 #import <MADFileManager/MADFileUtilities.h>
-#import <MADFoundation/MADURLFactory.h>
-#if !defined(_WIN32)
-#include <unistd.h>
-#endif
-
-@interface MADFileUtilities (TestAccess)
-+ (BOOL)createDirectoryForUrlIfItDoesNotExist:(NSURL *)url;
-+ (NSArray <NSURL *> *)contentsOfDirectory:(NSURL *)directory withPathExtension:(NSString *)extension;
-+ (BOOL)removeContentsOfDirectory:(NSURL *)directory;
-+ (void)removeCachedFileForDocumentUrl:(NSURL *)documentUrl;
-@end
 
 @interface MADFileUtilitiesTests : XCTestCase
 @end
 
-@implementation MADFileUtilitiesTests {
-	NSURL *_directory;
-}
-
-- (NSURL *)uniqueTempDirectoryURL {
-	NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
-	return [NSURL fileURLWithPath:path];
-}
-
-- (void)setUp {
-	[super setUp];
-	_directory = [self uniqueTempDirectoryURL];
-}
-
-- (void)tearDown {
-	if (_directory) {
-		[[NSFileManager defaultManager] removeItemAtURL:_directory error:nil];
-	}
-	_directory = nil;
-	[super tearDown];
-}
+@implementation MADFileUtilitiesTests
 
 - (void)testQueueIsSingleton {
 	XCTAssertNotNil([MADFileUtilities queue]);
 	XCTAssertEqual([MADFileUtilities queue], [MADFileUtilities queue]);
 }
 
-- (void)testCreateDirectoryForUrlIfItDoesNotExist {
-	XCTAssertTrue([MADFileUtilities createDirectoryForUrlIfItDoesNotExist:_directory]);
-
-	BOOL isDirectory = NO;
-	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:_directory.path isDirectory:&isDirectory]);
-	XCTAssertTrue(isDirectory);
-
-	// Idempotent: creating an existing directory still reports success.
-	XCTAssertTrue([MADFileUtilities createDirectoryForUrlIfItDoesNotExist:_directory]);
-}
-
-- (void)testContentsOfDirectoryFiltersByExtension {
-	XCTAssertTrue([MADFileUtilities createDirectoryForUrlIfItDoesNotExist:_directory]);
-	[@"a" writeToURL:[_directory URLByAppendingPathComponent:@"a.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
-	[@"b" writeToURL:[_directory URLByAppendingPathComponent:@"b.mad"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
-	[@"c" writeToURL:[_directory URLByAppendingPathComponent:@"c.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
-	[@"d" writeToURL:[_directory URLByAppendingPathComponent:@"d"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
-
-	NSArray *txt = [MADFileUtilities contentsOfDirectory:_directory withPathExtension:@"txt"];
-	XCTAssertEqual(txt.count, 2u);
-
-	NSArray *mad = [MADFileUtilities contentsOfDirectory:_directory withPathExtension:@"mad"];
-	XCTAssertEqual(mad.count, 1u);
-
-	NSArray *none = [MADFileUtilities contentsOfDirectory:_directory withPathExtension:@"zzz"];
-	XCTAssertEqual(none.count, 0u);
-}
-
-- (void)testRemoveContentsOfDirectoryAlsoRemovesDirectory {
-	// Defect: the method name promises to remove only the contents, but it also
-	// deletes the directory itself.
-	XCTAssertTrue([MADFileUtilities createDirectoryForUrlIfItDoesNotExist:_directory]);
-	[@"a" writeToURL:[_directory URLByAppendingPathComponent:@"a.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
-
-	XCTAssertTrue([MADFileUtilities removeContentsOfDirectory:_directory]);
-	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:_directory.path]);
-
-	// Do not let tearDown try to remove it again.
-	_directory = nil;
-}
-
 - (void)testRemoveMissingFileReportsAnError {
 	// A missing file never reaches the file coordinator's accessor; the helper
 	// must answer the error rather than leave the completion uncalled.
-	NSURL *url = [_directory URLByAppendingPathComponent:@"missing.mad"];
+	NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+		[[NSUUID UUID].UUIDString stringByAppendingPathExtension:@"mad"]]];
 	XCTestExpectation *expectation = [self expectationWithDescription:@"remove missing file"];
 
 	[MADFileUtilities removeFileAtURL:url completion:^(NSError *error) {
@@ -122,33 +51,6 @@
 	}];
 
 	[self waitForExpectations:@[expectation] timeout:5.0];
-}
-
-
-- (void)testRemoveCachedFileRefusesFailedNamespace {
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	NSString *suffix = NSUUID.UUID.UUIDString;
-	NSURL *documentURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
-		[NSString stringWithFormat:@"FileUtilities-ns-%@.mad", suffix]]];
-	NSURL *target = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
-		[NSString stringWithFormat:@"FileUtilities-target-%@", suffix]] isDirectory:YES];
-	NSError *error = nil;
-	XCTAssertTrue([fileManager createDirectoryAtURL:target withIntermediateDirectories:YES attributes:nil error:&error], @"%@", error);
-	NSURL *sentinel = [target URLByAppendingPathComponent:@"keep.txt"];
-	NSData *sentinelData = [@"keep-target" dataUsingEncoding:NSUTF8StringEncoding];
-	XCTAssertTrue([sentinelData writeToURL:sentinel options:NSDataWritingAtomic error:&error], @"%@", error);
-	NSURL *namespaceURL = [MADURLFactory newURLForLocalCachedDirectoryForFileUrl:documentURL];
-	XCTAssertNotNil(namespaceURL);
-	[fileManager removeItemAtURL:namespaceURL error:nil];
-#if !defined(_WIN32)
-	if (symlink(target.path.fileSystemRepresentation, namespaceURL.path.fileSystemRepresentation) == 0) {
-		[MADFileUtilities removeCachedFileForDocumentUrl:documentURL];
-		XCTAssertTrue([fileManager fileExistsAtPath:sentinel.path]);
-		XCTAssertEqualObjects([NSData dataWithContentsOfURL:sentinel], sentinelData);
-		[fileManager removeItemAtPath:namespaceURL.path error:nil];
-	}
-#endif
-	[fileManager removeItemAtURL:target error:nil];
 }
 
 @end

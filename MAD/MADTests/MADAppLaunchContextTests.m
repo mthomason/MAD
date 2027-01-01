@@ -1,54 +1,22 @@
 //
-//  MADPathAndLaunchContextTests.m
+//  MADAppLaunchContextTests.m
 //  MADTests
 //
 //  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 //
-//  Tier 1 coverage for two store-free helpers:
-//
-//    * MADPathUtilities +stringWithPath:relativeTo: -- the relative-path computation
-//      used when presenting document locations.
-//    * MADAppLaunchContext -- the two launch paths the app supports (an NSUserActivity
-//      carrying a document URL, and a lister:// URL), and the validation each performs.
+//  Tier 1 coverage for MADAppLaunchContext -- the two launch paths the app
+//  supports (an NSUserActivity carrying a document URL, and a lister:// URL),
+//  and the validation each performs.
 //
 
 #import <XCTest/XCTest.h>
 
-#import "MADPathUtilities.h"
 #import "MADAppLaunchContext.h"
 
-@interface MADPathAndLaunchContextTests : XCTestCase
+@interface MADAppLaunchContextTests : XCTestCase
 @end
 
-@implementation MADPathAndLaunchContextTests
-
-#pragma mark - MADPathUtilities
-
-- (void)testRelativePathIsEmptyForIdenticalPaths {
-	XCTAssertEqualObjects([MADPathUtilities stringWithPath:@"/Users/mad/report.mad" relativeTo:@"/Users/mad/report.mad"], @"");
-}
-
-- (void)testRelativePathDescendsFromAnchor {
-	XCTAssertEqualObjects([MADPathUtilities stringWithPath:@"/Users/mad/Documents/report.mad" relativeTo:@"/Users/mad"], @"Documents/report.mad");
-}
-
-- (void)testRelativePathIsSibling {
-	XCTAssertEqualObjects([MADPathUtilities stringWithPath:@"/Users/mad/b" relativeTo:@"/Users/mad/c"], @"../b");
-}
-
-- (void)testRelativePathClimbsToCommonAncestor {
-	XCTAssertEqualObjects([MADPathUtilities stringWithPath:@"/a/b/c" relativeTo:@"/a/x/y/z"], @"../../../b/c");
-}
-
-- (void)testRelativePathClimbsOneLevel {
-	XCTAssertEqualObjects([MADPathUtilities stringWithPath:@"/a/b" relativeTo:@"/a/b/c"], @"..");
-}
-
-- (void)testRelativePathWithNoCommonComponents {
-	// A relative base against an absolute anchor shares nothing, so every anchor
-	// component has to be undone.
-	XCTAssertEqualObjects([MADPathUtilities stringWithPath:@"a/b" relativeTo:@"/a/b"], @"../../../a/b");
-}
+@implementation MADAppLaunchContextTests
 
 #pragma mark - MADAppLaunchContext (NSUserActivity)
 

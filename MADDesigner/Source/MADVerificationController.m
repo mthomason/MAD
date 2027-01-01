@@ -25,6 +25,7 @@
 #import <openssl/x509.h>
 #import <openssl/x509_vfy.h>
 #import <openssl/evp.h>
+#import "MADApplication+UIKit.h"
 
 @interface MADVerificationController() <SKRequestDelegate>
 

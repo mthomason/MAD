@@ -16,6 +16,7 @@
 #import <MADFoundation/MADApplication.h>
 
 #import "MADOperationInstallSampleDatabase.h"
+#import "MADApplication+UIKit.h"
 
 #define MADUPGRADE_CREATE_SAMPLE FALSE       //Not for production use.
 

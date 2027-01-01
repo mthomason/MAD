@@ -17,7 +17,6 @@
 #include <limits.h>
 #import <MADFoundation/madlib.h>
 #import <MADFoundation/MADApplication.h>
-#import <MADFoundation/MADApplicationProtocol.h>
 #import <MADFoundation/MADURLFactory.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADCacheProtocol.h>
@@ -1462,8 +1461,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	if (self.cacheDelegate != nil) {
 		return [self.cacheDelegate cachedFilesDirectory].copy;
 	}
-	id <UIApplicationDelegate, MADApplicationProtocol> appDelegate = [MADApplication AppDelegate];
-	id groupIdentifier = [appDelegate groupIdentifier].copy;
+	NSString *groupIdentifier = [MADApplication groupIdentifier];
 	return [MADURLFactory newURLForLocalCacheDirectoryForGroupIdentifier: groupIdentifier];
 }
 
