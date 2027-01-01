@@ -3227,6 +3227,35 @@ static void testDataTableFastEnumeratorsRefuseFailedLoadBeforeUrlReplacement(voi
 	removeTempDirectory(directoryB);
 }
 
+static void testFileSystemPathUTF8RoundTrip(void) {
+	// The SQLite open boundary takes the URL's UTF-8 filesystem representation
+	// (NSURL+FileSystem.m): prove a non-ASCII directory and database name round
+	// trip through sqlite3_open_v2, table creation and the on-disk check.
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-sqlite-路径-%@", NSUUID.UUID.UUIDString]];
+	NSError *error = nil;
+	MAD_PASS([fileManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:&error],
+			 "the non-ASCII directory is created");
+	NSString *databasePath = [directory stringByAppendingPathComponent:@"数据-é.sqlite"];
+	NSURL *databaseURL = [NSURL fileURLWithPath:databasePath];
+	sqlite3 *database = NULL;
+	int result = sqlite3_open_v2(databaseURL.fileSystemRepresentation, &database,
+								 SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
+	MAD_PASS(result == SQLITE_OK && database != NULL, "SQLite opens the non-ASCII UTF-8 path: %s",
+			 database != NULL ? sqlite3_errmsg(database) : "no handle");
+	if (database != NULL) {
+		char *message = NULL;
+		result = sqlite3_exec(database, "CREATE TABLE t (v TEXT); INSERT INTO t VALUES('ok');",
+							  NULL, NULL, &message);
+		MAD_PASS(result == SQLITE_OK, "SQLite creates and fills the table: %s", message != NULL ? message : "ok");
+		sqlite3_free(message);
+		sqlite3_close(database);
+	}
+	MAD_PASS([fileManager fileExistsAtPath:databasePath], "the non-ASCII database file exists on disk");
+	[fileManager removeItemAtPath:directory error:NULL];
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDatabaseHandleNilBeforeOpen),
 	MAD_TEST(testOpenDatabaseCreatesHandleAndFile),
@@ -3283,6 +3312,7 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testExecuteSQLBulkStatementRetriesWithoutStaleBindingsOrNull),
 	MAD_TEST(testSourceAcquisitionRefusesInvalidUTF8OnArrayAndDictionaryPaths),
 	MAD_TEST(testSourceAcquisitionPreservesNullEmptyEmbeddedNulZeroAndUnicode),
+	MAD_TEST(testFileSystemPathUTF8RoundTrip),
 			  MAD_TEST(testDataTableFastFailedReconnectDetachesStaleConnections),
 			  MAD_TEST(testDataTableFastFailedReadOnlyTransitionDetachesStaleConnection),
 			  MAD_TEST(testArrayCachingLegacyBulkCompletionAndReopenFailure),
