@@ -774,10 +774,20 @@ static NSInteger MADLayoutTestCancelAfterRows(void) {
 }
 
 - (NSString *)newStringNameCurrentReportIndexes:(CGSize)size andHash:(unsigned long)hash {
+	// An operation override uses a fresh per-operation scratch directory, so its
+	// layout cache filename does not need the publication UUID.  Omitting it keeps
+	// the versioned scratch path below Windows MAX_PATH for deep temporary roots;
+	// shared document-cache layout files keep the generation in their name.
+	if (self.overrideIdentifier.length > 0) {
+		return [[NSString alloc] initWithFormat:@"%lu%s%@", (unsigned long)[self layoutIdentifier], "ih", NSStringFromCGSize(_page.layoutSize)];
+	}
 	return [[NSString alloc] initWithFormat:@"%lu%s%@_%@", (unsigned long)[self layoutIdentifier], "ih", NSStringFromCGSize(_page.layoutSize), [self generationIdentifier]];
 }
 
 - (NSString *)newStringNameCurrentReportLayout:(CGSize)size andHash:(unsigned long)hash {
+	if (self.overrideIdentifier.length > 0) {
+		return [[NSString alloc] initWithFormat:@"%lu%s%@", (unsigned long)[self layoutIdentifier], "lh", NSStringFromCGSize(_page.layoutSize)];
+	}
 	return [[NSString alloc] initWithFormat:@"%lu%s%@_%@", (unsigned long)[self layoutIdentifier], "lh", NSStringFromCGSize(_page.layoutSize), [self generationIdentifier]];
 }
 
