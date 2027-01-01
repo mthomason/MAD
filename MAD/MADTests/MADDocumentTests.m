@@ -816,6 +816,10 @@
 	XCTAssertEqual(document.documentState, UIDocumentStateNormal,
 				   @"an open document reports UIDocumentStateNormal");
 	XCTAssertNotNil(document.storeContext, @"an open document has a live store context");
+	XCTAssertEqual([document.storeContext objectsForEntity:@"RptqDocument"].count, (NSUInteger)1,
+				   @"the open loaded the archived document, not an empty store opened early");
+	XCTAssertEqual(document.activeDocumentModel.papersize, MTPaperTypeLetter,
+				   @"the active model came from the archived document");
 
 	// Close it the way the app does.
 	XCTestExpectation *closed = [self expectationWithDescription:@"close"];
@@ -830,6 +834,62 @@
 				   @"the close released the document's file presenter");
 
 	[[NSFileManager defaultManager] removeItemAtURL:documentURL.URLByDeletingLastPathComponent error:NULL];
+}
+
+// A store context posts its change notifications asynchronously on the main
+// queue.  A document that is being created or opening must ignore a pending
+// notification from another context (the fixture writer, another open document):
+// the document's notification handlers used to compare against the lazy
+// -storeContext getter, which opened an empty working-copy store before
+// UIDocument extracted the archive; the real open then reused that empty
+// context and reported "No documents found" on the first refresh.
+- (void)testPendingForeignChangeNotificationDoesNotPreOpenEmptyStore {
+	NSURL *directory = [self newTestDirectory];
+	NSURL *documentURL = [directory URLByAppendingPathComponent:
+						  [NSString stringWithFormat:@"pending-notification-%@.mad", directory.lastPathComponent]];
+
+	MADocument *writer = [[MADocument alloc] initWithFileURL:documentURL];
+	RptqStoreContext *writerContext = writer.storeContext;
+	XCTAssertNotNil(writerContext, @"the writer's store context did not open");
+	RptqDocument *model = [writerContext insertObjectForEntity:@"RptqDocument" identifier:0];
+	model.papersize = MTPaperTypeLegal;
+	XCTAssertTrue([writerContext save:NULL]);
+	NSError *error = nil;
+	XCTAssertTrue([writer writeContents:nil
+						  andAttributes:nil
+							safelyToURL:documentURL
+					   forSaveOperation:UIDocumentSaveForCreating
+								  error:&error],
+				  @"the fixture document did not save: %@", error);
+	[writer closeWithCompletionHandler:nil];
+	writer = nil;
+
+	// Queue the foreign notification ahead of the open, the order a fixture
+	// writer or a neighbouring open document produces in the app.
+	RptqStoreContext *foreignContext = writerContext;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[[NSNotificationCenter defaultCenter] postNotificationName:RptqStoreContextObjectsDidChangeNotification
+															object:foreignContext
+														  userInfo:nil];
+	});
+	XCTAssertNotNil(foreignContext);
+
+	MADocument *document = [[MADocument alloc] initWithFileURL:documentURL];
+	XCTestExpectation *opened = [self expectationWithDescription:@"open"];
+	[document openWithCompletionHandler:^(BOOL success) {
+		XCTAssertTrue(success, @"opening the saved document failed");
+		[opened fulfill];
+	}];
+	[self waitForExpectations:@[ opened ] timeout:60];
+
+	RptqStoreContext *openedContext = document.storeContext;
+	XCTAssertEqual([openedContext objectsForEntity:@"RptqDocument"].count, (NSUInteger)1,
+				   @"a foreign change notification opened an empty store ahead of extraction");
+	XCTAssertEqual(document.activeDocumentModel.papersize, MTPaperTypeLegal,
+				   @"the opened document's own model is active");
+
+	[document closeWithCompletionHandler:nil];
+	[[NSFileManager defaultManager] removeItemAtURL:directory error:NULL];
 }
 #endif
 

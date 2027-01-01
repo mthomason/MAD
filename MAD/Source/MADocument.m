@@ -506,9 +506,9 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 		[[NSFileManager defaultManager] fileExistsAtPath:self.ownedSessionCacheDirectory.path]) {
 		return self.ownedSessionCacheDirectory;
 	}
-	NSURL *directory = [NSURL fileURLWithPath:
-		[NSTemporaryDirectory() stringByAppendingPathComponent:
-			[NSString stringWithFormat:@"mad-session-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
+	NSURL *directory = [[MADURLFactory newURLLocalTemporaryDirectory]
+		URLByAppendingPathComponent:
+			[NSString stringWithFormat:@"mad-session-%@", NSUUID.UUID.UUIDString] isDirectory:YES];
 	NSError *createError = nil;
 	if (![MADPrivateStorage prepareManagedDirectoryAtURL:directory
 										 createIfMissing:YES
@@ -878,13 +878,15 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 			_database = [MADDatabase newDatabaseWithConnection: databaseConnection];
 		}
 		_database.delegate = self;
-		// These Core Data notifications are not posted by the portable store yet, and
 		// `object:` used to name the managed-object context -- which opened the store
 		// lazily during init, right before the create flow's cleanup deleted it out
 		// from under the open handle.  Register against nil and let the handlers
-		// filter on the document's own store context, so a Core Data context in
-		// another part of the process (a legacy conversion, say) cannot mark this
-		// document dirty.
+		// filter on the document's already-open store context (never the lazy
+		// `storeContext` getter), so a pending notification from another context
+		// -- the fixture writer, another open document, a legacy conversion -- cannot
+		// open this document's store or mark it dirty.  Opening a store before the
+		// archive is extracted creates an empty working copy stub that would then be
+		// reused by the real open.
 		[[NSNotificationCenter defaultCenter] addObserver: self
 												 selector: @selector(handleManagedObjectContextDidChange:)
 													 name: RptqStoreContextObjectsDidChangeNotification
@@ -1035,6 +1037,17 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 /// the CLI open a document.
 
 - (BOOL)readFromURL:(NSURL *)url error:(NSError * __autoreleasing *)outError {
+
+	// The extracted archive is the authoritative definition.  If the working-copy
+	// store was opened before extraction -- for example by a caller reaching the
+	// model before UIDocument finished opening -- that context describes a
+	// placeholder store, not this document, and SQLite must not keep the old file
+	// open while extraction replaces the working copy.  Closing drops any such
+	// context (a no-op when none is open) and the cached model so the open below
+	// loads the extracted store.
+	[self.documentStore close];
+	_activeDocumentModel = nil;
+	_documentModel = nil;
 
 	BOOL success = NO;
 	if (url.pathExtension.length > 0 &&
@@ -1646,20 +1659,29 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 #pragma mark -
 #pragma mark Store Context Notifications
 
+// These handlers must never call the lazy -storeContext getter: a notification
+// posted by a different context while this document is opening would open an
+// empty working-copy store before -readFromURL:error: extracts the archive, and
+// the real open would then keep that empty context.  Only an already-open
+// document store context can be the sender we care about.
+
 - (void)handleManagedObjectContextDidChange:(NSNotification *)notification {
-	if (notification.object != self.storeContext) return;
+	RptqStoreContext *openContext = self.documentStore.context;
+	if (openContext == nil || notification.object != openContext) return;
 	self.documentStatus.needsSave = YES;
 	self.documentStatus.contextChagned = YES;
 }
 
 - (void)handleManagedObjectContextDidSave:(NSNotification *)notification {
-	if (notification.object != self.storeContext) return;
+	RptqStoreContext *openContext = self.documentStore.context;
+	if (openContext == nil || notification.object != openContext) return;
 	self.documentStatus.saveInProgress = NO;
 	self.documentStatus.needsSave = NO;
 }
 
 - (void)handleManagedObjectContextWillSave:(NSNotification *)notification {
-	if (notification.object != self.storeContext) return;
+	RptqStoreContext *openContext = self.documentStore.context;
+	if (openContext == nil || notification.object != openContext) return;
 	self.documentStatus.saveInProgress = YES;
 }
 
