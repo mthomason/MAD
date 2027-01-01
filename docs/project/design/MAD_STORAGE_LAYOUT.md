@@ -65,7 +65,12 @@ child, so archive extraction replacement never replaces the workspace identity:
   document releases its own workspace and any legacy default location is never
   touched.
 - `MADReportFormatter` scratch and `MADDocumentExecution`'s fallback cache use
-  owned workspaces.
+  owned workspaces. With an operation override the scratch layout cache
+  filename omits the publication UUID (`<layoutId>ih|lh{size}_v2_<digest>.madac`;
+  shared document-cache layout keys retain it): the fresh per-operation
+  workspace already separates publications, and the shorter name keeps the
+  versioned scratch path below Windows `MAX_PATH` for default Python 3.13
+  temporary workspaces.
 
 Archive extraction ignores archive member modes for protection: extraction
 roots, created directories and staging directories are `0700`, extracted files
