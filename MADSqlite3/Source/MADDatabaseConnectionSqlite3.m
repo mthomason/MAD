@@ -12,6 +12,7 @@
 
 #import "MADDatabaseConnectionSqlite3.h"
 #import "MADDatabaseSqlite3.h"
+#import "MADDatabaseSqlite3SourceFile.h"
 #import "MADVerifiedRowAccess.h"
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSCoder.h>
@@ -27,21 +28,12 @@
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 
 static BOOL MADSqliteFileIsValidNonEmptyAtPath(NSString *path) {
-	if (path.length == 0) {
-		return NO;
-	}
-	NSFileManager *fm = [NSFileManager defaultManager];
-	BOOL isDir = NO;
-	if (![fm fileExistsAtPath:path isDirectory:&isDir] || isDir) {
-		return NO;
-	}
-	NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
-	if ([attrs fileSize] == 0) {
-		// Remove 0-byte artifact left by a prior SQLITE_OPEN_CREATE open on a missing path.
-		[fm removeItemAtPath:path error:nil];
-		return NO;
-	}
-	return YES;
+	// Resolution only chooses which candidate to prefer.  It must never remove
+	// or replace a candidate (BUG-112): a zero-length, unreadable or non-regular
+	// path is simply not selected here, and the final fallback still reports the
+	// expected path so the connect step can explain the actual state.
+	unsigned long long byteLength = 0;
+	return MADSQLiteInspectSourceFile(path, &byteLength, NULL) == MADSQLiteSourceFileStateReadable;
 }
 
 static NSURL *MADSqliteDefaultApplicationSupportBaseDirectory(void) {

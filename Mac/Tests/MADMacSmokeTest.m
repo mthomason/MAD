@@ -12089,7 +12089,8 @@ int main(int argc, const char * argv[]) {
 							   [NSString stringWithFormat:@"mad-ds-smoke-%@", NSUUID.UUID.UUIDString]];
 		[fm createDirectoryAtPath:dsTestDir withIntermediateDirectories:YES attributes:nil error:NULL];
 
-		// 8a. Missing SQLite file must NOT create a 0-byte file on disk, and 0-byte artifacts must be removed
+		// 8a. Missing SQLite file must NOT create a 0-byte file on disk, and a pre-existing
+		// 0-byte file is reported as empty and preserved (user property; BUG-112).
 		NSURL *missingSqliteURL = [NSURL fileURLWithPath:[dsTestDir stringByAppendingPathComponent:@"nonexistent.sqlite3"]];
 		MADDatabaseConnectionSqlite3 *missingConn = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:missingSqliteURL];
 		MADDatabase *missingDb = [MADDatabase newDatabaseWithConnection:missingConn];
@@ -12114,8 +12115,9 @@ int main(int argc, const char * argv[]) {
 		MADDatabase *zeroDb = [MADDatabase newDatabaseWithConnection:zeroConn];
 		NSError *zeroErr = nil;
 		id zeroHandle = [zeroDb connectWithConnection:zeroConn credentals:nil connectionError:&zeroErr];
-		if (zeroHandle != nil || zeroErr.code != MADDatabaseSqlite3ErrorFileNotFound || [fm fileExistsAtPath:zeroByteURL.path]) {
-			fprintf(stderr, "FAIL: 0-byte SQLite artifact was not rejected and cleaned up\n");
+		if (zeroHandle != nil || zeroErr.code != MADDatabaseSqlite3ErrorFileEmpty || ![fm fileExistsAtPath:zeroByteURL.path]) {
+			fprintf(stderr, "FAIL: 0-byte SQLite source was not rejected as empty and preserved (handle=%p err=%s exists=%d)\n",
+					zeroHandle, zeroErr.description.UTF8String, [fm fileExistsAtPath:zeroByteURL.path]);
 			return 82;
 		}
 

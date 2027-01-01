@@ -7,6 +7,7 @@
 //
 
 #import "MADDatabaseSqlite3.h"
+#import "MADDatabaseSqlite3SourceFile.h"
 #import "MADVerifiedRowAccess.h"
 #import <MADFoundation/MADPrivateStorage.h>
 
@@ -1756,37 +1757,62 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 	}
 
 	NSString *filePath = self.databaseConnection.databaseUrl.path;
-	NSFileManager *fm = [NSFileManager defaultManager];
-	BOOL isDir = NO;
-	BOOL fileExists = (filePath.length > 0 && [fm fileExistsAtPath:filePath isDirectory:&isDir] && !isDir);
-	if (fileExists) {
-		NSDictionary *attrs = [fm attributesOfItemAtPath:filePath error:nil];
-		if ([attrs fileSize] == 0) {
-			// A 0-byte file at a source database path is an empty artifact (never a valid
-			// SQLite database with schema); remove it and treat the file as missing.
-			[self closeDatabaseConnectionIfOpen];
-			[fm removeItemAtPath:filePath error:nil];
-			fileExists = NO;
-		}
-	}
-
-	if (!fileExists) {
+	// A configured SQLite source is user property (BUG-112): inspecting it
+	// never removes, truncates, recreates or replaces it, and metadata
+	// failures are reported instead of being mistaken for an empty file.
+	unsigned long long sourceByteLength = 0;
+	NSString *metadataFailure = nil;
+	MADSQLiteSourceFileState sourceState = MADSQLiteInspectSourceFile(filePath, &sourceByteLength, &metadataFailure);
+	if (sourceState != MADSQLiteSourceFileStateReadable) {
 		[self closeDatabaseConnectionIfOpen];
-		NSString *fileName = filePath.lastPathComponent.length > 0 ? filePath.lastPathComponent : @"SQLite database";
-		NSString *desc = [NSString stringWithFormat:@"Database file “%@” could not be found.", fileName];
-		NSString *reason = filePath.length > 0
-			? [NSString stringWithFormat:@"No SQLite database file exists at %@.", filePath]
-			: @"No SQLite database file path is configured for this report.";
-		NSError *missingError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-													code:MADDatabaseSqlite3ErrorFileNotFound
-												userInfo:@{
-			NSLocalizedDescriptionKey: desc,
-			NSLocalizedFailureReasonErrorKey: reason,
-			NSFilePathErrorKey: filePath ?: @"",
-		}];
-		os_log_error(GetSqlite3Log(), "Error: %@", missingError);
+		NSError *sourceError = nil;
+		if (sourceState == MADSQLiteSourceFileStateMissing) {
+			NSString *fileName = filePath.lastPathComponent.length > 0 ? filePath.lastPathComponent : @"SQLite database";
+			NSString *desc = [NSString stringWithFormat:@"Database file “%@” could not be found.", fileName];
+			NSString *reason = filePath.length > 0
+				? [NSString stringWithFormat:@"No SQLite database file exists at %@.", filePath]
+				: @"No SQLite database file path is configured for this report.";
+			sourceError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												code:MADDatabaseSqlite3ErrorFileNotFound
+											userInfo:@{
+				NSLocalizedDescriptionKey: desc,
+				NSLocalizedFailureReasonErrorKey: reason,
+				NSFilePathErrorKey: filePath ?: @"",
+			}];
+		} else if (sourceState == MADSQLiteSourceFileStateEmpty) {
+			NSString *fileName = filePath.lastPathComponent.length > 0 ? filePath.lastPathComponent : @"SQLite database";
+			NSString *desc = [NSString stringWithFormat:@"Database file “%@” is empty.", fileName];
+			NSString *reason = [NSString stringWithFormat:@"The SQLite database file at %@ is 0 bytes long; the file was left in place.", filePath];
+			sourceError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												code:MADDatabaseSqlite3ErrorFileEmpty
+											userInfo:@{
+				NSLocalizedDescriptionKey: desc,
+				NSLocalizedFailureReasonErrorKey: reason,
+				NSFilePathErrorKey: filePath ?: @"",
+			}];
+		} else {
+			NSString *reason = nil;
+			if (sourceState == MADSQLiteSourceFileStateNotRegular) {
+				reason = filePath.length > 0
+					? [NSString stringWithFormat:@"The SQLite source path %@ is not a regular file.", filePath]
+					: @"The SQLite source path is not a regular file.";
+			} else {
+				reason = filePath.length > 0
+					? [NSString stringWithFormat:@"The metadata of the SQLite source file at %@ could not be read%@.", filePath,
+						metadataFailure.length > 0 ? [NSString stringWithFormat:@" (%@)", metadataFailure] : @""]
+					: @"The metadata of the SQLite source file could not be read.";
+			}
+			sourceError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												code:MADDatabaseSqlite3ErrorConnectFailed
+											userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Connect Failed", @"Connect Failed"),
+				NSLocalizedFailureReasonErrorKey: reason,
+				NSFilePathErrorKey: filePath ?: @"",
+			}];
+		}
+		os_log_error(GetSqlite3Log(), "Error: %@", sourceError);
 		if (error != NULL) {
-			*error = missingError;
+			*error = sourceError;
 		}
 		return nil;
 	}
