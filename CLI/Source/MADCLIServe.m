@@ -73,6 +73,7 @@
 #import <MADSqlite3/MADDataTableFast.h>
 
 #import <MADFoundation/MADCredential.h>
+#import <MADFoundation/MADURLFactory.h>
 
 #include <errno.h>
 #include <math.h>
@@ -3452,9 +3453,9 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		return;
 	}
 	if (capture) {
-		temporaryURL = [NSURL fileURLWithPath:
-			[NSTemporaryDirectory() stringByAppendingPathComponent:
-				[@"mad-serve-" stringByAppendingString: NSUUID.UUID.UUIDString]]];
+		temporaryURL = [[MADURLFactory newURLLocalTemporaryDirectory]
+			URLByAppendingPathComponent:
+				[@"mad-serve-" stringByAppendingString: NSUUID.UUID.UUIDString]];
 		exportCleanup.temporaryURL = temporaryURL;
 		outURL = temporaryURL;
 	} else if (destinationURL != nil) {

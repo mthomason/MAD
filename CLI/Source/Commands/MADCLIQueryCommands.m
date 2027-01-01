@@ -41,6 +41,7 @@
 #import <MADAPI/MADDatabaseField.h>
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADURLFactory.h>
 #import <MADFoundation/MADDataType.h>
 
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
@@ -1984,7 +1985,14 @@ static MADCLIOutcome *MADCLIDemoCommand(MADCLIContext *context, NSError **error)
 	NSString *outPath = [context.options stringForOptionNamed: @"out"];
 	BOOL keep = outPath.length > 0;
 	NSString *directory = keep ? [context resolvePath: outPath] :
-		[NSTemporaryDirectory() stringByAppendingPathComponent: [NSString stringWithFormat: @"mad-demo-%@", NSUUID.UUID.UUIDString]];
+		[[MADURLFactory newURLLocalTemporaryDirectory].path stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"mad-demo-%@", NSUUID.UUID.UUIDString]];
+	if (directory.length == 0) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+										   @"The demo directory could not be created.",
+										   @"demo", nil, nil);
+		return nil;
+	}
 	BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath: directory];
 	if (keep && exists) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_CONFLICT",

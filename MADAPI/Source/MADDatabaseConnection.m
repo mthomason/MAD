@@ -16,6 +16,7 @@
 #import <Foundation/NSURL.h>
 #import <Foundation/NSUUID.h>
 #import <MADFoundation/MADSHA256.h>
+#import <MADFoundation/MADURLFactory.h>
 
 static NSString * const MADDatabaseTrustErrorDomain = @"com.everydayapps.mad.database.transport";
 static NSString * const MADVerifiedTrustCAPrefix = @"mad-verified-ca-";
@@ -44,8 +45,16 @@ NSString * _Nullable MADDatabaseVerifiedTrustCAPath(NSString * _Nullable caPath,
 		return nil;
 	}
 	NSFileManager *manager = [NSFileManager defaultManager];
-	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:
-						   [MADVerifiedTrustCAPrefix stringByAppendingString: NSUUID.UUID.UUIDString]];
+	NSString *temporaryRoot = [MADURLFactory newURLLocalTemporaryDirectory].path;
+	NSString *directory = temporaryRoot.length > 0
+		? [temporaryRoot stringByAppendingPathComponent:
+		   [MADVerifiedTrustCAPrefix stringByAppendingString: NSUUID.UUID.UUIDString]]
+		: nil;
+	if (directory.length == 0) {
+		if (error) *error = MADDatabaseTrustError(
+			@"The verified TLS certificate bundle could not be staged.");
+		return nil;
+	}
 	NSError *directoryError = nil;
 	if (![manager createDirectoryAtPath: directory
 			withIntermediateDirectories: YES

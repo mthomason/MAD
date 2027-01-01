@@ -25,6 +25,7 @@
 #import "MADCLILabelsCommands.h"
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADURLFactory.h>
 #import <MAD/MADDocumentRenderProtocol.h>
 
 #import <MAD/MADQLError.h>
@@ -1519,11 +1520,19 @@ static MADCLIOutcome *MADCLILayoutPreviewCommand(MADCLIContext *context, NSError
 		}
 	}
 
-	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:
-		[NSString stringWithFormat: @"mad-preview-%@", [[NSUUID UUID] UUIDString]]];
-	(void)[MADPrivateStorage prepareManagedDirectoryAtURL: [NSURL fileURLWithPath: directory isDirectory: YES]
-											createIfMissing: YES
-													  error: NULL];
+	NSString *temporaryRoot = [MADURLFactory newURLLocalTemporaryDirectory].path;
+	NSString *directory = temporaryRoot.length > 0
+		? [temporaryRoot stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"mad-preview-%@", [[NSUUID UUID] UUIDString]]]
+		: nil;
+	NSError *previewDirectoryError = nil;
+	if (directory.length == 0 ||
+		![MADPrivateStorage prepareManagedDirectoryAtURL: [NSURL fileURLWithPath: directory isDirectory: YES]
+										 createIfMissing: YES
+												   error: &previewDirectoryError]) {
+		return MADCLIAuthoringFailureOutcome(previewDirectoryError ?: MADCLIAuthoringError(@"E_OUTPUT",
+			@"The preview workspace could not be created.", @"preview"), @"E_OUTPUT", @"preview");
+	}
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: 1
 													cacheDirectory: [NSURL fileURLWithPath: directory]];
 	table.name = @"preview";

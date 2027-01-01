@@ -16,6 +16,7 @@
 #import "MADRefreshTelemetry.h"
 
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADURLFactory.h>
 #import <MADFoundation/MADSHA256.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/madlog.h>
@@ -682,7 +683,7 @@ BOOL MADPublicationDirectoryIsUnpublished(NSURL *cacheDirectory) {
 	if (path.length == 0) return NO;
 	NSString *name = path.lastPathComponent;
 	if (![name hasPrefix: @"mad-session-"] && ![name hasPrefix: @"mad-mac-designer-"]) return NO;
-	NSString *temporary = NSTemporaryDirectory();
+	NSString *temporary = [MADURLFactory newURLLocalTemporaryDirectory].path;
 	if (temporary.length == 0) return NO;
 #if defined(_WIN32)
 	return [path.lowercaseString hasPrefix: temporary.lowercaseString];

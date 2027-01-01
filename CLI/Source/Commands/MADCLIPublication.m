@@ -9,6 +9,7 @@
 #import <MAD/MADReceiptV3Writer.h>
 #endif
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADURLFactory.h>
 
 #import <MAD/MADQLError.h>
 #import <MAD/MADRefreshTelemetry.h>
@@ -436,8 +437,8 @@ NSURL *MADCLICreateSessionCache(id<MADDocumentDataProtocol> document, NSError **
 		return nil;
 	}
 	NSString *name = [NSString stringWithFormat: @"mad-session-%@", NSUUID.UUID.UUIDString];
-	NSURL *directory = [NSURL fileURLWithPath: [NSTemporaryDirectory() stringByAppendingPathComponent: name]
-								  isDirectory: YES];
+	NSURL *directory = [[MADURLFactory newURLLocalTemporaryDirectory] URLByAppendingPathComponent: name
+																				isDirectory: YES];
 	if (![MADPrivateStorage prepareManagedDirectoryAtURL: directory
 										 createIfMissing: YES
 												   error: error]) {

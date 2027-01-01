@@ -335,7 +335,8 @@ static NSString *MADPrivatePathFromAbsoluteParts(NSArray<NSString *> *parts) {
 #endif
 
 /// Resolves `path` to a validated supported managed anchor.  Ordinary roots
-/// are the per-user cache directory, NSTemporaryDirectory and ~/tmp.  Apple
+/// are the MADURLFactory temporary root and its per-user cache root; the
+/// legacy ~/tmp location is no longer a supported root.  Apple
 /// application-group containers are recognised only by their exact structural
 /// path (Library/Group Containers/<group-id> or
 /// Containers/Shared/AppGroup/<UUID>) plus a `Cache` component — never by a

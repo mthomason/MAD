@@ -17,6 +17,7 @@
 
 #import <MAD/MADDocumentRenderProtocol.h>
 #import <MAD/RptqQuery.h>
+#import <MADFoundation/MADURLFactory.h>
 #import <MAD/RptqQuery+Extras.h>
 
 #import "MADReportExportSource.h"
@@ -319,7 +320,7 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 	self.styleClassNames = [[NSMutableDictionary alloc] init];
 	self.styleRules = [[NSMutableArray alloc] init];
 
-	NSString *temporaryDirectory = NSTemporaryDirectory();
+	NSString *temporaryDirectory = [MADURLFactory newURLLocalTemporaryDirectory].path;
 	NSString *spoolPath = temporaryDirectory.length > 0
 		? [temporaryDirectory stringByAppendingPathComponent:
 			[NSString stringWithFormat: @"mad-html-flow-%@.spool", NSUUID.UUID.UUIDString.lowercaseString]]

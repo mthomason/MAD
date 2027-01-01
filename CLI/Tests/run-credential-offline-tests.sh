@@ -234,6 +234,20 @@ else
 	fail demo-csv-output "CSV output missing"
 fi
 
+# --- Hosted TMPDIR-only environment ---------------------------------------
+
+# The hosted Secret Service environment exports an isolated TMPDIR with TMP and
+# TEMP unset, while GNUstep's NSTemporaryDirectory() ignores TMPDIR on Linux.
+# The executor workspace must still be created under the TMPDIR location policy
+# root that private storage validates.
+TMPDIR_ONLY="${WORK}/tmpdir-only"
+mkdir -p "${TMPDIR_ONLY}"
+chmod 700 "${TMPDIR_ONLY}"
+run_cmd demo-run-tmpdir-only 0 env -u DBUS_SESSION_BUS_ADDRESS -u DBUS_STARTER_ADDRESS -u DBUS_STARTER_PID \
+	-u TMP -u TEMP TMPDIR="${TMPDIR_ONLY}" MAD_CONFIG_HOME="${MAD_CONFIG_HOME}" \
+	"${MAD}" run "${WORK}/offline-demo/balance.madql" --bindings "${WORK}/offline-demo/sources.json" --json
+py_assert demo-run-tmpdir-only-rows "${LAST_OUT}" 'd["rowCount"] == 3'
+
 # --- Service map -----------------------------------------------------------
 
 MAP_BIND="${WORK}/bindings.json"

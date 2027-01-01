@@ -27,6 +27,7 @@
 #import <Foundation/NSPathUtilities.h>
 
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADURLFactory.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -197,7 +198,7 @@ static NSString *MADReportExportWriterStagingPath(NSString *destinationPath) {
 }
 
 static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
-	NSString *directory = NSTemporaryDirectory();
+	NSString *directory = [MADURLFactory newURLLocalTemporaryDirectory].path;
 	if (directory.length == 0) return NULL;
 	NSString *name = [NSString stringWithFormat: @"mad-export-stdout-%@.spool", NSUUID.UUID.UUIDString.lowercaseString];
 	NSString *path = [directory stringByAppendingPathComponent: name];

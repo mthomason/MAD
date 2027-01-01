@@ -51,6 +51,7 @@
 #import <MADAPI/MADDatabaseType.h>
 #import <MADAPI/MADDatabaseField.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADURLFactory.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADFoundation/MADSHA256.h>
 #import <sqlite3.h>
@@ -2017,8 +2018,16 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 	// (including archive write or destination publication) leaves the caller's
 	// working document and store untouched.
 	MADHeadlessDocument *inputDocument = document;
-	NSString *workPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
-		[NSString stringWithFormat: @"mad-apply-work-%@.mad", NSUUID.UUID.UUIDString]];
+	NSString *temporaryRoot = [MADURLFactory newURLLocalTemporaryDirectory].path;
+	NSString *workPath = temporaryRoot.length > 0
+		? [temporaryRoot stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"mad-apply-work-%@.mad", NSUUID.UUID.UUIDString]]
+		: nil;
+	if (workPath.length == 0) {
+		if (error) *error = MADQLAuthoringError(@"E_OUTPUT", @"write_failed",
+			@"The input document could not be prepared for apply.", @"apply");
+		return NO;
+	}
 	NSURL *workURL = [NSURL fileURLWithPath: workPath];
 	NSError *workError = nil;
 	if (![inputDocument writeToURL: workURL reproducible: NO error: &workError]) {
