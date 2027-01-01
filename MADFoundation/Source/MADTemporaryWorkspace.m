@@ -376,7 +376,6 @@ typedef struct {
 			@"The workspace path now names a different directory; it was not adopted.", nil);
 		return NO;
 	}
-	struct stat probe;
 #if defined(_WIN32)
 	if ([[NSFileManager defaultManager] fileExistsAtPath:_URL.path]) {
 		if (error) *error = MADWorkspaceError(MADTemporaryWorkspaceErrorNotOwned,
@@ -384,6 +383,7 @@ typedef struct {
 		return NO;
 	}
 #else
+	struct stat probe;
 	if (lstat(_URL.path.fileSystemRepresentation, &probe) == 0) {
 		if (error) *error = MADWorkspaceError(MADTemporaryWorkspaceErrorNotOwned,
 			@"The workspace path now names a different object; it was not adopted.", nil);

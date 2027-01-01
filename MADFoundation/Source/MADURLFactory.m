@@ -38,6 +38,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
+#include <objbase.h>
 #include <shlobj.h>
 #include <knownfolders.h>
 #include "MADWindowsSecurity.h"
@@ -431,15 +432,13 @@ static NSError *MADURLReservationError(NSString *message) {
 	}
 	return [NSURL fileURLWithPath:@"C:\\Windows\\Temp" isDirectory:YES];
 #elif defined(__linux__)
-	// Linux honors an absolute existing TMPDIR (the standard temporary-root
-	// selection used by automation and test isolation); otherwise the GNUstep
-	// per-user temporary directory, then /tmp.
+	// Linux honors an absolute TMPDIR as the explicit platform temporary root,
+	// including a missing or unusable path: workspace creation then fails closed
+	// with a structured error instead of silently relocating scratch.  Without
+	// an absolute TMPDIR use the GNUstep per-user temporary directory, then /tmp.
 	NSString *environment = MADURLEnvironmentValue(@"TMPDIR");
 	if (environment.length > 0 && MADURLAbsolutePath(environment)) {
-		BOOL isDirectory = NO;
-		if ([[NSFileManager defaultManager] fileExistsAtPath:environment isDirectory:&isDirectory] && isDirectory) {
-			return [NSURL fileURLWithPath:environment isDirectory:YES];
-		}
+		return [NSURL fileURLWithPath:environment isDirectory:YES];
 	}
 	NSString *temporary = NSTemporaryDirectory();
 	if (temporary.length == 0 || !MADURLAbsolutePath(temporary)) temporary = @"/tmp";
@@ -484,7 +483,12 @@ static NSError *MADURLReservationError(NSString *message) {
 	// GNUstep Library/Caches caches are disposable and simply not found.
 	NSString *base = MADURLEnvironmentValue(@"XDG_CACHE_HOME");
 	if (base.length == 0 || !MADURLAbsolutePath(base)) {
-		base = [NSHomeDirectory() stringByAppendingPathComponent:@".cache"];
+		// GNUstep's NSHomeDirectory() reads the account database rather than
+		// HOME; honour an absolute HOME first so automation and tests isolate
+		// the XDG fallback the same way they isolate TMPDIR.
+		NSString *home = MADURLEnvironmentValue(@"HOME");
+		if (home.length == 0 || !MADURLAbsolutePath(home)) home = NSHomeDirectory();
+		base = [home stringByAppendingPathComponent:@".cache"];
 	}
 	return [[NSURL fileURLWithPath:base isDirectory:YES] URLByAppendingPathComponent:@"mad" isDirectory:YES];
 #else

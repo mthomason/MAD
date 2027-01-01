@@ -94,9 +94,11 @@ guts/StoreContent directories and `store.sqlite` through `MADPrivateStorage`
 `MADDocumentRecoveryStore` creates missing recovery directories privately,
 tightens existing owner-owned directories (and their immediate session
 subdirectories on POSIX) to 0700 without moving or deleting checkpoints, and on
-Windows validates current-user ownership and that the DACL grants only trusted
-principals (current user, SYSTEM, Administrators), OWNER RIGHTS for the verified
-current-user owner, or the inherit-only CREATOR OWNER placeholder. Existing
+Windows validates ownership under the existing acceptable-owner policy (the
+current user, the user's default owner, or Administrators for an
+administrator-member token) and that the DACL grants only trusted principals
+(current user, SYSTEM, Administrators), OWNER RIGHTS for that verified
+acceptable owner, or the inherit-only CREATOR OWNER placeholder. Existing
 session files remain readable; failure leaves the directory unchanged rather
 than removing it.
 
@@ -109,9 +111,11 @@ stores. Each caller states its own policy:
 - **Result storage:** a protected owner-acceptable DACL whose allow ACEs name
   only the current user, SYSTEM or Administrators is private. The `OWNER
   RIGHTS` SID (`S-1-3-4`) is accepted only as an allow ACE when the same object's
-  verified owner is the current user (`MADWinOwnerIsCurrentUser`); it is never
-  allow-listed unconditionally, equated with the caller, or accepted for an
-  another-owner object. Other grants still require repair/refusal; directories
+  verified owner passes the existing acceptable-owner policy
+  (`MADWinOwnerIsAcceptable`; for example an elevated administrator's
+  `BUILTIN\Administrators` default owner in Python 3.13 temp directories); it
+  is never allow-listed unconditionally, equated with the caller, or accepted
+  for a foreign-owner object. Other grants still require repair/refusal; directories
   still require a protected DACL; deny ACEs remain denied; unknown ACE types and
   null DACLs fail closed.
 - **Credential stores:** policy is deliberately unchanged and stricter --

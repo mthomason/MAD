@@ -2828,8 +2828,9 @@ static BOOL MADWinEvaluateSecurityDescriptor(PSID owner,
 			(void)mask;
 			if (header->AceType == ACCESS_ALLOWED_ACE_TYPE) {
 				// OWNER RIGHTS (S-1-3-4) denotes the object's verified owner;
-				// accept it only when that owner is the current user and every
-				// other protection (protected directory DACL, other ACEs) passes.
+				// accept it only when that owner passes the existing ownership
+				// policy and every other protection (protected directory DACL,
+				// other ACEs) still passes.
 				if (!MADWinSidIsAllowedForOwner(sid, owner, identity, YES)) needsRepair = YES;
 				return YES;
 			}

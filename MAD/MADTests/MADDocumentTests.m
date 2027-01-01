@@ -1074,6 +1074,68 @@
 
 	[[NSFileManager defaultManager] removeItemAtURL:thumbnailURL error:NULL];
 }
+
+- (void)testThumbnailURLIsIdentityScopedAndTracksRefreshRevision {
+	NSString *firstName = [[NSString alloc] initWithFormat:@"Thumbnail-A-%@", NSUUID.UUID.UUIDString];
+	NSString *secondName = [[NSString alloc] initWithFormat:@"Thumbnail-A-%@", NSUUID.UUID.UUIDString];
+	NSURL *firstURL = [NSURL fileURLWithPath:
+					   [NSTemporaryDirectory() stringByAppendingPathComponent:[firstName stringByAppendingPathExtension:@"mad"]]];
+	NSURL *secondURL = [NSURL fileURLWithPath:
+						[NSTemporaryDirectory() stringByAppendingPathComponent:[secondName stringByAppendingPathExtension:@"mad"]]];
+	MADocument *firstDocument = [[MADocument alloc] initWithFileURL:firstURL];
+	MADocument *secondDocument = [[MADocument alloc] initWithFileURL:secondURL];
+	XCTAssertNotNil(firstDocument.thumbnailURL);
+	XCTAssertNotNil(secondDocument.thumbnailURL);
+	XCTAssertNotEqualObjects(firstDocument.thumbnailURL.path, secondDocument.thumbnailURL.path,
+							 @"a changed document path must not reuse another document's thumbnail");
+	XCTAssertEqualObjects(firstDocument.thumbnailURL.pathExtension, @"png", @"");
+	XCTAssertEqualObjects(secondDocument.thumbnailURL.pathExtension, @"png", @"");
+	XCTAssertTrue([firstDocument.thumbnailURL.lastPathComponent containsString:firstName], @"");
+	XCTAssertTrue([secondDocument.thumbnailURL.lastPathComponent containsString:secondName], @"");
+	NSUInteger before = firstDocument.thumbnailRevision;
+	[firstDocument resetCache];
+	XCTAssertGreaterThan(firstDocument.thumbnailRevision, before,
+						 @"a refresh must invalidate a pending thumbnail render");
+}
+
+- (void)testFileAttributesIgnoreThumbnailWithLoosePermissions {
+	NSString *name = [[NSString alloc] initWithFormat:@"Thumbnail-Privacy-%@", NSUUID.UUID.UUIDString];
+	NSURL *documentURL = [NSURL fileURLWithPath:
+						  [NSTemporaryDirectory() stringByAppendingPathComponent:
+						   [name stringByAppendingPathExtension:@"mad"]]];
+	MADocument *document = [[MADocument alloc] initWithFileURL:documentURL];
+	NSURL *thumbnailURL = document.thumbnailURL;
+	XCTAssertNotNil(thumbnailURL);
+	XCTAssertTrue([MADPrivateStorage prepareManagedDirectoryAtURL:thumbnailURL.URLByDeletingLastPathComponent
+												  createIfMissing:YES error:NULL]);
+	UIGraphicsBeginImageContextWithOptions(CGSizeMake(2.0, 2.0), YES, 1.0);
+	[[UIColor redColor] setFill];
+	UIRectFill(CGRectMake(0.0, 0.0, 2.0, 2.0));
+	UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+	UIGraphicsEndImageContext();
+	XCTAssertTrue([UIImagePNGRepresentation(image) writeToURL:thumbnailURL atomically:YES]);
+	XCTAssertTrue([[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions: @0644 }
+												 ofItemAtPath:thumbnailURL.path error:NULL]);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	NSDictionary *attributes = [document fileAttributesToWriteToURL:documentURL
+												  forSaveOperation:UIDocumentSaveForOverwriting
+															 error:NULL];
+#pragma clang diagnostic pop
+	XCTAssertNil(attributes[NSURLThumbnailDictionaryKey],
+				 @"a world-readable thumbnail must not be published as a document attribute");
+	XCTAssertTrue([[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions: @0600 }
+												 ofItemAtPath:thumbnailURL.path error:NULL]);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	attributes = [document fileAttributesToWriteToURL:documentURL
+								   forSaveOperation:UIDocumentSaveForOverwriting
+											  error:NULL];
+#pragma clang diagnostic pop
+	XCTAssertNotNil(attributes[NSURLThumbnailDictionaryKey][NSThumbnail1024x1024SizeKey],
+					@"the private thumbnail should be published");
+	[[NSFileManager defaultManager] removeItemAtURL:thumbnailURL error:NULL];
+}
 #endif
 
 

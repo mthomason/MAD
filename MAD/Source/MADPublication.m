@@ -487,8 +487,12 @@ static void MADPublicationSleepMilliseconds(int milliseconds) {
 		return lock;
 	}
 	NSError *privacyError = nil;
+	// MADURLFactory is a pure location resolver, so the cache directory may not
+	// exist yet on a first read.  Acquiring the publication lock is the point
+	// where the namespace must exist privately (the lock file below is created
+	// in it); prepare it here instead of relying on a factory side effect.
 	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
-										 createIfMissing: NO
+										 createIfMissing: YES
 												   error: &privacyError]) {
 		if (error) *error = MADPublicationMakeError(MADPublicationErrorLockUnavailable, @"E_GENERATION",
 			@"private_storage_unavailable", privacyError.localizedDescription, privacyError);

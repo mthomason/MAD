@@ -80,6 +80,46 @@ static void testLocalCacheDirectoryIsPlatformPolicy(void) {
 	setEnv(@"MAD_TEST_CACHE_ROOT", original);
 }
 
+static void testLinuxEnvironmentRoots(void) {
+#if defined(__linux__)
+	NSString *oldTmp = captureEnv(@"TMPDIR");
+	NSString *oldHome = captureEnv(@"HOME");
+	NSString *oldXdg = captureEnv(@"XDG_CACHE_HOME");
+	NSString *oldTempRoot = captureEnv(@"MAD_TEST_TEMP_ROOT");
+	NSString *oldCacheRoot = captureEnv(@"MAD_TEST_CACHE_ROOT");
+	NSURL *base = scratchDirectory();
+	setEnv(@"MAD_TEST_TEMP_ROOT", nil);
+	setEnv(@"MAD_TEST_CACHE_ROOT", nil);
+	// An explicit absolute TMPDIR is honored even when missing: scratch
+	// preparation then fails closed instead of relocating to another root.
+	NSString *explicitMissing = [base.path stringByAppendingPathComponent:@"missing-tmp"];
+	setEnv(@"TMPDIR", explicitMissing);
+	MAD_PASS_EQUAL([MADURLFactory newURLLocalTemporaryDirectory].path.stringByStandardizingPath,
+				   explicitMissing.stringByStandardizingPath, "an explicit absolute TMPDIR is authoritative");
+	NSString *isolatedHome = [base.path stringByAppendingPathComponent:@"home"];
+	setEnv(@"HOME", isolatedHome);
+	setEnv(@"TMPDIR", nil);
+	setEnv(@"XDG_CACHE_HOME", nil);
+	MAD_PASS_EQUAL([MADURLFactory newURLForLocalCacheDirectory].path.stringByStandardizingPath,
+				   [[isolatedHome stringByAppendingPathComponent:@".cache"] stringByAppendingPathComponent:@"mad"],
+				   "the Linux cache fallback follows HOME/.cache/mad");
+	NSString *xdg = [base.path stringByAppendingPathComponent:@"xdg"];
+	setEnv(@"XDG_CACHE_HOME", xdg);
+	MAD_PASS_EQUAL([MADURLFactory newURLForLocalCacheDirectory].path.stringByStandardizingPath,
+				   [xdg stringByAppendingPathComponent:@"mad"], "an absolute XDG_CACHE_HOME is authoritative");
+	setEnv(@"XDG_CACHE_HOME", @"relative/cache");
+	MAD_PASS_EQUAL([MADURLFactory newURLForLocalCacheDirectory].path.stringByStandardizingPath,
+				   [[isolatedHome stringByAppendingPathComponent:@".cache"] stringByAppendingPathComponent:@"mad"],
+				   "a relative XDG_CACHE_HOME is ignored");
+	setEnv(@"TMPDIR", oldTmp);
+	setEnv(@"HOME", oldHome);
+	setEnv(@"XDG_CACHE_HOME", oldXdg);
+	setEnv(@"MAD_TEST_TEMP_ROOT", oldTempRoot);
+	setEnv(@"MAD_TEST_CACHE_ROOT", oldCacheRoot);
+	[[NSFileManager defaultManager] removeItemAtPath:base.path error:NULL];
+#endif
+}
+
 static void testCacheRootOverrideIsPureAndPreparable(void) {
 	NSURL *root = scratchDirectory();
 	NSURL *oldCache = [MADURLFactory newURLForLocalCacheDirectory];
@@ -297,6 +337,7 @@ static void testTemporaryRootOverrideIsTestOnly(void) {
 MAD_TEST_MAIN("MADURLFactoryTests",
 	MAD_TEST(testLocalTemporaryDirectoryUsesPlatformTemp),
 	MAD_TEST(testLocalCacheDirectoryIsPlatformPolicy),
+	MAD_TEST(testLinuxEnvironmentRoots),
 	MAD_TEST(testCacheRootOverrideIsPureAndPreparable),
 	MAD_TEST(testLocalDocumentsDirectory),
 	MAD_TEST(testDocumentsDirectoryForGroupIdentifier),

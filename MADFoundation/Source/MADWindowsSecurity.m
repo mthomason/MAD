@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <sddl.h>
 #import "MADCompatPath.h"
 
 void MADWinSidBufferFree(MADWinSidBuffer *buffer) {
@@ -147,10 +148,12 @@ BOOL MADWinSidIsAllowedForOwner(PSID sid,
 	if (sid == NULL || identity == NULL) return NO;
 	if (MADWinSidIsAllowed(sid, identity)) return YES;
 	if (!allowOwnerRights || identity->ownerRights == NULL) return NO;
-	// OWNER RIGHTS denotes the object's owner.  It is acceptable only when the
-	// caller verified on the same object that the owner is the current user;
+	// OWNER RIGHTS denotes the object's verified owner.  It is acceptable only
+	// when the caller verified on the same object that the owner passes the
+	// existing acceptable-owner policy (including Administrators for an
+	// administrator-member token, as in Windows owner-private temp directories);
 	// it is never equated with the caller or allow-listed unconditionally.
-	return EqualSid(sid, identity->ownerRights) && MADWinOwnerIsCurrentUser(verifiedOwner, identity);
+	return EqualSid(sid, identity->ownerRights) && MADWinOwnerIsAcceptable(verifiedOwner, identity);
 }
 
 wchar_t *MADWinWidePath(NSString *path) {

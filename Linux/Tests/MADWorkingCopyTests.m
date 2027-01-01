@@ -227,10 +227,14 @@ static void testRecoveryHardeningKeepsPriorSessions(void) {
 	// standard per-user state directory.
 #if defined(__linux__)
 	NSString *oldXDG = captureEnv(@"XDG_STATE_HOME");
+	NSString *oldHome = captureEnv(@"HOME");
+	NSString *isolatedHome = [uniqueTempDirectory(@"mad-workcopy-home").path copy];
+	setEnv(@"HOME", isolatedHome);
 	setEnv(@"XDG_STATE_HOME", @"relative/state");
 	MADDocumentRecoveryStore *relativeStore = [[MADDocumentRecoveryStore defaultStore] retain];
-	MAD_PASS([relativeStore.directory.path hasSuffix:@"/.local/state/mad/recovery"],
-			 "a relative XDG_STATE_HOME falls back to ~/.local/state");
+	MAD_PASS_EQUAL(relativeStore.directory.path,
+				   [[isolatedHome stringByAppendingPathComponent:@".local/state"] stringByAppendingPathComponent:@"mad/recovery"],
+				   "a relative XDG_STATE_HOME falls back to HOME/.local/state/mad/recovery");
 	[relativeStore release];
 	setEnv(@"XDG_STATE_HOME", @"/tmp/xdg-state-absolute");
 	MADDocumentRecoveryStore *absoluteStore = [[MADDocumentRecoveryStore defaultStore] retain];
@@ -238,6 +242,9 @@ static void testRecoveryHardeningKeepsPriorSessions(void) {
 				   "an absolute XDG_STATE_HOME is used");
 	[absoluteStore release];
 	setEnv(@"XDG_STATE_HOME", oldXDG);
+	setEnv(@"HOME", oldHome);
+	[manager removeItemAtPath:isolatedHome error:NULL];
+	[isolatedHome release];
 #else
 	(void)session;
 #endif

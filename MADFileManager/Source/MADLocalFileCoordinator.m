@@ -168,6 +168,18 @@
 														  extention:extention
 														  fileGroup:fileGroup];
 
+	// The factory only locates the document; a new file still needs its
+	// local directory created before the coordinated write.
+	NSError *directoryError = nil;
+	if (![[NSFileManager defaultManager] createDirectoryAtURL:documentURL.URLByDeletingLastPathComponent
+								  withIntermediateDirectories:YES
+												   attributes:nil
+													error:&directoryError]) {
+		id <MADFileCoordinatorDelegate> delegate = _delegate;
+		[delegate fileCoordinatorDidFailCreatingFileAtURL:documentURL withError:directoryError];
+		return;
+	}
+
 	id <MADFileCoordinatorDelegate> __weak wdelegate = _delegate;
 	[MADFileUtilities createFileAtURL:documentURL completion:^(NSError *error) {
 

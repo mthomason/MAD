@@ -1039,7 +1039,13 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	}
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *cacheDirectory = self.cacheDirectory;
-	if (cacheDirectory != nil) {
+	// A pure cache-root lookup can point at a leaf that has never been created
+	// (a clean first use).  That is a missing result, not an invalid cache and
+	// not an error: only an existing namespace is privacy-validated before a
+	// read, and refresh prepares it before the first publication.
+	BOOL directoryExists = cacheDirectory != nil && cacheDirectory.path.length > 0 &&
+		[fileManager fileExistsAtPath:cacheDirectory.path];
+	if (directoryExists) {
 		NSError *privacyError = nil;
 		if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
 											   createIfMissing: NO
@@ -1059,8 +1065,6 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	__block MADPublicationPin *rootPin = nil;
 	__block NSMutableDictionary<NSNumber *, MADPublicationPin *> *nodePins = nil;
 
-	BOOL directoryExists = cacheDirectory != nil && cacheDirectory.path.length > 0 &&
-		[fileManager fileExistsAtPath:cacheDirectory.path];
 	if (!directoryExists) {
 		outcome = MADDocumentPublicationLoadStateMissing;
 	} else {

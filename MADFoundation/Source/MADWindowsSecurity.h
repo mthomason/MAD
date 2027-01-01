@@ -58,21 +58,23 @@ BOOL MADWinTokenIsAdministratorsMember(PSID administrators);
 BOOL MADWinOwnerIsAcceptable(PSID _Nullable owner, const MADWinIdentity *identity);
 
 /// YES only when the verified owner is the current user (not merely an
-/// acceptable administrator/SYSTEM owner).  Callers that accept OWNER RIGHTS
-/// require this stricter check.
+/// acceptable administrator owner).  Used for workspace/reparse identity checks
+/// and callers with a strict caller-identity requirement.
 BOOL MADWinOwnerIsCurrentUser(PSID _Nullable owner, const MADWinIdentity *identity);
 
 /// YES when the SID is one of the trusted principals: the current user,
 /// SYSTEM or Administrators.  OWNER RIGHTS is deliberately not a trusted
 /// principal here; use MADWinSidIsAllowedForOwner when the caller's policy
-/// accepts it for a verified current-user owner.
+/// accepts it for a verified owner accepted by the caller's ownership policy.
 BOOL MADWinSidIsAllowed(PSID _Nullable sid, const MADWinIdentity *identity);
 
 /// YES when the SID is a trusted principal, or when it is the OWNER RIGHTS
-/// (S-1-3-4) SID, the object's verified owner is the current user, and the
-/// caller's policy admits OWNER RIGHTS.  OWNER RIGHTS denotes the object's
-/// owner, not the caller: without the strict owner == current-user check it is
-/// refused like any other untrusted SID.
+/// (S-1-3-4) SID, the object's verified owner passes the caller's existing
+/// acceptable-owner policy (current user, the user's default owner, or
+/// Administrators for an administrator-member token), and the caller's policy
+/// admits OWNER RIGHTS.  OWNER RIGHTS denotes the object's verified owner, not
+/// an unconditionally allowed principal: a foreign owner or a policy that does
+/// not admit OWNER RIGHTS still refuses it.
 BOOL MADWinSidIsAllowedForOwner(PSID _Nullable sid,
 								PSID _Nullable verifiedOwner,
 								const MADWinIdentity *identity,
@@ -88,7 +90,7 @@ wchar_t * _Nullable MADWinWidePath(NSString *path);
 /// sets *outErrorCode on failure.
 BOOL MADWinMakePrivateSecurityDescriptor(const MADWinIdentity *identity,
 										 BOOL isDirectory,
-										 PSECURITY_DESCRIPTOR * _Nonnull * _Nullable outDescriptor,
+										 PSECURITY_DESCRIPTOR _Nullable * _Nullable outDescriptor,
 										 DWORD * _Nullable outErrorCode);
 
 /// Enumerates every ACE in a DACL.  The visitor receives the raw ACE header,

@@ -23,7 +23,6 @@ creates and then removes individually.  No other ~/tmp entry is touched.
 import argparse
 import json
 import os
-import pwd
 import shutil
 import sqlite3
 import subprocess
@@ -109,16 +108,25 @@ def main():
     env["TMPDIR"] = isolated_temp
     env["TMP"] = isolated_temp
     env["TEMP"] = isolated_temp
+    # Debug headless builds honour the test-only absolute root override; release
+    # builds use TMPDIR / GetTempPath2W above.
+    env["MAD_TEST_TEMP_ROOT"] = isolated_temp
     env["MAD_RECOVERY_DIR"] = os.path.join(base, "recovery")
 
-    home = os.path.join(base, "home")
-    try:
-        home = pwd.getpwuid(os.getuid()).pw_dir
-    except Exception:
-        pass
-    legacy_tmp = os.path.join(home, "tmp")
-    legacy_tmp_existed = os.path.isdir(legacy_tmp)
-    os.makedirs(legacy_tmp, exist_ok=True)
+    # The legacy ~/tmp sentinel is POSIX-only here: on Windows the account's
+    # home may be a redirected network profile and GNUstep does not derive the
+    # legacy default solely from the isolated environment.
+    legacy_tmp = None
+    legacy_tmp_existed = False
+    if os.name == "posix":
+        try:
+            import pwd
+            home = pwd.getpwuid(os.getuid()).pw_dir
+        except Exception:
+            home = os.path.expanduser("~")
+        legacy_tmp = os.path.join(home, "tmp")
+        legacy_tmp_existed = os.path.isdir(legacy_tmp)
+        os.makedirs(legacy_tmp, exist_ok=True)
 
     valid_db = os.path.join(work, "valid.sqlite3")
     connection = sqlite3.connect(valid_db)
@@ -130,7 +138,7 @@ def main():
     failed_document = os.path.join(work, "failed-create.mad")
     retry_document = os.path.join(work, "retry-create.mad")
 
-    helper_binary = compile_legacy_hash_helper(base)
+    helper_binary = compile_legacy_hash_helper(base) if legacy_tmp is not None else None
     sentinel_dir = None
     sentinel_created = False
     if helper_binary:
@@ -195,7 +203,7 @@ def main():
             os.remove(sentinel_file)
         if os.path.isdir(sentinel_dir) and not os.listdir(sentinel_dir):
             os.rmdir(sentinel_dir)
-    if not legacy_tmp_existed and os.path.isdir(legacy_tmp) and not os.listdir(legacy_tmp):
+    if legacy_tmp is not None and not legacy_tmp_existed and os.path.isdir(legacy_tmp) and not os.listdir(legacy_tmp):
         os.rmdir(legacy_tmp)
     shutil.rmtree(base, ignore_errors=True)
     failed_checks = [name for name, ok, _ in checks if not ok]

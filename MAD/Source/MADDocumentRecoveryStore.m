@@ -32,6 +32,7 @@
 #include <process.h>
 #include <sys/stat.h>
 #include <windows.h>
+#include <objbase.h>
 #include <shlobj.h>
 #include <knownfolders.h>
 #import <MADFoundation/MADWindowsSecurity.h>
@@ -463,7 +464,6 @@ static BOOL MADRecoveryAbsolutePath(NSString *path) {
 	if (override.length > 0) {
 		return [[self alloc] initWithDirectory: [NSURL fileURLWithPath: override isDirectory: YES]];
 	}
-	NSString *base = nil;
 #if defined(_WIN32)
 	// The Known Folder is authoritative for new sessions; if a prior session
 	// tree exists only at the legacy %LOCALAPPDATA% spelling (a redirected or
@@ -494,16 +494,21 @@ static BOOL MADRecoveryAbsolutePath(NSString *path) {
 #elif defined(__linux__)
 	// XDG_STATE_HOME must be absolute; a relative value is ignored and the
 	// standard per-user fallback is used.
-	base = MADRecoveryEnvironment(@"XDG_STATE_HOME");
+	NSString *base = MADRecoveryEnvironment(@"XDG_STATE_HOME");
 	if (base.length == 0 || !MADRecoveryAbsolutePath(base)) {
-		base = [NSHomeDirectory() stringByAppendingPathComponent: @".local/state"];
+		// GNUstep's NSHomeDirectory() uses the account database rather than
+		// HOME; honour an absolute HOME first so isolated automation reaches
+		// the standard per-user state fallback inside its own namespace.
+		NSString *home = MADRecoveryEnvironment(@"HOME");
+		if (home.length == 0 || !MADRecoveryAbsolutePath(home)) home = NSHomeDirectory();
+		base = [home stringByAppendingPathComponent: @".local/state"];
 	}
 	return [[self alloc] initWithDirectory:
 		[[NSURL fileURLWithPath: base] URLByAppendingPathComponent: @"mad/recovery"]];
 #else
 	NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
 																	 NSUserDomainMask, YES);
-	base = paths.firstObject ?: NSHomeDirectory();
+	NSString *base = paths.firstObject ?: NSHomeDirectory();
 	return [[self alloc] initWithDirectory:
 		[[NSURL fileURLWithPath: base] URLByAppendingPathComponent: @"MAD Designer/Recovery"]];
 #endif
@@ -637,7 +642,7 @@ static BOOL MADRecoveryAbsolutePath(NSString *path) {
 			@"The recovery directory could not be validated.");
 		return NO;
 	}
-	if (!MADWinOwnerIsCurrentUser(owner, &identity)) ok = NO;
+	if (!MADWinOwnerIsAcceptable(owner, &identity)) ok = NO;
 	if (ok) {
 		ok = MADWinVisitDacl(dacl, ^BOOL(ACE_HEADER *header, PSID sid, ACCESS_MASK mask) {
 			(void)mask;
@@ -645,7 +650,7 @@ static BOOL MADRecoveryAbsolutePath(NSString *path) {
 				if (MADWinSidIsAllowedForOwner(sid, owner, &identity, YES)) return YES;
 				// CREATOR OWNER (S-1-3-0) is the inherit-only placeholder older
 				// Windows profiles leave on user-owned directories; it names the
-				// verified current-user owner, not another principal.
+				// verified owner accepted by the existing ownership policy, not a foreign principal.
 				return IsWellKnownSid(sid, WinCreatorOwnerSid) && MADWinOwnerIsCurrentUser(owner, &identity);
 			}
 			if (header->AceType == ACCESS_DENIED_ACE_TYPE) return sid != NULL;

@@ -62,6 +62,18 @@
 																	   isDirectory: NO]
 							  URLByAppendingPathExtension: _fileExtension];
 		
+		// MADURLFactory is a pure location resolver: prepare the group Documents
+		// directory before writing the first-run sample into it.
+		NSError *directoryError = nil;
+		if (![[NSFileManager defaultManager] createDirectoryAtURL:destination.URLByDeletingLastPathComponent
+									  withIntermediateDirectories:YES
+													   attributes:nil
+															error:&directoryError]) {
+			os_log_error(GetDesignerLog(), "%s: %@", __PRETTY_FUNCTION__, directoryError);
+			[self finish];
+			return;
+		}
+
 		// !!!: Do an extra check to hanle the case of upgrades.
 		BOOL isDirectory;
 		NSString *path = destination.path;

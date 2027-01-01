@@ -163,11 +163,11 @@ static NSString *MADRenderErrorDetail(NSError * _Nullable error, NSString *fallb
 			if (strongSelf == nil) return;
 			id <MADReportPageViewProtocol> currentDelegate = strongSelf.delegatePage;
 			if (currentDelegate == nil) return;
+			if (![MADReportPageView isThumbnailPublicationCurrentForDelegate:currentDelegate
+													expectedThumbnailURL:expectedThumbnailURL
+													  expectedDocumentURL:expectedDocumentURL
+														expectedRevision:expectedRevision]) return;
 			NSURL *thumbnailURL = [[currentDelegate thumbnailURL] copy];
-			if (thumbnailURL == nil || ![thumbnailURL.path isEqualToString:expectedThumbnailURL.path]) return;
-			if (![[[currentDelegate documentURL] path] isEqualToString:expectedDocumentURL.path]) return;
-			if ([currentDelegate respondsToSelector:@selector(thumbnailRevision)] &&
-				[currentDelegate thumbnailRevision] != expectedRevision) return;
 			MADPrintPageRenderer *currentRenderer = [currentDelegate printPageRenderer] ?: renderer;
 			UIImage *thumbnail = [MADImageThumbnail newImageThumbnailWithRenderer:currentRenderer];
 			if (thumbnail == nil) {
@@ -188,11 +188,10 @@ static NSString *MADRenderErrorDetail(NSError * _Nullable error, NSString *fallb
 					if (mainSelf == nil) return;
 					id <MADReportPageViewProtocol> latestDelegate = mainSelf.delegatePage;
 					if (latestDelegate == nil) return;
-					NSURL *latestThumbnailURL = [latestDelegate thumbnailURL];
-					if (latestThumbnailURL == nil || ![latestThumbnailURL.path isEqualToString:thumbnailURL.path]) return;
-					if (![[[latestDelegate documentURL] path] isEqualToString:expectedDocumentURL.path]) return;
-					if ([latestDelegate respondsToSelector:@selector(thumbnailRevision)] &&
-						[latestDelegate thumbnailRevision] != expectedRevision) return;
+					if (![MADReportPageView isThumbnailPublicationCurrentForDelegate:latestDelegate
+															expectedThumbnailURL:thumbnailURL
+															  expectedDocumentURL:expectedDocumentURL
+																expectedRevision:expectedRevision]) return;
 					// The thumbnail is optional derived storage: prepare its managed
 					// leaf privately and fail closed (no write) when preparation fails,
 					// without affecting the open document.
@@ -228,6 +227,21 @@ static NSString *MADRenderErrorDetail(NSError * _Nullable error, NSString *fallb
 }
 
 #pragma mark -
+
++ (BOOL)isThumbnailPublicationCurrentForDelegate:(nullable id <MADReportPageViewProtocol>)delegate
+							expectedThumbnailURL:(nullable NSURL *)expectedThumbnailURL
+							  expectedDocumentURL:(nullable NSURL *)expectedDocumentURL
+								expectedRevision:(NSUInteger)expectedRevision {
+	if (delegate == nil || expectedThumbnailURL == nil || expectedDocumentURL == nil) return NO;
+	NSURL *thumbnailURL = [delegate thumbnailURL];
+	if (thumbnailURL == nil || ![thumbnailURL.path isEqualToString:expectedThumbnailURL.path]) return NO;
+	NSURL *documentURL = [delegate documentURL];
+	if (documentURL == nil || ![documentURL.path isEqualToString:expectedDocumentURL.path]) return NO;
+	NSUInteger currentRevision = [delegate respondsToSelector:@selector(thumbnailRevision)]
+		? [delegate thumbnailRevision] : 0;
+	if (currentRevision != expectedRevision) return NO;
+	return YES;
+}
 
 + (NSError *)fallbackRenderError {
 	return [NSError errorWithDomain:MADReportRenderErrorDomain

@@ -241,6 +241,34 @@ static BOOL MADSwizzledIsMADViewer(id self, SEL _cmd) {
 @interface MADDesignerElementView : UIView
 @end
 
+// Declared locally because the app target's headers are reached through the
+// host, not imported into this test target.
+@interface MADReportPageView : UIView
++ (BOOL)isThumbnailPublicationCurrentForDelegate:(id)delegate
+							expectedThumbnailURL:(NSURL *)expectedThumbnailURL
+							  expectedDocumentURL:(NSURL *)expectedDocumentURL
+								expectedRevision:(NSUInteger)expectedRevision;
+@end
+
+@interface MADThumbnailPublicationDelegateStub : NSObject {
+	NSURL *_thumbnailURL;
+	NSURL *_documentURL;
+	NSUInteger _revision;
+	BOOL _respondsToRevision;
+}
+@property (nonatomic, copy) NSURL *thumbnailURL;
+@property (nonatomic, copy) NSURL *documentURL;
+@property (nonatomic, assign) NSUInteger thumbnailRevision;
+@property (nonatomic, assign) BOOL respondsToRevision;
+@end
+
+@implementation MADThumbnailPublicationDelegateStub
+- (BOOL)respondsToSelector:(SEL)aSelector {
+	if (sel_isEqual(aSelector, @selector(thumbnailRevision))) return self.respondsToRevision;
+	return [super respondsToSelector:aSelector];
+}
+@end
+
 @interface MADDesignerUnitTests : XCTestCase
 @end
 
@@ -954,6 +982,65 @@ static BOOL MADSwizzledIsMADViewer(id self, SEL _cmd) {
 	}
 	XCTAssertNotNil(info[@"MADSourceCommitShort"]);
 	XCTAssertNotNil(info[@"MADAppVersion"]);
+}
+
+#pragma mark - Thumbnail publication identity
+
+- (void)testThumbnailPublicationRejectsStaleDocumentRevisionOrURL {
+	NSURL *thumbnailA = [NSURL fileURLWithPath:@"/tmp/cache/mad-thumb-a/doc@2x.png"];
+	NSURL *thumbnailB = [NSURL fileURLWithPath:@"/tmp/cache/mad-thumb-b/doc@2x.png"];
+	NSURL *documentA = [NSURL fileURLWithPath:@"/tmp/Documents/A.mad"];
+	NSURL *documentB = [NSURL fileURLWithPath:@"/tmp/Documents/B.mad"];
+	MADThumbnailPublicationDelegateStub *stub = [[MADThumbnailPublicationDelegateStub alloc] init];
+	stub.thumbnailURL = thumbnailA;
+	stub.documentURL = documentA;
+	stub.thumbnailRevision = 4;
+	stub.respondsToRevision = YES;
+
+	XCTAssertTrue([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														expectedThumbnailURL:thumbnailA
+														  expectedDocumentURL:documentA
+															expectedRevision:4]);
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														 expectedThumbnailURL:thumbnailB
+														   expectedDocumentURL:documentA
+															 expectedRevision:4]);
+	stub.thumbnailURL = thumbnailB;
+	XCTAssertTrue([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														expectedThumbnailURL:thumbnailB
+														  expectedDocumentURL:documentA
+															expectedRevision:4]);
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														 expectedThumbnailURL:thumbnailB
+														   expectedDocumentURL:documentB
+															 expectedRevision:4]);
+	stub.thumbnailRevision = 5;
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														 expectedThumbnailURL:thumbnailB
+														   expectedDocumentURL:documentA
+															 expectedRevision:4]);
+	stub.thumbnailRevision = 4;
+	XCTAssertTrue([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														expectedThumbnailURL:thumbnailB
+														  expectedDocumentURL:documentA
+															expectedRevision:4]);
+	stub.respondsToRevision = NO;
+	XCTAssertTrue([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														expectedThumbnailURL:thumbnailB
+														  expectedDocumentURL:documentA
+															expectedRevision:0]);
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														 expectedThumbnailURL:thumbnailB
+														   expectedDocumentURL:documentA
+															 expectedRevision:1]);
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:nil
+														 expectedThumbnailURL:thumbnailB
+														   expectedDocumentURL:documentA
+															 expectedRevision:0]);
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														 expectedThumbnailURL:nil
+														   expectedDocumentURL:documentA
+															 expectedRevision:0]);
 }
 
 @end

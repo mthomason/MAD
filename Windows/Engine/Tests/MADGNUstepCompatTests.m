@@ -395,7 +395,7 @@ static void testOwnerRightsValidationPolicy(void) {
 	if (path != nil) {
 		NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
 		MAD_PASS([MADPrivateStorage managedDirectoryIsPrivateAtURL:url],
-				 "a protected owner-only DACL with OWNER RIGHTS is accepted for the verified current-user owner");
+				 "a protected owner-only DACL with OWNER RIGHTS is accepted for the verified acceptable owner");
 		NSError *error = nil;
 		MAD_PASS([MADPrivateStorage prepareManagedDirectoryAtURL:url createIfMissing:NO error:&error],
 				 "preparation accepts the OWNER RIGHTS directory unchanged: %s", [[error description] UTF8String]);
@@ -455,8 +455,17 @@ static void testOwnerRightsValidationPolicy(void) {
 				 "OWNER RIGHTS is allowed for the verified current-user owner");
 		MAD_PASS(!MADWinSidIsAllowedForOwner(identity.ownerRights, identity.user.sid, &identity, NO),
 				 "OWNER RIGHTS is refused when the caller's policy does not admit it (credential policy)");
+		MAD_PASS(MADWinSidIsAllowedForOwner(identity.ownerRights, identity.defaultOwner.sid, &identity, YES),
+				 "OWNER RIGHTS is allowed for the user's verified default owner");
+		if (identity.userIsAdministratorMember) {
+			MAD_PASS(MADWinSidIsAllowedForOwner(identity.ownerRights, identity.administrators, &identity, YES),
+					 "OWNER RIGHTS is allowed when the verified owner is Administrators and the token is a member");
+		} else {
+			MAD_PASS(!MADWinSidIsAllowedForOwner(identity.ownerRights, identity.administrators, &identity, YES),
+					 "OWNER RIGHTS is refused for Administrators when the token is not a member");
+		}
 		MAD_PASS(!MADWinSidIsAllowedForOwner(identity.ownerRights, world, &identity, YES),
-				 "OWNER RIGHTS is refused when the verified owner is not the current user");
+				 "OWNER RIGHTS is refused when the verified owner is a foreign account");
 		MAD_PASS(!MADWinSidIsAllowed(identity.ownerRights, &identity),
 				 "OWNER RIGHTS is never unconditionally allow-listed as a trusted principal");
 		MAD_PASS(!MADWinSidIsAllowedForOwner(world, identity.user.sid, &identity, YES),
