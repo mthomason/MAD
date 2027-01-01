@@ -12,6 +12,9 @@
 
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
+#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
 #import <Foundation/NSLock.h>
 #import "MADocument.h"
 #import <MAD/RptqStoreContext.h>
@@ -1172,11 +1175,43 @@ static BOOL MADocumentURLsReferToSamePath(NSURL *left, NSURL *right) {
 
 // UIDocument's save machinery is built around the file-wrapper model; the document's
 // persistence is the portable store plus the archive, so the save is that, directly.
+/// Publishes a completed archive at a new document path without replacing an
+/// object created by another operation.  RENAME_EXCL fails with EEXIST on an
+/// existing target, so a racing creator's bytes stay intact and the caller can
+/// report the refusal or retry with the next unique name.
+static BOOL MADocumentPublishArchiveExclusively(NSURL *temporaryURL, NSURL *destinationURL, NSError **outError) {
+	if (temporaryURL.path.length == 0 || destinationURL.path.length == 0) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:MADocumentErrorDomain
+											 code:MADocumentErrorSaveDestinationUnavailable
+										 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The document has no destination to save to.", @"Save error when no destination URL is available.") }];
+		}
+		return NO;
+	}
+	if (renamex_np(temporaryURL.path.fileSystemRepresentation,
+				   destinationURL.path.fileSystemRepresentation, RENAME_EXCL) == 0) {
+		return YES;
+	}
+	int code = errno;
+	if (outError != NULL) {
+		NSString *message = code == EEXIST
+			? NSLocalizedString(@"A file already exists at the document destination.", @"Save error when creating a document whose destination already exists.")
+			: [NSString stringWithFormat: NSLocalizedString(@"The document could not be saved at its destination: %s.", @"Save error when publishing the new archive fails."), strerror(code)];
+		*outError = [NSError errorWithDomain:NSCocoaErrorDomain
+										code:code == EEXIST ? NSFileWriteFileExistsError : NSFileWriteUnknownError
+									userInfo:@{ NSLocalizedDescriptionKey: message,
+												NSFilePathErrorKey: destinationURL.path ?: @"" }];
+	}
+	return NO;
+}
+
 - (void)saveToURL:(NSURL *)url
- forSaveOperation:(UIDocumentSaveOperation)__unused saveOperation
+ forSaveOperation:(UIDocumentSaveOperation)saveOperation
 completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	NSURL *target = url ?: (self.saveTargetURL ?: self.fileURL);
-	BOOL success = [self writeStoreAndArchiveToURL:target error:NULL];
+	BOOL exclusiveCreation = (saveOperation == UIDocumentSaveForCreating);
+	BOOL success = [self writeStoreAndArchiveToURL:target exclusiveCreation:exclusiveCreation error:NULL];
 	if (success) {
 		self.saveTargetURL = target;
 		// UIDocument's own save machinery records the write this way; without the
@@ -1231,6 +1266,12 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 /// previous document is never written by it.
 - (BOOL)writeStoreAndArchiveToURL:(NSURL *)destinationURL
 							error:(NSError * __autoreleasing *)outError {
+	return [self writeStoreAndArchiveToURL:destinationURL exclusiveCreation:NO error:outError];
+}
+
+- (BOOL)writeStoreAndArchiveToURL:(NSURL *)destinationURL
+				exclusiveCreation:(BOOL)exclusiveCreation
+							error:(NSError * __autoreleasing *)outError {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *target = destinationURL ?: (self.saveTargetURL ?: self.fileURL);
 	if (target == nil) {
@@ -1239,6 +1280,16 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 											code:MADocumentErrorSaveDestinationUnavailable
 										userInfo:@{ NSLocalizedDescriptionKey:
 				NSLocalizedString(@"The document has no destination to save to.", @"Save error when no destination URL is available.") }];
+		}
+		return NO;
+	}
+	if (exclusiveCreation && [fileManager fileExistsAtPath:target.path]) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:NSCocoaErrorDomain
+											code:NSFileWriteFileExistsError
+										userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"A file already exists at the document destination.", @"Save error when creating a document whose destination already exists."),
+				NSFilePathErrorKey: target.path ?: @"" }];
 		}
 		return NO;
 	}
@@ -1278,8 +1329,15 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	}
 	[self writeDocumentMetadata];
 
+	NSURL *archiveDestination = target;
+	NSURL *temporaryArchiveURL = nil;
+	if (exclusiveCreation) {
+		temporaryArchiveURL = [target.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+			[NSString stringWithFormat:@".mad-create-%@.mad", NSUUID.UUID.UUIDString]];
+		archiveDestination = temporaryArchiveURL;
+	}
 	MADArchiveManager *archiveManager = [[MADArchiveManager alloc] initWithFileWrapperURL:self.urlGuts
-																		   archiveURL:target];
+																		   archiveURL:archiveDestination];
 	archiveManager.checkpointed = YES;
 	archiveManager.composed = composed;
 	archiveManager.madql = self.storeContext.store.isMADQLStore;
@@ -1288,6 +1346,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	archiveManager.canonicalBarcode = [self.storeContext hasCanonicalBarcodeElements];
 	NSError *archiveError = nil;
 	if (![archiveManager archive:YES error:&archiveError]) {
+		if (temporaryArchiveURL != nil) [fileManager removeItemAtURL:temporaryArchiveURL error:NULL];
 		if (outError != nil) {
 			*outError = archiveError ?: [NSError errorWithDomain: NSStringFromClass([self class])
 															code: 21
@@ -1295,6 +1354,14 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 				NSLocalizedString(@"The document could not be written.", @"Save error when archiving fails without a detailed error.") }];
 		}
 		return NO;
+	}
+	if (exclusiveCreation) {
+		NSError *publishError = nil;
+		if (!MADocumentPublishArchiveExclusively(temporaryArchiveURL, target, &publishError)) {
+			[fileManager removeItemAtURL:temporaryArchiveURL error:NULL];
+			if (outError != NULL) *outError = publishError;
+			return NO;
+		}
 	}
 	NSString *committedDigest = MADPublicationFileSHA256(target);
 	self.saveTargetURL = target;

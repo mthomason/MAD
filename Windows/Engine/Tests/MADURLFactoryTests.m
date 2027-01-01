@@ -326,6 +326,61 @@ static void testConcurrentReservationsAreDistinct(void) {
 	[manager removeItemAtURL:directory error:NULL];
 }
 
+
+static void testReserveExactFileCreatesOnceAndRefusesExisting(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = scratchDirectory();
+	NSURL *desired = [directory URLByAppendingPathComponent:@"Exact.mad"];
+	NSError *error = nil;
+	NSURL *reserved = [MADURLFactory reserveFileURLForDesiredURL:desired error:&error];
+	MAD_PASS(reserved != nil && [reserved.path isEqualToString:desired.path],
+			 "an absent exact destination is reserved: %s", [[error description] UTF8String]);
+	BOOL isDirectory = NO;
+	MAD_PASS([manager fileExistsAtPath:desired.path isDirectory:&isDirectory] && !isDirectory,
+			 "the exact reservation creates a regular file");
+	NSData *sentinel = [@"exact-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PASS([sentinel writeToURL:desired options:NSDataWritingAtomic error:NULL], "sentinel written into reserved file");
+	error = nil;
+	NSURL *second = [MADURLFactory reserveFileURLForDesiredURL:desired error:&error];
+	MAD_PASS(second == nil && error != nil &&
+			 [error.domain isEqualToString:MADURLFactoryErrorDomain] &&
+			 error.code == MADURLFactoryErrorAlreadyExists,
+			 "an existing exact destination is refused with AlreadyExists: %s", [[error description] UTF8String]);
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:desired], sentinel, "the existing exact file sentinel is preserved");
+	[manager removeItemAtURL:directory error:NULL];
+}
+
+static void testConcurrentExactReservationsOnlyOneSucceeds(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = scratchDirectory();
+	NSURL *desired = [directory URLByAppendingPathComponent:@"Exact.mad"];
+	const size_t workers = 8;
+	__block NSInteger successes = 0;
+	__block NSInteger alreadyExists = 0;
+	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+	dispatch_group_t group = dispatch_group_create();
+	for (size_t i = 0; i < workers; i++) {
+		dispatch_group_async(group, queue, ^{
+			NSError *error = nil;
+			NSURL *reserved = [MADURLFactory reserveFileURLForDesiredURL:desired error:&error];
+			@synchronized (directory) {
+				if (reserved != nil) successes++;
+				else if ([error.domain isEqualToString:MADURLFactoryErrorDomain] &&
+						 error.code == MADURLFactoryErrorAlreadyExists) alreadyExists++;
+			}
+		});
+	}
+	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+#if !OS_OBJECT_USE_OBJC
+	dispatch_release(group);
+#endif
+	MAD_PASS(successes == 1 && alreadyExists == (NSInteger)(workers - 1),
+			 "exactly one exact reservation wins and all others refuse (%ld won, %ld existed)",
+			 (long)successes, (long)alreadyExists);
+	MAD_PASS([manager fileExistsAtPath:desired.path], "the winning exact file exists");
+	[manager removeItemAtURL:directory error:NULL];
+}
+
 #pragma mark - Temporary-root predicate
 
 static void testTemporaryRootPredicate(void) {
@@ -424,6 +479,8 @@ MAD_TEST_MAIN("MADURLFactoryTests",
 	MAD_TEST(testReserveUniqueFileDoesNotOverwriteSiblingOrSentinel),
 	MAD_TEST(testReserveUniqueDirectoryDoesNotOverwriteSibling),
 	MAD_TEST(testConcurrentReservationsAreDistinct),
+	MAD_TEST(testReserveExactFileCreatesOnceAndRefusesExisting),
+	MAD_TEST(testConcurrentExactReservationsOnlyOneSucceeds),
 	MAD_TEST(testTemporaryRootPredicate),
 	MAD_TEST(testTemporaryRootEnvIsolation),
 	MAD_TEST(testTestOnlyRootOverridesAreHookGated));

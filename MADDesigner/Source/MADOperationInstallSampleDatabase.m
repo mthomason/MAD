@@ -61,25 +61,35 @@ static NSString * const MTDocumentExtentionSqlite3	= @"sqlite3";
 
 	if (installed) goto FINISH;
 
-	if (fileExists) {
-		[[NSUserDefaults standardUserDefaults] setBool: YES
-												forKey: MADUpgradeInstalledChinook];
-		[[NSUserDefaults standardUserDefaults] synchronize];
+	// Exact-name exclusive reservation: an existing database created by another
+	// operation after the check above is preserved and marked installed; a new
+	// reservation is filled immediately and removed only if the write fails.
+	NSError *reserveError = nil;
+	NSURL *reserved = [MADURLFactory reserveFileURLForDesiredURL:databaseURL error:&reserveError];
+	if (reserved == nil) {
+		if ([reserveError.domain isEqualToString:MADURLFactoryErrorDomain] &&
+			reserveError.code == MADURLFactoryErrorAlreadyExists) {
+			[[NSUserDefaults standardUserDefaults] setBool:YES
+													forKey:MADUpgradeInstalledChinook];
+			[[NSUserDefaults standardUserDefaults] synchronize];
+		} else {
+			os_log_error(GetMadLog(), "Could not reserve the sample database: %@", reserveError);
+		}
 		goto FINISH;
 	}
-	
 	sampleDB = [[NSDataAsset alloc] initWithName:MTSampleDatabaseChinook];
-	installed = [sampleDB.data writeToURL:databaseURL options:NSDataWritingAtomic error:&error];
-	
+	if (self.cancelled) {
+		[[NSFileManager defaultManager] removeItemAtURL:reserved error:NULL];
+		return [self finish];
+	}
+	installed = sampleDB.data != nil && [sampleDB.data writeToURL:reserved options:0 error:&error];
 	if (installed) {
-		NSString *filepath = databaseURL.path;
-		if (self.cancelled) return [self finish];
-		if ([[NSFileManager defaultManager] fileExistsAtPath:filepath]) {
-			if (self.cancelled) return [self finish];
-			[[NSUserDefaults standardUserDefaults] setBool: YES
-													forKey: MADUpgradeInstalledChinook];
-			[[NSUserDefaults standardUserDefaults] synchronize];
-		}
+		[[NSUserDefaults standardUserDefaults] setBool:YES
+												forKey:MADUpgradeInstalledChinook];
+		[[NSUserDefaults standardUserDefaults] synchronize];
+	} else {
+		[[NSFileManager defaultManager] removeItemAtURL:reserved error:NULL];
+		os_log_error(GetMadLog(), "Could not write the sample database: %@", error ?: @"sample data unavailable");
 	}
 
 	FINISH:;

@@ -165,6 +165,10 @@
 + (NSAttributedString *)acknowledgementsAttributedText;
 @end
 
+@interface MADExplorerController (MADDesignerUnitTestPasteAction)
+- (IBAction)actionPaste:(id)sender;
+@end
+
 @interface MADExplorerController : UICollectionViewController
 @property (nonatomic, weak) UIBarButtonItem *barButtonItemAbout;
 @property (nonatomic, weak) UIBarButtonItem *barButtonItemAddNewDocument;
@@ -917,6 +921,43 @@ static BOOL MADSwizzledIsMADViewer(id self, SEL _cmd) {
 	} else {
 		[[NSFileManager defaultManager] removeItemAtURL:londonURL error:NULL];
 	}
+}
+
+- (void)testExplorerPasteReservesUniqueDestinationAndPreservesSentinel {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-paste-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
+	XCTAssertTrue([manager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:NULL]);
+	NSURL *source = [directory URLByAppendingPathComponent:@"Pasted.mad"];
+	NSData *sourceData = [@"pasted-file-bytes" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sourceData writeToURL:source options:NSDataWritingAtomic error:NULL]);
+	NSURL *sentinelURL = [directory URLByAppendingPathComponent:@"Pasted 1.mad"];
+	NSData *sentinel = [@"paste-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sentinel writeToURL:sentinelURL options:NSDataWritingAtomic error:NULL]);
+
+	UIStoryboard *explorerStoryboard = [UIStoryboard storyboardWithName:@"MADExplorer" bundle:[NSBundle mainBundle]];
+	UINavigationController *explorerNav = [explorerStoryboard instantiateInitialViewController];
+	MADExplorerController *explorerVC = (MADExplorerController *)explorerNav.topViewController;
+	[explorerVC loadViewIfNeeded];
+	UIPasteboard *pasteboard = [UIPasteboard generalPasteboard];
+	NSURL *previousURL = pasteboard.URL;
+	pasteboard.URL = source;
+	@try {
+		[explorerVC actionPaste:nil];
+	} @finally {
+		if (previousURL != nil) pasteboard.URL = previousURL;
+		else pasteboard.items = @[];
+	}
+	NSURL *pastedURL = [directory URLByAppendingPathComponent:@"Pasted 2.mad"];
+	XCTAssertTrue([manager fileExistsAtPath:pastedURL.path],
+				  @"paste claims the next free name after the existing sibling");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:pastedURL], sourceData,
+						  @"the pasted destination contains the source bytes");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:sentinelURL], sentinel,
+						  @"the existing sibling sentinel is preserved");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:source], sourceData,
+						  @"the paste source is unchanged");
+	[manager removeItemAtURL:directory error:NULL];
 }
 
 - (void)testMADViewerModeHidesTabBarOmitsDesignerTabsAndHidesAddDocumentButton {

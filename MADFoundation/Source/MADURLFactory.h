@@ -5,11 +5,14 @@
 //  Created by Michael Thomason on 5/31/16.
 //  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 //
-//  The one authoritative policy for MAD-managed locations.  Every method is a
-//  pure location calculation: it never creates, tightens, prepares or deletes
-//  a file or directory.  Callers prepare or validate a managed location
-//  through MADPrivateStorage (or own it through MADTemporaryWorkspace) before
-//  any read or write, and fail closed when that preparation fails.
+//  The one authoritative policy for MAD-managed locations.  Location methods
+//  are pure calculations: they never create, tighten, prepare or delete a file
+//  or directory.  Callers prepare or validate a managed location through
+//  MADPrivateStorage (or own it through MADTemporaryWorkspace) before any read
+//  or write, and fail closed when that preparation fails.  The explicit
+//  reservation methods below are the exception: they acquire an owned empty
+//  destination exclusively for a caller that writes into it immediately (never
+//  to replace an existing object); filename suggestions stay advisory.
 //
 
 #ifndef MADDesigner_MADFoundation_MADURL_h
@@ -25,6 +28,7 @@ typedef NS_ENUM(NSInteger, MADURLFactoryErrorCode) {
 	MADURLFactoryErrorInvalidPath = 1,
 	MADURLFactoryErrorReservationFailed,
 	MADURLFactoryErrorTooManyCollisions,
+	MADURLFactoryErrorAlreadyExists,
 };
 
 @interface MADURLFactory : NSObject
@@ -56,6 +60,15 @@ typedef NS_ENUM(NSInteger, MADURLFactoryErrorCode) {
 /// a sibling or sentinel with any candidate name is never overwritten.
 + (nullable NSURL *)reserveUniqueFileURLForDesiredURL:(NSURL *)desiredURL
 												error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+/// Atomically reserves exactly `desiredURL` by creating the file exclusively
+/// (POSIX O_EXCL, Windows CREATE_NEW) with owner-private permissions.  Unlike
+/// the unique-name reservation it never chooses a suffixed name: an existing
+/// file, symlink or directory is refused with
+/// MADURLFactoryErrorAlreadyExists and left untouched, so exact-name creation
+/// flows (new document placeholder, sample installation) can claim the name
+/// without replacing an existing object.
++ (nullable NSURL *)reserveFileURLForDesiredURL:(NSURL *)desiredURL
+										  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
 /// Atomically reserves a unique directory path by creating it exclusively with
 /// owner-private permissions, using the same numbering.

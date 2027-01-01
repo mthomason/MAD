@@ -150,12 +150,14 @@ BOOL MADWinSidIsAllowedForOwner(PSID sid,
 	if (sid == NULL || identity == NULL) return NO;
 	if (MADWinSidIsAllowed(sid, identity)) return YES;
 	if (!allowOwnerRights || identity->ownerRights == NULL) return NO;
-	// OWNER RIGHTS denotes the object's verified owner.  It is acceptable only
-	// when the caller verified on the same object that the owner passes the
-	// existing acceptable-owner policy (including Administrators for an
-	// administrator-member token, as in Windows owner-private temp directories);
-	// it is never equated with the caller or allow-listed unconditionally.
-	return EqualSid(sid, identity->ownerRights) && MADWinOwnerIsAcceptable(verifiedOwner, identity);
+	// OWNER RIGHTS denotes the object's verified owner.  The approved exception
+	// is deliberately narrower than result storage's acceptable-owner policy:
+	// it requires verified ownership by the current user, never an
+	// Administrators-owned object merely because the token is an administrator
+	// member, and it is never equated with the caller or allow-listed
+	// unconditionally.  Existing explicit SYSTEM/Administrators grants remain
+	// governed by MADWinSidIsAllowed.
+	return EqualSid(sid, identity->ownerRights) && MADWinOwnerIsCurrentUser(verifiedOwner, identity);
 }
 
 wchar_t *MADWinCopyLocalAppDataPath(void) {
@@ -244,61 +246,6 @@ BOOL MADWinCreatePrivateDirectory(NSString *path, NSError **error) {
 		return NO;
 	}
 	return YES;
-}
-
-BOOL MADWinHardenPrivateDirectory(NSString *path, NSError **error) {
-	if (path.length == 0) {
-		if (error) *error = MADWinSecurityError(@"The private directory path is empty.", 0);
-		return NO;
-	}
-	MADWinIdentity identity;
-	if (!MADWinIdentityInit(&identity)) {
-		if (error) *error = MADWinSecurityError(@"The current Windows user identity could not be read.", 0);
-		return NO;
-	}
-	PSECURITY_DESCRIPTOR descriptor = NULL;
-	DWORD descriptorError = 0;
-	if (!MADWinMakePrivateSecurityDescriptor(&identity, YES, &descriptor, &descriptorError)) {
-		MADWinIdentityFree(&identity);
-		if (error) *error = MADWinSecurityError(@"The private directory access control could not be prepared.", descriptorError);
-		return NO;
-	}
-	BOOL present = NO, defaulted = NO;
-	PACL dacl = NULL;
-	if (!GetSecurityDescriptorDacl(descriptor, &present, &dacl, &defaulted) || !present || dacl == NULL) {
-		LocalFree(descriptor);
-		MADWinIdentityFree(&identity);
-		if (error) *error = MADWinSecurityError(@"The private directory access control is unavailable.", ERROR_INVALID_ACL);
-		return NO;
-	}
-	wchar_t *wide = MADWinWidePath(path);
-	HANDLE handle = wide != NULL ? CreateFileW(wide, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
-		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL) : INVALID_HANDLE_VALUE;
-	free(wide);
-	BOOL ok = NO;
-	DWORD code = 0;
-	if (handle != INVALID_HANDLE_VALUE) {
-		BY_HANDLE_FILE_INFORMATION information;
-		memset(&information, 0, sizeof(information));
-		if (GetFileInformationByHandle(handle, &information) &&
-			(information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
-			(information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
-			code = SetSecurityInfo(handle, SE_FILE_OBJECT,
-				DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-				NULL, NULL, dacl, NULL);
-			ok = (code == ERROR_SUCCESS);
-		} else {
-			code = ERROR_DIRECTORY;
-		}
-		CloseHandle(handle);
-	} else {
-		code = GetLastError();
-	}
-	LocalFree(descriptor);
-	MADWinIdentityFree(&identity);
-	if (!ok && error) *error = MADWinSecurityError(@"The private directory access control could not be hardened.", code ? code : ERROR_ACCESS_DENIED);
-	return ok;
 }
 
 BOOL MADWinMakePrivateSecurityDescriptor(const MADWinIdentity *identity,

@@ -15,6 +15,11 @@
 	- (NSURL *)uniqueUrl;
 @end
 
+/// Resolves a filename suggestion by checking the directory.  It reserves
+/// nothing and creates nothing; a concurrent operation may claim the suggested
+/// path before the creator runs.  The document creation operation acquires the
+/// destination exclusively when it saves, so the suggestion is never treated
+/// as an authorization to replace an existing file.
 @interface MADOperationUniqueUrlForFilename : MADOperation
 	<MADOperationUniqueUrlForFilenameProtocol>
 

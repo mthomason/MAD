@@ -246,6 +246,50 @@
 	XCTAssertEqualObjects([NSData dataWithContentsOfURL:desired], sentinel);
 }
 
+- (void)testReserveExactFileCreatesOnceAndRefusesExisting {
+	NSURL *directory = [self scratchDirectory];
+	NSURL *desired = [directory URLByAppendingPathComponent:@"Exact.mad"];
+	NSError *error = nil;
+	NSURL *reserved = [MADURLFactory reserveFileURLForDesiredURL:desired error:&error];
+	XCTAssertNotNil(reserved, @"%@", error);
+	XCTAssertEqualObjects(reserved.path, desired.path);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:desired.path]);
+	NSData *sentinel = [@"exact-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sentinel writeToURL:desired options:NSDataWritingAtomic error:NULL]);
+	error = nil;
+	XCTAssertNil([MADURLFactory reserveFileURLForDesiredURL:desired error:&error]);
+	XCTAssertEqualObjects(error.domain, MADURLFactoryErrorDomain);
+	XCTAssertEqual(error.code, MADURLFactoryErrorAlreadyExists);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:desired], sentinel);
+}
+
+- (void)testConcurrentExactReservationsOnlyOneSucceeds {
+	NSURL *directory = [self scratchDirectory];
+	NSURL *desired = [directory URLByAppendingPathComponent:@"Exact.mad"];
+	dispatch_group_t group = dispatch_group_create();
+	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+	NSMutableArray<NSNumber *> *results = [NSMutableArray array];
+	NSLock *lock = [[NSLock alloc] init];
+	for (NSUInteger i = 0; i < 8; i++) {
+		dispatch_group_async(group, queue, ^{
+			NSError *error = nil;
+			NSURL *reserved = [MADURLFactory reserveFileURLForDesiredURL:desired error:&error];
+			[lock lock];
+			[results addObject:@(reserved != nil ? 1 : (error.code == MADURLFactoryErrorAlreadyExists ? 2 : 0))];
+			[lock unlock];
+		});
+	}
+	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+	NSUInteger successes = 0, existed = 0;
+	for (NSNumber *result in results) {
+		if (result.integerValue == 1) successes++;
+		else if (result.integerValue == 2) existed++;
+	}
+	XCTAssertEqual(successes, (NSUInteger)1);
+	XCTAssertEqual(existed, (NSUInteger)7);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:desired.path]);
+}
+
 - (void)testTemporaryRootPredicateExcludesLegacyHomeTmp {
 	NSURL *temporary = [MADURLFactory newURLLocalTemporaryDirectory];
 	XCTAssertTrue([MADURLFactory isPathUnderTemporaryRoot:temporary.path]);

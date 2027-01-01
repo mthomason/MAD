@@ -22,6 +22,9 @@
 - (void)removeFileAtURL:(NSURL *)URL;
 - (void)duplicateFileAtURL:(NSURL *)URL;
 - (void)renameFileAtURL:(NSURL *)URL toName:(NSString *)name;
+- (void)createURLWithName:(NSString *)name
+				extention:(NSString *)extention
+				fileGroup:(NSString *)fileGroup;
 - (BOOL)canCreateFileWithName:(NSString *)name extention:(NSString *)extention
 					fileGroup:(NSString *)fileGroup;
 

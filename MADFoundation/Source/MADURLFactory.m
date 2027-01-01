@@ -282,6 +282,92 @@ static NSError *MADURLReservationError(NSString *message) {
 #endif
 }
 
++ (nullable NSURL *)reserveFileURLForDesiredURL:(NSURL *)desiredURL
+										  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (desiredURL == nil || desiredURL.path.length == 0) {
+		if (error) *error = MADURLReservationError(@"A file destination path is required.");
+		return nil;
+	}
+#if defined(_WIN32)
+	MADWinIdentity identity;
+	if (!MADWinIdentityInit(&identity)) {
+		if (error) *error = MADURLReservationError(@"The current Windows user identity could not be read.");
+		return nil;
+	}
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	if (!MADWinMakePrivateSecurityDescriptor(&identity, NO, &descriptor, NULL)) {
+		MADWinIdentityFree(&identity);
+		if (error) *error = MADURLReservationError(@"The private file security could not be prepared.");
+		return nil;
+	}
+	SECURITY_ATTRIBUTES attributes;
+	attributes.nLength = sizeof(SECURITY_ATTRIBUTES);
+	attributes.lpSecurityDescriptor = descriptor;
+	attributes.bInheritHandle = FALSE;
+	wchar_t *wide = MADWinWidePath(desiredURL.path);
+	if (wide == NULL) {
+		LocalFree(descriptor);
+		MADWinIdentityFree(&identity);
+		if (error) *error = MADURLReservationError(@"The destination path could not be encoded.");
+		return nil;
+	}
+	HANDLE handle = CreateFileW(wide, GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+	DWORD code = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+	if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+	free(wide);
+	LocalFree(descriptor);
+	MADWinIdentityFree(&identity);
+	if (handle != INVALID_HANDLE_VALUE) return desiredURL;
+	if (code == ERROR_FILE_EXISTS || code == ERROR_ALREADY_EXISTS) {
+		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+												code: MADURLFactoryErrorAlreadyExists
+											userInfo: @{ NSLocalizedDescriptionKey: @"A file already exists at the destination path." }];
+		return nil;
+	}
+	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+											code: MADURLFactoryErrorReservationFailed
+										userInfo: @{ NSLocalizedDescriptionKey:
+		[NSString stringWithFormat: @"The file could not be reserved (Windows error %lu).", (unsigned long)code] }];
+	return nil;
+#else
+	const char *path = desiredURL.path.fileSystemRepresentation;
+	if (path == NULL) {
+		if (error) *error = MADURLReservationError(@"The destination path could not be encoded.");
+		return nil;
+	}
+	int descriptor = -1;
+	do {
+		descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	} while (descriptor < 0 && errno == EINTR);
+	if (descriptor < 0) {
+		int code = errno;
+		if (code == EEXIST) {
+			if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+													code: MADURLFactoryErrorAlreadyExists
+												userInfo: @{ NSLocalizedDescriptionKey: @"A file already exists at the destination path." }];
+			return nil;
+		}
+		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+												code: MADURLFactoryErrorReservationFailed
+											userInfo: @{ NSLocalizedDescriptionKey:
+			[NSString stringWithFormat: @"The file could not be reserved: %s.", strerror(code)] }];
+		return nil;
+	}
+	if (fchmod(descriptor, 0600) != 0) {
+		int code = errno;
+		close(descriptor);
+		unlink(path);
+		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+												code: MADURLFactoryErrorReservationFailed
+											userInfo: @{ NSLocalizedDescriptionKey:
+			[NSString stringWithFormat: @"The reserved file could not be made owner-private: %s.", strerror(code)] }];
+		return nil;
+	}
+	close(descriptor);
+	return desiredURL;
+#endif
+}
+
 + (nullable NSURL *)reserveUniqueDirectoryURLForDesiredURL:(NSURL *)desiredURL
 													 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	if (desiredURL == nil || desiredURL.path.length == 0) {

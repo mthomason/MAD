@@ -17,6 +17,7 @@
 #import <Foundation/NSFileManager.h>
 #import <Foundation/NSFileCoordinator.h>
 #import <Foundation/NSData.h>
+#import <Foundation/NSFileHandle.h>
 #import <Foundation/NSKeyedArchiver.h>
 #import <Foundation/NSOperation.h>
 #import <dispatch/dispatch.h>
@@ -28,6 +29,213 @@ static NSString * const MADPathComponentCache      = @"Cache";
 static NSString * const MADPathComponentAppSupport = @"Application Support";
 static NSString * const MADPathComponentTemporary  = @"Temporary";
 static NSString * const MADPathComponentData       = @"Data";
+
+#include <stdio.h>
+#include <string.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
+#endif
+
+static NSError *MADFileDestinationExistsError(NSString *path) {
+	return [NSError errorWithDomain:NSCocoaErrorDomain
+							   code:NSFileWriteFileExistsError
+						   userInfo:@{ NSLocalizedDescriptionKey: @"A file or directory already exists at the destination path.",
+									   NSFilePathErrorKey: path ?: @"" }];
+}
+
+static NSError *MADFileIOError(NSString *path, int code) {
+	return [NSError errorWithDomain:NSPOSIXErrorDomain
+							   code:code
+						   userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"The file operation failed: %s.", strerror(code)],
+									   NSFilePathErrorKey: path ?: @"" }];
+}
+
+static BOOL MADFileErrorIndicatesExistingDestination(NSError *error, NSURL *destination) {
+	if (error == nil) return NO;
+	if ([error.domain isEqualToString:NSCocoaErrorDomain] && error.code == NSFileWriteFileExistsError) return YES;
+	if ([error.domain isEqualToString:NSPOSIXErrorDomain] && error.code == EEXIST) return YES;
+	return destination.path.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:destination.path];
+}
+
+/// Moves a regular file, package or directory without replacing an existing
+/// destination.  POSIX link/unlink or renameat2(RENAME_NOREPLACE); Apple
+/// renamex_np(RENAME_EXCL); Windows MoveFileExW without the replace flag.
+static BOOL MADFileExclusiveMoveItemAtURL(NSURL *source, NSURL *destination, NSError **error) {
+	if (source.path.length == 0 || destination.path.length == 0) {
+		if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError
+											userInfo:@{ NSLocalizedDescriptionKey: @"A source and destination path are required." }];
+		return NO;
+	}
+#if defined(_WIN32)
+	const char *fromUTF8 = source.path.UTF8String;
+	const char *toUTF8 = destination.path.UTF8String;
+	int fromLength = fromUTF8 != NULL ? MultiByteToWideChar(CP_UTF8, 0, fromUTF8, -1, NULL, 0) : 0;
+	int toLength = toUTF8 != NULL ? MultiByteToWideChar(CP_UTF8, 0, toUTF8, -1, NULL, 0) : 0;
+	wchar_t *from = fromLength > 0 ? calloc((size_t)fromLength, sizeof(wchar_t)) : NULL;
+	wchar_t *to = toLength > 0 ? calloc((size_t)toLength, sizeof(wchar_t)) : NULL;
+	BOOL moved = NO;
+	DWORD code = ERROR_INVALID_PARAMETER;
+	if (from != NULL && to != NULL &&
+		MultiByteToWideChar(CP_UTF8, 0, fromUTF8, -1, from, fromLength) > 0 &&
+		MultiByteToWideChar(CP_UTF8, 0, toUTF8, -1, to, toLength) > 0) {
+		moved = MoveFileExW(from, to, 0) != 0;
+		code = moved ? 0 : GetLastError();
+	}
+	free(from);
+	free(to);
+	if (moved) return YES;
+	if (error) {
+		BOOL exists = (code == ERROR_FILE_EXISTS || code == ERROR_ALREADY_EXISTS ||
+					   (destination.path.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:destination.path]));
+		*error = exists ? MADFileDestinationExistsError(destination.path)
+			: [NSError errorWithDomain:NSPOSIXErrorDomain code:(NSInteger)code
+							userInfo:@{ NSLocalizedDescriptionKey:
+				[NSString stringWithFormat:@"The item could not be moved (Windows error %lu).", (unsigned long)code],
+				NSFilePathErrorKey: destination.path ?: @"" }];
+	}
+	return NO;
+#elif defined(__APPLE__)
+	if (renamex_np(source.path.fileSystemRepresentation, destination.path.fileSystemRepresentation,
+				   RENAME_EXCL) == 0) return YES;
+	int code = errno;
+	if (error) {
+		*error = code == EEXIST ? MADFileDestinationExistsError(destination.path)
+			: MADFileIOError(destination.path, code);
+	}
+	return NO;
+#else
+	const char *from = source.path.fileSystemRepresentation;
+	const char *to = destination.path.fileSystemRepresentation;
+	if (from == NULL || to == NULL) {
+		if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadInvalidFileNameError
+											userInfo:@{ NSLocalizedDescriptionKey: @"The path cannot be encoded." }];
+		return NO;
+	}
+#if defined(__linux__) && defined(SYS_renameat2)
+	if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1 /* RENAME_NOREPLACE */) == 0) return YES;
+	int renameCode = errno;
+	if (renameCode == EEXIST) {
+		if (error) *error = MADFileDestinationExistsError(destination.path);
+		return NO;
+	}
+	if (renameCode != ENOSYS && renameCode != EINVAL && renameCode != ENOTSUP && renameCode != EOPNOTSUPP) {
+		if (error) *error = MADFileIOError(destination.path, renameCode);
+		return NO;
+	}
+#else
+	int renameCode = ENOSYS;
+#endif
+	struct stat info;
+	if (lstat(from, &info) != 0) {
+		if (error) *error = MADFileIOError(source.path, errno);
+		return NO;
+	}
+	if (!S_ISREG(info.st_mode)) {
+		if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnsupportedSchemeError
+											userInfo:@{ NSLocalizedDescriptionKey: @"Only regular files can be moved without replacing a destination on this platform." }];
+		return NO;
+	}
+	if (link(from, to) != 0) {
+		int code = errno;
+		if (error) *error = code == EEXIST ? MADFileDestinationExistsError(destination.path)
+										   : MADFileIOError(destination.path, code);
+		return NO;
+	}
+	if (unlink(from) != 0) {
+		int code = errno;
+		unlink(to);
+		if (error) *error = MADFileIOError(source.path, code);
+		return NO;
+	}
+	return YES;
+#endif
+}
+
+static BOOL MADFileMoveExclusivelyCoordinated(NSURL *source, NSURL *destination, NSError **outError) {
+	BOOL scoped = [source startAccessingSecurityScopedResource];
+	__block BOOL moved = NO;
+	__block NSError *operationError = nil;
+	NSError *coordinationError = nil;
+	NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+	[coordinator coordinateWritingItemAtURL:source
+									options:NSFileCoordinatorWritingForMoving
+						   writingItemAtURL:destination
+									options:0
+									  error:&coordinationError
+								 byAccessor:^(NSURL *accessorSource, NSURL *accessorDestination) {
+		if (coordinationError != nil) { operationError = coordinationError; return; }
+		NSError *moveError = nil;
+		if (MADFileExclusiveMoveItemAtURL(accessorSource, accessorDestination, &moveError)) {
+			moved = YES;
+			[coordinator itemAtURL:accessorSource didMoveToURL:accessorDestination];
+		} else {
+			operationError = moveError;
+		}
+	}];
+	if (scoped) [source stopAccessingSecurityScopedResource];
+	if (!moved && outError != nil) *outError = operationError ?: coordinationError;
+	return moved;
+}
+
+static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestination, NSError **error) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSDictionary *sourceAttributes = [manager attributesOfItemAtPath:source.path error:NULL];
+	if (sourceAttributes != nil && ![sourceAttributes[NSFileType] isEqualToString:NSFileTypeRegular]) {
+		if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnsupportedSchemeError
+											userInfo:@{ NSLocalizedDescriptionKey: @"Only regular files can be duplicated without replacing an existing destination." }];
+		return NO;
+	}
+	BOOL scoped = [source startAccessingSecurityScopedResource];
+	NSFileHandle *input = [NSFileHandle fileHandleForReadingAtPath:source.path];
+	NSFileHandle *output = [NSFileHandle fileHandleForWritingAtPath:reservedDestination.path];
+	BOOL copied = input != nil && output != nil;
+	NSError *copyError = nil;
+	if (!copied) {
+		copyError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadUnknownError
+								   userInfo:@{ NSLocalizedDescriptionKey: @"The source or reserved destination could not be opened for copying." }];
+	} else {
+		@try {
+			[output truncateFileAtOffset:0];
+			while (YES) {
+				NSData *chunk = [input readDataOfLength:65536];
+				if (chunk.length == 0) break;
+				[output writeData:chunk];
+			}
+			[output synchronizeFile];
+		} @catch (NSException *exception) {
+			copied = NO;
+			copyError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError
+									   userInfo:@{ NSLocalizedDescriptionKey:
+				exception.reason ?: @"The file copy failed while reading or writing." }];
+		}
+		@try { [input closeFile]; } @catch (__unused NSException *exception) { }
+		@try { [output closeFile]; } @catch (__unused NSException *exception) { }
+	}
+	if (scoped) [source stopAccessingSecurityScopedResource];
+	if (!copied) {
+		if (error) *error = copyError;
+		return NO;
+	}
+	NSMutableDictionary *attributesToCopy = [NSMutableDictionary dictionary];
+	if (sourceAttributes[NSFileModificationDate] != nil) {
+		attributesToCopy[NSFileModificationDate] = sourceAttributes[NSFileModificationDate];
+	}
+	if (sourceAttributes[NSFilePosixPermissions] != nil) {
+		attributesToCopy[NSFilePosixPermissions] = sourceAttributes[NSFilePosixPermissions];
+	}
+	if (attributesToCopy.count > 0) {
+		[manager setAttributes:attributesToCopy ofItemAtPath:reservedDestination.path error:NULL];
+	}
+	return YES;
+}
 
 @implementation MADFileUtilities
 
@@ -108,171 +316,155 @@ static NSString * const MADPathComponentData       = @"Data";
 
 + (void)createFileAtURL:(NSURL *)url
 			 completion:(void (^)(NSError *))completion {
-	
+	if (url == nil || url.path.length == 0) {
+		if (completion) completion([NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError
+												   userInfo:@{ NSLocalizedDescriptionKey: @"A destination URL is required." }]);
+		return;
+	}
 	NSFileCoordinator *fileCoordinator = [[NSFileCoordinator alloc] init];
-	
-	NSFileAccessIntent *writing;
-	writing = [NSFileAccessIntent writingIntentWithURL:url
-											   options:NSFileCoordinatorWritingForReplacing];
-	NSArray <NSFileAccessIntent *> *intents = [[NSArray alloc] initWithObjects:writing, nil];
-	[fileCoordinator coordinateAccessWithIntents: intents
-										   queue: [self queue]
-									  byAccessor: ^(NSError *accessError) {
+	NSFileAccessIntent *writing = [NSFileAccessIntent writingIntentWithURL:url options:0];
+	[fileCoordinator coordinateAccessWithIntents:@[writing]
+										   queue:[self queue]
+									  byAccessor:^(NSError *accessError) {
 		if (accessError) {
-			if (completion) {
-				completion(accessError);
-			}
-			
+			if (completion) completion(accessError);
 			return;
 		}
-		
 		NSNumber *zero = @0;
 		NSError *archiveError = nil;
 #if __APPLE__
 		NSData *serializedListData = [NSKeyedArchiver archivedDataWithRootObject:zero requiringSecureCoding:YES error:&archiveError];
 #else
-		// GNUstep has no secure coding and the strict archive is nil; the
-		// permissive archive is the same coder without the hardening.
 		NSData *serializedListData = [NSKeyedArchiver archivedDataWithRootObject:zero requiringSecureCoding:NO error:&archiveError];
 #endif
-		if (archiveError != nil) {
+		if (archiveError != nil || serializedListData == nil) {
 			os_log_error(OS_LOG_DEFAULT, "%s: Error archiving object: %@", __PRETTY_FUNCTION__, archiveError);
-			completion(archiveError);
+			if (completion) completion(archiveError ?: [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError
+																	  userInfo:@{ NSLocalizedDescriptionKey: @"The file contents could not be prepared." }]);
+			return;
 		}
-		
-		NSError *error;
-		BOOL success = [serializedListData writeToURL:writing.URL
-											  options:NSDataWritingAtomic error:&error];
-		if (error != nil) {
-			os_log_error(OS_LOG_DEFAULT, "%s: Error writing data to file: %@", __PRETTY_FUNCTION__, error);
-			if (!success) completion(error);
+		// Exact-name creation: claim the user-chosen path without ever
+		// replacing an existing document that appeared after the availability
+		// check.  The reserved file is the destination the caller owns; write
+		// the initial bytes in place and remove only our own reservation on
+		// failure.
+		NSError *reserveError = nil;
+		NSURL *reserved = [MADURLFactory reserveFileURLForDesiredURL:writing.URL error:&reserveError];
+		if (reserved == nil) {
+			if (completion) completion(reserveError);
+			return;
 		}
-		if (success) {
-			NSDictionary <NSString *, NSNumber *> *fileAttributes;
-			fileAttributes = @{ NSFileExtensionHidden : @YES };
-			NSString *path = writing.URL.path;
-			if (path.length > 0) {
-				NSError *setAttributesError = nil;
-				[[NSFileManager defaultManager] setAttributes: fileAttributes
-												 ofItemAtPath: path
-														error: &setAttributesError];
-				if (setAttributesError != nil) {
-					os_log_error(OS_LOG_DEFAULT, "%s: Error setting file attributes: %@", __PRETTY_FUNCTION__, setAttributesError);
-				}
-			}
+		NSError *writeError = nil;
+		BOOL success = [serializedListData writeToURL:reserved options:0 error:&writeError];
+		if (!success) {
+			[[NSFileManager defaultManager] removeItemAtURL:reserved error:NULL];
+			if (completion) completion(writeError);
+			return;
 		}
-		
-		if (completion) {
-			completion(error);
+		NSFileManager *manager = [NSFileManager defaultManager];
+		NSError *setAttributesError = nil;
+		[manager setAttributes:@{ NSFileExtensionHidden : @YES } ofItemAtPath:reserved.path error:&setAttributesError];
+		if (setAttributesError != nil) {
+			os_log_error(OS_LOG_DEFAULT, "%s: Error setting file attributes: %@", __PRETTY_FUNCTION__, setAttributesError);
 		}
+		if (completion) completion(nil);
 	}];
 }
 
 + (void)renameFileAtURL:(NSURL *)source toName:(NSString *)name
 			 completion:(void (^)(NSURL *sourceURL, NSURL *newURL,
 								  NSError *error))completion {
-	
+	if (source == nil || name.length == 0) {
+		if (completion) completion(source, nil, [NSError errorWithDomain:NSCocoaErrorDomain
+																   code:NSFileWriteInvalidFileNameError
+															   userInfo:@{ NSLocalizedDescriptionKey: @"A source and new name are required." }]);
+		return;
+	}
 	NSString *pathExtension = source.lastPathComponent.pathExtension;
-	NSString *filename = [name stringByAppendingPathExtension: pathExtension];
-	NSURL *desired = [source.URLByDeletingLastPathComponent URLByAppendingPathComponent: filename
-																			isDirectory: NO];
-	NSURL *destination = [MADURLFactory newURLWithUniqueFilenameForURL:desired];
-
-	NSString *status;
+	NSString *filename = pathExtension.length > 0 ? [name stringByAppendingPathExtension:pathExtension] : name;
+	NSURL *desired = [source.URLByDeletingLastPathComponent URLByAppendingPathComponent:filename
+																			isDirectory:NO];
+	NSString *status = nil;
 	NSError *errorGettingAttributes = nil;
 	BOOL gotResourceValue = [source getResourceValue:&status forKey:NSURLUbiquitousItemDownloadingStatusKey
 											   error:&errorGettingAttributes];
-	if (gotResourceValue && [status isEqualToString:NSURLUbiquitousItemDownloadingStatusCurrent]) {
-		[self moveFileAtURL:source toUrl:destination
-				   completion:^(NSURL *result, NSError *error) {
-			if (completion != nil) completion(source, result, error);
-		}];
+	BOOL currentUbiquitous = gotResourceValue &&
+		[status isEqualToString:NSURLUbiquitousItemDownloadingStatusCurrent];
+
+	// The suggestion is advisory; the exclusive move acquires the actual
+	// destination.  If another operation claims that name first the move fails
+	// without replacing it and the next available "name N" is attempted.
+	void (^moveToUniqueDestination)(void) = ^{
+		NSError *lastError = nil;
+		for (NSUInteger attempt = 0; attempt < 100000; attempt++) {
+			NSURL *destination = [MADURLFactory newURLWithUniqueFilenameForURL:desired];
+			if (destination == nil) break;
+			NSError *moveError = nil;
+			if (MADFileMoveExclusivelyCoordinated(source, destination, &moveError)) {
+				if (completion != nil) completion(source, destination, nil);
+				return;
+			}
+			lastError = moveError;
+			if (!MADFileErrorIndicatesExistingDestination(moveError, destination)) break;
+		}
+		if (lastError == nil) {
+			lastError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError
+									   userInfo:@{ NSLocalizedDescriptionKey: @"No available destination name could be acquired." }];
+		}
+		if (completion != nil) completion(source, nil, lastError);
+	};
+	if (currentUbiquitous) {
+		moveToUniqueDestination();
 	} else {
-		[self moveRemoveFileAtURL:source toUrl:destination
-			completion:^(NSURL *result, NSError *error) {
-			if (completion != nil) completion(source, result, error);
-		}];
+		dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), moveToUniqueDestination);
 	}
 }
 
 + (void)moveRemoveFileAtURL:(NSURL *)source toUrl:(NSURL *)destination
 	  completion:(void (^)(NSURL *, NSError *))completion {
 	dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(void) {
-		[self moveFileAtURL:source toUrl:destination
-				   completion:^(NSURL *__unused result, NSError *error) {
+		[self moveFileAtURL:source toUrl:destination completion:^(NSURL *__unused result, NSError *error) {
 			if (completion != nil) completion(destination, error);
 		}];
-		
 	});
 }
 
 + (void)moveFileAtURL:(NSURL *)source toUrl:(NSURL *)destination
 								 completion:(void (^)(NSURL *result,
 													  NSError *error))completion {
-	NSError *coordinatorError = nil;
-	
-	BOOL successfulSecurityScopedResourceAccess = [source startAccessingSecurityScopedResource];
-	NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-	[coordinator coordinateWritingItemAtURL: source
-									options: NSFileCoordinatorWritingForMoving
-						   writingItemAtURL: destination
-									options: NSFileCoordinatorWritingForReplacing
-									  error: &coordinatorError
-								 byAccessor: ^(NSURL *accessorSource, NSURL *accessorDestination) {
-									 
-		__block NSError *moveError = nil;
-		BOOL success = [[NSFileManager defaultManager] moveItemAtURL: accessorSource
-															   toURL: accessorDestination
-															   error: &moveError];
-		if (success) {
-			[coordinator itemAtURL:accessorSource didMoveToURL:accessorDestination];
-		}
-		if (successfulSecurityScopedResourceAccess) {
-			[source stopAccessingSecurityScopedResource];
-		}
-									 
-		if (completion != nil) completion(accessorDestination, moveError);
-
-	}];
-
+	NSError *moveError = nil;
+	if (MADFileMoveExclusivelyCoordinated(source, destination, &moveError)) {
+		if (completion != nil) completion(destination, nil);
+		return;
+	}
+	if (completion != nil) completion(destination, moveError);
 }
 
 + (void)duplicateFileAtURL:(NSURL *)url
 				completion:(void (^)(NSURL *result, NSError *error))completion {
-	
-	NSURL *uniqueUrl = [MADURLFactory newURLWithUniqueFilenameForURL:url];
-
-	// `url` may be a security scoped resource.
-	BOOL successfulSecurityScopedResourceAccess = [url startAccessingSecurityScopedResource];
-
-	NSError *error = nil;
-	NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] init];
-	[coordinator coordinateReadingItemAtURL: url
-									options: NSFileCoordinatorReadingWithoutChanges
-						   writingItemAtURL: uniqueUrl                              // FIXME: Try copying url to url, and have it auto unique.
-									options: NSFileCoordinatorWritingForMoving
-									  error: &error
-								 byAccessor: ^(NSURL *source, NSURL *destinaion) {
-		if (error) {
-			if (completion != nil) completion(nil, error);
-			return;
-		}
-		
-		NSFileManager *fileManager = [[NSFileManager alloc] init];
-		NSError *errorCopy = nil;
-
-		BOOL success = [fileManager copyItemAtURL: source toURL: destinaion error: &errorCopy];
-		if (success) {
-			[coordinator itemAtURL:source didMoveToURL:destinaion];
-		}
-		if (successfulSecurityScopedResourceAccess) {
-			[url stopAccessingSecurityScopedResource];
-		}
-		if (completion != nil) {
-			completion(destinaion, errorCopy);
-		}
-
-	}];
+	if (url == nil) {
+		if (completion) completion(nil, [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError
+													   userInfo:@{ NSLocalizedDescriptionKey: @"A source URL is required." }]);
+		return;
+	}
+	// Claim a unique destination atomically before reading the source.  The
+	// reservation file is ours; its contents are replaced with a stream copy of
+	// the source, and only that reservation is removed on failure, so
+	// concurrent duplicates get distinct names and never overwrite each other or
+	// an existing sibling.
+	NSError *reserveError = nil;
+	NSURL *destination = [MADURLFactory reserveUniqueFileURLForDesiredURL:url error:&reserveError];
+	if (destination == nil) {
+		if (completion) completion(nil, reserveError);
+		return;
+	}
+	NSError *copyError = nil;
+	if (!MADFileCopyRegularFileContents(url, destination, &copyError)) {
+		[[NSFileManager defaultManager] removeItemAtURL:destination error:NULL];
+		if (completion) completion(nil, copyError);
+		return;
+	}
+	if (completion) completion(destination, nil);
 }
 
 + (void)removeFileAndArchiveAtURL:(NSURL *)url {

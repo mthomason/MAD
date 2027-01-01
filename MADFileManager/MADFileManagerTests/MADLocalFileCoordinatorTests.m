@@ -352,4 +352,59 @@
 	XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:(URL.path ?: @"")]);
 }
 
+
+- (void)testCreateURLWithNameCreatesAndRefusesExisting {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	MADLocalFileCoordinator *coordinator = [self coordinator];
+	MADRecordingFileCoordinatorDelegate *delegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
+	delegate.expectation = [self expectationWithDescription:@"fresh create reported"];
+	coordinator.delegate = delegate;
+	NSURL *expected = [self documentURLForName:@"Created"];
+	[coordinator createURLWithName:@"Created" extention:self.extensionName fileGroup:[MADApplication groupIdentifier]];
+	[self waitForExpectations:@[delegate.expectation] timeout:10.0];
+	XCTAssertEqual(delegate.updateCount, (NSUInteger)1);
+	XCTAssertEqual(delegate.failureCount, (NSUInteger)0);
+	XCTAssertTrue([delegate.lastInsertedURLs containsObject:expected]);
+	XCTAssertTrue([manager fileExistsAtPath:expected.path]);
+
+	NSData *sentinel = [@"created-file-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sentinel writeToURL:expected options:NSDataWritingAtomic error:NULL]);
+	MADRecordingFileCoordinatorDelegate *refusingDelegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
+	refusingDelegate.expectation = [self expectationWithDescription:@"existing create refused"];
+	coordinator.delegate = refusingDelegate;
+	[coordinator createURLWithName:@"Created" extention:self.extensionName fileGroup:[MADApplication groupIdentifier]];
+	[self waitForExpectations:@[refusingDelegate.expectation] timeout:10.0];
+	XCTAssertEqual(refusingDelegate.failureCount, (NSUInteger)1);
+	XCTAssertNotNil(refusingDelegate.lastFailureError);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:expected], sentinel);
+	[manager removeItemAtURL:expected error:NULL];
+
+	MADRecordingFileCoordinatorDelegate *retryDelegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
+	retryDelegate.expectation = [self expectationWithDescription:@"retry create reported"];
+	coordinator.delegate = retryDelegate;
+	[coordinator createURLWithName:@"Created" extention:self.extensionName fileGroup:[MADApplication groupIdentifier]];
+	[self waitForExpectations:@[retryDelegate.expectation] timeout:10.0];
+	XCTAssertEqual(retryDelegate.updateCount, (NSUInteger)1);
+	XCTAssertTrue([manager fileExistsAtPath:expected.path]);
+}
+
+- (void)testConcurrentCreateURLWithNameOnlyOneWins {
+	MADLocalFileCoordinator *first = [self coordinator];
+	MADLocalFileCoordinator *second = [self coordinator];
+	MADRecordingFileCoordinatorDelegate *firstDelegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
+	MADRecordingFileCoordinatorDelegate *secondDelegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
+	firstDelegate.expectation = [self expectationWithDescription:@"first create reported"];
+	secondDelegate.expectation = [self expectationWithDescription:@"second create reported"];
+	first.delegate = firstDelegate;
+	second.delegate = secondDelegate;
+	[first createURLWithName:@"RaceCreate" extention:self.extensionName fileGroup:[MADApplication groupIdentifier]];
+	[second createURLWithName:@"RaceCreate" extention:self.extensionName fileGroup:[MADApplication groupIdentifier]];
+	[self waitForExpectations:@[firstDelegate.expectation, secondDelegate.expectation] timeout:15.0];
+	NSInteger wins = (firstDelegate.updateCount == 1 ? 1 : 0) + (secondDelegate.updateCount == 1 ? 1 : 0);
+	NSInteger refusals = (firstDelegate.failureCount == 1 ? 1 : 0) + (secondDelegate.failureCount == 1 ? 1 : 0);
+	XCTAssertEqual(wins, (NSInteger)1);
+	XCTAssertEqual(refusals, (NSInteger)1);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:[self documentURLForName:@"RaceCreate"].path]);
+}
+
 @end

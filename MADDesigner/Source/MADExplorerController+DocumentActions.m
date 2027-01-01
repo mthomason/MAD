@@ -343,27 +343,28 @@
 
 - (IBAction)actionPaste:(id __unused)sender {
 	NSURL *url = [[UIPasteboard generalPasteboard].URL copy];
+	if (url == nil) return;
 	NSData *data = [[NSData alloc] initWithContentsOfURL:url];
-	NSURL *destinationUrl = [MADURLFactory newURLWithUniqueFilenameForURL: url];
-
-	NSFileWrapper *fileWrapper = [[NSFileWrapper alloc] initWithSerializedRepresentation:data];
-	NSError *fileWrittingError = nil;
-	[fileWrapper writeToURL: destinationUrl
-					options: NSFileWrapperWritingAtomic | NSFileWrapperWritingWithNameUpdating
-		originalContentsURL: url
-					  error: &fileWrittingError];
-	if (fileWrittingError != nil) {
-		os_log_error(GetDesignerLog(), "Error: %@", fileWrittingError);
-		NSError *error = nil;
-		[fileWrapper writeToURL: destinationUrl
-						options: NSFileWrapperWritingAtomic | NSFileWrapperWritingWithNameUpdating
-			originalContentsURL: url
-						  error: &error];
-		if (error != nil) {
-			os_log_error(GetDesignerLog(), "Error: %@", error);
-		}
+	if (data == nil) {
+		os_log_error(GetDesignerLog(), "Paste could not read the pasted file.");
+		return;
 	}
-	
+	// Claim the unique destination atomically so a concurrent paste, copy or
+	// create operation can never have its file replaced by this paste.  The
+	// reserved file is ours; fill it with the pasted bytes and remove only our
+	// own reservation if writing fails.
+	NSError *reserveError = nil;
+	NSURL *destinationUrl = [MADURLFactory reserveUniqueFileURLForDesiredURL:url error:&reserveError];
+	if (destinationUrl == nil) {
+		os_log_error(GetDesignerLog(), "Paste could not reserve a destination: %@", reserveError);
+		return;
+	}
+	NSError *fileWritingError = nil;
+	BOOL written = [data writeToURL:destinationUrl options:0 error:&fileWritingError];
+	if (!written) {
+		[[NSFileManager defaultManager] removeItemAtURL:destinationUrl error:NULL];
+		os_log_error(GetDesignerLog(), "Error: %@", fileWritingError);
+	}
 	[self.collectionView reloadData];
 }
 

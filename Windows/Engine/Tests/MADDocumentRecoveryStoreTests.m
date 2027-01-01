@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <windows.h>
+#include <dispatch/dispatch.h>
 #else
 #include <sys/types.h>
 #include <unistd.h>
@@ -1004,6 +1005,294 @@ static void testWindowsSharingDuringReplacementAndDiscard(void) {
 			 "the second discard removes the session files");
 	MADRecoveryTestRemove(directory);
 #endif
+}
+
+
+static BOOL MADRecoveryTestCreateDirectoryLink(NSURL *linkURL, NSURL *targetURL) {
+#if defined(_WIN32)
+	const char *linkUTF8 = linkURL.path.UTF8String;
+	const char *targetUTF8 = targetURL.path.UTF8String;
+	int linkLength = linkUTF8 != NULL ? MultiByteToWideChar(CP_UTF8, 0, linkUTF8, -1, NULL, 0) : 0;
+	int targetLength = targetUTF8 != NULL ? MultiByteToWideChar(CP_UTF8, 0, targetUTF8, -1, NULL, 0) : 0;
+	if (linkLength <= 0 || targetLength <= 0) return NO;
+	wchar_t *linkWide = calloc((size_t)linkLength, sizeof(wchar_t));
+	wchar_t *targetWide = calloc((size_t)targetLength, sizeof(wchar_t));
+	BOOL ok = NO;
+	if (linkWide != NULL && targetWide != NULL &&
+		MultiByteToWideChar(CP_UTF8, 0, linkUTF8, -1, linkWide, linkLength) > 0 &&
+		MultiByteToWideChar(CP_UTF8, 0, targetUTF8, -1, targetWide, targetLength) > 0) {
+		ok = CreateSymbolicLinkW(linkWide, targetWide,
+								 SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0;
+	}
+	free(linkWide);
+	free(targetWide);
+	return ok;
+#else
+	return symlink(targetURL.path.fileSystemRepresentation, linkURL.path.fileSystemRepresentation) == 0;
+#endif
+}
+
+static void testRecoveryRootBoundaryAndUnsafeLinks(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSData *archive = MADRecoveryFixtureBytes();
+	MAD_NEED(archive.length > 0, @"CLI/Fixtures/London.portable.mad is missing (it is checked in)");
+	if (archive.length == 0) return;
+
+	// A recovery root that is itself a symbolic link / reparse point must be
+	// refused without modifying or creating anything in the link target.
+	NSURL *parent = MADRecoveryTestDirectory();
+	MAD_PASS([manager createDirectoryAtURL:parent withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "the unsafe-root fixture parent exists");
+	NSURL *target = [parent URLByAppendingPathComponent:@"target" isDirectory:YES];
+	MAD_PASS([manager createDirectoryAtURL:target withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "the link target exists");
+	NSData *sentinel = [@"target-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	NSURL *targetSentinel = [target URLByAppendingPathComponent:@"keep.txt"];
+	MAD_PASS([sentinel writeToURL:targetSentinel options:0 error:NULL], "the target sentinel exists");
+#if !defined(_WIN32)
+	MAD_PASS(chmod(target.path.fileSystemRepresentation, 0755) == 0, "the link target starts permissive");
+#endif
+	NSURL *linkedRoot = [parent URLByAppendingPathComponent:@"linked-root" isDirectory:YES];
+	BOOL linkCreated = MADRecoveryTestCreateDirectoryLink(linkedRoot, target);
+	if (!linkCreated) {
+		MAD_NEED(NO, @"a disposable directory symbolic link/junction could not be created on this host");
+	} else {
+		MADDocumentRecoveryStore *linkStore = [[[MADDocumentRecoveryStore alloc] initWithDirectory: linkedRoot] autorelease];
+		NSError *linkError = nil;
+		MADRecoverySession *linkSession = [linkStore beginSessionForDocumentURL:nil name:@"Unsafe Link" baseDigest:nil error:&linkError];
+		MAD_PASS(linkSession == nil && linkError != nil,
+				 "beginning a session through a symbolic-link/reparse recovery root fails with an error");
+		MAD_PASS([manager fileExistsAtPath:targetSentinel.path] &&
+				 [[NSData dataWithContentsOfURL:targetSentinel] isEqualToData:sentinel],
+				 "the recovery-root link target sentinel is unchanged");
+#if !defined(_WIN32)
+		struct stat info;
+		MAD_PASS(lstat(target.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0755,
+				 "the recovery-root link target permissions are unchanged");
+#endif
+		[manager removeItemAtURL:linkedRoot error:NULL];
+	}
+
+	// A recognized session-shaped directory that is a symbolic link/reparse
+	// point must not be followed or hardened; preparation fails and retry works
+	// after removing only the link itself.
+	NSURL *root = [parent URLByAppendingPathComponent:@"real-root" isDirectory:YES];
+	MAD_PASS([manager createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "the real recovery root exists");
+	NSURL *linkedSessionTarget = [parent URLByAppendingPathComponent:@"linked-session-target" isDirectory:YES];
+	MAD_PASS([manager createDirectoryAtURL:linkedSessionTarget withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "the linked session target exists");
+	MAD_PASS([archive writeToURL:[linkedSessionTarget URLByAppendingPathComponent:@"checkpoint-1.mad"] atomically:YES],
+			 "the linked target looks like a recovery session");
+#if !defined(_WIN32)
+	MAD_PASS(chmod(root.path.fileSystemRepresentation, 0755) == 0 &&
+			 chmod(linkedSessionTarget.path.fileSystemRepresentation, 0755) == 0,
+			 "the root and linked target start permissive");
+#endif
+	NSURL *sessionLink = [root URLByAppendingPathComponent:[[NSUUID UUID] UUIDString] isDirectory:YES];
+	NSString *sessionID = sessionLink.lastPathComponent;
+	if (!MADRecoveryTestCreateDirectoryLink(sessionLink, linkedSessionTarget)) {
+		MAD_NEED(NO, @"a disposable session-shaped directory link could not be created on this host");
+	} else {
+		MADDocumentRecoveryStore *linkedChildStore = [[[MADDocumentRecoveryStore alloc] initWithDirectory: root] autorelease];
+		NSError *linkedError = nil;
+		MADRecoverySession *linkedSession = [linkedChildStore beginSessionForDocumentURL:nil name:@"Unsafe Child" baseDigest:nil error:&linkedError];
+		MAD_PASS(linkedSession == nil && linkedError != nil,
+				 "a session-shaped link under the recovery root refuses preparation with an error");
+		MAD_PASS([[NSData dataWithContentsOfURL:[linkedSessionTarget URLByAppendingPathComponent:@"checkpoint-1.mad"]] isEqualToData:archive],
+				 "the session-shaped link target checkpoint bytes are unchanged");
+#if !defined(_WIN32)
+		struct stat info;
+		MAD_PASS(lstat(linkedSessionTarget.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0755 &&
+				 lstat(root.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0700,
+				 "only the recovery root is hardened; the link target retains its permissions");
+#endif
+		[manager removeItemAtURL:sessionLink error:NULL];
+		MADDocumentRecoveryStore *retryStore = [[[MADDocumentRecoveryStore alloc] initWithDirectory: root] autorelease];
+		MADRecoverySession *retrySession = [retryStore beginSessionForDocumentURL:nil name:@"After Link" baseDigest:nil error:NULL];
+		MAD_PASS(retrySession != nil, "a fresh session starts after removing the unsafe session-shaped link");
+		MAD_PASS(![retrySession.sessionID isEqualToString:sessionID],
+				 "the new session does not reuse the removed link name");
+	}
+	[manager removeItemAtURL:parent error:NULL];
+}
+
+static void testMissingRecoveryChainIsPrivateFromCreation(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *parent = MADRecoveryTestDirectory();
+	MAD_PASS([manager createDirectoryAtURL:parent withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "the missing-chain fixture parent exists");
+#if !defined(_WIN32)
+	MAD_PASS(chmod(parent.path.fileSystemRepresentation, 0755) == 0, "the existing fixture parent is permissive");
+#endif
+	NSURL *root = [[parent URLByAppendingPathComponent:@"missing-a" isDirectory:YES]
+				   URLByAppendingPathComponent:@"missing-b" isDirectory:YES];
+	root = [root URLByAppendingPathComponent:@"recovery" isDirectory:YES];
+	MADDocumentRecoveryStore *store = [[[MADDocumentRecoveryStore alloc] initWithDirectory: root] autorelease];
+	MADRecoverySession *session = [store beginSessionForDocumentURL:nil name:@"Chain" baseDigest:nil error:NULL];
+	MAD_PASS(session != nil, "a session starts by creating a missing recovery chain");
+#if !defined(_WIN32)
+	struct stat info;
+	NSURL *a = [parent URLByAppendingPathComponent:@"missing-a" isDirectory:YES];
+	NSURL *b = [a URLByAppendingPathComponent:@"missing-b" isDirectory:YES];
+	MAD_PASS(lstat(parent.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0755,
+			 "the pre-existing parent retains its permissions");
+	MAD_PASS(lstat(a.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0700 &&
+			 lstat(b.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0700) == 0700 &&
+			 lstat(root.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0700,
+			 "every directory created for the missing recovery chain is 0700 from creation");
+#endif
+	MAD_PASS([store discardSession: session error:NULL], "the session on the new chain can be discarded");
+	[manager removeItemAtURL:parent error:NULL];
+}
+
+
+static void testRecoveryOverrideAndConcurrentRootCreation(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	const char *rawOld = getenv("MAD_RECOVERY_DIR");
+	NSString *oldOverride = rawOld != NULL ? [NSString stringWithUTF8String:rawOld] : nil;
+	NSURL *parent = MADRecoveryTestDirectory();
+	MAD_PASS([manager createDirectoryAtURL:parent withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "the override fixture parent exists");
+	NSURL *overrideRoot = [parent URLByAppendingPathComponent:@"override-root" isDirectory:YES];
+	NSURL *unrelated = [overrideRoot URLByAppendingPathComponent:@"unrelated" isDirectory:YES];
+	MAD_PASS([manager createDirectoryAtURL:unrelated withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "the override root has an unrelated sibling directory");
+	NSData *sentinel = [@"override-keep" dataUsingEncoding:NSUTF8StringEncoding];
+	NSURL *sentinelURL = [unrelated URLByAppendingPathComponent:@"keep.txt"];
+	MAD_PASS([sentinel writeToURL:sentinelURL options:0 error:NULL], "the unrelated override sentinel exists");
+#if !defined(_WIN32)
+	MAD_PASS(chmod(overrideRoot.path.fileSystemRepresentation, 0755) == 0 &&
+			 chmod(unrelated.path.fileSystemRepresentation, 0755) == 0,
+			 "the override root and unrelated directory start permissive");
+	MAD_PASS(setenv("MAD_RECOVERY_DIR", overrideRoot.path.UTF8String, 1) == 0, "the recovery override is set");
+#else
+	MAD_PASS(_putenv_s("MAD_RECOVERY_DIR", overrideRoot.path.UTF8String) == 0, "the recovery override is set");
+#endif
+	MADDocumentRecoveryStore *overrideStore = [[[MADDocumentRecoveryStore defaultStore] retain] autorelease];
+	MAD_PASS_EQUAL(overrideStore.directory.path, overrideRoot.path, "defaultStore honors MAD_RECOVERY_DIR");
+	MADRecoverySession *overrideSession = [overrideStore beginSessionForDocumentURL:nil name:@"Override" baseDigest:nil error:NULL];
+	MAD_PASS(overrideSession != nil, "a session starts under the override root");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:sentinelURL], sentinel, "the unrelated override sentinel is unchanged");
+#if !defined(_WIN32)
+	struct stat info;
+	MAD_PASS(lstat(overrideRoot.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0700 &&
+			 lstat(unrelated.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0755,
+			 "the override root is hardened while its unrelated child retains 0755");
+	if (oldOverride != nil) setenv("MAD_RECOVERY_DIR", oldOverride.UTF8String, 1);
+	else unsetenv("MAD_RECOVERY_DIR");
+#else
+	if (oldOverride != nil) _putenv_s("MAD_RECOVERY_DIR", oldOverride.UTF8String);
+	else _putenv_s("MAD_RECOVERY_DIR", "");
+#endif
+
+	// Concurrent first sessions on the same missing root: one creates each
+	// component, the others observe EEXIST and validate it without chmod'ing
+	// unrelated or existing objects; every session still starts privately.
+	NSURL *raceParent = MADRecoveryTestDirectory();
+	MAD_PASS([manager createDirectoryAtURL:raceParent withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "the concurrent-root fixture parent exists");
+#if !defined(_WIN32)
+	MAD_PASS(chmod(raceParent.path.fileSystemRepresentation, 0755) == 0, "the concurrent fixture parent is permissive");
+#endif
+	NSURL *raceRoot = [raceParent URLByAppendingPathComponent:@"concurrent-root" isDirectory:YES];
+	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+	dispatch_group_t group = dispatch_group_create();
+	__block NSInteger started = 0;
+	__block NSMutableArray *ids = [NSMutableArray array];
+	for (NSUInteger i = 0; i < 4; i++) {
+		dispatch_group_async(group, queue, ^{
+			MADDocumentRecoveryStore *store = [[[MADDocumentRecoveryStore alloc] initWithDirectory: raceRoot] autorelease];
+			NSError *error = nil;
+			MADRecoverySession *session = [store beginSessionForDocumentURL:nil name:@"Concurrent" baseDigest:nil error:&error];
+			if (session != nil) {
+				@synchronized (ids) {
+					started++;
+					[ids addObject:session.sessionID];
+				}
+			}
+		});
+	}
+	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+#if !OS_OBJECT_USE_OBJC
+	dispatch_release(group);
+#endif
+	MAD_PASS(started == 4 && ids.count == 4, "all concurrent first sessions start (%ld of 4)",
+			 (long)started);
+#if !defined(_WIN32)
+	struct stat raceInfo;
+	MAD_PASS(lstat(raceParent.path.fileSystemRepresentation, &raceInfo) == 0 && (raceInfo.st_mode & 0777) == 0755,
+			 "the existing concurrent fixture parent retains 0755");
+	MAD_PASS(lstat(raceRoot.path.fileSystemRepresentation, &raceInfo) == 0 && (raceInfo.st_mode & 0777) == 0700,
+			 "the concurrently created recovery root is 0700");
+#endif
+	[manager removeItemAtURL:parent error:NULL];
+	[manager removeItemAtURL:raceParent error:NULL];
+}
+
+
+static void testRecoveryRootReplacementRefusesCheckpointAndRetry(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSData *archive = MADRecoveryFixtureBytes();
+	MAD_NEED(archive.length > 0, @"CLI/Fixtures/London.portable.mad is missing (it is checked in)");
+	if (archive.length == 0) return;
+	NSURL *parent = MADRecoveryTestDirectory();
+	MAD_PASS([manager createDirectoryAtURL:parent withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "the root-replacement fixture parent exists");
+	NSURL *root = [parent URLByAppendingPathComponent:@"real-root" isDirectory:YES];
+	MADDocumentRecoveryStore *store = [[[MADDocumentRecoveryStore alloc] initWithDirectory: root] autorelease];
+	MADRecoverySession *session = [store beginSessionForDocumentURL:nil name:@"Replacement" baseDigest:nil error:NULL];
+	MAD_PASS(session != nil, "the replacement fixture session starts");
+	MADRecoveryTestDocument *document = [[[MADRecoveryTestDocument alloc] init] autorelease];
+	document.bytes = archive;
+	MAD_PASS([store checkpointDocument: document session: session revision: 1 dirty: YES error:NULL],
+			 "the first checkpoint is committed");
+	NSURL *sessionDirectory = [root URLByAppendingPathComponent: session.sessionID isDirectory:YES];
+	NSURL *firstCheckpoint = [sessionDirectory URLByAppendingPathComponent:@"checkpoint-1.mad"];
+	NSData *firstBytes = [NSData dataWithContentsOfURL:firstCheckpoint];
+	MAD_PASS(firstBytes != nil, "a first checkpoint can be read before the root replacement");
+
+	NSURL *aside = [parent URLByAppendingPathComponent:@"real-root-aside" isDirectory:YES];
+	MAD_PASS([manager moveItemAtURL:root toURL:aside error:NULL], "the real recovery root is moved aside");
+	NSURL *target = [parent URLByAppendingPathComponent:@"replacement-target" isDirectory:YES];
+	MAD_PASS([manager createDirectoryAtURL:target withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "the replacement link target exists");
+	NSData *targetSentinel = [@"replacement-target-keep" dataUsingEncoding:NSUTF8StringEncoding];
+	NSURL *targetSentinelURL = [target URLByAppendingPathComponent:@"keep.txt"];
+	MAD_PASS([targetSentinel writeToURL:targetSentinelURL options:0 error:NULL], "the replacement target sentinel exists");
+#if !defined(_WIN32)
+	MAD_PASS(chmod(aside.path.fileSystemRepresentation, 0755) == 0 &&
+			 chmod(target.path.fileSystemRepresentation, 0755) == 0,
+			 "the real root and replacement target start permissive");
+#endif
+	if (!MADRecoveryTestCreateDirectoryLink(root, target)) {
+		MAD_NEED(NO, @"a replacement directory symbolic link/junction could not be created on this host");
+		[manager removeItemAtURL:aside error:NULL];
+		[manager removeItemAtURL:parent error:NULL];
+		return;
+	}
+	NSError *replaceError = nil;
+	MAD_PASS(![store checkpointDocument: document session: session revision: 2 dirty: YES error:&replaceError] &&
+			 replaceError != nil,
+			 "writing a checkpoint through a root replaced by a link/reparse point fails meaningfully");
+	NSURL *escapedSession = [target URLByAppendingPathComponent: session.sessionID isDirectory:YES];
+	MAD_PASS(![manager fileExistsAtPath:escapedSession.path],
+			 "no session directory or checkpoint is created in the link target");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:targetSentinelURL], targetSentinel,
+				   "the link target sentinel bytes are unchanged");
+	NSURL *asideCheckpoint = [[aside URLByAppendingPathComponent: session.sessionID isDirectory:YES]
+		URLByAppendingPathComponent: @"checkpoint-1.mad"];
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:asideCheckpoint], firstBytes,
+				   "the real session checkpoint remains unchanged while the root is unsafe");
+	[manager removeItemAtURL:root error:NULL];
+	MAD_PASS([manager moveItemAtURL:aside toURL:root error:NULL], "the real recovery root is restored");
+	NSError *retryError = nil;
+	MAD_PASS([store checkpointDocument: document session: session revision: 2 dirty: YES error:&retryError],
+			 "checkpoint succeeds after the real root is restored: %s",
+			 retryError ? retryError.localizedDescription.UTF8String : "none");
+	MAD_PASS([store sessionsWithError:NULL].firstObject.revision == 2,
+			 "the retried checkpoint is listed at the new revision");
+	[manager removeItemAtURL:parent error:NULL];
 }
 
 MAD_TEST_MAIN("MADDocumentRecoveryStoreTests",

@@ -38,6 +38,7 @@
 #import <MADFoundation/MADURLFactory.h>
 #import <MADFileManager/MADFileCoordinatorDelegate.h>
 #import <MADFileManager/MADLocalFileCoordinator.h>
+#include <dispatch/dispatch.h>
 
 // Implemented but not declared in the header.
 @interface MADLocalFileCoordinator (TestAccess)
@@ -426,6 +427,77 @@ static void testRenameReportsTheOldURLRemovedAndTheNewURLInserted(void) {
 	MADCoordinatorEndTest();
 }
 
+
+static void testCreateURLWithNameCreatesAndRefusesExisting(void) {
+	MADCoordinatorBeginTest();
+	NSFileManager *manager = [NSFileManager defaultManager];
+	MADLocalFileCoordinator *coordinator = MADCoordinator();
+	MADRecordingFileCoordinatorDelegate *delegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
+	coordinator.delegate = delegate;
+	NSURL *expected = MADCoordinatorDocumentURLForName(@"Created");
+
+	[coordinator createURLWithName:@"Created" extention:gExtensionName fileGroup:[MADApplication groupIdentifier]];
+	MAD_PASS([delegate waitForRecordWithTimeout:10.0], "the create operation reports");
+	MAD_PASS(delegate.updateCount == 1 && delegate.failureCount == 0 &&
+			 [delegate.lastInsertedURLs containsObject:expected] &&
+			 [manager fileExistsAtPath:expected.path],
+			 "creating a fresh document URL creates the file and reports it inserted");
+	[delegate release];
+
+	NSData *sentinel = [@"created-file-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PASS([sentinel writeToURL:expected options:0 error:NULL], "an intervening sentinel occupies the chosen URL");
+	MADRecordingFileCoordinatorDelegate *refusingDelegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
+	coordinator.delegate = refusingDelegate;
+	[coordinator createURLWithName:@"Created" extention:gExtensionName fileGroup:[MADApplication groupIdentifier]];
+	MAD_PASS([refusingDelegate waitForRecordWithTimeout:10.0], "the refused create is reported");
+	MAD_PASS(refusingDelegate.failureCount == 1 && refusingDelegate.lastFailureError != nil,
+			 "creating an existing document URL reports a failure");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:expected], sentinel, "the intervening sentinel bytes are preserved");
+	[refusingDelegate release];
+	[manager removeItemAtURL:expected error:NULL];
+
+	MADRecordingFileCoordinatorDelegate *retryDelegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
+	coordinator.delegate = retryDelegate;
+	[coordinator createURLWithName:@"Created" extention:gExtensionName fileGroup:[MADApplication groupIdentifier]];
+	MAD_PASS([retryDelegate waitForRecordWithTimeout:10.0], "the retry create reports");
+	MAD_PASS(retryDelegate.updateCount == 1 && [manager fileExistsAtPath:expected.path],
+			 "removing the blocker allows a successful retry at the same URL");
+	[retryDelegate release];
+
+	// Concurrent requests for the same name: one wins and the other is refused
+	// without overwriting the winner.
+	MADLocalFileCoordinator *firstCoordinator = MADCoordinator();
+	MADLocalFileCoordinator *secondCoordinator = MADCoordinator();
+	MADRecordingFileCoordinatorDelegate *firstDelegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
+	MADRecordingFileCoordinatorDelegate *secondDelegate = [[MADRecordingFileCoordinatorDelegate alloc] init];
+	firstCoordinator.delegate = firstDelegate;
+	secondCoordinator.delegate = secondDelegate;
+	NSURL *raceURL = MADCoordinatorDocumentURLForName(@"RaceCreate");
+	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+	dispatch_group_t group = dispatch_group_create();
+	dispatch_group_async(group, queue, ^{
+		[firstCoordinator createURLWithName:@"RaceCreate" extention:gExtensionName fileGroup:[MADApplication groupIdentifier]];
+	});
+	dispatch_group_async(group, queue, ^{
+		[secondCoordinator createURLWithName:@"RaceCreate" extention:gExtensionName fileGroup:[MADApplication groupIdentifier]];
+	});
+	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+#if !OS_OBJECT_USE_OBJC
+	dispatch_release(group);
+#endif
+	BOOL firstFinished = [firstDelegate waitForRecordWithTimeout:10.0];
+	BOOL secondFinished = [secondDelegate waitForRecordWithTimeout:10.0];
+	NSInteger wins = (firstDelegate.updateCount == 1 ? 1 : 0) + (secondDelegate.updateCount == 1 ? 1 : 0);
+	NSInteger refusals = (firstDelegate.failureCount == 1 ? 1 : 0) + (secondDelegate.failureCount == 1 ? 1 : 0);
+	MAD_PASS(firstFinished && secondFinished && wins == 1 && refusals == 1 &&
+			 [manager fileExistsAtPath:raceURL.path],
+			 "concurrent creates for one name have exactly one winner and one refusal (%ld wins, %ld refusals)",
+			 (long)wins, (long)refusals);
+	[firstDelegate release];
+	[secondDelegate release];
+	MADCoordinatorEndTest();
+}
+
 MAD_TEST_MAIN("MADLocalFileCoordinatorTests",
 	MAD_TEST(testInitTargetsTheGroupDocumentsDirectory),
 	MAD_TEST(testDocumentsDirectorySetterIsHonored),
@@ -438,4 +510,5 @@ MAD_TEST_MAIN("MADLocalFileCoordinatorTests",
 	MAD_TEST(testRemoveReportsTheURLAsRemoved),
 	MAD_TEST(testRemoveOfAMissingFileReportsAFailure),
 	MAD_TEST(testDuplicateReportsTheCopyAsInserted),
-	MAD_TEST(testRenameReportsTheOldURLRemovedAndTheNewURLInserted));
+	MAD_TEST(testRenameReportsTheOldURLRemovedAndTheNewURLInserted),
+	MAD_TEST(testCreateURLWithNameCreatesAndRefusesExisting));

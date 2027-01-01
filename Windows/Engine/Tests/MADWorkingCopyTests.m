@@ -205,27 +205,56 @@ static void testArchiveExtractionIsOwnerPrivateRegardlessOfMemberModes(void) {
 static void testRecoveryHardeningKeepsPriorSessions(void) {
 	NSFileManager *manager = [NSFileManager defaultManager];
 	NSURL *root = uniqueTempDirectory(@"mad-workcopy-recovery");
-	NSURL *priorSession = [root URLByAppendingPathComponent:@"prior-session" isDirectory:YES];
+	NSString *priorID = [[NSUUID UUID] UUIDString];
+	NSURL *priorSession = [root URLByAppendingPathComponent:priorID isDirectory:YES];
 	MAD_PASS([manager createDirectoryAtPath:priorSession.path withIntermediateDirectories:NO attributes:nil error:NULL],
-			 "a prior session directory exists");
+			 "a prior UUID recovery session directory exists");
 	NSURL *priorCheckpoint = [priorSession URLByAppendingPathComponent:@"checkpoint-1.mad"];
 	NSData *marker = [@"prior-unsaved-work" dataUsingEncoding:NSUTF8StringEncoding];
 	MAD_PASS([marker writeToURL:priorCheckpoint options:0 error:NULL], "a prior checkpoint exists");
+	// Unrelated siblings, nested directories and an unrelated UUID-named
+	// directory without recovery artifacts must retain their permissions and
+	// bytes; only recognized direct MAD session directories are hardened.
+	NSURL *unrelated = [root URLByAppendingPathComponent:@"unrelated-sibling" isDirectory:YES];
+	NSURL *nested = [unrelated URLByAppendingPathComponent:@"nested" isDirectory:YES];
+	NSURL *stranger = [root URLByAppendingPathComponent:[[NSUUID UUID] UUIDString] isDirectory:YES];
+	MAD_PASS([manager createDirectoryAtPath:nested.path withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "unrelated nested directories exist");
+	MAD_PASS([manager createDirectoryAtPath:stranger.path withIntermediateDirectories:NO attributes:nil error:NULL],
+			 "an unrelated UUID-named directory exists");
+	NSData *unrelatedSentinel = [@"unrelated-keep" dataUsingEncoding:NSUTF8StringEncoding];
+	NSURL *unrelatedFile = [nested URLByAppendingPathComponent:@"keep.txt"];
+	NSURL *strangerFile = [stranger URLByAppendingPathComponent:@"keep.txt"];
+	MAD_PASS([unrelatedSentinel writeToURL:unrelatedFile options:0 error:NULL] &&
+			 [unrelatedSentinel writeToURL:strangerFile options:0 error:NULL],
+			 "unrelated sentinel files exist");
 #if !defined(_WIN32)
 	MAD_PASS(chmod(root.path.fileSystemRepresentation, 0755) == 0, "the recovery root starts permissive");
 	MAD_PASS(chmod(priorSession.path.fileSystemRepresentation, 0755) == 0, "the prior session starts permissive");
+	MAD_PASS(chmod(unrelated.path.fileSystemRepresentation, 0755) == 0 &&
+			 chmod(nested.path.fileSystemRepresentation, 0755) == 0 &&
+			 chmod(stranger.path.fileSystemRepresentation, 0755) == 0,
+			 "unrelated directories start permissive");
 #endif
 	MADDocumentRecoveryStore *store = [[MADDocumentRecoveryStore alloc] initWithDirectory:root];
 	MADRecoverySession *session = [store beginSessionForDocumentURL:nil name:@"New" baseDigest:@"" error:NULL];
 	MAD_PASS(session != nil, "a new recovery session begins on the existing root");
 	MAD_PASS([manager fileExistsAtPath:priorCheckpoint.path], "the prior session checkpoint survives hardening");
 	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:priorCheckpoint], marker, "the prior checkpoint bytes are unchanged");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:unrelatedFile], unrelatedSentinel, "the unrelated nested sentinel is unchanged");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:strangerFile], unrelatedSentinel, "the unrelated UUID-directory sentinel is unchanged");
 #if !defined(_WIN32)
 	struct stat info;
 	MAD_PASS(lstat(root.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0700,
 			 "the existing recovery root is tightened to 0700");
 	MAD_PASS(lstat(priorSession.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0700,
-			 "the existing session directory is tightened to 0700 without removal");
+			 "the existing recognized session directory is tightened to 0700 without removal");
+	MAD_PASS(lstat([root URLByAppendingPathComponent:session.sessionID isDirectory:YES].path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0700,
+			 "the new session directory is created 0700");
+	MAD_PASS(lstat(unrelated.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0755 &&
+			 lstat(nested.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0755 &&
+			 lstat(stranger.path.fileSystemRepresentation, &info) == 0 && (info.st_mode & 0777) == 0755,
+			 "unrelated sibling, nested and UUID-named directories retain 0755");
 #endif
 	[store release];
 	[manager removeItemAtPath:root.path error:NULL];

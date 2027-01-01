@@ -70,12 +70,12 @@ BOOL MADWinOwnerIsCurrentUser(PSID _Nullable owner, const MADWinIdentity *identi
 BOOL MADWinSidIsAllowed(PSID _Nullable sid, const MADWinIdentity *identity);
 
 /// YES when the SID is a trusted principal, or when it is the OWNER RIGHTS
-/// (S-1-3-4) SID, the object's verified owner passes the caller's existing
-/// acceptable-owner policy (current user, the user's default owner, or
-/// Administrators for an administrator-member token), and the caller's policy
-/// admits OWNER RIGHTS.  OWNER RIGHTS denotes the object's verified owner, not
-/// an unconditionally allowed principal: a foreign owner or a policy that does
-/// not admit OWNER RIGHTS still refuses it.
+/// (S-1-3-4) SID, the object's verified owner is the current user, and the
+/// caller's policy admits OWNER RIGHTS.  The OWNER RIGHTS exception never
+/// accepts an Administrators-owned object (even for an administrator-member
+/// token), a foreign owner, or a policy that does not admit OWNER RIGHTS; it
+/// is never equated with the caller or allow-listed unconditionally.  Existing
+/// explicit SYSTEM/Administrators grants remain governed by MADWinSidIsAllowed.
 BOOL MADWinSidIsAllowedForOwner(PSID _Nullable sid,
 								PSID _Nullable verifiedOwner,
 								const MADWinIdentity *identity,
@@ -94,11 +94,6 @@ wchar_t * _Nullable MADWinCopyLocalAppDataPath(void);
 /// Creates a new directory with the owner-private protected security
 /// descriptor below.  Fails if the path already exists or cannot be created.
 BOOL MADWinCreatePrivateDirectory(NSString *path, NSError * _Nullable * _Nullable error);
-
-/// Replaces an existing directory's DACL with the protected owner-private DACL
-/// (owner unchanged), for hardening recovery directories without stranding
-/// their contents.  Refuses reparse points and non-directories.
-BOOL MADWinHardenPrivateDirectory(NSString *path, NSError * _Nullable * _Nullable error);
 
 /// Creates an owner-private security descriptor (owner/group = the current
 /// user; protected DACL granting only the current user, SYSTEM and

@@ -74,29 +74,35 @@
 			return;
 		}
 
-		// !!!: Do an extra check to hanle the case of upgrades.
-		BOOL isDirectory;
-		NSString *path = destination.path;
-		if (path != nil && path.length > 0) {
-			installed = [[NSFileManager defaultManager] fileExistsAtPath: path
-															 isDirectory: &isDirectory];
-			
-			if (self.cancelled) {
-				return [self finish];
+		if (self.cancelled) {
+			return [self finish];
+		}
+		// Claim the exact first-run path without replacing an existing document:
+		// an existing file (including one created after any earlier check) is
+		// treated as already installed and left byte-for-byte unchanged.  A new
+		// reservation is an owner-private file that is filled with the sample
+		// bytes immediately and removed only on failure.
+		NSError *reserveError = nil;
+		NSURL *reserved = [MADURLFactory reserveFileURLForDesiredURL:destination error:&reserveError];
+		if (reserved != nil) {
+			NSDataAsset *sampleDoc = [[NSDataAsset alloc] initWithName:_filename];
+			NSData *sample = sampleDoc.data;
+			NSError *writeError = nil;
+			BOOL wrote = sample != nil && [sample writeToURL:reserved options:0 error:&writeError];
+			if (!wrote) {
+				[[NSFileManager defaultManager] removeItemAtURL:reserved error:NULL];
+				os_log_error(GetDesignerLog(), "%s: %@", __PRETTY_FUNCTION__, writeError ?: @"sample document data unavailable");
 			}
-			
-			if (!installed) {
-				NSError *error;
-				NSDataAsset *sampleDoc = [[NSDataAsset alloc] initWithName:_filename];
-				installed = [sampleDoc.data writeToURL:destination options:NSDataWritingAtomic error:&error];
-				if (!installed && error != nil) {
-					os_log_error(GetDesignerLog(), "%s: %@", __PRETTY_FUNCTION__, error);
-				}
-				_sampleDocumentInstalled = installed ? true : false;
-			} else {
-				_sampleDocumentInstalled = true;
-			}
+			installed = wrote;
+			_sampleDocumentInstalled = wrote ? true : false;
 			[[NSUserDefaults standardUserDefaults] setBool:installed forKey:_installFlag];
+		} else if ([reserveError.domain isEqualToString:MADURLFactoryErrorDomain] &&
+				   reserveError.code == MADURLFactoryErrorAlreadyExists) {
+			installed = YES;
+			_sampleDocumentInstalled = true;
+			[[NSUserDefaults standardUserDefaults] setBool:installed forKey:_installFlag];
+		} else {
+			os_log_error(GetDesignerLog(), "%s: %@", __PRETTY_FUNCTION__, reserveError);
 		}
 	}
 	[self finish];
