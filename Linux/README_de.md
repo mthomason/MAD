@@ -120,7 +120,7 @@ berühren:
   seine Header als `<MAD/Foo.h>` abflacht), plus vier Library-Header-Shims
   (`<MADSqlite3/sqlite3.h>`, `<MADTds/sybdb.h>`, das MADTdsClient-Umbrella,
   `<MADPostgres/libpq-fe.h>`);
-* einen Prelude-Header (`Compat/MADCompat.h`) mit den Plattformlücken, die
+* einen Prelude-Header (`GNUstepCompat/Linux/MADCompat.h`) mit den Plattformlücken, die
   Makros oder Typedefs sind (siehe die Liste unten);
 * Whole-Archive-Linking, Apples `-ObjC`, ohne das die Kategorien der Frameworks
   stillschweigend aus den statischen Archiven fallen;
@@ -169,7 +169,7 @@ und nichts in `MAD`.
 
 ## Die Compat-Shims sind ein eigenes Archiv — und warum
 
-Jedes Framework-Archiv bettete früher `Compat/*.m` ein. Das machte das
+Jedes Framework-Archiv bettete früher `GNUstepCompat/*/*.m` ein. Das machte das
 Whole-Archive zweier solcher Archive zu einem Duplicate-Symbol-Fehler, weshalb
 genau eine Kategorie (`MADQuery+Sqlite3`) von Hand in `libmad.a` kompiliert worden
 war. Die CLI entdeckte die Kosten dieser Anordnung: `mad refresh` gegen ein
@@ -215,7 +215,7 @@ seine Kategorien zur Laufzeit stillschweigend nicht vorhanden.
   unter GNUstep (gemessen am 2026-10-06 — der frühere Bericht der Probe, dass
   weder diese Methode noch `+unarchiveTopLevelObjectWithData:error:` existiere,
   stammte von einem Branch, den der strikte nil-Archivpfad nie erreichte, sodass
-  nur Letzteres je zutraf). Letztere existiert nicht und wird in `Compat/` über
+  nur Letzteres je zutraf). Letztere existiert nicht und wird in `GNUstepCompat/Common/` über
   `+unarchiveObjectWithData:` als Shim bereitgestellt.
 * **`-localizedCaseInsensitiveCompare:` ist unter GNUstep case-sensitiv** — nicht
   mehr tragend (behoben am 2026-10-25). Die SQLite-Sortierung, die
@@ -268,15 +268,14 @@ seine Kategorien zur Laufzeit stillschweigend nicht vorhanden.
   außerhalb von Apple nichts zu koordinieren gibt), der sicherheitsbezogene
   Zugriff von NSURL und `-fileSystemRepresentation`, die
   `-options:error:`-Leser von NSData und ihre Konstanten,
-  `-decodeTopLevelObjectOfClasses:forKey:error:` auf NSCoder,
   `-registerUndoWithTarget:handler:` auf NSUndoManager,
   `+propertyListWithStream:options:format:error:` (ein Stub, der nil zurückgibt,
   der Stream wird nie gelesen — die Compat-Kategorie liest den Stream und
   delegiert an `+propertyListWithData:`; damit läuft `-loadFromCacheWithUrl:` von
   MADDataTable unter Linux und wird auf beiden Plattformen geprüft), die
   `CG*Value`-Schreibweisen von NSValue, die Makros `CF_ENUM`/`CFAvailability`,
-  die CFNumber-Extraktionsaufrufe (ein Compat-`CoreFoundation/CFNumber.h`),
-  `copyfile(3)` in POSIX, `htonll`, die MacTypes-Skalare (`Float64`,
+  die CFNumber-Extraktionsaufrufe (ein `CoreFoundation/CFNumber.h`),
+  `htonll`, die MacTypes-Skalare (`Float64`,
   `SInt32`…`UInt64`, `Boolean`), `NS_RETURNS_INNER_POINTER`, die Schreibweise
   `__nullable`, `NSOperation.qualityOfService`, `NSDataWritingFileProtection*`,
   `containerURLForSecurityApplicationGroupIdentifier:` (fehlt — der Grund, warum

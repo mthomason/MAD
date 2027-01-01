@@ -71,7 +71,7 @@ Das `build.bat` der Toolchain muss aus der Entwicklerumgebung `vcvars64` laufen,
 1. **Voraussetzungsprüfung** — Clang 20.1.8, lld, CMake, Ninja, MSYS2, git, curl, tar, `llvm-lib`, VS 2026, das Windows SDK, NASM.
 2. **Idempotenter Toolchain-Bootstrap** — `Engine/toolchain/bootstrap.ps1` klont den festgeschriebenen Treiber, wendet die beiden Patchdateien an und baut GNUstep aus dem Quellcode nach `C:\GNUstep` (konfigurierbar; ~20–30 min beim ersten Lauf).
 3. **SQLite-Bibliotheksbuild** — die Amalgamation 3.53.3 aus `Engine/libraries.conf` herunterladen, ihre sha256 prüfen, entpacken, `sqlite3.c` mit der Optionsliste aus `Compressor/sqlite3.xcconfig` kompilieren und mit `llvm-lib` in ein COFF-`sqlite3.lib` archivieren.
-4. **Framework-Build** — MADDataStructures, MADFoundation, MADAPI und MADSqlite3 kompilieren (plus die Shims in `Engine/Compat`).
+4. **Framework-Build** — MADDataStructures, MADFoundation, MADAPI und MADSqlite3 kompilieren (plus die Shims in `GNUstepCompat`).
 5. **Test-Build** — ein Programm pro portierter Testdatei kompilieren und linken (plus den Smoke-Test).
 6. **Testlauf** — den Smoke-Test und jede Suite ausführen; bei jedem Fehlschlag mit Nicht-Null beenden.
 
@@ -97,7 +97,7 @@ Der gehostete Windows-Job führt die .NET-Suiten gegen das in `.github/workflows
 | MADAPI | 8 von 11 | die drei Verbindungs-View-Controller (`MADConnectionViewController`, `MADConnectionSQLGenericViewController`) — UIKit, nicht headless. Kein eigenes Deliverable von Phase 2b; die transitive Abhängigkeit von MADSqlite3. |
 | MADSqlite3 | alle 26 | fünf verwaiste `.m`-Dateien, die auch nicht im Xcode-Target sind (benannt in `Engine/cmake/MADSqlite3Sources.cmake`) |
 
-`Windows/Engine/Compat/` ist eine Kopie von `Linux/Compat`, für Windows angepasst:
+Die Headless-Kompatibilitäts-Shims liegen im gemeinsamen `GNUstepCompat/`-Baum: `Common/` wird von beiden Headless-Builds kompiliert, `Linux/` und `Windows/` sind kleine Overlays, und `GNUstepCompat/sources.txt` ist die eine Inventur, die beide Builds lesen. Die Windows-spezifischen Teile sind:
 
 * **`syslog.h`** — No-op-`syslog()` und die `LOG_*`-Konstanten für den Nicht-Apple-Zweig von `madlog` (`madlog.h` schließt `<syslog.h>` ein, wenn `__APPLE__` nicht definiert ist).
 * **`pthread.h`** — `pthread_mutex_t` (rekursiv) über einer Windows-`CRITICAL_SECTION` für die Zustandssperre von `MADOperation.m`.
@@ -149,8 +149,8 @@ Phase 3a baut die übrigen headless Frameworks, die C-Bibliotheken des `.mad`-Co
 
 ### 6b.1 Die beiden Windows-only-Laufzeitbehebungen (Phase 3a final)
 
-* **`write --reproducible` (das 116-Byte-Speicherlesen).** Das `open`/`read` des Archiv-Writers ging über `Windows/Engine/Compat/unistd.h`, dessen `open` auf die UCRT `_open` abbildete — die standardmäßig im *Text*-Modus arbeitet. Ein SQLite-Speicher enthält bei Offset 116 ein `0x1A`-Byte (Ctrl-Z); `_read` im Textmodus stoppt dort als EOF, also sah der Writer 116 von 663552 Bytes und gab ein 518-Byte-Archiv aus. Der Shim ORiert jetzt `_O_BINARY` in die Flags, sodass `open`/`read` das POSIX-Verhalten byteweise haben. Auf den Windows-Shim begrenzt; die Apple-/Linux-Bytes sind unverändert. Festgelegt durch `MADArchiveManagerTests` (5 Tests, 0 Bedarfe).
-* **Wiederholter `export` in einem Benutzer (die `.mdcache`-Umbenennung).** Die Zeilen-Cache-`.mdcache` ist ein Plist, das über `NSInputStream` gelesen und dann atomar neu geschrieben wird. `Compat/NSPropertyListSerialization+Stream.m` öffnete den bereits offenen Stream ein zweites Mal; GNUsteps win32-`GSFileInputStream -open` ruft jedes Mal `CreateFileW` (`FILE_SHARE_READ`) auf und überschreibt `_loopID`, wodurch das erste Handle leckt. Dieses Handle blockierte das spätere `MoveFileEx` über die `.mdcache` (`"being used by another process"`), also scheiterte der zweite Export. Der Shim liest den offenen Stream jetzt, ohne ihn erneut zu öffnen (Apples Vertrag), und zwei Exporte in einem Benutzer gelingen beide.
+* **`write --reproducible` (das 116-Byte-Speicherlesen).** Das `open`/`read` des Archiv-Writers ging über `GNUstepCompat/Windows/unistd.h`, dessen `open` auf die UCRT `_open` abbildete — die standardmäßig im *Text*-Modus arbeitet. Ein SQLite-Speicher enthält bei Offset 116 ein `0x1A`-Byte (Ctrl-Z); `_read` im Textmodus stoppt dort als EOF, also sah der Writer 116 von 663552 Bytes und gab ein 518-Byte-Archiv aus. Der Shim ORiert jetzt `_O_BINARY` in die Flags, sodass `open`/`read` das POSIX-Verhalten byteweise haben. Auf den Windows-Shim begrenzt; die Apple-/Linux-Bytes sind unverändert. Festgelegt durch `MADArchiveManagerTests` (5 Tests, 0 Bedarfe).
+* **Wiederholter `export` in einem Benutzer (die `.mdcache`-Umbenennung).** Die Zeilen-Cache-`.mdcache` ist ein Plist, das über `NSInputStream` gelesen und dann atomar neu geschrieben wird. `GNUstepCompat/Common/NSPropertyListSerialization+Stream.m` öffnete den bereits offenen Stream ein zweites Mal; GNUsteps win32-`GSFileInputStream -open` ruft jedes Mal `CreateFileW` (`FILE_SHARE_READ`) auf und überschreibt `_loopID`, wodurch das erste Handle leckt. Dieses Handle blockierte das spätere `MoveFileEx` über die `.mdcache` (`"being used by another process"`), also scheiterte der zweite Export. Der Shim liest den offenen Stream jetzt, ohne ihn erneut zu öffnen (Apples Vertrag), und zwei Exporte in einem Benutzer gelingen beide.
 
 ### 6b.2 Das Testinventar
 

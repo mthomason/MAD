@@ -410,8 +410,7 @@ ambas as plataformas e as necessidades caíram para 3. O mecanismo está escrito
 os quatro arquivos da §4 (`BDHost`, `MADApplication`, `MADKeyChain`, `MADURLFactory`); a
 limpeza de cabeçalhos autocontidos que o prelúdio costumava encobrir está feita (2026-10-06):
 todo cabeçalho e fonte na compilação Linux importa o que usa, e
-`Linux/Compat/MADCompat.h` está reduzido a uma única lacuna real de plataforma, a propriedade
-`name` de `NSOperation`.
+os shims de compatibilidade compartilhados vivem em `GNUstepCompat/` (`Common/` mais pequenas sobreposições `Linux/` e `Windows/`, com um único inventário `sources.txt` lido por ambos os builds); `GNUstepCompat/Linux/MADCompat.h` acrescenta apenas a sobreposição do Linux (o leitor `-options:error:` de NSData e os auxiliares de ordem de bytes) sobre o `MADCompatCommon.h` compartilhado.
 
 **Status da Fase C (2026-10-06).** A lista de cunhas da §4 está limpa e a compilação não é
 mais um spike: todos os doze frameworks headless da tabela da §3 compilam e vinculam

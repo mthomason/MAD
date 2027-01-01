@@ -63,9 +63,12 @@ Use `#if __APPLE__` for a source guard. Do **not** use `TARGET_OS_*`: GNUstep
 does not define it. Comment what the Apple branch does, so the next reader does
 not have to guess.
 
-Prefer a compat shim before a source guard. `Linux/Compat/` and
-`Windows/Engine/Compat/` mirror each other; when a Linux shim changes, port the
-change to the Windows copy or record why it does not apply.
+Prefer a compat shim before a source guard. Shared shims live once in
+`GNUstepCompat/Common/`; platform differences go in the small
+`GNUstepCompat/Linux/` or `GNUstepCompat/Windows/` overlays (or an explicit
+`#if defined(_WIN32)` in a common source). Both headless builds read the single
+inventory `GNUstepCompat/sources.txt`; run
+`python3 -I scripts/dev/check_gnustep_compat.py` after touching it.
 
 ## 3. Make imports self-contained and case-exact
 
@@ -87,7 +90,7 @@ two routes, and "same directory" only covers one of them:
 - a quoted sibling import, `#import "MADNewThing.h"`;
 - a framework-qualified angle import, `#import <Framework/MADNewThing.h>`,
   through the shim. The only include roots a framework target gets are
-  `$SHIM_DIR` and `Linux/Compat` (tests also `Tests/Support`). A flat
+  `$SHIM_DIR`, `GNUstepCompat/Common`, and `GNUstepCompat/Linux` (tests also `Tests/Support`). A flat
   `<MADNewThing.h>` cannot resolve.
 
 For ten frameworks the shim is one symlink to the source directory. `MAD` and
@@ -149,7 +152,7 @@ first message send, not a warning. The compat shims are one archive,
 - `Linux/AGENTS.md` — the full recipe, hazards, per-target iteration, shims.
 - `Windows/AGENTS.md` — the Windows toolchain, shims, `build.ps1`.
 - `docs/developers/build/linux.md` §4, §5.2, §9; `docs/developers/build/windows.md` §4, §5.
-- `Linux/cmake/`, `Windows/Engine/cmake/`, `Linux/Compat/`, `Windows/Engine/Compat/`.
+- `Linux/cmake/`, `Windows/Engine/cmake/`, `GNUstepCompat/` (`sources.txt`, `Common/`, `Linux/`, `Windows/`).
 - `scripts/dev/check_source_lists.py` — the parity check.
 
 ## Do not

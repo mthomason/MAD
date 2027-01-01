@@ -112,7 +112,7 @@ La compilación de Linux suple lo que le falta a GNUstep sin tocar las fuentes d
   cabeceras como `<MAD/Foo.h>`), más cuatro shims de cabeceras de bibliotecas
   (`<MADSqlite3/sqlite3.h>`, `<MADTds/sybdb.h>`, el paraguas de MADTdsClient,
   `<MADPostgres/libpq-fe.h>`);
-* una cabecera de preludio (`Compat/MADCompat.h`) que lleva las carencias de plataforma que son
+* una cabecera de preludio (`GNUstepCompat/Linux/MADCompat.h`) que lleva las carencias de plataforma que son
   macros o typedefs (véase la lista de abajo);
 * enlace con whole-archive, el `-ObjC` de Apple, sin el cual las categorías de los frameworks
   se descartan silenciosamente de los archivos estáticos;
@@ -154,7 +154,7 @@ Añadir un driver significa una entrada de enlace en `Linux/CMakeLists.txt` y na
 
 ## Los shims de compatibilidad son un archivo propio, y por qué
 
-Cada archivo de framework solía incluir `Compat/*.m`. Eso hacía que aplicar whole-archive a dos
+Cada archivo de framework solía incluir `GNUstepCompat/*/*.m`. Eso hacía que aplicar whole-archive a dos
 de ellos produjera un error de símbolo duplicado, y por eso exactamente una categoría
 (`MADQuery+Sqlite3`) se había compilado a mano en `libmad.a`. La CLI descubrió el
 coste de esa disposición: `mad refresh` contra MySQL en vivo **abortaba** (SIGABRT,
@@ -196,7 +196,7 @@ y sus categorías faltan silenciosamente en tiempo de ejecución.
   (medido el 2026-10-06: el informe anterior de la sonda de que ni eso ni
   `+unarchiveTopLevelObjectWithData:error:` existen venía de una rama a la que el archivo
   estricto nil nunca llegó, así que solo lo segundo fue siempre cierto). Ese
-  no existe y se suple en `Compat/` sobre `+unarchiveObjectWithData:`.
+  no existe y se suple en `GNUstepCompat/Common/` sobre `+unarchiveObjectWithData:`.
 * **`-localizedCaseInsensitiveCompare:` distingue mayúsculas y minúsculas en GNUstep**: ya
   no es fundamental (corregido el 2026-10-25). La colación de SQLite que registra
   MADDatabaseSqlite3 (`compare_string_utf8_localized_asc_collation`),
@@ -241,15 +241,13 @@ y sus categorías faltan silenciosamente en tiempo de ejecución.
   medido; la categoría Compat llama al accesor en la cola dada, no
   habiendo nada con lo que coordinar fuera de Apple), el acceso con ámbito de seguridad de NSURL y
   `-fileSystemRepresentation`, los lectores `-options:error:` de NSData y sus
-  constantes, `-decodeTopLevelObjectOfClasses:forKey:error:` en NSCoder,
-  `-registerUndoWithTarget:handler:` en NSUndoManager,
+  constantes, `-registerUndoWithTarget:handler:` en NSUndoManager,
   `+propertyListWithStream:options:format:error:` (un stub que devuelve nil, con el
   flujo nunca leído: la categoría Compat lee el flujo y delega en
   `+propertyListWithData:`; con ella, `-loadFromCacheWithUrl:` de MADDataTable
   se ejecuta en Linux y se comprueba en ambas plataformas), las grafías `CG*Value` de NSValue,
   las macros `CF_ENUM`/`CFAvailability`, las llamadas de extracción de CFNumber
-  (un `CoreFoundation/CFNumber.h` de compatibilidad), `copyfile(3)` en POSIX,
-  `htonll`, los escalares de MacTypes (`Float64`, `SInt32`…`UInt64`, `Boolean`),
+  (un `CoreFoundation/CFNumber.h` de compatibilidad), `htonll`, los escalares de MacTypes (`Float64`, `SInt32`…`UInt64`, `Boolean`),
   `NS_RETURNS_INNER_POINTER`, la grafía `__nullable`,
   `NSOperation.qualityOfService`, `NSDataWritingFileProtection*`,
   `containerURLForSecurityApplicationGroupIdentifier:` (ausente: la razón por la que
@@ -418,7 +416,7 @@ a través del registro y mantiene la tabla de filas. La cadena de actualización
 protocolo, así que Apple y Linux ejecutan el *mismo* `MADOperationRefresh`: solo una de sus ramas del
 lado del renderizado (el formateador de informes y los gestores de diseño de secciones) está
 `#if __APPLE__`. El usuario eligió esta forma el 2026-10-16 en lugar de un shim de `UIDocument`
-en Compat y de dividir `MADocument` mismo.
+en `GNUstepCompat/Common/` y de dividir `MADocument` mismo.
 
 **El punto de control, desde dentro de la imagen** (Docker Desktop; los documentos están en
 `CLI/Fixtures/`, y su nombre de host `mac` se resuelve aquí al Mac):

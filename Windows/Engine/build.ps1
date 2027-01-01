@@ -54,7 +54,14 @@ Set-StrictMode -Version Latest
 
 $EngineDir = $PSScriptRoot
 $RepoRoot = (Resolve-Path (Join-Path $EngineDir "..\..")).Path
-$CompatDir = Join-Path $EngineDir "Compat"
+# GNUstep compatibility shims live in the shared repo-level GNUstepCompat tree
+# (Common/ compiled by both headless builds plus a small Windows overlay).  The
+# single source inventory GNUstepCompat/sources.txt is read here and by
+# Linux/CMakeLists.txt.
+$GNUstepCompatDir = Join-Path $RepoRoot "GNUstepCompat"
+$CompatCommonDir = Join-Path $GNUstepCompatDir "Common"
+$CompatDir = Join-Path $GNUstepCompatDir "Windows"
+$CompatInventory = Join-Path $GNUstepCompatDir "sources.txt"
 $BuildDir = Join-Path $EngineDir "build"
 $ObjDir = Join-Path $BuildDir "obj"
 $ShimDir = Join-Path $BuildDir "shim"
@@ -1107,7 +1114,7 @@ $commonFlags = @(
 	"-DDEBUG=1",
 	"-Wno-import", "-m64", "-fobjc-runtime=gnustep-2.2", "-fblocks",
 	"-fconstant-string-class=NSConstantString",
-	"-I$CompatDir", "-I$ShimDir", "-I$Sqlite3ShimDir", "-I$GsInclude",
+	"-I$CompatDir", "-I$CompatCommonDir", "-I$ShimDir", "-I$Sqlite3ShimDir", "-I$GsInclude",
 	"-include", "MADCompat.h",
 	"-D__unused=__attribute__((unused))",
 	"-Wno-format-security", "-Wno-unused-command-line-argument",
@@ -1165,6 +1172,35 @@ function New-Shim([string]$framework, [string]$sourceDir) {
 # source of truth).  The files are written as "${SOURCE_DIR}/Name.ext", and
 # MAD's carry a subdirectory ("${SOURCE_DIR}/model/MADModel.m"), so the match
 # keeps the whole relative path (subdirectories included).
+# Reads selected sections of GNUstepCompat/sources.txt (the shared headless
+# compat inventory).  Returns repo-relative-to-GNUstepCompat paths with forward
+# slashes.  A missing source or duplicate registration aborts the build.
+function Get-GNUstepCompatSources([string[]]$Sections) {
+	$wanted = @{}
+	foreach ($section in $Sections) { $wanted[$section] = $true }
+	$current = ""
+	$files = New-Object System.Collections.Generic.List[string]
+	foreach ($raw in (Get-Content $CompatInventory)) {
+		$line = (($raw -split '#', 2))[0].Trim()
+		if ($line -eq "") { continue }
+		if ($line -match '^\[([a-z]+)\]$') {
+			$current = $Matches[1]
+			continue
+		}
+		if (-not $wanted.ContainsKey($current)) { continue }
+		$path = Join-Path $GNUstepCompatDir ($line -replace '/', '\')
+		if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+			throw "GNUstepCompat/sources.txt names a missing source: $line"
+		}
+		$files.Add($line)
+	}
+	$duplicates = $files | Group-Object | Where-Object { $_.Count -gt 1 }
+	if ($duplicates) {
+		throw "GNUstepCompat/sources.txt lists a source more than once: $($duplicates.Name -join ', ')"
+	}
+	return ,$files
+}
+
 function Get-SourceFiles([string]$cmakeList) {
 	$text = Get-Content $cmakeList -Raw
 	$files = [regex]::Matches($text, '\$\{SOURCE_DIR\}/([A-Za-z0-9_+./]+\.(?:mm|m|c))') |
@@ -1265,7 +1301,7 @@ $pgSource = Join-Path $RepoRoot "MADPostgres\Source"
 $script:newestHeader = [datetime]::MinValue
 foreach ($headerRoot in @($dsSource, $fdSource, $apiSource, $sqlite3Source, $cocoSource,
 		$fmSource, $barcodeSource, $madSource, $mysqlSource, $tdsSource, $tdsClientSource,
-		$pgSource, (Join-Path $RepoRoot "CLI\Source"), (Join-Path $PSScriptRoot "Compat"))) {
+		$pgSource, (Join-Path $RepoRoot "CLI\Source"), $GNUstepCompatDir)) {
 	if (-not (Test-Path $headerRoot)) { continue }
 	$latest = Get-ChildItem -Path $headerRoot -Recurse -Filter *.h -ErrorAction SilentlyContinue |
 		Measure-Object -Property LastWriteTime -Maximum
@@ -1410,10 +1446,34 @@ $madtdsLib = Join-Path $BuildDir "madtds.lib"
 if ($LASTEXITCODE -ne 0) { throw "madtds archive failed" }
 
 # --- Compat shims -----------------------------------------------------------
+# Sources come from the shared GNUstepCompat/sources.txt inventory.  A build
+# directory reused after the inventory or a compat source changes must not
+# keep objects compiled from an older tree: a fingerprint of the inventory and
+# every compat file (path, length, mtime) drops the cached compat objects when
+# it differs.  Stale objects for removed sources are never linked because
+# $allObjects is rebuilt from the inventory each run.
 Write-Host "### Compat shims"
-foreach ($m in (Get-ChildItem -Path $CompatDir -Filter *.m -File)) {
-	$obj = Join-Path $ObjDir ("compat_" + $m.BaseName + ".obj")
-	Compile-One $m.FullName $obj @("-fobjc-arc")
+$compatSources = Get-GNUstepCompatSources @("common", "windows")
+$fingerprintInput = New-Object System.Text.StringBuilder
+foreach ($rel in $compatSources) { [void]$fingerprintInput.AppendLine("source:$rel") }
+$compatFiles = Get-ChildItem -Path $CompatCommonDir, $CompatDir -Recurse -File |
+	Sort-Object FullName |
+	ForEach-Object { $_.FullName.Substring($GNUstepCompatDir.Length) + "|" + $_.Length + "|" + $_.LastWriteTimeUtc.Ticks }
+foreach ($entry in $compatFiles) { [void]$fingerprintInput.AppendLine($entry) }
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$fingerprintHash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($fingerprintInput.ToString()))).Replace("-", "")
+$fingerprintFile = Join-Path $BuildDir ".gnustepcompat-fingerprint"
+$previousFingerprint = if (Test-Path $fingerprintFile) { (Get-Content $fingerprintFile -Raw).Trim() } else { "" }
+if ($previousFingerprint -ne $fingerprintHash) {
+	Get-ChildItem -Path $ObjDir -Filter "compat_*.obj" -File -ErrorAction SilentlyContinue |
+		ForEach-Object { Remove-Item $_.FullName -Force }
+	Set-Content -Path $fingerprintFile -Value $fingerprintHash -Encoding ascii
+}
+foreach ($rel in $compatSources) {
+	$src = Join-Path $GNUstepCompatDir ($rel -replace '/', '\')
+	$leaf = ($rel -replace '[/\\]', '_')
+	$obj = Join-Path $ObjDir ("compat_" + [IO.Path]::GetFileNameWithoutExtension($leaf) + ".obj")
+	Compile-One $src $obj @("-fobjc-arc")
 	$allObjects.Add($obj)
 }
 
@@ -1460,7 +1520,7 @@ $testNames = @(
 	"MADDataStructuresTests", "MADMapStringsTests", "MADVectorBoolTests",
 	"MTGraphTests", "MTLinkedListTests", "MTQueueTests", "MTStackTests",
 	# MADFoundation
-	"madlogTests", "MADProgressTests", "MADStringUtilitiesTests",
+	"madlogTests", "MADGNUstepCompatTests", "MADProgressTests", "MADStringUtilitiesTests",
 	"NSDataComparisonTests", "NSStringComparisonTests", "MADDataTypeTests",
 	"MADBlockOperationTests", "MADGroupOperationTests", "MADOperationQueueTests",
 	"MADNotificationProgressTests", "MADExclusivityControllerTests", "MADOperationTests",

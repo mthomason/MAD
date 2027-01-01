@@ -115,7 +115,7 @@ los tres.
    con la lista de opciones de `Compressor/sqlite3.xcconfig`, y la archiva en un
    `sqlite3.lib` COFF con `llvm-lib`.
 4. **Compilación de frameworks** — compila MADDataStructures, MADFoundation, MADAPI y
-   MADSqlite3 (más los shims de `Engine/Compat`).
+   MADSqlite3 (más los shims de `GNUstepCompat`).
 5. **Compilación de pruebas** — compila y enlaza un ejecutable por archivo de prueba portado (más
    la prueba de humo).
 6. **Ejecución de pruebas** — ejecuta la prueba de humo y cada suite; sale con código distinto de cero en cualquier
@@ -159,7 +159,7 @@ El trabajo hospedado de Windows ejecuta las suites .NET contra el activo de moto
 | MADAPI | 8 de 11 | los tres controladores de vista de conexión (`MADConnectionViewController`, `MADConnectionSQLGenericViewController`) — UIKit, no headless. No es un entregable propio de la Fase 2b; es la dependencia transitiva de MADSqlite3. |
 | MADSqlite3 | los 26 | cinco archivos `.m` huérfanos que tampoco están en el objetivo de Xcode (nombrados en `Engine/cmake/MADSqlite3Sources.cmake`) |
 
-`Windows/Engine/Compat/` es una copia de `Linux/Compat`, adaptada para Windows:
+Los shims de compatibilidad headless viven en el árbol compartido `GNUstepCompat/`: `Common/` lo compilan ambos builds headless, `Linux/` y `Windows/` son pequeñas capas, y `GNUstepCompat/sources.txt` es el único inventario que leen ambos builds. Las piezas específicas de Windows son:
 
 * **`syslog.h`** — `syslog()` no-op y las constantes `LOG_*`, para la rama fuera de Apple de
   `madlog` (`madlog.h` incluye `<syslog.h>` cuando `__APPLE__` no está
@@ -268,7 +268,7 @@ La Fase 3a compila los frameworks headless restantes, las bibliotecas C del cont
 ### 6b.1 Las dos correcciones de runtime solo de Windows (final de la Fase 3a)
 
 * **`write --reproducible` (la lectura de almacén de 116 bytes).** El `open`/`read` del escritor de archivo
-  pasaba por `Windows/Engine/Compat/unistd.h`, cuyo `open` se asignaba
+  pasaba por `GNUstepCompat/Windows/unistd.h`, cuyo `open` se asignaba
   al `_open` del UCRT — que usa el modo *texto* por defecto.  Un almacén SQLite
   contiene un byte `0x1A` (Ctrl-Z) en el desplazamiento 116; el `_read` en modo texto se detiene allí
   como EOF, así que el escritor vio 116 de 663552 bytes y emitió un archivo de 518 bytes.
@@ -277,7 +277,7 @@ La Fase 3a compila los frameworks headless restantes, las bibliotecas C del cont
   no cambian.  Fijado por `MADArchiveManagerTests` (5 pruebas, 0 necesidades).
 * **`export` repetido en un usuario (el renombrado de `.mdcache`).** El `.mdcache` de la caché de filas
   es un plist que se lee a través de `NSInputStream` y luego se reescribe de forma atómica.
-  `Compat/NSPropertyListSerialization+Stream.m` abría el flujo ya abierto
+  `GNUstepCompat/Common/NSPropertyListSerialization+Stream.m` abría el flujo ya abierto
   una segunda vez; el `GSFileInputStream -open` de win32 de GNUstep llama a `CreateFileW`
   (`FILE_SHARE_READ`) cada vez y sobrescribe `_loopID`, filtrando el primer
   handle. Ese handle bloqueaba el `MoveFileEx` posterior sobre el `.mdcache`

@@ -409,8 +409,11 @@ both platforms and the needs dropped to 3. The mechanism is written up in
 the four §4 files (`BDHost`, `MADApplication`, `MADKeyChain`, `MADURLFactory`); the
 self-contained-header cleanup the prelude used to paper over is done (2026-10-06):
 every header and source in the Linux build imports what it uses, and
-`Linux/Compat/MADCompat.h` is down to the one real platform gap, `NSOperation`'s
-`name` property.
+the shared compatibility shims live in `GNUstepCompat/` (`Common/` plus small
+`Linux/` and `Windows/` overlays, with one `sources.txt` inventory both builds
+read), and `GNUstepCompat/Linux/MADCompat.h` adds only the Linux overlay (the
+NSData options/error reader and the byte-order helpers) on top of the shared
+`MADCompatCommon.h`.
 
 **Phase C status (2026-10-06).** The §4 shim list is cleared and the build is no
 longer a spike: all twelve headless frameworks of §3's table compile and link
@@ -429,8 +432,8 @@ runs. A libraries
 layer (`Linux/libraries.conf`, `Linux/lib/libraries.sh`) builds sqlite3,
 openssl, freetds, zlib, bzip2, libarchive, libpng, zint and mysqlclient natively
 into the image (§7's C libraries; nothing ships). The long-tail items went the way §4
-predicted — the `asl.h`/`vm_param.h` imports were vestigial, `copyfile(3)`
-became POSIX, `CFHost` became `getaddrinfo`, the CF sites became a
+predicted — the `asl.h`/`vm_param.h` imports were vestigial, the unused
+`copyfile(3)` compatibility header was retired, `CFHost` became `getaddrinfo`, the CF sites became a
 `CFNumberGetValue` shim — and the UIKit/CoreGraphics tail is excluded
 file-by-file with reasons, not ported (§5.2's disposition; `MADocument`, a
 UIDocument, and `MADReportFormatter` wait for Phase D, which is the CLI's

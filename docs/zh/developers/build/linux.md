@@ -393,8 +393,7 @@ MADOperation 从 `-willEnqueue` 显式驱动状态推进，且只在真实值变
 是 §4 的四个文件（`BDHost`、`MADApplication`、`MADKeyChain`、`MADURLFactory`）；
 序言过去用来掩盖的自包含头文件清理已完成（2026-10-06）：
 Linux 构建中的每个头文件和源文件都导入其所用，且
-`Linux/Compat/MADCompat.h` 降到一个真实的平台缺口——`NSOperation` 的
-`name` 属性。
+共享兼容垫片位于 `GNUstepCompat/` 树中（`Common/` 加上小型 `Linux/` 和 `Windows/` 覆盖层，以及两个构建共用的单一 `sources.txt` 清单）；`GNUstepCompat/Linux/MADCompat.h` 在共享 `MADCompatCommon.h` 之上只添加 Linux 覆盖层（NSData 的 `-options:error:` 读取器与字节序辅助）。
 
 **Phase C 状态（2026-10-06）。** §4 shim 列表已清空，构建不再
 是试验：§3 表中的全部十二个无头框架在镜像内编译并链接——

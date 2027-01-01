@@ -124,7 +124,7 @@ sources:
   headers as `<MAD/Foo.h>`), plus four library-header shims
   (`<MADSqlite3/sqlite3.h>`, `<MADTds/sybdb.h>`, the MADTdsClient umbrella,
   `<MADPostgres/libpq-fe.h>`);
-* a prelude header (`Compat/MADCompat.h`) carrying the platform gaps that are
+* a prelude header (`GNUstepCompat/Linux/MADCompat.h`) carrying the platform gaps that are
   macros or typedefs (see the list below);
 * whole-archive linking, Apple's `-ObjC`, without which the frameworks'
   categories are silently dropped from the static archives;
@@ -166,7 +166,7 @@ Adding a driver means a link entry in `Linux/CMakeLists.txt` and nothing in `MAD
 
 ## The compat shims are an archive of their own — and why
 
-Every framework archive used to embed `Compat/*.m`. That made whole-archiving two
+Every framework archive used to embed `GNUstepCompat/*/*.m`. That made whole-archiving two
 of them a duplicate-symbol error, which is why exactly one category
 (`MADQuery+Sqlite3`) had been compiled into `libmad.a` by hand. The CLI found the
 cost of that arrangement: `mad refresh` against live MySQL **aborted** (SIGABRT,
@@ -208,7 +208,7 @@ and its categories are silently absent at runtime.
   (measured 2026-10-06 — the probe's earlier report that neither it nor
   `+unarchiveTopLevelObjectWithData:error:` exists came from a branch the nil
   strict-archive never reached, so only the latter was ever true). That one
-  does not exist and is shimmed in `Compat/` over `+unarchiveObjectWithData:`.
+  does not exist and is shimmed in `GNUstepCompat/Common/` over `+unarchiveObjectWithData:`.
 * **`-localizedCaseInsensitiveCompare:` is case-sensitive on GNUstep** — no
   longer load-bearing (fixed 2026-10-25). The SQLite collation
   MADDatabaseSqlite3 registers (`compare_string_utf8_localized_asc_collation`),
@@ -254,15 +254,13 @@ and its categories are silently absent at runtime.
   measured; the Compat category calls the accessor on the given queue, there
   being nothing to coordinate with off Apple), NSURL's security-scoped access and
   `-fileSystemRepresentation`, NSData's `-options:error:` readers and their
-  constants, `-decodeTopLevelObjectOfClasses:forKey:error:` on NSCoder,
-  `-registerUndoWithTarget:handler:` on NSUndoManager,
+  constants, `-registerUndoWithTarget:handler:` on NSUndoManager,
   `+propertyListWithStream:options:format:error:` (a stub returning nil, the
   stream never read — the Compat category reads the stream and defers to
   `+propertyListWithData:`; with it, MADDataTable's `-loadFromCacheWithUrl:`
   runs on Linux and is asserted on both platforms), NSValue's `CG*Value`
   spellings, the `CF_ENUM`/`CFAvailability` macros, the CFNumber extraction
-  calls (a compat `CoreFoundation/CFNumber.h`), `copyfile(3)` in POSIX,
-  `htonll`, the MacTypes scalars (`Float64`, `SInt32`…`UInt64`, `Boolean`),
+  calls (a compat `CoreFoundation/CFNumber.h`), `htonll`, the MacTypes scalars (`Float64`, `SInt32`…`UInt64`, `Boolean`),
   `NS_RETURNS_INNER_POINTER`, the `__nullable` spelling,
   `NSOperation.qualityOfService`, `NSDataWritingFileProtection*`,
   `containerURLForSecurityApplicationGroupIdentifier:` (absent — the reason
@@ -435,7 +433,7 @@ through the registry, and holds the row table. The refresh chain takes the
 protocol, so Apple and Linux run the *same* `MADOperationRefresh` — only its one
 render-side branch (the report formatter and the section layout managers) is
 `#if __APPLE__`. The user chose this shape on 2026-10-16 over a `UIDocument` shim
-in Compat and over splitting `MADocument` itself.
+in `GNUstepCompat/Common/` and over splitting `MADocument` itself.
 
 **The checkpoint, from inside the image** (Docker Desktop; the documents are in
 `CLI/Fixtures/`, and their host name `mac` resolves here to the Mac):
