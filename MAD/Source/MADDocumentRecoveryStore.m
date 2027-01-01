@@ -994,8 +994,12 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 	NSUInteger sequence = [self nextSequenceForDirectory: directory session: session];
 	NSString *name = [NSString stringWithFormat: @"checkpoint-%lu.mad", (unsigned long)sequence];
 	NSURL *destination = [directory URLByAppendingPathComponent: name];
+	// Use the same short unique token as the atomic sidecar writer: the
+	// session lock already serializes durable writes, and a full UUID here
+	// pushed deep Unicode recovery roots past Windows MAX_PATH.
+	NSString *temporaryToken = [[[NSUUID UUID] UUIDString] substringToIndex: 8];
 	NSURL *temporary = [directory URLByAppendingPathComponent:
-		[NSString stringWithFormat: @".checkpoint-%@.mad", [[NSUUID UUID] UUIDString]]];
+		[NSString stringWithFormat: @".checkpoint-%@.mad", temporaryToken]];
 	NSError *writeError = nil;
 	if (![document writeCheckpointToURL: temporary error: &writeError]) {
 		[[NSFileManager defaultManager] removeItemAtURL: temporary error: NULL];
