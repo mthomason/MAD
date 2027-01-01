@@ -151,7 +151,10 @@ static BOOL MADFileExclusiveMoveItemAtURL(NSURL *source, NSURL *destination, NSE
 	}
 	if (unlink(from) != 0) {
 		int code = errno;
-		unlink(to);
+		struct stat linked;
+		if (lstat(to, &linked) == 0 && linked.st_dev == info.st_dev && linked.st_ino == info.st_ino) {
+			unlink(to);
+		}
 		if (error) *error = MADFileIOError(source.path, code);
 		return NO;
 	}
