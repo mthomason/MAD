@@ -185,58 +185,6 @@ static BOOL MADFileMoveExclusivelyCoordinated(NSURL *source, NSURL *destination,
 	return moved;
 }
 
-static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestination, NSError **error) {
-	NSFileManager *manager = [NSFileManager defaultManager];
-	NSDictionary *sourceAttributes = [manager attributesOfItemAtPath:source.path error:NULL];
-	if (sourceAttributes != nil && ![sourceAttributes[NSFileType] isEqualToString:NSFileTypeRegular]) {
-		if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnsupportedSchemeError
-											userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"Only regular files can be duplicated without replacing an existing destination.", @"Duplicate error for non-regular files.") }];
-		return NO;
-	}
-	BOOL scoped = [source startAccessingSecurityScopedResource];
-	NSFileHandle *input = [NSFileHandle fileHandleForReadingAtPath:source.path];
-	NSFileHandle *output = [NSFileHandle fileHandleForWritingAtPath:reservedDestination.path];
-	BOOL copied = input != nil && output != nil;
-	NSError *copyError = nil;
-	if (!copied) {
-		copyError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadUnknownError
-								   userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"The source or reserved destination could not be opened for copying.", @"Copy error when source or destination cannot be opened.") }];
-	} else {
-		@try {
-			[output truncateFileAtOffset:0];
-			while (YES) {
-				NSData *chunk = [input readDataOfLength:65536];
-				if (chunk.length == 0) break;
-				[output writeData:chunk];
-			}
-			[output synchronizeFile];
-		} @catch (NSException *exception) {
-			copied = NO;
-			copyError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError
-									   userInfo:@{ NSLocalizedDescriptionKey:
-				exception.reason ?: NSLocalizedString(@"The file copy failed while reading or writing.", @"Copy error fallback when no exception reason exists.") }];
-		}
-		@try { [input closeFile]; } @catch (__unused NSException *exception) { }
-		@try { [output closeFile]; } @catch (__unused NSException *exception) { }
-	}
-	if (scoped) [source stopAccessingSecurityScopedResource];
-	if (!copied) {
-		if (error) *error = copyError;
-		return NO;
-	}
-	NSMutableDictionary *attributesToCopy = [NSMutableDictionary dictionary];
-	if (sourceAttributes[NSFileModificationDate] != nil) {
-		attributesToCopy[NSFileModificationDate] = sourceAttributes[NSFileModificationDate];
-	}
-	if (sourceAttributes[NSFilePosixPermissions] != nil) {
-		attributesToCopy[NSFilePosixPermissions] = sourceAttributes[NSFilePosixPermissions];
-	}
-	if (attributesToCopy.count > 0) {
-		[manager setAttributes:attributesToCopy ofItemAtPath:reservedDestination.path error:NULL];
-	}
-	return YES;
-}
-
 @implementation MADFileUtilities
 
 + (void)coordinateCreateDirectoryIfDoesNotExist:(NSURL *)url {
@@ -343,29 +291,30 @@ static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestina
 																	  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"The file contents could not be prepared.", @"Create error when initial contents cannot be archived.") }]);
 			return;
 		}
-		// Exact-name creation: claim the user-chosen path without ever
-		// replacing an existing document that appeared after the availability
-		// check.  The reserved file is the destination the caller owns; write
-		// the initial bytes in place and remove only our own reservation on
-		// failure.
+		// Exact-name creation writes through an owned private staging handle and
+		// publishes with an exclusive no-replace operation, so an existing or
+		// intervening destination replacement is never modified or deleted.
 		NSError *reserveError = nil;
-		NSURL *reserved = [MADURLFactory reserveFileURLForDesiredURL:writing.URL error:&reserveError];
-		if (reserved == nil) {
+		MADFileReservation *reservation = [MADFileReservation reservationForExactFileURL:writing.URL
+																					  error:&reserveError];
+		if (reservation == nil) {
 			if (completion) completion(reserveError);
 			return;
 		}
 		NSError *writeError = nil;
-		BOOL success = [serializedListData writeToURL:reserved options:0 error:&writeError];
-		if (!success) {
-			[[NSFileManager defaultManager] removeItemAtURL:reserved error:NULL];
+		if (![reservation writeData:serializedListData error:&writeError]) {
+			[reservation cancel];
 			if (completion) completion(writeError);
 			return;
 		}
-		NSFileManager *manager = [NSFileManager defaultManager];
 		NSError *setAttributesError = nil;
-		[manager setAttributes:@{ NSFileExtensionHidden : @YES } ofItemAtPath:reserved.path error:&setAttributesError];
-		if (setAttributesError != nil) {
+		if (![reservation setFileExtensionHiddenWithError:&setAttributesError]) {
 			os_log_error(OS_LOG_DEFAULT, "%s: Error setting file attributes: %@", __PRETTY_FUNCTION__, setAttributesError);
+		}
+		NSError *publishError = nil;
+		if ([reservation publishWithError:&publishError] == nil) {
+			if (completion) completion(publishError);
+			return;
 		}
 		if (completion) completion(nil);
 	}];
@@ -447,21 +396,23 @@ static BOOL MADFileCopyRegularFileContents(NSURL *source, NSURL *reservedDestina
 													   userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"A source URL is required.", @"Duplicate error when source is missing.") }]);
 		return;
 	}
-	// Claim a unique destination atomically before reading the source.  The
-	// reservation file is ours; its contents are replaced with a stream copy of
-	// the source, and only that reservation is removed on failure, so
-	// concurrent duplicates get distinct names and never overwrite each other or
-	// an existing sibling.
-	NSError *reserveError = nil;
-	NSURL *destination = [MADURLFactory reserveUniqueFileURLForDesiredURL:url error:&reserveError];
-	if (destination == nil) {
-		if (completion) completion(nil, reserveError);
+	// Open the source first and copy through retained handles into a private
+	// staging file, then publish under a unique sibling name that never reuses
+	// the source pathname.  A missing source cannot be recreated by destination
+	// reservation, and an existing/intervening destination replacement is
+	// preserved byte for byte.
+	NSError *copyError = nil;
+	BOOL securityScoped = [url startAccessingSecurityScopedResource];
+	MADFileReservation *reservation = [MADFileReservation reservationForDuplicateOfURL:url error:&copyError];
+	if (securityScoped) [url stopAccessingSecurityScopedResource];
+	if (reservation == nil) {
+		if (completion) completion(nil, copyError);
 		return;
 	}
-	NSError *copyError = nil;
-	if (!MADFileCopyRegularFileContents(url, destination, &copyError)) {
-		[[NSFileManager defaultManager] removeItemAtURL:destination error:NULL];
-		if (completion) completion(nil, copyError);
+	NSError *publishError = nil;
+	NSURL *destination = [reservation publishWithError:&publishError];
+	if (destination == nil) {
+		if (completion) completion(nil, publishError);
 		return;
 	}
 	if (completion) completion(destination, nil);

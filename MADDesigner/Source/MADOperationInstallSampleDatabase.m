@@ -57,12 +57,13 @@ static NSString * const MTDocumentExtentionSqlite3	= @"sqlite3";
 	BOOL fileExists = [[NSFileManager defaultManager] fileExistsAtPath:databaseURL.path];
 	BOOL installed = [[NSUserDefaults standardUserDefaults] boolForKey:MADUpgradeInstalledChinook] && fileExists;
 	if (!installed) {
-		// Exact-name exclusive reservation: an existing database created by another
-		// operation after the check above is preserved and marked installed; a new
-		// reservation is filled immediately and removed only if the write fails.
+		// Owned staging + exact exclusive no-replace publication: an existing
+		// database created by another operation is preserved and marked
+		// installed; a new staging file is filled immediately and removed only
+		// if writing or publication fails.
 		NSError *reserveError = nil;
-		NSURL *reserved = [MADURLFactory reserveFileURLForDesiredURL:databaseURL error:&reserveError];
-		if (reserved == nil) {
+		MADFileReservation *reservation = [MADFileReservation reservationForExactFileURL:databaseURL error:&reserveError];
+		if (reservation == nil) {
 			if ([reserveError.domain isEqualToString:MADURLFactoryErrorDomain] &&
 				reserveError.code == MADURLFactoryErrorAlreadyExists) {
 				[[NSUserDefaults standardUserDefaults] setBool:YES
@@ -74,18 +75,26 @@ static NSString * const MTDocumentExtentionSqlite3	= @"sqlite3";
 		} else {
 			NSDataAsset *sampleDB = [[NSDataAsset alloc] initWithName:MTSampleDatabaseChinook];
 			if (self.cancelled) {
-				[[NSFileManager defaultManager] removeItemAtURL:reserved error:NULL];
+				[reservation cancel];
 				[self finish];
 				return;
 			}
 			NSError *writeError = nil;
-			installed = sampleDB.data != nil && [sampleDB.data writeToURL:reserved options:0 error:&writeError];
-			if (installed) {
-				[[NSUserDefaults standardUserDefaults] setBool:YES
-														forKey:MADUpgradeInstalledChinook];
-				[[NSUserDefaults standardUserDefaults] synchronize];
+			BOOL wrote = sampleDB.data != nil && [reservation writeData:sampleDB.data error:&writeError];
+			if (wrote) {
+				NSError *publishError = nil;
+				NSURL *published = [reservation publishWithError:&publishError];
+				if (published != nil ||
+					([publishError.domain isEqualToString:MADURLFactoryErrorDomain] &&
+					 publishError.code == MADURLFactoryErrorAlreadyExists)) {
+					[[NSUserDefaults standardUserDefaults] setBool:YES
+															forKey:MADUpgradeInstalledChinook];
+					[[NSUserDefaults standardUserDefaults] synchronize];
+				} else {
+					os_log_error(GetMadLog(), "Could not write the sample database: %@", publishError ?: @"sample data unavailable");
+				}
 			} else {
-				[[NSFileManager defaultManager] removeItemAtURL:reserved error:NULL];
+				[reservation cancel];
 				os_log_error(GetMadLog(), "Could not write the sample database: %@", writeError ?: @"sample data unavailable");
 			}
 		}

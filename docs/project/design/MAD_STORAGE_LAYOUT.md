@@ -30,6 +30,15 @@ environment (`HOME`/`TMPDIR`/`XDG_CACHE_HOME` on Linux, `TMP`/`TEMP`/
 `LOCALAPPDATA` on Windows; Windows fixture runs also redirect `USERPROFILE`,
 `APPDATA`, `HOMEDRIVE`/`HOMEPATH` and `MAD_RECOVERY_DIR` and are verified by a
 non-MAD GNUstep and Known-Folder probe before any MAD executable is invoked).
+On Linux, CTest creates a distinct owner-private (`0700`) `TMP`/`TEMP` root
+for each registered test at configure time; GNUstep's `NSTemporaryDirectory()`
+reads a startup snapshot of the environment and uses that private base
+directly, so parallel test starts cannot race creating
+`/tmp/GNUstepSecure<uid>`. Test executables launched directly without those
+variables prepare the effective GNUstep base's `GNUstepSecure<uid>` directory
+atomically with `mkdir(0700)` before tests run (verifying or tightening an
+existing directory of the same user), so GNUstep's check-then-create path finds
+an existing private directory instead of losing a concurrent creation race.
 `MADWinCopyLocalAppDataPath` loads `shell32`/`ole32` explicitly so the Known
 Folder API is available in console processes. An explicit test-hooks build (`MAD_TEST_HOOKS=1`)
 additionally accepts absolute `MAD_TEST_TEMP_ROOT` and `MAD_TEST_CACHE_ROOT`
@@ -103,30 +112,63 @@ guts/StoreContent directories and `store.sqlite` through `MADPrivateStorage`
   `MADOperationUniqueUrlForFilename` use the visible `name`, `name 1`, ...
   numbering, and a concurrent creator may claim the suggested path before the
   creator runs.
-- Atomic destination acquisitions are separate:
-  - `+reserveFileURLForDesiredURL:error:` creates exactly the desired path with
-    exclusive creation (POSIX `O_EXCL`/`0600`, Windows `CREATE_NEW` with private
-    security) and refuses an existing file, link or directory with
-    `MADURLFactoryErrorAlreadyExists`. It is used by
-    `MADFileUtilities +createFileAtURL:completion:` (coordinated exact-name new
-    file; writes its initial bytes in place and removes only its own reservation
-    on failure) and by `MADOperationInstallSampleDocument` /
-    `MADOperationInstallSampleDatabase` (an existing file is treated as already
-    installed and left byte-for-byte unchanged; a fresh reservation is filled
-    immediately and removed on write failure).
-  - `+reserveUniqueFileURLForDesiredURL:error:` / the directory counterpart
-    claim the first free `name N` atomically. Explorer paste uses the unique
-    file reservation for the pasted bytes and removes its own reservation on
-    failure; duplicate uses the unique file reservation followed by a stream
-    copy (and also removes its own reservation on failure). No operation leaves
-    an abandoned reservation or an empty placeholder document.
+- Atomic destination acquisitions are owned staging reservations:
+  - `MADFileReservation` is the writable reservation behind content creation.
+    It creates a private hidden sibling `.mad-file-stage-<UUID>.tmp` in the
+    destination's directory (POSIX `open(O_CREAT|O_EXCL|O_CLOEXEC, 0600)` with
+    `fchmod(0600)`; Windows `CreateFileW(CREATE_NEW)` with share mode 0 and the
+    private security descriptor), retains the exclusive handle/descriptor, and
+    never opens a writable destination pathname. `writeData:error:` truncates
+    and writes only through that retained handle. On POSIX, publication and
+    cancellation verify the staging pathname's device/inode against the
+    retained descriptor; cancellation cleanup unlinks only that owned staging
+    object. Windows cancellation marks deletion on its own handle
+    (`FileDispositionInfo`). Publication is an atomic exclusive no-replace move:
+    `renamex_np(RENAME_EXCL)` on Apple, `renameat2(RENAME_NOREPLACE)` on Linux
+    with an identity-checked hard-link/unlink fallback where unavailable, and
+    `SetFileInformationByHandle(FileRenameInfo, ReplaceIfExists=FALSE)` on
+    Windows. An exact reservation that loses the name fails with
+    `MADURLFactoryErrorAlreadyExists`; a unique reservation retries the next
+    `name N` candidate and can skip an excluded source pathname. Writes,
+    truncation, publication failures and cancellation therefore never modify or
+    delete an intervening destination replacement, and no abandoned staging
+    object or empty placeholder is left by failure. The Finder hidden-extension
+    attribute is applied to the owned staging object before publication
+    (`setFileExtensionHiddenWithError:`), not to a destination pathname after
+    publication.
+  - `+reserveFileURLForDesiredURL:error:` and
+    `+reserveUniqueFileURLForDesiredURL:error:` remain empty-file creation
+    helpers built on the same private staging and exclusive publication; they
+    publish an empty file atomically and are not writable reservation leases.
+  - `MADFileUtilities +createFileAtURL:completion:` uses an exact
+    `MADFileReservation` in its file coordinator accessor, writes the initial
+    archive through the retained staging handle, applies hidden-extension
+    metadata before publication and publishes exclusively. An existing
+    destination is refused and preserved. `MADOperationInstallSampleDocument`
+    and `MADOperationInstallSampleDatabase` use exact reservations: an existing
+    destination is treated as already installed and left byte-for-byte
+    unchanged; a fresh staging file is filled and published exclusively.
+  - Explorer paste reads the pasted bytes before reserving, stages them in a
+    unique `MADFileReservation` excluding the pasted source pathname, and
+    publishes under the next free sibling without replacing an existing or
+    intervening destination. `MADFileUtilities +duplicateFileAtURL:completion:`
+    and `MADFileReservation +reservationForDuplicateOfURL:error:` open the
+    regular source first (POSIX `O_RDONLY|O_NONBLOCK|O_CLOEXEC` plus
+    regular-file `fstat`; Windows attribute/directory check, `CreateFileW`
+    read handle and `GetFileInformationByHandle` regular check), then create a
+    unique staging reservation excluding the source pathname and copy from the
+    retained source handle. A missing, non-regular or renamed-away source
+    fails before any destination or staging file is created; the removed source
+    pathname is never recreated, and source/destination filesystem identities
+    are verified distinct. An existing empty source duplicates as an empty file
+    with a distinct pathname and identity. On Apple, security-scoped access to
+    the source wraps the duplicate call.
   - Rename/move uses an exclusive no-replace move inside the file coordinator
     (`renamex_np(RENAME_EXCL)` on Apple, `renameat2(RENAME_NOREPLACE)` with a
     hard-link/unlink fallback on Linux, `MoveFileExW` without the replace flag
     on Windows). The coordinator destination option is not "replace"; if a
     filename suggestion is claimed concurrently the next available name is
-    retried. `duplicateFileAtURL` likewise retries only on a destination-exists
-    failure.
+    retried.
   - The Designer create-document operation saves a brand-new document through
     `MADocument -saveNewDocumentExclusivelyToURL:completionHandler:`, which
     writes the new archive to a unique temporary sibling and publishes it with
@@ -137,13 +179,17 @@ guts/StoreContent directories and `store.sqlite` through `MADPrivateStorage`
     Save As back to an existing original URL); it is not treated as exclusive
     creation. The legacy unused cloud migration helper remains a suggestion +
     `setUbiquitous:` path.
-- Tests exercise the actual application flows, not only reservation helpers:
-  exact/unique creation collisions, intervening existing-file creation,
-  concurrent creation/duplicate/rename requests, sentinel preservation, failure
-  cleanup and retry (`MADFileUtilitiesTests`, `MADLocalFileCoordinatorTests`,
-  `MADOperationCreateDocumentCreateDocumentTests`, `MADDocumentTests`
-  Save As overwrite preservation, `MADDesignerUnitTests` paste/sample-install
-  checks, plus the platform `MADURLFactoryTests` exact-reservation cases).
+- Tests exercise the actual application flows and ownership guarantees, not
+  only reservation helpers: exact/unique creation collisions, missing source,
+  source renamed before duplication, existing empty source identity separation,
+  directory-source refusal, concurrent creation/duplicate/rename requests with
+  matching bytes, sibling sentinel preservation, intervening destination
+  replacement before staging write and before publication/cancellation cleanup,
+  failure cleanup and successful retry, and absence of staging leftovers
+  (`MADFileUtilitiesTests` on Linux/Windows/Apple, `MADLocalFileCoordinatorTests`,
+  `MADOperationCreateDocumentCreateDocumentTests`, `MADDocumentTests` Save As
+  overwrite preservation, `MADDesignerUnitTests` paste/sample-install checks,
+  plus the platform `MADURLFactoryTests` exact/unique reservation cases).
 
 ## Recovery hardening without stranding sessions
 

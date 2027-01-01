@@ -49,6 +49,24 @@ function(mad_add_framework library sources_var)
 	endforeach()
 endfunction()
 
+# mad_isolate_test_temp_root(<name>)
+# Give each test an owner-private TMP/TEMP root created at configure time.
+# GNUstep's NSTemporaryDirectory() reads a startup snapshot of the environment,
+# so the test process cannot replace it from main().  An owner-private base
+# (0700, owned by the test user) is used directly by GNUstep without attempting
+# the racy shared /tmp/GNUstepSecure<uid> creation that failed under hosted
+# parallel startup, and keeps each test's temporary files isolated.
+function(mad_isolate_test_temp_root name)
+	if (NOT MAD_TEST_TEMP_ROOT)
+		message(FATAL_ERROR "MAD_TEST_TEMP_ROOT must be set before registering tests")
+	endif()
+	set(_test_temp_root "${MAD_TEST_TEMP_ROOT}/${name}")
+	file(MAKE_DIRECTORY "${_test_temp_root}")
+	file(CHMOD "${_test_temp_root}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+	set_tests_properties(${name} PROPERTIES
+		ENVIRONMENT "TMP=${_test_temp_root};TEMP=${_test_temp_root}")
+endfunction()
+
 # mad_add_test(<name> <library-target>)
 # One executable per ported test file.  GNUstep's Testing.h is
 # manual-retain-release, so the tests compile without ARC while the library
@@ -75,4 +93,5 @@ function(mad_add_test name library)
 		"$<LINK_LIBRARY:WHOLE_ARCHIVE,${library}>"
 		"$<LINK_LIBRARY:WHOLE_ARCHIVE,madcompat>")
 	add_test(NAME ${name} COMMAND ${name})
+	mad_isolate_test_temp_root(${name})
 endfunction()

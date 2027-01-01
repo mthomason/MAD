@@ -77,24 +77,40 @@
 		if (self.cancelled) {
 			return [self finish];
 		}
-		// Claim the exact first-run path without replacing an existing document:
-		// an existing file (including one created after any earlier check) is
-		// treated as already installed and left byte-for-byte unchanged.  A new
-		// reservation is an owner-private file that is filled with the sample
-		// bytes immediately and removed only on failure.
+		// Write the sample into an owned private staging file and publish it
+		// with an exact exclusive no-replace operation: an existing document
+		// (including one created concurrently) is preserved byte-for-byte and
+		// treated as already installed, and failure cleanup removes only our
+		// own staging object.
 		NSError *reserveError = nil;
-		NSURL *reserved = [MADURLFactory reserveFileURLForDesiredURL:destination error:&reserveError];
-		if (reserved != nil) {
+		MADFileReservation *reservation = [MADFileReservation reservationForExactFileURL:destination error:&reserveError];
+		if (reservation != nil) {
+			if (self.cancelled) {
+				[reservation cancel];
+				return [self finish];
+			}
 			NSDataAsset *sampleDoc = [[NSDataAsset alloc] initWithName:_filename];
 			NSData *sample = sampleDoc.data;
 			NSError *writeError = nil;
-			BOOL wrote = sample != nil && [sample writeToURL:reserved options:0 error:&writeError];
-			if (!wrote) {
-				[[NSFileManager defaultManager] removeItemAtURL:reserved error:NULL];
+			BOOL wrote = sample != nil && [reservation writeData:sample error:&writeError];
+			if (wrote) {
+				NSError *publishError = nil;
+				NSURL *published = [reservation publishWithError:&publishError];
+				if (published != nil) {
+					installed = YES;
+				} else if ([publishError.domain isEqualToString:MADURLFactoryErrorDomain] &&
+						   publishError.code == MADURLFactoryErrorAlreadyExists) {
+					installed = YES;
+				} else {
+					installed = NO;
+					os_log_error(GetDesignerLog(), "%s: %@", __PRETTY_FUNCTION__, publishError ?: @"sample document could not be published");
+				}
+			} else {
+				[reservation cancel];
+				installed = NO;
 				os_log_error(GetDesignerLog(), "%s: %@", __PRETTY_FUNCTION__, writeError ?: @"sample document data unavailable");
 			}
-			installed = wrote;
-			_sampleDocumentInstalled = wrote ? true : false;
+			_sampleDocumentInstalled = installed ? true : false;
 			[[NSUserDefaults standardUserDefaults] setBool:installed forKey:_installFlag];
 		} else if ([reserveError.domain isEqualToString:MADURLFactoryErrorDomain] &&
 				   reserveError.code == MADURLFactoryErrorAlreadyExists) {

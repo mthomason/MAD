@@ -349,21 +349,27 @@
 		os_log_error(GetDesignerLog(), "Paste could not read the pasted file.");
 		return;
 	}
-	// Claim the unique destination atomically so a concurrent paste, copy or
-	// create operation can never have its file replaced by this paste.  The
-	// reserved file is ours; fill it with the pasted bytes and remove only our
-	// own reservation if writing fails.
+	// Write through an owned private staging handle and publish under a unique
+	// sibling name that never replaces an existing or intervening destination
+	// (and never reuses the pasted source pathname).
 	NSError *reserveError = nil;
-	NSURL *destinationUrl = [MADURLFactory reserveUniqueFileURLForDesiredURL:url error:&reserveError];
-	if (destinationUrl == nil) {
+	MADFileReservation *reservation = [MADFileReservation reservationForUniqueFileURL:url
+																		excludingURL:url
+																			  error:&reserveError];
+	if (reservation == nil) {
 		os_log_error(GetDesignerLog(), "Paste could not reserve a destination: %@", reserveError);
 		return;
 	}
 	NSError *fileWritingError = nil;
-	BOOL written = [data writeToURL:destinationUrl options:0 error:&fileWritingError];
-	if (!written) {
-		[[NSFileManager defaultManager] removeItemAtURL:destinationUrl error:NULL];
+	if (![reservation writeData:data error:&fileWritingError]) {
+		[reservation cancel];
 		os_log_error(GetDesignerLog(), "Error: %@", fileWritingError);
+	} else {
+		NSError *publishError = nil;
+		NSURL *published = [reservation publishWithError:&publishError];
+		if (published == nil) {
+			os_log_error(GetDesignerLog(), "Error: %@", publishError);
+		}
 	}
 	[self.collectionView reloadData];
 }

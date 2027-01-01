@@ -38,6 +38,7 @@
 #import <dispatch/dispatch.h>
 
 #import "Testing.h"
+#import "MADTestTemp.h"
 
 static unsigned gMadTestChecks __attribute__((unused)) = 0;
 static unsigned gMadTestFailures __attribute__((unused)) = 0;
@@ -154,6 +155,7 @@ typedef struct { const char *name; void (*function)(void); } MADTestEntry;
 
 static int MADTestMain(const char *suite, const MADTestEntry *tests, size_t count) __attribute__((unused));
 static int MADTestMain(const char *suite, const MADTestEntry *tests, size_t count) {
+	madTestTempInitialize();
 	setEnded = madTestSetEnded;
 	size_t i;
 	for (i = 0; i < count; i++) {
@@ -165,9 +167,11 @@ static int MADTestMain(const char *suite, const MADTestEntry *tests, size_t coun
 	printf("MADTEST %s tests=%zu needs=%u skips=%u failed=%u\n", suite, count, gMadTestNeeds, gMadTestSkips, failed);
 	if (failed > 0) {
 		printf("FAIL %s: %u failure(s)\n", suite, failed);
+		madTestTempCleanup();
 		return 1;
 	}
 	printf("OK %s: %zu tests, %u check(s), %u need(s)\n", suite, count, gMadTestChecks, gMadTestNeeds);
+	madTestTempCleanup();
 	return 0;
 }
 

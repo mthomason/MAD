@@ -138,6 +138,9 @@ endif()
 # without a source edit.  mad_make_include_shim adds one per framework.
 set(SHIM_DIR "${CMAKE_BINARY_DIR}/shim")
 file(MAKE_DIRECTORY "${SHIM_DIR}")
+set(MAD_TEST_TEMP_ROOT "${CMAKE_BINARY_DIR}/Testing/mad-temp")
+file(MAKE_DIRECTORY "${MAD_TEST_TEMP_ROOT}")
+file(CHMOD "${MAD_TEST_TEMP_ROOT}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 
 # The C libraries the frameworks link are built by Linux/lib/libraries.sh
 # into /usr/local, the image's prefix (docs/developers/build/linux.md §7).
@@ -605,6 +608,7 @@ target_link_libraries(ToolchainProbe PRIVATE
 	"$<LINK_LIBRARY:WHOLE_ARCHIVE,madfoundation>"
 	"$<LINK_LIBRARY:WHOLE_ARCHIVE,madcompat>")
 add_test(NAME ToolchainProbe COMMAND ToolchainProbe)
+mad_isolate_test_temp_root(ToolchainProbe)
 
 # ---------------------------------------------------------------------------
 # `mad` -- the CLI (docs/developers/cli.md).  The same sources build for the iOS Simulator

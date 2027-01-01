@@ -23,6 +23,7 @@
 #import <Foundation/Foundation.h>
 #import <dispatch/dispatch.h>
 #import <objc/message.h>
+#import "Support/MADTestTemp.h"
 
 #if __has_include(<MADFoundation/MADDataColumn.h>)
 #import <MADFoundation/MADCredential.h>
@@ -530,6 +531,7 @@ static void MADProbeReportChecks(void) {
 int main(int argc, const char *argv[]) {
 	(void)argc;
 	(void)argv;
+	madTestTempInitialize();
 	@autoreleasepool {
 		printf("ToolchainProbe: clang %d.%d, libobjc2, GNUstep Foundation\n",
 			   __clang_major__, __clang_minor__);
@@ -538,6 +540,7 @@ int main(int argc, const char *argv[]) {
 		printf("MADTEST ToolchainProbe tests=%u needs=%u failed=%u\n",
 			   gCoreChecks, gReportNeeds, gCoreFailures);
 	}
+	madTestTempCleanup();
 	if (gCoreFailures > 0) {
 		printf("FAIL ToolchainProbe: %u core check(s) failed\n", gCoreFailures);
 		return 1;

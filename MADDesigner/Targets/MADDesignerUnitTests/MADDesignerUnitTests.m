@@ -911,6 +911,11 @@ static BOOL MADSwizzledIsMADViewer(id self, SEL _cmd) {
 	NSData *afterData = [[NSData alloc] initWithContentsOfURL:londonURL];
 	XCTAssertEqualObjects(afterData, sentinelData, @"Existing London.mad should not be overwritten");
 	XCTAssertTrue([[NSUserDefaults standardUserDefaults] boolForKey:flagKey]);
+	BOOL sampleStagingLeft = NO;
+	for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:docsDir.path error:NULL]) {
+		if ([name hasPrefix:@".mad-file-stage-"]) sampleStagingLeft = YES;
+	}
+	XCTAssertFalse(sampleStagingLeft, @"sample document installation leaves no staging object");
 
 	[[NSUserDefaults standardUserDefaults] removeObjectForKey:flagKey];
 	if (originalBackup != nil) {
@@ -954,6 +959,11 @@ static BOOL MADSwizzledIsMADViewer(id self, SEL _cmd) {
 						  @"the existing sibling sentinel is preserved");
 	XCTAssertEqualObjects([NSData dataWithContentsOfURL:source], sourceData,
 						  @"the paste source is unchanged");
+	BOOL pasteStagingLeft = NO;
+	for (NSString *name in [manager contentsOfDirectoryAtPath:directory.path error:NULL]) {
+		if ([name hasPrefix:@".mad-file-stage-"]) pasteStagingLeft = YES;
+	}
+	XCTAssertFalse(pasteStagingLeft, @"Explorer paste leaves no staging object");
 	[manager removeItemAtURL:directory error:NULL];
 }
 

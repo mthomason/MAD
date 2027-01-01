@@ -2,16 +2,17 @@
 
 //
 //  MADFileUtilitiesTests.m
-//  Linux/Tests
+//  Windows/Engine/Tests
 //
-//  Ported from MADFileManagerTests/MADFileUtilitiesTests.m.  The pure
-//  filesystem helpers that existed only for the retired basename-keyed cache
-//  namespace were removed with it; the queue singleton and the
-//  remove-completion error contract remain.
+//  Mirrors Linux/Tests/MADFileUtilitiesTests.m for the Windows runtime,
+//  including the reservation, duplicate-source and staging-cleanup regressions.
 //
 
 #import "MADTestSupport.h"
 #import <MADFileManager/MADFileUtilities.h>
+#import <MADFoundation/MADURLFactory.h>
+#include <windows.h>
+#include "MADCompatPath.h"
 #include <dispatch/dispatch.h>
 
 static void testQueueIsSingleton(void) {
@@ -62,6 +63,45 @@ static NSURL *MADFileUtilitiesTestDirectory(void) {
 	return directory;
 }
 
+static NSArray *MADFileUtilitiesDirectoryNames(NSURL *directory) {
+	NSArray *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory.path error:NULL] ?: @[];
+	return [names sortedArrayUsingSelector:@selector(compare:)];
+}
+
+static BOOL MADFileUtilitiesHasStagingFile(NSURL *directory) {
+	for (NSString *name in MADFileUtilitiesDirectoryNames(directory)) {
+		if ([name hasPrefix:@".mad-file-stage-"]) return YES;
+	}
+	return NO;
+}
+
+static BOOL MADFileUtilitiesSameFileIdentity(NSURL *first, NSURL *second) {
+	if (first.path.length == 0 || second.path.length == 0) return NO;
+	wchar_t *wideFirst = MADCompatPathCopyWideUTF8(first.fileSystemRepresentation);
+	wchar_t *wideSecond = MADCompatPathCopyWideUTF8(second.fileSystemRepresentation);
+	BOOL same = NO;
+	if (wideFirst != NULL && wideSecond != NULL) {
+		HANDLE firstHandle = CreateFileW(wideFirst, FILE_READ_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+			FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+		HANDLE secondHandle = CreateFileW(wideSecond, FILE_READ_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+			FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+		if (firstHandle != INVALID_HANDLE_VALUE && secondHandle != INVALID_HANDLE_VALUE) {
+			BY_HANDLE_FILE_INFORMATION a, b;
+			if (GetFileInformationByHandle(firstHandle, &a) && GetFileInformationByHandle(secondHandle, &b)) {
+				same = a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+					a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow;
+			}
+		}
+		if (firstHandle != INVALID_HANDLE_VALUE) CloseHandle(firstHandle);
+		if (secondHandle != INVALID_HANDLE_VALUE) CloseHandle(secondHandle);
+	}
+	free(wideFirst);
+	free(wideSecond);
+	return same;
+}
+
 static void testCreateFileAtURLRefusesExistingAndRetries(void) {
 	NSFileManager *manager = [NSFileManager defaultManager];
 	NSURL *directory = MADFileUtilitiesTestDirectory();
@@ -76,6 +116,7 @@ static void testCreateFileAtURLRefusesExistingAndRetries(void) {
 	}];
 	MAD_PASS(MADWaitForFlag(&done, 10) && observedError != nil, "creating an existing exact document is refused");
 	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:url], sentinel, "the existing document bytes are preserved");
+	MAD_PASS(!MADFileUtilitiesHasStagingFile(directory), "a refused exact create leaves no staging file");
 	[observedError release];
 	[manager removeItemAtURL:url error:NULL];
 
@@ -87,6 +128,7 @@ static void testCreateFileAtURLRefusesExistingAndRetries(void) {
 	}];
 	MAD_PASS(MADWaitForFlag(&done, 10) && observedError == nil, "creating the document after failure succeeds on retry");
 	MAD_PASS([manager fileExistsAtPath:url.path], "the retried destination file exists");
+	MAD_PASS(!MADFileUtilitiesHasStagingFile(directory), "a successful retry leaves no staging file");
 	[observedError release];
 	[manager removeItemAtURL:directory error:NULL];
 }
@@ -158,12 +200,14 @@ static void testDuplicatePreservesSentinelAndHandlesConcurrentRequests(void) {
 		NSURL *copyURL = (NSURL *)item;
 		[names addObject:copyURL.lastPathComponent];
 		if (![[NSData dataWithContentsOfURL:copyURL] isEqualToData:sourceData]) allCopiesValid = NO;
+		if (MADFileUtilitiesSameFileIdentity(copyURL, source)) allCopiesValid = NO;
 	}
 	MAD_PASS(allCopiesValid && names.count == workers,
 			 "concurrent duplicates all succeed with distinct names and matching bytes (%lu)",
 			 (unsigned long)names.count);
 	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:sentinelURL], sentinel, "the existing copy sentinel is preserved");
 	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:source], sourceData, "the duplicate source is preserved");
+	MAD_PASS(!MADFileUtilitiesHasStagingFile(directory), "concurrent duplicates leave no staging files");
 	[manager removeItemAtURL:directory error:NULL];
 }
 
@@ -215,11 +259,240 @@ static void testRenamePreservesSentinelAndHandlesConcurrentRequests(void) {
 	[manager removeItemAtURL:directory error:NULL];
 }
 
+static void testDuplicateMissingSourceFailsWithoutRecreatingSource(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = MADFileUtilitiesTestDirectory();
+	NSURL *source = [directory URLByAppendingPathComponent:@"Missing.mad"];
+	__block volatile BOOL done = NO;
+	__block NSURL *result = nil;
+	__block NSError *error = nil;
+	[MADFileUtilities duplicateFileAtURL:source completion:^(NSURL *newURL, NSError *e) {
+		result = [newURL retain];
+		error = [e retain];
+		done = YES;
+	}];
+	MAD_PASS(MADWaitForFlag(&done, 10), "missing-source duplicate completes");
+	MAD_PASS(result == nil, "missing-source duplicate returns no destination");
+	MAD_PASS(error != nil, "missing-source duplicate reports an error");
+	MAD_PASS(![manager fileExistsAtPath:source.path], "missing source is not recreated");
+	MAD_PASS_EQUAL([[manager contentsOfDirectoryAtPath:directory.path error:NULL] sortedArrayUsingSelector:@selector(compare:)],
+				   @[], "missing-source duplicate leaves no destination or staging file");
+	[result release];
+	[error release];
+	[manager removeItemAtURL:directory error:NULL];
+}
+
+
+static void testDuplicateEmptySourceAndIdentitySeparation(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = MADFileUtilitiesTestDirectory();
+	NSURL *source = [directory URLByAppendingPathComponent:@"Empty.mad"];
+	MAD_PASS([[@"" dataUsingEncoding:NSUTF8StringEncoding] writeToURL:source options:0 error:NULL], "empty source written");
+	__block volatile BOOL done = NO;
+	__block NSURL *result = nil;
+	__block NSError *error = nil;
+	[MADFileUtilities duplicateFileAtURL:source completion:^(NSURL *newURL, NSError *e) {
+		result = [newURL retain];
+		error = [e retain];
+		done = YES;
+	}];
+	MAD_PASS(MADWaitForFlag(&done, 10) && error == nil && result != nil, "duplicating an existing empty source succeeds");
+	MAD_PASS(![result.path isEqualToString:source.path], "the duplicate destination has a distinct pathname");
+	MAD_PASS(!MADFileUtilitiesSameFileIdentity(source, result), "the duplicate destination is a distinct filesystem object");
+	MAD_PASS([[NSData dataWithContentsOfURL:result] length] == 0, "the empty copy stays empty");
+	MAD_PASS([[NSData dataWithContentsOfURL:source] length] == 0, "the empty source stays empty");
+	MAD_PASS([manager fileExistsAtPath:source.path] && [manager fileExistsAtPath:result.path], "both empty files exist");
+	MAD_PASS(!MADFileUtilitiesHasStagingFile(directory), "no staging file remains");
+	[result release]; [error release];
+	[manager removeItemAtURL:directory error:NULL];
+}
+
+static void testDuplicateRenamedSourceFailsWithoutRecreatingOldPath(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = MADFileUtilitiesTestDirectory();
+	NSURL *source = [directory URLByAppendingPathComponent:@"Original.mad"];
+	NSURL *renamed = [directory URLByAppendingPathComponent:@"Renamed.mad"];
+	NSData *data = [@"renamed-source-bytes" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PASS([data writeToURL:source options:0 error:NULL], "source written");
+	MAD_PASS([manager moveItemAtURL:source toURL:renamed error:NULL], "source renamed before duplicate");
+	__block volatile BOOL done = NO;
+	__block NSURL *result = nil;
+	__block NSError *error = nil;
+	[MADFileUtilities duplicateFileAtURL:source completion:^(NSURL *newURL, NSError *e) {
+		result = [newURL retain];
+		error = [e retain];
+		done = YES;
+	}];
+	MAD_PASS(MADWaitForFlag(&done, 10), "duplicate on the renamed source completes");
+	MAD_PASS(result == nil && error != nil, "a source renamed before acquisition fails meaningfully");
+	MAD_PASS(![manager fileExistsAtPath:source.path], "the old source pathname is not recreated");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:renamed], data, "the renamed source file is preserved");
+	MAD_PASS([MADFileUtilitiesDirectoryNames(directory) isEqualToArray:@[@"Renamed.mad"]],
+			 "no destination or staging file is left behind");
+	[result release]; [error release];
+	[manager removeItemAtURL:directory error:NULL];
+}
+
+static void testDuplicateFailureCleanupAndRetry(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = MADFileUtilitiesTestDirectory();
+	NSURL *source = [directory URLByAppendingPathComponent:@"Retry.mad"];
+	__block volatile BOOL done = NO;
+	__block NSURL *result = nil;
+	__block NSError *error = nil;
+	[MADFileUtilities duplicateFileAtURL:source completion:^(NSURL *newURL, NSError *e) {
+		result = [newURL retain];
+		error = [e retain];
+		done = YES;
+	}];
+	MAD_PASS(MADWaitForFlag(&done, 10) && result == nil && error != nil, "missing source fails before creating any destination");
+	MAD_PASS([MADFileUtilitiesDirectoryNames(directory) count] == 0, "failed duplicate leaves the directory empty");
+	[result release]; [error release];
+
+	NSData *data = [@"retry-source-content" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PASS([data writeToURL:source options:0 error:NULL], "source created for retry");
+	done = NO; result = nil; error = nil;
+	[MADFileUtilities duplicateFileAtURL:source completion:^(NSURL *newURL, NSError *e) {
+		result = [newURL retain];
+		error = [e retain];
+		done = YES;
+	}];
+	MAD_PASS(MADWaitForFlag(&done, 10) && result != nil && error == nil, "retry after source creation succeeds");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:result], data, "retried duplicate contains the source bytes");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:source], data, "retried duplicate preserves the source");
+	MAD_PASS(!MADFileUtilitiesHasStagingFile(directory), "retry leaves no staging files");
+	[result release]; [error release];
+	[manager removeItemAtURL:directory error:NULL];
+}
+
+static void testDuplicateDirectorySourceFailsWithoutPartialDestination(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = MADFileUtilitiesTestDirectory();
+	NSURL *sourceDirectory = [directory URLByAppendingPathComponent:@"NotAFile.mad"];
+	MAD_PASS([manager createDirectoryAtURL:sourceDirectory withIntermediateDirectories:NO attributes:nil error:NULL],
+			 "directory source created");
+	__block volatile BOOL done = NO;
+	__block NSURL *result = nil;
+	__block NSError *error = nil;
+	[MADFileUtilities duplicateFileAtURL:sourceDirectory completion:^(NSURL *newURL, NSError *e) {
+		result = [newURL retain];
+		error = [e retain];
+		done = YES;
+	}];
+	MAD_PASS(MADWaitForFlag(&done, 10) && result == nil && error != nil, "a directory source is refused");
+	MAD_PASS([MADFileUtilitiesDirectoryNames(directory) isEqualToArray:@[@"NotAFile.mad"]],
+			 "no destination or staging object is left for a directory source");
+	[result release]; [error release];
+	[manager removeItemAtURL:directory error:NULL];
+}
+
+static void testReservationReplacementBeforeWriteAndCleanupIsPreserved(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = MADFileUtilitiesTestDirectory();
+	NSURL *destination = [directory URLByAppendingPathComponent:@"Exact.mad"];
+	NSError *error = nil;
+	MADFileReservation *reservation = [[MADFileReservation reservationForExactFileURL:destination error:&error] retain];
+	MAD_PASS(reservation != nil, "exact reservation created: %s", [[error description] UTF8String]);
+	MAD_PASS(![manager fileExistsAtPath:destination.path], "staging does not expose the destination pathname");
+	NSData *replacement = [@"replacement-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	NSData *content = [@"reservation-content" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PASS([replacement writeToURL:destination options:0 error:NULL], "intervening destination replacement created");
+
+	NSError *writeError = nil;
+	MAD_PASS([reservation writeData:content error:&writeError],
+			 "reservation writes through its retained staging handle: %s", [[writeError description] UTF8String]);
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:destination], replacement,
+				   "writing cannot modify or truncate an intervening destination replacement");
+	NSError *publishError = nil;
+	NSURL *published = [reservation publishWithError:&publishError];
+	MAD_PASS(published == nil && publishError != nil, "exact publication refuses the replaced destination");
+	MAD_PASS([publishError.domain isEqualToString:MADURLFactoryErrorDomain] &&
+			 publishError.code == MADURLFactoryErrorAlreadyExists, "publication reports AlreadyExists");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:destination], replacement,
+				   "failure cleanup cannot modify or delete the intervening replacement");
+	MAD_PASS(!MADFileUtilitiesHasStagingFile(directory), "failed publication removes only its own staging object");
+	[reservation cancel];
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:destination], replacement,
+				   "repeated cancellation leaves the replacement untouched");
+	[reservation release];
+	[manager removeItemAtURL:directory error:NULL];
+}
+
+static void testReservationCancelPreservesInterveningReplacement(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = MADFileUtilitiesTestDirectory();
+	NSURL *destination = [directory URLByAppendingPathComponent:@"Cancelled.mad"];
+	NSError *error = nil;
+	MADFileReservation *reservation = [[MADFileReservation reservationForExactFileURL:destination error:&error] retain];
+	MAD_PASS(reservation != nil, "reservation created: %s", [[error description] UTF8String]);
+	NSData *replacement = [@"cancel-replacement-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PASS([replacement writeToURL:destination options:0 error:NULL], "replacement created before cancellation");
+	[reservation cancel];
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:destination], replacement,
+				   "cancellation cleanup cannot delete an intervening replacement");
+	MAD_PASS(!MADFileUtilitiesHasStagingFile(directory), "cancellation removes its own staging object");
+	[reservation release];
+	[manager removeItemAtURL:directory error:NULL];
+}
+
+static void testUniqueReservationSkipsInterveningReplacement(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = MADFileUtilitiesTestDirectory();
+	NSURL *desired = [directory URLByAppendingPathComponent:@"Report.mad"];
+	NSError *error = nil;
+	MADFileReservation *reservation = [[MADFileReservation reservationForUniqueFileURL:desired excludingURL:nil error:&error] retain];
+	MAD_PASS(reservation != nil, "unique reservation created: %s", [[error description] UTF8String]);
+	NSData *replacement = [@"replacement-before-publish" dataUsingEncoding:NSUTF8StringEncoding];
+	NSData *content = [@"unique-reservation-content" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PASS([replacement writeToURL:desired options:0 error:NULL], "intervening replacement created at first candidate");
+	NSError *writeError = nil;
+	MAD_PASS([reservation writeData:content error:&writeError], "unique reservation write succeeds");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:desired], replacement, "replacement is untouched by staging write");
+	NSError *publishError = nil;
+	NSURL *published = [reservation publishWithError:&publishError];
+	MAD_PASS(published != nil && publishError == nil, "unique publication skips the occupied candidate");
+	MAD_PASS_EQUAL(published.lastPathComponent, @"Report 1.mad", "unique publication uses the next free name");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:published], content, "published copy has complete staging bytes");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:desired], replacement, "existing replacement sentinel is preserved");
+	MAD_PASS(!MADFileUtilitiesHasStagingFile(directory), "successful publication leaves no staging file");
+	[reservation release];
+	[manager removeItemAtURL:directory error:NULL];
+}
+
+static void testUniqueReservationExcludesRemovedSourcePath(void) {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = MADFileUtilitiesTestDirectory();
+	NSURL *source = [directory URLByAppendingPathComponent:@"Removed.mad"];
+	NSData *content = [@"excluded-source-path-content" dataUsingEncoding:NSUTF8StringEncoding];
+	NSError *error = nil;
+	MADFileReservation *reservation = [[MADFileReservation reservationForUniqueFileURL:source excludingURL:source error:&error] retain];
+	MAD_PASS(reservation != nil, "unique reservation excluding source created: %s", [[error description] UTF8String]);
+	MAD_PASS([reservation writeData:content error:&error], "staging content written");
+	NSError *publishError = nil;
+	NSURL *published = [reservation publishWithError:&publishError];
+	MAD_PASS(published != nil && publishError == nil, "publication succeeds");
+	MAD_PASS(![published.path isEqualToString:source.path], "excluded source pathname is never recreated as destination");
+	MAD_PASS_EQUAL(published.lastPathComponent, @"Removed 1.mad", "publication uses the first non-excluded unique name");
+	MAD_PASS(![manager fileExistsAtPath:source.path], "the removed source pathname stays absent");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:published], content, "destination contains the complete bytes");
+	[reservation release];
+	[manager removeItemAtURL:directory error:NULL];
+}
+
 MAD_TEST_MAIN("MADFileUtilitiesTests",
 	MAD_TEST(testQueueIsSingleton),
 	MAD_TEST(testRemoveMissingFileReportsAnError),
 	MAD_TEST(testRemoveNilFileReportsAnError),
 	MAD_TEST(testCreateFileAtURLRefusesExistingAndRetries),
+	MAD_TEST(testDuplicateMissingSourceFailsWithoutRecreatingSource),
 	MAD_TEST(testConcurrentCreateFileAtURLOnlyOneWins),
 	MAD_TEST(testDuplicatePreservesSentinelAndHandlesConcurrentRequests),
+	MAD_TEST(testDuplicateEmptySourceAndIdentitySeparation),
+	MAD_TEST(testDuplicateRenamedSourceFailsWithoutRecreatingOldPath),
+	MAD_TEST(testDuplicateFailureCleanupAndRetry),
+	MAD_TEST(testDuplicateDirectorySourceFailsWithoutPartialDestination),
+	MAD_TEST(testReservationReplacementBeforeWriteAndCleanupIsPreserved),
+	MAD_TEST(testReservationCancelPreservesInterveningReplacement),
+	MAD_TEST(testUniqueReservationSkipsInterveningReplacement),
+	MAD_TEST(testUniqueReservationExcludesRemovedSourcePath),
 	MAD_TEST(testRenamePreservesSentinelAndHandlesConcurrentRequests));
