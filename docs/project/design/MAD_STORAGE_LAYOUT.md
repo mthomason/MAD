@@ -27,7 +27,11 @@ with explicit Refresh; successful zero-row results persist normally.
 
 Tests isolate home/temp/cache roots through the standard platform
 environment (`HOME`/`TMPDIR`/`XDG_CACHE_HOME` on Linux, `TMP`/`TEMP`/
-`LOCALAPPDATA` on Windows). An explicit test-hooks build (`MAD_TEST_HOOKS=1`)
+`LOCALAPPDATA` on Windows; Windows fixture runs also redirect `USERPROFILE`,
+`APPDATA`, `HOMEDRIVE`/`HOMEPATH` and `MAD_RECOVERY_DIR` and are verified by a
+non-MAD GNUstep and Known-Folder probe before any MAD executable is invoked).
+`MADWinCopyLocalAppDataPath` loads `shell32`/`ole32` explicitly so the Known
+Folder API is available in console processes. An explicit test-hooks build (`MAD_TEST_HOOKS=1`)
 additionally accepts absolute `MAD_TEST_TEMP_ROOT` and `MAD_TEST_CACHE_ROOT`
 overrides; default and shipping builds compile them out and ignore those
 variables (verified by `MADURLFactoryTests`). The temporary-root
@@ -70,7 +74,10 @@ child, so archive extraction replacement never replaces the workspace identity:
   shared document-cache layout keys retain it): the fresh per-operation
   workspace already separates publications, and the shorter name keeps the
   versioned scratch path below Windows `MAX_PATH` for default Python 3.13
-  temporary workspaces.
+  temporary workspaces. This correction does not change packaging layout or
+  manifests; broader Windows customer document/export paths near or beyond
+  `MAX_PATH` remain limited and are recorded separately as `BUG-114` (for
+  example export staging sibling names near the limit).
 
 Archive extraction ignores archive member modes for protection: extraction
 roots, created directories and staging directories are `0700`, extracted files
@@ -91,25 +98,87 @@ guts/StoreContent directories and `store.sqlite` through `MADPrivateStorage`
   privately and skips writing on failure; readers validate the private managed
   directory/file and fall back to the placeholder, so thumbnail failure never
   blocks opening a document. Files are created `0600` on POSIX.
-- One filename suggestion scheme remains (`name`, `name 1`, `name 2`, ...) for
-  `MADURLFactory +newURLWithUniqueFilenameForURL:`. Creation points use the
-  atomic reservations `+reserveUniqueFileURLForDesiredURL:error:` (POSIX
-  `O_CREAT|O_EXCL`, Windows `CREATE_NEW` with private security) and
-  `+reserveUniqueDirectoryURLForDesiredURL:error:` (`mkdir 0700` / private
-  `CreateDirectoryW`), which never overwrite a sibling or sentinel.
+- Filename suggestions are advisory and create nothing:
+  `MADURLFactory +newURLWithUniqueFilenameForURL:` and
+  `MADOperationUniqueUrlForFilename` use the visible `name`, `name 1`, ...
+  numbering, and a concurrent creator may claim the suggested path before the
+  creator runs.
+- Atomic destination acquisitions are separate:
+  - `+reserveFileURLForDesiredURL:error:` creates exactly the desired path with
+    exclusive creation (POSIX `O_EXCL`/`0600`, Windows `CREATE_NEW` with private
+    security) and refuses an existing file, link or directory with
+    `MADURLFactoryErrorAlreadyExists`. It is used by
+    `MADFileUtilities +createFileAtURL:completion:` (coordinated exact-name new
+    file; writes its initial bytes in place and removes only its own reservation
+    on failure) and by `MADOperationInstallSampleDocument` /
+    `MADOperationInstallSampleDatabase` (an existing file is treated as already
+    installed and left byte-for-byte unchanged; a fresh reservation is filled
+    immediately and removed on write failure).
+  - `+reserveUniqueFileURLForDesiredURL:error:` / the directory counterpart
+    claim the first free `name N` atomically. Explorer paste uses the unique
+    file reservation for the pasted bytes and removes its own reservation on
+    failure; duplicate uses the unique file reservation followed by a stream
+    copy (and also removes its own reservation on failure). No operation leaves
+    an abandoned reservation or an empty placeholder document.
+  - Rename/move uses an exclusive no-replace move inside the file coordinator
+    (`renamex_np(RENAME_EXCL)` on Apple, `renameat2(RENAME_NOREPLACE)` with a
+    hard-link/unlink fallback on Linux, `MoveFileExW` without the replace flag
+    on Windows). The coordinator destination option is not "replace"; if a
+    filename suggestion is claimed concurrently the next available name is
+    retried. `duplicateFileAtURL` likewise retries only on a destination-exists
+    failure.
+  - The Designer create-document operation saves a brand-new document through
+    `MADocument -saveNewDocumentExclusivelyToURL:completionHandler:`, which
+    writes the new archive to a unique temporary sibling and publishes it with
+    `renamex_np(RENAME_EXCL)`; an existing destination file is preserved and the
+    save reports failure, while a fresh unique-name retry succeeds. The general
+    `-saveToURL:forSaveOperation:completionHandler:` path keeps UIKit's
+    explicitly authorized Save As/overwrite behavior (including a deliberate
+    Save As back to an existing original URL); it is not treated as exclusive
+    creation. The legacy unused cloud migration helper remains a suggestion +
+    `setUbiquitous:` path.
+- Tests exercise the actual application flows, not only reservation helpers:
+  exact/unique creation collisions, intervening existing-file creation,
+  concurrent creation/duplicate/rename requests, sentinel preservation, failure
+  cleanup and retry (`MADFileUtilitiesTests`, `MADLocalFileCoordinatorTests`,
+  `MADOperationCreateDocumentCreateDocumentTests`, `MADDocumentTests`
+  Save As overwrite preservation, `MADDesignerUnitTests` paste/sample-install
+  checks, plus the platform `MADURLFactoryTests` exact-reservation cases).
 
 ## Recovery hardening without stranding sessions
 
 `MADDocumentRecoveryStore` creates missing recovery directories privately,
-tightens existing owner-owned directories (and their immediate session
-subdirectories on POSIX) to 0700 without moving or deleting checkpoints, and on
+tightens the recovery root itself (and existing recognized direct session
+directories) to `0700` on POSIX without moving or deleting checkpoints, and on
 Windows validates ownership under the existing acceptable-owner policy (the
 current user, the user's default owner, or Administrators for an
 administrator-member token) and that the DACL grants only trusted principals
-(current user, SYSTEM, Administrators), OWNER RIGHTS for that verified
-acceptable owner, or the inherit-only CREATOR OWNER placeholder. Existing
-session files remain readable; failure leaves the directory unchanged rather
-than removing it.
+(current user, SYSTEM, Administrators), OWNER RIGHTS only for a verified
+current-user owner, or the inherit-only CREATOR OWNER placeholder. Note the
+explicit OWNER RIGHTS exception is current-user-only; explicit SYSTEM and
+Administrators ACEs remain governed by the existing trust rules.
+
+The managed boundary is deliberately narrow: dedicated `MAD_RECOVERY_DIR` and
+default recovery roots are the root boundary, and only direct child directories
+that have a valid UUID name and recognizable recovery artifacts (`session.json`,
+`owner.json`, `.owner.lock`, `.discard`, `checkpoint-*.mad`/`.revision`) are
+recognized as prior MAD sessions and hardened individually. Unrelated sibling or
+nested directories (including unrelated UUID-named directories) are never
+recursively hardened or chmod'ed. Symlinks and Windows reparse points are never
+followed for a root or recognized session; they fail closed and the link target
+is untouched. Missing-chain creation uses `0700` from creation (POSIX
+descriptor-verified via `mkdir` + `open(O_NOFOLLOW)`/`fstat`/`fchmod`, and
+Windows private `CreateDirectoryW` with handle validation); an `EEXIST`
+concurrent component is validated as a real owned directory but is not
+chmod'ed/retightened on that pathname. POSIX existing-root/session tightening
+uses `open(O_DIRECTORY|O_NOFOLLOW)` and `fchmod` on the verified descriptor;
+Windows validation and private-DACL hardening use `GetSecurityInfo`/
+`SetSecurityInfo` on the same no-reparse directory handle. Every session
+directory operation revalidates the root first so a root replaced by a link,
+reparse point or foreign directory fails with an error instead of redirecting
+session writes. Existing session files remain readable and unchanged; failure
+leaves existing directories and unrelated trees unchanged rather than removing
+sessions.
 
 ## Windows DACL inspection and BUG-107
 
@@ -119,14 +188,17 @@ stores. Each caller states its own policy:
 
 - **Result storage:** a protected owner-acceptable DACL whose allow ACEs name
   only the current user, SYSTEM or Administrators is private. The `OWNER
-  RIGHTS` SID (`S-1-3-4`) is accepted only as an allow ACE when the same object's
-  verified owner passes the existing acceptable-owner policy
-  (`MADWinOwnerIsAcceptable`; for example an elevated administrator's
-  `BUILTIN\Administrators` default owner in Python 3.13 temp directories); it
-  is never allow-listed unconditionally, equated with the caller, or accepted
-  for a foreign-owner object. Other grants still require repair/refusal; directories
-  still require a protected DACL; deny ACEs remain denied; unknown ACE types and
-  null DACLs fail closed.
+  RIGHTS` SID (`S-1-3-4`) exception is deliberately narrower than the
+  acceptable-owner policy: it is accepted only as an allow ACE when the same
+  object's verified owner is the **current user** (`MADWinOwnerIsCurrentUser`),
+  never an Administrators-owned object merely because the token is an
+  administrator member, never a foreign or non-current default owner, and never
+  allow-listed unconditionally or equated with the caller. The existing
+  `MADWinOwnerIsAcceptable` policy and explicit SYSTEM/Administrators principal
+  trust rules are preserved separately; credential storage keeps its stricter
+  policy. Other grants still require repair/refusal; directories still require
+  a protected DACL; deny ACEs remain denied; unknown ACE types and null DACLs
+  fail closed.
 - **Credential stores:** policy is deliberately unchanged and stricter --
   ownership must be the effective user, a null DACL is refused, and `OWNER
   RIGHTS` is never trusted (a read grant through it is refused like any other
