@@ -175,6 +175,9 @@ static NSURL * _Nullable MADURLUniqueCandidate(NSURL *originalURL, NSInteger cou
 	return nil;
 }
 
+static NSString * const MADURLNoFreeFilenameMessage = @"No free filename could be reserved.";
+static NSString * const MADURLNoFreeDirectoryMessage = @"No free directory name could be reserved.";
+
 static NSError *MADURLReservationError(NSString *message) {
 	return [NSError errorWithDomain: MADURLFactoryErrorDomain
 							   code: MADURLFactoryErrorReservationFailed
@@ -236,7 +239,7 @@ static NSError *MADURLReservationError(NSString *message) {
 	MADWinIdentityFree(&identity);
 	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 											code: MADURLFactoryErrorTooManyCollisions
-										userInfo: @{ NSLocalizedDescriptionKey: @"No free filename could be reserved." }];
+										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeFilenameMessage }];
 	return nil;
 #else
 	for (NSInteger counter = 0; counter < 100000; counter++) {
@@ -272,7 +275,7 @@ static NSError *MADURLReservationError(NSString *message) {
 	}
 	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 											code: MADURLFactoryErrorTooManyCollisions
-										userInfo: @{ NSLocalizedDescriptionKey: @"No free filename could be reserved." }];
+										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeFilenameMessage }];
 	return nil;
 #endif
 }
@@ -325,7 +328,7 @@ static NSError *MADURLReservationError(NSString *message) {
 	MADWinIdentityFree(&identity);
 	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 											code: MADURLFactoryErrorTooManyCollisions
-										userInfo: @{ NSLocalizedDescriptionKey: @"No free directory name could be reserved." }];
+										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeDirectoryMessage }];
 	return nil;
 #else
 	for (NSInteger counter = 0; counter < 100000; counter++) {
@@ -347,7 +350,7 @@ static NSError *MADURLReservationError(NSString *message) {
 	}
 	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
 											code: MADURLFactoryErrorTooManyCollisions
-										userInfo: @{ NSLocalizedDescriptionKey: @"No free directory name could be reserved." }];
+										userInfo: @{ NSLocalizedDescriptionKey: MADURLNoFreeDirectoryMessage }];
 	return nil;
 #endif
 }
