@@ -839,22 +839,6 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 // still returns the URL for document-only callers, so managed consumers must
 // verify the directory again before opening SQLite files in it.  Caller-
 // supplied temporary directories keep their existing contract.
-static BOOL MADDataTableFastPathIsCallerTemporary(NSString *path) {
-	if (path.length == 0) return NO;
-	static NSString *temporary = nil;
-	static NSString *homeTemporary = nil;
-	static dispatch_once_t onceToken;
-	dispatch_once(&onceToken, ^{
-		temporary = NSTemporaryDirectory().stringByStandardizingPath;
-		homeTemporary = [[NSHomeDirectory() stringByAppendingPathComponent:@"tmp"] stringByStandardizingPath];
-	});
-	NSString *standard = path.stringByStandardizingPath;
-	if (temporary.length > 0 && ([standard isEqualToString:temporary] ||
-								 [standard hasPrefix:[temporary stringByAppendingString:@"/"]])) return YES;
-	if (homeTemporary.length > 0 && ([standard isEqualToString:homeTemporary] ||
-									 [standard hasPrefix:[homeTemporary stringByAppendingString:@"/"]])) return YES;
-	return NO;
-}
 
 static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnly, NSError **outError) {
 	NSURL *parent = fileURL.URLByDeletingLastPathComponent;
@@ -868,8 +852,14 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 		}
 		return NO;
 	}
-	if (MADDataTableFastPathIsCallerTemporary(parentPath)) return YES;
+	if ([MADPrivateStorage isCallerTemporaryPath: parentPath]) return YES;
 	if (readOnly) {
+		// A cache root that does not exist yet is a clean cache miss, not a
+		// privacy failure: the document opens and offers explicit Refresh.
+		BOOL isDirectory = NO;
+		if (![[NSFileManager defaultManager] fileExistsAtPath:parentPath isDirectory:&isDirectory] && !isDirectory) {
+			return YES;
+		}
 		if ([MADPrivateStorage managedDirectoryIsPrivateAtURL:parent]) return YES;
 		if (outError != NULL) {
 			*outError = [NSError errorWithDomain:MADPrivateStorageErrorDomain

@@ -1520,7 +1520,7 @@ $testNames = @(
 	"MADDataStructuresTests", "MADMapStringsTests", "MADVectorBoolTests",
 	"MTGraphTests", "MTLinkedListTests", "MTQueueTests", "MTStackTests",
 	# MADFoundation
-	"madlogTests", "MADGNUstepCompatTests", "MADProgressTests", "MADStringUtilitiesTests",
+	"madlogTests", "MADGNUstepCompatTests", "MADTemporaryWorkspaceTests", "MADProgressTests", "MADStringUtilitiesTests",
 	"NSDataComparisonTests", "NSStringComparisonTests", "MADDataTypeTests",
 	"MADBlockOperationTests", "MADGroupOperationTests", "MADOperationQueueTests",
 	"MADNotificationProgressTests", "MADExclusivityControllerTests", "MADOperationTests",
@@ -1556,7 +1556,7 @@ $testNames = @(
 	# MADPostgres
 	"MADPostgresLiveTests", "MADPostgresTests",
 	# MAD.  The four suites that need the drivers are wired with them.
-	"MADArchiveManagerTests", "MADCoreLogicTests",
+	"MADArchiveManagerTests", "MADWorkingCopyTests", "MADCoreLogicTests",
 	"MADDatabaseDriverDispatchTests",
 	"MADHeadlessDocumentTests", "MADDataTableRegressionTests", "MADDocumentRecoveryStoreTests",
 	"MADDesignerQueryTests", "MADDesignerViewerTests",

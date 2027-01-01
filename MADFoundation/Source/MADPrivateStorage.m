@@ -10,6 +10,7 @@
 #endif
 
 #import "MADPrivateStorage.h"
+#import "MADURLFactory.h"
 
 #import <Foundation/NSArray.h>
 #import <Foundation/NSData.h>
@@ -37,6 +38,7 @@
 #include <stdio.h>
 #include <wchar.h>
 #include <windows.h>
+#import "MADWindowsSecurity.h"
 #else
 #include <dirent.h>
 #include <fcntl.h>
@@ -159,7 +161,8 @@ static BOOL MADPrivatePathIsProtectedContainer(NSString *path) {
 #endif
 	NSMutableArray<NSString *> *protected = [NSMutableArray array];
 	MADPrivateAddProtectedPath(protected, NSHomeDirectory());
-	MADPrivateAddProtectedPath(protected, NSTemporaryDirectory());
+	MADPrivateAddProtectedPath(protected, [MADURLFactory newURLLocalTemporaryDirectory].path);
+	MADPrivateAddProtectedPath(protected, [MADURLFactory newURLForLocalCacheDirectory].path);
 	MADPrivateAddProtectedPath(protected, [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject]);
 	MADPrivateAddProtectedPath(protected, [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject]);
 	MADPrivateAddProtectedPath(protected, [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject]);
@@ -212,7 +215,7 @@ static BOOL MADPrivateIsManagedArtifactName(NSString *name) {
 		[name hasPrefix: @".mad-private-"]) return YES;
 	if (MADPrivateNameHasSuffix(name, @[ @".maddb", @".mdcache", @".madac",
 			@".telemetry.json", @".maddb-journal", @".maddb-wal", @".maddb-shm" ])) return YES;
-	if ([name isEqualToString: @"rows.sqlite3"]) return YES;
+	if ([name isEqualToString: @"rows.sqlite3"] || [name isEqualToString: @"store.sqlite"]) return YES;
 	return NO;
 }
 
@@ -295,17 +298,17 @@ static BOOL MADPrivateRelativePathComponents(NSString *path,
 	return YES;
 }
 
+static NSString * _Nullable MADPrivateTemporaryRootPath(void) {
+	NSString *temporary = [MADURLFactory newURLLocalTemporaryDirectory].path;
+	if (temporary.length == 0) return nil;
+	return MADPrivateComparablePath(temporary);
+}
+
 static NSArray<NSString *> *MADPrivateSupportedRoots(void) {
-	static NSArray<NSString *> *roots = nil;
-	static dispatch_once_t onceToken;
-	dispatch_once(&onceToken, ^{
-		NSMutableArray<NSString *> *cached = [NSMutableArray array];
-		MADPrivateAddProtectedPath(cached, NSTemporaryDirectory());
-		MADPrivateAddProtectedPath(cached, [NSHomeDirectory() stringByAppendingPathComponent: @"tmp"]);
-		MADPrivateAddProtectedPath(cached, [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject]);
-		roots = [cached copy];
-	});
-	return roots;
+	NSMutableArray<NSString *> *cached = [NSMutableArray array];
+	MADPrivateAddProtectedPath(cached, [MADURLFactory newURLLocalTemporaryDirectory].path);
+	MADPrivateAddProtectedPath(cached, [MADURLFactory newURLForLocalCacheDirectory].path);
+	return [cached copy] ?: @[];
 }
 
 // A caller may explicitly create a single managed artifact directly inside a
@@ -313,21 +316,9 @@ static NSArray<NSString *> *MADPrivateSupportedRoots(void) {
 // only the temporary anchors, not the Caches root or app-group containers.
 static BOOL MADPrivateAnchorIsCallerTemporary(NSString *anchor) {
 	if (anchor.length == 0) return NO;
-	static NSArray<NSString *> *temps = nil;
-	static dispatch_once_t onceToken;
-	dispatch_once(&onceToken, ^{
-		NSMutableArray<NSString *> *cached = [NSMutableArray array];
-		NSString *temporary = NSTemporaryDirectory();
-		if (temporary.length > 0) [cached addObject: MADPrivateComparablePath(temporary)];
-		NSString *homeTemporary = [NSHomeDirectory() stringByAppendingPathComponent: @"tmp"];
-		if (homeTemporary.length > 0) [cached addObject: MADPrivateComparablePath(homeTemporary)];
-		temps = [cached copy];
-	});
-	NSString *normalized = MADPrivateComparablePath(anchor);
-	for (NSString *temp in temps) {
-		if ([normalized isEqualToString: temp]) return YES;
-	}
-	return NO;
+	NSString *temporaryRoot = MADPrivateTemporaryRootPath();
+	if (temporaryRoot.length == 0) return NO;
+	return [MADPrivateComparablePath(anchor) isEqualToString: temporaryRoot];
 }
 
 #if defined(__APPLE__)
@@ -2629,149 +2620,28 @@ static BOOL MADPosixDirectoryIsPrivate(NSString *path) {
 
 #else
 
-typedef struct {
-	BYTE *buffer;
-	PSID sid;
-} MADWinSidBuffer;
-
-static void MADWinSidBufferFree(MADWinSidBuffer *buffer) {
-	if (buffer == NULL) return;
-	free(buffer->buffer);
-	buffer->buffer = NULL;
-	buffer->sid = NULL;
-}
-
-static BOOL MADWinCopyTokenSid(TOKEN_INFORMATION_CLASS infoClass, MADWinSidBuffer *outSID) {
-	memset(outSID, 0, sizeof(*outSID));
-	HANDLE token = NULL;
-	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return NO;
-	DWORD needed = 0;
-	GetTokenInformation(token, infoClass, NULL, 0, &needed);
-	if (needed == 0) {
-		CloseHandle(token);
-		return NO;
-	}
-	BYTE *buffer = calloc(1, needed);
-	if (buffer == NULL) {
-		CloseHandle(token);
-		return NO;
-	}
-	if (!GetTokenInformation(token, infoClass, buffer, needed, &needed)) {
-		free(buffer);
-		CloseHandle(token);
-		return NO;
-	}
-	CloseHandle(token);
-	outSID->buffer = buffer;
-	if (infoClass == TokenUser) outSID->sid = ((TOKEN_USER *)buffer)->User.Sid;
-	else if (infoClass == TokenOwner) outSID->sid = ((TOKEN_OWNER *)buffer)->Owner;
-	else {
-		free(buffer);
-		memset(outSID, 0, sizeof(*outSID));
-		return NO;
-	}
-	return outSID->sid != NULL;
-}
-
-static BOOL MADWinTokenIsAdministratorsMember(PSID administrators) {
-	HANDLE token = NULL;
-	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return NO;
-	DWORD needed = 0;
-	GetTokenInformation(token, TokenGroups, NULL, 0, &needed);
-	BOOL member = NO;
-	if (needed > 0) {
-		BYTE *buffer = calloc(1, needed);
-		if (buffer != NULL) {
-			if (GetTokenInformation(token, TokenGroups, buffer, needed, &needed)) {
-				TOKEN_GROUPS *groups = (TOKEN_GROUPS *)buffer;
-				for (DWORD i = 0; i < groups->GroupCount; i++) {
-					if (EqualSid(groups->Groups[i].Sid, administrators)) {
-						member = YES;
-						break;
-					}
-				}
-			}
-			free(buffer);
+static BOOL MADWinMakePrivateSecurityAttributes(const MADWinIdentity *identity,
+												BOOL isDirectory,
+												SECURITY_ATTRIBUTES *outAttributes,
+												PSECURITY_DESCRIPTOR *outDescriptor,
+												NSError **error,
+												NSString *path) {
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	DWORD code = 0;
+	if (!MADWinMakePrivateSecurityDescriptor(identity, isDirectory, &descriptor, &code)) {
+		if (error) {
+			*error = code != 0
+				? MADPrivateSystemError(@"The private access control for the result cache could not be prepared.", path, (int)code)
+				: MADPrivateError(MADPrivateStorageErrorIO,
+					@"The MAD result cache security descriptor could not be formatted.", path, nil);
 		}
-	}
-	CloseHandle(token);
-	return member;
-}
-
-typedef struct {
-	MADWinSidBuffer user;
-	MADWinSidBuffer defaultOwner;
-	BYTE systemStorage[SECURITY_MAX_SID_SIZE];
-	PSID system;
-	BYTE adminStorage[SECURITY_MAX_SID_SIZE];
-	PSID administrators;
-	BOOL userIsAdministratorMember;
-} MADWinIdentity;
-
-static BOOL MADWinIdentityInit(MADWinIdentity *identity) {
-	memset(identity, 0, sizeof(*identity));
-	identity->system = identity->systemStorage;
-	identity->administrators = identity->adminStorage;
-	if (!MADWinCopyTokenSid(TokenUser, &identity->user)) return NO;
-	if (!MADWinCopyTokenSid(TokenOwner, &identity->defaultOwner)) {
-		MADWinSidBufferFree(&identity->user);
 		return NO;
 	}
-	DWORD size = (DWORD)sizeof(identity->systemStorage);
-	if (!CreateWellKnownSid(WinLocalSystemSid, NULL, identity->system, &size)) {
-		MADWinSidBufferFree(&identity->defaultOwner);
-		MADWinSidBufferFree(&identity->user);
-		return NO;
-	}
-	size = (DWORD)sizeof(identity->adminStorage);
-	if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, identity->administrators, &size)) {
-		MADWinSidBufferFree(&identity->defaultOwner);
-		MADWinSidBufferFree(&identity->user);
-		return NO;
-	}
-	identity->userIsAdministratorMember = MADWinTokenIsAdministratorsMember(identity->administrators);
+	outAttributes->nLength = sizeof(SECURITY_ATTRIBUTES);
+	outAttributes->lpSecurityDescriptor = descriptor;
+	outAttributes->bInheritHandle = FALSE;
+	if (outDescriptor != NULL) *outDescriptor = descriptor;
 	return YES;
-}
-
-static void MADWinIdentityFree(MADWinIdentity *identity) {
-	if (identity == NULL) return;
-	MADWinSidBufferFree(&identity->defaultOwner);
-	MADWinSidBufferFree(&identity->user);
-}
-
-static BOOL MADWinSidIsAllowed(PSID sid, const MADWinIdentity *identity) {
-	return sid != NULL &&
-		(EqualSid(sid, identity->user.sid) ||
-		 EqualSid(sid, identity->system) ||
-		 EqualSid(sid, identity->administrators));
-}
-
-static BOOL MADWinOwnerIsAcceptable(PSID owner, const MADWinIdentity *identity) {
-	if (owner == NULL) return NO;
-	if (EqualSid(owner, identity->user.sid)) return YES;
-	if (EqualSid(owner, identity->defaultOwner.sid) &&
-		(EqualSid(identity->defaultOwner.sid, identity->user.sid) ||
-		 EqualSid(identity->defaultOwner.sid, identity->administrators))) return YES;
-	if (identity->userIsAdministratorMember && EqualSid(owner, identity->administrators)) return YES;
-	return NO;
-}
-
-static wchar_t *MADWinWidePath(NSString *path) {
-	if (path.length == 0) return NULL;
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) return NULL;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
-	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
-		free(wide);
-		return NULL;
-	}
-	for (wchar_t *p = wide; *p != L'\0'; p++) {
-		if (*p == L'/') *p = L'\\';
-	}
-	return wide;
 }
 
 static BOOL MADWinEnsureLocalAclVolume(const wchar_t *wideProbePath, NSString *errorPath, NSError **error) {
@@ -2809,43 +2679,6 @@ static BOOL MADWinEnsureLocalAclVolume(const wchar_t *wideProbePath, NSString *e
 			@"The result cache filesystem does not enforce persistent Windows ACLs; MAD refuses to store results there.", errorPath, nil);
 		return NO;
 	}
-	return YES;
-}
-
-static BOOL MADWinMakePrivateSecurityAttributes(const MADWinIdentity *identity,
-												BOOL isDirectory,
-												SECURITY_ATTRIBUTES *outAttributes,
-												PSECURITY_DESCRIPTOR *outDescriptor,
-												NSError **error,
-												NSString *path) {
-	LPWSTR userString = NULL;
-	if (!ConvertSidToStringSidW(identity->user.sid, &userString)) {
-		DWORD code = GetLastError();
-		if (error) *error = MADPrivateSystemError(@"The current user SID could not be formatted for cache protection.", path, (int)code);
-		return NO;
-	}
-	wchar_t sddl[1024];
-	int count = isDirectory
-		? swprintf(sddl, 1024, L"O:%lsG:%lsD:P(A;OICI;FA;;;%ls)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
-			userString, userString, userString)
-		: swprintf(sddl, 1024, L"O:%lsG:%lsD:P(A;;FA;;;%ls)(A;;FA;;;SY)(A;;FA;;;BA)",
-			userString, userString, userString);
-	LocalFree(userString);
-	if (count < 0 || count >= 1024) {
-		if (error) *error = MADPrivateError(MADPrivateStorageErrorIO,
-			@"The MAD result cache security descriptor could not be formatted.", path, nil);
-		return NO;
-	}
-	PSECURITY_DESCRIPTOR descriptor = NULL;
-	if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &descriptor, NULL)) {
-		DWORD code = GetLastError();
-		if (error) *error = MADPrivateSystemError(@"The private access control for the result cache could not be prepared.", path, (int)code);
-		return NO;
-	}
-	outAttributes->nLength = sizeof(SECURITY_ATTRIBUTES);
-	outAttributes->lpSecurityDescriptor = descriptor;
-	outAttributes->bInheritHandle = FALSE;
-	if (outDescriptor != NULL) *outDescriptor = descriptor;
 	return YES;
 }
 
@@ -2983,31 +2816,34 @@ static BOOL MADWinEvaluateSecurityDescriptor(PSID owner,
 		return NO;
 	}
 	BOOL protectedDACL = (control & SE_DACL_PROTECTED) != 0;
-	BOOL needsRepair = NO;
-	BOOL unsupported = NO;
+	__block BOOL needsRepair = NO;
+	__block BOOL unsupported = NO;
 	if (dacl == NULL) {
 		needsRepair = YES;
 	} else if (dacl->AceCount == 0) {
 		if (outWasPrivate != NULL) *outWasPrivate = YES;
 		return YES;
 	} else {
-		for (WORD i = 0; i < dacl->AceCount; i++) {
-			PVOID acePointer = NULL;
-			if (!GetAce(dacl, i, &acePointer) || acePointer == NULL) {
-				unsupported = YES;
-				break;
-			}
-			PACE_HEADER header = (PACE_HEADER)acePointer;
+		BOOL visited = MADWinVisitDacl(dacl, ^BOOL(ACE_HEADER *header, PSID sid, ACCESS_MASK mask) {
+			(void)mask;
 			if (header->AceType == ACCESS_ALLOWED_ACE_TYPE) {
-				PSID sid = (PSID)&((ACCESS_ALLOWED_ACE *)acePointer)->SidStart;
-				if (!MADWinSidIsAllowed(sid, identity)) needsRepair = YES;
-			} else if (header->AceType == ACCESS_DENIED_ACE_TYPE) {
-				PSID sid = (PSID)&((ACCESS_DENIED_ACE *)acePointer)->SidStart;
-				if (sid == NULL) unsupported = YES;
-			} else {
-				unsupported = YES;
+				// OWNER RIGHTS (S-1-3-4) denotes the object's verified owner;
+				// accept it only when that owner is the current user and every
+				// other protection (protected directory DACL, other ACEs) passes.
+				if (!MADWinSidIsAllowedForOwner(sid, owner, identity, YES)) needsRepair = YES;
+				return YES;
 			}
-		}
+			if (header->AceType == ACCESS_DENIED_ACE_TYPE) {
+				if (sid == NULL) {
+					unsupported = YES;
+					return NO;
+				}
+				return YES;
+			}
+			unsupported = YES;
+			return NO;
+		});
+		if (!visited && !unsupported) unsupported = YES;
 	}
 	if (unsupported) {
 		if (error) *error = MADPrivateError(MADPrivateStorageErrorInsecurePermissions,
@@ -4809,6 +4645,11 @@ static BOOL MADWinDirectoryIsPrivate(NSString *path) {
 @end
 
 @implementation MADPrivateStorage
+
++ (BOOL)isCallerTemporaryPath:(NSString *)path {
+	if (path.length == 0) return NO;
+	return [MADURLFactory isPathUnderTemporaryRoot:path];
+}
 
 + (BOOL)prepareManagedDirectoryAtURL:(NSURL *)directoryURL
 					 createIfMissing:(BOOL)createIfMissing

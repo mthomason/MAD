@@ -9,6 +9,7 @@
 #import "MADThumbnailView.h"
 #import <UIKit/UIImage.h>
 #import <MADFileManager/MADMetaData.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <Foundation/NSFileManager.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSDate.h>
@@ -83,6 +84,15 @@ static NSString * const MADImageBlank = @"UIImageDocumentBlank";
 }
 
 - (void)setThumbnailURL:(NSURL * _Nullable)URL {
+	// A thumbnail is optional derived content.  Read it only when the managed
+	// cache file is owner-private; a failed preparation/validation yields the
+	// safe placeholder instead of reading an unvalidated cache path.
+	if (URL == nil || !URL.isFileURL ||
+		![MADPrivateStorage managedDirectoryIsPrivateAtURL:URL.URLByDeletingLastPathComponent] ||
+		![MADPrivateStorage managedFileIsPrivateAtURL:URL]) {
+		[self setThumbnailToDefault];
+		return;
+	}
 	NSString *path = URL.path;
 	if (!path) [self setThumbnailToDefault];
 	else [self setThumbnailPath:path];

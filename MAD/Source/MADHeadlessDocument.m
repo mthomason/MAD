@@ -71,6 +71,7 @@
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADTemporaryWorkspace.h>
 #import <MADFoundation/madlog.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
@@ -79,21 +80,6 @@
 #import <Foundation/NSLock.h>
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSURL.h>
-
-// A headless document is opened by one process at a time, and two processes may
-// read the same document at once.  A guts directory named by the document alone
-// would make them extract into -- and delete -- one another's working tree; on
-// Windows an unlink of the other reader's open store is an error, not the POSIX
-// no-op.  One private directory per instance keeps the reads independent.
-static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
-	NSString *key = documentURL.standardizedURL.path ?: documentURL.absoluteString;
-	NSString *name = [NSString stringWithFormat: @"mad-headless-%lu-%@.%@",
-					  (unsigned long)key.hash,
-					  NSUUID.UUID.UUIDString,
-					  MADFileExtentionMobleApplicationDocumentArchive];
-	NSURL *temporaryDirectory = [NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES];
-	return [temporaryDirectory URLByAppendingPathComponent: name isDirectory: YES];
-}
 
 @interface MADHeadlessDocument () <MADDocumentExecutionHost>
 @property (nonatomic, strong, readonly) MADDocumentExecution *execution;
@@ -120,12 +106,18 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	MTPaperType _explicitPaperType;
 	MADHeadlessPublicationCommitValidator _publicationCommitValidator;
 	MADHeadlessPublicationCommitObserver _publicationCommitObserver;
+	MADTemporaryWorkspace *_workspace;
 }
 
 + (instancetype)documentWithContentsOfURL:(NSURL *)url error:(NSError * __autoreleasing *)error {
-	MADHeadlessDocument *document = [[self alloc] initWithFileURL: url];
+	NSError *workspaceError = nil;
+	MADHeadlessDocument *document = [[self alloc] initWithFileURL: url workspaceError: &workspaceError];
+	if (document == nil) {
+		if (error != NULL) *error = workspaceError;
+		return nil;
+	}
 	if (![document readFromURL: url error: error]) {
-		return nil;	// ! nil returned from a method that is expected to return a non-null value
+		return nil;
 	}
 	return document;
 }
@@ -143,8 +135,12 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 		return nil;
 	}
 
-	MADHeadlessDocument *document = [[self alloc] initWithFileURL:url];
-	[[NSFileManager defaultManager] removeItemAtURL:document.documentStore.gutsURL error:NULL];
+	NSError *workspaceError = nil;
+	MADHeadlessDocument *document = [[self alloc] initWithFileURL:url workspaceError:&workspaceError];
+	if (document == nil) {
+		if (outError != NULL) *outError = workspaceError;
+		return nil;
+	}
 	if (![document.documentStore openWithError:outError]) {
 		return nil;
 	}
@@ -223,8 +219,12 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 		return nil;
 	}
 
-	MADHeadlessDocument *document = [[self alloc] initWithFileURL:url];
-	[[NSFileManager defaultManager] removeItemAtURL:document.documentStore.gutsURL error:NULL];
+	NSError *workspaceError = nil;
+	MADHeadlessDocument *document = [[self alloc] initWithFileURL:url workspaceError:&workspaceError];
+	if (document == nil) {
+		if (outError != NULL) *outError = workspaceError;
+		return nil;
+	}
 	if (![document.documentStore openWithError:outError]) {
 		return nil;
 	}
@@ -245,21 +245,33 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	return document;
 }
 
-- (instancetype)initWithFileURL:(NSURL *)url {
+- (nullable instancetype)initWithFileURL:(NSURL *)url workspaceError:(NSError * __autoreleasing *)error {
 	if (self = [super init]) {
+		_workspace = [MADTemporaryWorkspace workspaceWithPurpose:@"headless" error:error];
+		if (_workspace == nil) return nil;
 		_fileURL = [url copy];
+		// The workspace container stays the owned root; extraction replaces the
+		// guts child inside it, so the workspace identity remains valid for
+		// cleanup after archive replacement.
+		NSURL *gutsURL = [_workspace.URL URLByAppendingPathComponent:@"Document.mada" isDirectory:YES];
 		_documentStore = [MADDocumentStore storeForDocumentURL: url
-													   gutsURL: MADHeadlessDocumentGutsURL(url)];
-
+													   gutsURL: gutsURL];
 		_execution = [[MADDocumentExecution alloc] initWithHost:self];
 	}
 	return self;
 }
 
+- (nullable instancetype)initWithFileURL:(NSURL *)url {
+	return [self initWithFileURL:url workspaceError:NULL];
+}
+
 - (void)dealloc {
+	// Close the store (and its SQLite handle and sidecars) before removing the
+	// private workspace it lives in; relinquish cleans only the exact directory
+	// this instance acquired.
 	[_execution clearInstalledResult];
 	[_documentStore close];
-	[[NSFileManager defaultManager] removeItemAtURL: _documentStore.gutsURL error: NULL];
+	[_workspace relinquishWithError:NULL];
 }
 
 - (NSString *)filename {

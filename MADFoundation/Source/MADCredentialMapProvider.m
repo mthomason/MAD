@@ -30,6 +30,7 @@
 #else
 #include <windows.h>
 #include <aclapi.h>
+#import "MADWindowsSecurity.h"
 #endif
 
 static const unsigned long long MADMapMaximumSecretFileBytes = 64ULL * 1024ULL;
@@ -262,26 +263,13 @@ static wchar_t *MADMapWindowsPath(NSString *path) {
 }
 
 static BOOL MADMapWindowsPrivateSecurity(HANDLE handle, NSError **error) {
-	HANDLE token = NULL;
-	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
-										@"secret_file_unreadable",
-										@"The process token could not be inspected.", nil);
-		return NO;
-	}
-	DWORD needed = 0;
-	GetTokenInformation(token, TokenUser, NULL, 0, &needed);
-	TOKEN_USER *user = needed > 0 ? (TOKEN_USER *)malloc(needed) : NULL;
-	BOOL ok = user != NULL && GetTokenInformation(token, TokenUser, user, needed, &needed);
-	CloseHandle(token);
-	if (!ok) {
-		free(user);
+	MADWinIdentity identity;
+	if (!MADWinIdentityInit(&identity)) {
 		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
 										@"secret_file_unreadable",
 										@"The effective user could not be determined.", nil);
 		return NO;
 	}
-
 	PSID owner = NULL;
 	PACL dacl = NULL;
 	PSECURITY_DESCRIPTOR descriptor = NULL;
@@ -289,15 +277,15 @@ static BOOL MADMapWindowsPrivateSecurity(HANDLE handle, NSError **error) {
 									 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
 									 &owner, NULL, &dacl, NULL, &descriptor);
 	if (security != ERROR_SUCCESS) {
-		free(user);
+		MADWinIdentityFree(&identity);
 		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
 										@"secret_file_unreadable",
 										@"The credential file security descriptor could not be read.", nil);
 		return NO;
 	}
-	if (owner == NULL || !EqualSid(owner, user->User.Sid)) {
+	if (!MADWinOwnerIsCurrentUser(owner, &identity)) {
 		LocalFree(descriptor);
-		free(user);
+		MADWinIdentityFree(&identity);
 		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
 										@"secret_file_not_owned",
 										@"The credential file is not owned by the effective user.", nil);
@@ -305,49 +293,40 @@ static BOOL MADMapWindowsPrivateSecurity(HANDLE handle, NSError **error) {
 	}
 	if (dacl == NULL) {
 		LocalFree(descriptor);
-		free(user);
+		MADWinIdentityFree(&identity);
 		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
 										@"secret_file_permissions",
 										@"The credential file has a null DACL.", nil);
 		return NO;
 	}
-	for (USHORT i = 0; i < dacl->AceCount; i++) {
-		ACCESS_ALLOWED_ACE *ace = NULL;
-		if (!GetAce(dacl, i, (LPVOID *)&ace)) {
-			LocalFree(descriptor);
-			free(user);
-			if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
-											@"secret_file_permissions",
-											@"The credential file ACL could not be inspected.", nil);
+	// Credential policy is deliberately stricter than result storage: OWNER
+	// RIGHTS (S-1-3-4) is not a trusted principal here, even for the owner.
+	__block NSString *failure = nil;
+	BOOL visited = MADWinVisitDacl(dacl, ^BOOL(ACE_HEADER *header, PSID sid, ACCESS_MASK mask) {
+		if (header->AceType == ACCESS_DENIED_ACE_TYPE) return sid != NULL;
+		if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) {
+			failure = @"The credential file ACL contains an unsupported entry.";
 			return NO;
 		}
-		if (ace->Header.AceType == ACCESS_DENIED_ACE_TYPE) continue;
-		if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) {
-			LocalFree(descriptor);
-			free(user);
-			if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
-											@"secret_file_permissions",
-											@"The credential file ACL contains an unsupported entry.", nil);
-			return NO;
-		}
-		PSID sid = (PSID)&ace->SidStart;
-		BOOL trusted = EqualSid(sid, user->User.Sid)
-					|| IsWellKnownSid(sid, WinLocalSystemSid)
-					|| IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
-		BOOL reads = (ace->Mask & (FILE_READ_DATA | FILE_ALL_ACCESS | GENERIC_READ |
-								   GENERIC_ALL | FILE_GENERIC_READ)) != 0;
+		BOOL trusted = MADWinSidIsAllowed(sid, &identity);
+		BOOL reads = (mask & (FILE_READ_DATA | FILE_ALL_ACCESS | GENERIC_READ |
+							   GENERIC_ALL | FILE_GENERIC_READ)) != 0;
 		if (!trusted && reads) {
-			LocalFree(descriptor);
-			free(user);
-			if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
-											@"secret_file_permissions",
-											@"The credential file grants another identity read access.", nil);
+			failure = @"The credential file grants another identity read access.";
 			return NO;
 		}
-	}
+		return YES;
+	});
 	LocalFree(descriptor);
-	free(user);
+	MADWinIdentityFree(&identity);
+	if (!visited) {
+		if (error) *error = MADMapError(MADCredentialProviderErrorInvalidSecret,
+										@"secret_file_permissions",
+										failure ?: @"The credential file ACL could not be inspected.", nil);
+		return NO;
+	}
 	return YES;
+}
 }
 
 static MADMapFileState MADMapWindowsInspectAndRead(NSString *path, NSData **data, NSError **error) {

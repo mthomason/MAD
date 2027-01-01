@@ -62,8 +62,10 @@ typedef void (^MADHeadlessPublicationCommitObserver)(NSURL *cacheDirectory, NSSt
 								 credentials:(nullable MADCredential *)credentials
 									   error:(NSError * _Nullable __autoreleasing *)outError;
 
-/// The same, without the open: the accessors read the store lazily.
-- (instancetype)initWithFileURL:(NSURL *)url;
+/// The same, without the open: the accessors read the store lazily.  The
+/// document allocates its own owner-private temporary workspace here; nil when
+/// that workspace cannot be created.
+- (nullable instancetype)initWithFileURL:(NSURL *)url;
 
 /// Creates an empty `.mad` document at `url` -- the document row and its default
 /// report sections, but no database connection or schema. The composition flows

@@ -333,6 +333,10 @@ static inline UIEdgeInsets boundsInsets(CGFloat topLayoutGuide, CGFloat bottomLa
 	return _document.thumbnailURL;
 }
 
+- (NSUInteger)thumbnailRevision {
+	return [_document thumbnailRevision];
+}
+
 - (NSURL *)documentURL {
 	return _document.fileURL;
 }

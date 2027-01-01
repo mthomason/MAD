@@ -96,7 +96,7 @@ static NSString * const MADPathComponentData       = @"Data";
 	if ([fileManager isUbiquitousItemAtURL:destinationURL] ||
 		(path != nil && [fileManager fileExistsAtPath:path])) {
 
-		destinationURL = [MADURLFactory newURLUniqueURLForURL:destinationURL];
+		destinationURL = [MADURLFactory newURLWithUniqueFilenameForURL:destinationURL];
 		
 	}
 	
@@ -176,7 +176,7 @@ static NSString * const MADPathComponentData       = @"Data";
 	NSString *filename = [name stringByAppendingPathExtension: pathExtension];
 	NSURL *desired = [source.URLByDeletingLastPathComponent URLByAppendingPathComponent: filename
 																			isDirectory: NO];
-	NSURL *destination = [MADURLFactory newURLUniqueURLForURL:desired];
+	NSURL *destination = [MADURLFactory newURLWithUniqueFilenameForURL:desired];
 
 	NSString *status;
 	NSError *errorGettingAttributes = nil;
@@ -240,9 +240,7 @@ static NSString * const MADPathComponentData       = @"Data";
 + (void)duplicateFileAtURL:(NSURL *)url
 				completion:(void (^)(NSURL *result, NSError *error))completion {
 	
-	NSURL *uniqueUrl = [MADURLFactory newURLUniqueUrlInDirectory: url.URLByDeletingLastPathComponent
-										withDesiredHandle: url.lastPathComponent.stringByDeletingPathExtension
-											 andExtension: url.lastPathComponent.pathExtension];
+	NSURL *uniqueUrl = [MADURLFactory newURLWithUniqueFilenameForURL:url];
 
 	// `url` may be a security scoped resource.
 	BOOL successfulSecurityScopedResourceAccess = [url startAccessingSecurityScopedResource];

@@ -25,7 +25,7 @@
 	self.directory = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
 	[[NSFileManager defaultManager] createDirectoryAtPath:self.directory
 							  withIntermediateDirectories:YES
-											   attributes:nil
+											   attributes:@{ NSFilePosixPermissions: @0700 }
 													error:NULL];
 }
 
@@ -73,6 +73,7 @@
 	NSURL *url = [NSURL fileURLWithPath:path];
 
 	XCTAssertTrue([[self pngDataOfSize:CGSizeMake(2.0, 2.0)] writeToURL:url atomically:YES]);
+	[[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions: @0600 } ofItemAtPath:path error:NULL];
 	MADThumbnailView *view = [[MADThumbnailView alloc] initWithFrame:CGRectMake(0.0, 0.0, 8.0, 8.0)];
 	view.thumbnailURL = url;
 	XCTAssertTrue([self waitForImageOfSize:CGSizeMake(2.0, 2.0) inView:view],
@@ -81,7 +82,8 @@
 	XCTAssertTrue([[self pngDataOfSize:CGSizeMake(4.0, 4.0)] writeToURL:url atomically:YES]);
 	// Make the modification date differ even where the filesystem timestamp is
 	// coarse; that date is what distinguishes the rewrite from the first load.
-	[[NSFileManager defaultManager] setAttributes:@{ NSFileModificationDate: [NSDate dateWithTimeIntervalSinceNow:10.0] }
+	[[NSFileManager defaultManager] setAttributes:@{ NSFileModificationDate: [NSDate dateWithTimeIntervalSinceNow:10.0],
+													 NSFilePosixPermissions: @0600 }
 									 ofItemAtPath:path
 											error:NULL];
 	view.thumbnailURL = url;
@@ -96,6 +98,7 @@
 	NSURL *url = [NSURL fileURLWithPath:path];
 
 	XCTAssertTrue([[self pngDataOfSize:CGSizeMake(2.0, 2.0)] writeToURL:url atomically:YES]);
+	[[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions: @0600 } ofItemAtPath:path error:NULL];
 	MADThumbnailView *view = [[MADThumbnailView alloc] initWithFrame:CGRectMake(0.0, 0.0, 8.0, 8.0)];
 	view.thumbnailURL = url;
 	XCTAssertTrue([self waitForImageOfSize:CGSizeMake(2.0, 2.0) inView:view],

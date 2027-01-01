@@ -241,8 +241,16 @@ static BOOL MADMakeStagingDirectory(NSString *parent, NSString **outPath,
 		NSString *path = MADUniqueSiblingPath(parent, @".mex-");
 		if (path == nil) break;
 		NSError *createError = nil;
+#if !defined(_WIN32)
+		NSDictionary *privateAttributes = @{ NSFilePosixPermissions: @0700 };
+#else
+		NSDictionary *privateAttributes = nil;
+#endif
 		if ([manager createDirectoryAtPath: path withIntermediateDirectories: NO
-								attributes: nil error: &createError]) {
+								attributes: privateAttributes error: &createError]) {
+#if !defined(_WIN32)
+			(void)chmod(path.fileSystemRepresentation, 0700);
+#endif
 			if (outPath) *outPath = path;
 			return YES;
 		}
@@ -362,8 +370,13 @@ static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPat
 		}
 		if (child.isDirectory) {
 			NSError *createError = nil;
+#if !defined(_WIN32)
+			NSDictionary *privateAttributes = @{ NSFilePosixPermissions: @0700 };
+#else
+			NSDictionary *privateAttributes = nil;
+#endif
 			if (![manager createDirectoryAtPath: targetPath withIntermediateDirectories: NO
-									 attributes: nil error: &createError]) {
+									 attributes: privateAttributes error: &createError]) {
 				MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 					[NSString stringWithFormat: @"Could not create '%@': %@", targetPath,
 						createError.localizedDescription ?: @"unknown error"], createError);
@@ -388,6 +401,12 @@ static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPat
 						writeError.localizedDescription ?: @"unknown error"], writeError);
 				return NO;
 			}
+#if !defined(_WIN32)
+			// Legacy extraction writes report content; keep it owner-private
+			// independent of the process umask.
+			[manager setAttributes: @{ NSFilePosixPermissions: @0600 }
+					  ofItemAtPath: targetPath error: NULL];
+#endif
 		}
 	}
 	return YES;

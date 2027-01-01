@@ -13,9 +13,11 @@
 
 #import "MADTestSupport.h"
 #import <Foundation/Foundation.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <stdlib.h>
 #if defined(_WIN32)
 #include <io.h>
 #include <windows.h>
@@ -304,6 +306,170 @@ static void testNonASCIIFileRoundTrip(void) {
 	MAD_PASS([fileManager removeItemAtPath:directory error:NULL], "the non-ASCII directory is removed");
 }
 
+
+#pragma mark - BUG-107: OWNER RIGHTS and the Windows DACL inspection policy
+
+#if defined(_WIN32)
+#include <aclapi.h>
+#include <sddl.h>
+#import <MADFoundation/MADWindowsSecurity.h>
+
+static NSData *MADCompatSDDLData(NSString *sddl) {
+	NSData *data = [sddl dataUsingEncoding:NSUTF16LittleEndianStringEncoding];
+	return data;
+}
+
+static BOOL MADCompatApplyDACL(NSString *path, NSString *sddl, BOOL protect) {
+	wchar_t *widePath = MADCompatPathCopyWideUTF8(path.UTF8String);
+	NSData *sddlData = MADCompatSDDLData(sddl);
+	if (widePath == NULL || sddlData == nil) { free(widePath); return NO; }
+	wchar_t *wideSDDL = calloc(sddlData.length / 2 + 2, sizeof(wchar_t));
+	if (wideSDDL == NULL) { free(widePath); return NO; }
+	memcpy(wideSDDL, sddlData.bytes, sddlData.length);
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	BOOL converted = ConvertStringSecurityDescriptorToSecurityDescriptorW(wideSDDL, SDDL_REVISION_1, &descriptor, NULL);
+	free(wideSDDL);
+	if (!converted) { free(widePath); return NO; }
+	PACL dacl = NULL;
+	BOOL present = NO, defaulted = NO;
+	BOOL ok = GetSecurityDescriptorDacl(descriptor, &present, &dacl, &defaulted);
+	SECURITY_INFORMATION info = DACL_SECURITY_INFORMATION;
+	if (protect) info |= PROTECTED_DACL_SECURITY_INFORMATION;
+	DWORD result = ok ? SetNamedSecurityInfoW(widePath, SE_FILE_OBJECT, info, NULL, NULL, dacl, NULL) : ERROR_INVALID_SECURITY_DESCR;
+	LocalFree(descriptor);
+	free(widePath);
+	return result == ERROR_SUCCESS;
+}
+
+static BOOL MADCompatApplyNullDACL(NSString *path) {
+	wchar_t *widePath = MADCompatPathCopyWideUTF8(path.UTF8String);
+	if (widePath == NULL) return NO;
+	DWORD result = SetNamedSecurityInfoW(widePath, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+		NULL, NULL, NULL, NULL);
+	free(widePath);
+	return result == ERROR_SUCCESS;
+}
+
+static NSString *MADCompatCurrentUserSID(void) {
+	MADWinIdentity identity;
+	if (!MADWinIdentityInit(&identity)) return nil;
+	LPWSTR text = NULL;
+	NSString *result = nil;
+	if (ConvertSidToStringSidW(identity.user.sid, &text) && text != NULL) {
+		result = [NSString stringWithCharacters:text length:wcslen(text)];
+		LocalFree(text);
+	}
+	MADWinIdentityFree(&identity);
+	return result;
+}
+
+static NSString *MADCompatMakeManagedDirectory(NSString *base, NSString *purpose, NSString *sddl, BOOL protect) {
+	NSString *path = [base stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-acl-%@-%@", purpose, NSUUID.UUID.UUIDString]];
+	NSFileManager *manager = [NSFileManager defaultManager];
+	if (![manager createDirectoryAtPath:path withIntermediateDirectories:NO attributes:nil error:NULL]) return nil;
+	if (sddl != nil && !MADCompatApplyDACL(path, sddl, protect)) {
+		[manager removeItemAtPath:path error:NULL];
+		return nil;
+	}
+	return path;
+}
+
+static void testOwnerRightsValidationPolicy(void) {
+	NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-acl-root-%@", NSUUID.UUID.UUIDString]];
+	NSFileManager *manager = [NSFileManager defaultManager];
+	MAD_PASS([manager createDirectoryAtPath:root withIntermediateDirectories:NO attributes:nil error:NULL], "fixture root");
+	NSString *oldTemp = nil;
+	const char *rawTemp = getenv("MAD_TEST_TEMP_ROOT");
+	if (rawTemp != NULL) oldTemp = [NSString stringWithUTF8String:rawTemp];
+	setenv("MAD_TEST_TEMP_ROOT", root.UTF8String, 1);
+	NSString *user = MADCompatCurrentUserSID();
+	MAD_PASS(user != nil, "the current user SID is available");
+
+	// 1. Correct owner + protected owner-only DACL with OWNER RIGHTS is private.
+	NSString *ownerRights = [NSString stringWithFormat:
+		@"D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"];
+	NSString *path = MADCompatMakeManagedDirectory(root, @"ownerrights", ownerRights, YES);
+	MAD_PASS(path != nil, "the OWNER RIGHTS fixture is created");
+	if (path != nil) {
+		NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
+		MAD_PASS([MADPrivateStorage managedDirectoryIsPrivateAtURL:url],
+				 "a protected owner-only DACL with OWNER RIGHTS is accepted for the verified current-user owner");
+		NSError *error = nil;
+		MAD_PASS([MADPrivateStorage prepareManagedDirectoryAtURL:url createIfMissing:NO error:&error],
+				 "preparation accepts the OWNER RIGHTS directory unchanged: %s", [[error description] UTF8String]);
+		// A child inherits the protected DACL and remains private on its own.
+		NSString *child = [path stringByAppendingPathComponent:@"7.maddb"];
+		MAD_PASS([[@"child" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:child options:0 error:NULL],
+				 "a child file is written with inherited protection");
+		MAD_PASS([MADPrivateStorage managedFileIsPrivateAtURL:[NSURL fileURLWithPath:child]],
+				 "the child file independently validates as owner-private");
+		// An extra unauthorized grant on the child is refused even though the parent is private.
+		MAD_PASS(MADCompatApplyDACL(child, @"D:(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)", NO),
+				 "the child fixture receives an extra Users read grant");
+		MAD_PASS(![MADPrivateStorage managedFileIsPrivateAtURL:[NSURL fileURLWithPath:child]],
+				 "an additional unauthorized grant on the child is refused");
+		MAD_PASS([MADPrivateStorage managedDirectoryIsPrivateAtURL:url],
+				 "the parent directory remains valid after the child refusal");
+		// Deny entries do not grant access and do not invalidate the policy.
+		// Top-level extra grant on the directory is refused (not private).
+		NSString *extra = MADCompatMakeManagedDirectory(root, @"extragrant",
+			@"D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;BU)", YES);
+		if (extra != nil) {
+			MAD_PASS(![MADPrivateStorage managedDirectoryIsPrivateAtURL:[NSURL fileURLWithPath:extra isDirectory:YES]],
+					 "a protected DACL with an extra unauthorized grant is refused");
+		}
+		// An unprotected (inheritable) DACL is refused for a directory.
+		NSString *unprotected = MADCompatMakeManagedDirectory(root, @"unprotected",
+			@"D:(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", NO);
+		if (unprotected != nil) {
+			MAD_PASS(![MADPrivateStorage managedDirectoryIsPrivateAtURL:[NSURL fileURLWithPath:unprotected isDirectory:YES]],
+					 "an unprotected inherited DACL is refused for a directory");
+		}
+		NSString *deny = MADCompatMakeManagedDirectory(root, @"deny",
+			@"D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(D;;FA;;;S-1-5-32-546)", YES);
+		if (deny != nil) {
+			MAD_PASS([MADPrivateStorage managedDirectoryIsPrivateAtURL:[NSURL fileURLWithPath:deny isDirectory:YES]],
+					 "deny entries are preserved and do not by themselves make the directory non-private");
+		}
+		NSString *nullDACL = MADCompatMakeManagedDirectory(root, @"nuldacl", nil, NO);
+		if (nullDACL != nil && MADCompatApplyNullDACL(nullDACL)) {
+			MAD_PASS(![MADPrivateStorage managedDirectoryIsPrivateAtURL:[NSURL fileURLWithPath:nullDACL isDirectory:YES]],
+					 "a missing/null DACL is refused");
+		} else {
+			MAD_NEED(NO, @"could not construct a null-DACL fixture");
+		}
+	}
+
+	// 2. Policy-level OWNER RIGHTS rules: the SID denotes the verified owner,
+	// never the caller; a foreign owner or a stricter credential-style caller
+	// must refuse it.
+	MADWinIdentity identity;
+	MAD_PASS(MADWinIdentityInit(&identity), "the Windows identity initializes");
+	BYTE worldStorage[SECURITY_MAX_SID_SIZE];
+	DWORD worldSize = sizeof(worldStorage);
+	PSID world = worldStorage;
+	if (CreateWellKnownSid(WinWorldSid, NULL, world, &worldSize)) {
+		MAD_PASS(MADWinSidIsAllowedForOwner(identity.ownerRights, identity.user.sid, &identity, YES),
+				 "OWNER RIGHTS is allowed for the verified current-user owner");
+		MAD_PASS(!MADWinSidIsAllowedForOwner(identity.ownerRights, identity.user.sid, &identity, NO),
+				 "OWNER RIGHTS is refused when the caller's policy does not admit it (credential policy)");
+		MAD_PASS(!MADWinSidIsAllowedForOwner(identity.ownerRights, world, &identity, YES),
+				 "OWNER RIGHTS is refused when the verified owner is not the current user");
+		MAD_PASS(!MADWinSidIsAllowed(identity.ownerRights, &identity),
+				 "OWNER RIGHTS is never unconditionally allow-listed as a trusted principal");
+		MAD_PASS(!MADWinSidIsAllowedForOwner(world, identity.user.sid, &identity, YES),
+				 "an unrelated SID is refused even with an acceptable owner");
+	}
+	MADWinIdentityFree(&identity);
+
+	if (oldTemp != nil) setenv("MAD_TEST_TEMP_ROOT", oldTemp.UTF8String, 1);
+	else unsetenv("MAD_TEST_TEMP_ROOT");
+	[manager removeItemAtPath:root error:NULL];
+}
+#endif
+
 MAD_TEST_MAIN("MADGNUstepCompatTests",
 	MAD_TEST(testDataReadingReportsMissingFile),
 	MAD_TEST(testDataReadingReportsNonRegularPath),
@@ -314,4 +480,8 @@ MAD_TEST_MAIN("MADGNUstepCompatTests",
 	MAD_TEST(testUndoHandlerBlockAndProxyReleased),
 	MAD_TEST(testUbiquityReportsUnsupported),
 	MAD_TEST(testFileSystemRepresentationIsUTF8),
-	MAD_TEST(testNonASCIIFileRoundTrip));
+	MAD_TEST(testNonASCIIFileRoundTrip)
+#if defined(_WIN32)
+	, MAD_TEST(testOwnerRightsValidationPolicy)
+#endif
+	);

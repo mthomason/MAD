@@ -25,8 +25,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface MADDocumentStore : NSObject
 
-/// The layout of `documentURL`; nothing is read or created until -openWithError:.
-+ (instancetype)storeForDocumentURL:(NSURL *)documentURL;
+/// The layout of `documentURL` in a fresh, owner-private per-instance
+/// workspace under the platform temporary root.  The store owns that workspace
+/// and removes it on deallocation after closing the store.  Returns nil when
+/// the private workspace cannot be created.
++ (nullable instancetype)storeForDocumentURL:(NSURL *)documentURL;
 
 /// The layout of `documentURL` with an explicit guts directory.  A headless
 /// document passes a private directory: two processes reading the same document
@@ -74,6 +77,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Closes the store and drops the context; the next -openWithError: opens it again.
 - (void)close;
+
+/// Ensures the guts directory and StoreContent directory exist owner-private
+/// (creating the owned workspace again privately if it was removed).
+- (BOOL)ensureWorkingDirectoryWithError:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Closes the store and removes the working copy's contents while keeping the
+/// private workspace root (used by the document create flow).
+- (BOOL)clearWorkingCopyContentsWithError:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
 @end
 

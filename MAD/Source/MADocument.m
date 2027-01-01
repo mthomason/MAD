@@ -225,6 +225,9 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 }
 
 @implementation MADocument
+{
+	NSUInteger _thumbnailRevision;
+}
 @synthesize renderQueryIdentifier = _renderQueryIdentifier;
 
 @dynamic filename;
@@ -260,6 +263,11 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	os_log_debug(OS_LOG_DEFAULT, "%s: refreshed=%d formatter=%p",
 				 __PRETTY_FUNCTION__, refreshed, _reportFormatter);
 	_reportFormatter.didRefresh = refreshed;
+	if (refreshed) _thumbnailRevision++;
+}
+
+- (NSUInteger)thumbnailRevision {
+	return _thumbnailRevision;
 }
 
 - (void)formatContentChange {
@@ -290,6 +298,7 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 #pragma mark - Publication and cache state (shared execution)
 
 - (void)resetCache {
+	_thumbnailRevision++;
 	if (self.execution.suppressCacheLoad) {
 		[self.execution resetCache];
 		return;
@@ -849,6 +858,11 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 		_autosaveEnabled = YES;
 		_saveTargetURL = url.copy;
 		_documentStore = [MADDocumentStore storeForDocumentURL: url];
+		if (_documentStore == nil) {
+			os_log_error(GetMadLog(), "Could not create an owner-private working copy for %s",
+						 url.path.UTF8String);
+			return nil;
+		}
 		_execution = [[MADDocumentExecution alloc] initWithHost:self];
 		
 		MADocumentState *documentState = [[MADocumentState alloc] init];
@@ -965,9 +979,13 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 }
 
 - (NSURL *)thumbnailURL {
-	NSString *name = self.fileURL.lastPathComponent.stringByDeletingPathExtension;
-	return [MADURLFactory newURLThumbnailForHandle: name
-								  andRetinaDisplay: YES];
+	// Keyed by the full document identity, never just the basename: two
+	// same-named documents in different folders (and a Save As under a new
+	// name) each get their own thumbnail path.  The document store's URL is
+	// rebound on Save As, so the reader follows the current identity.
+	NSURL *documentURL = self.documentStore.documentURL ?: (self.saveTargetURL ?: self.fileURL);
+	if (documentURL == nil) return nil;
+	return [MADURLFactory newURLThumbnailForURL: documentURL];
 }
 
 - (NSURL *)urlDataTableCache {
@@ -1059,9 +1077,16 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 - (void)readDocumentMetadata {
 
 	NSData *imageData = nil;
-	NSString *thumbnailPath = self.thumbnailURL.path;
-	if (thumbnailPath != nil && [[NSFileManager defaultManager] fileExistsAtPath:thumbnailPath]) {
-		imageData = [NSData dataWithContentsOfURL:self.thumbnailURL
+	NSURL *thumbnailURL = self.thumbnailURL;
+	NSString *thumbnailPath = thumbnailURL.path;
+	// A thumbnail is an optional derived artifact: read it only from an
+	// owner-private managed cache file; a failed privacy check yields a
+	// placeholder and never blocks opening the document.
+	if (thumbnailPath != nil &&
+		[MADPrivateStorage managedDirectoryIsPrivateAtURL:thumbnailURL.URLByDeletingLastPathComponent] &&
+		[MADPrivateStorage managedFileIsPrivateAtURL:thumbnailURL] &&
+		[[NSFileManager defaultManager] fileExistsAtPath:thumbnailPath]) {
+		imageData = [NSData dataWithContentsOfURL:thumbnailURL
 										  options:NSDataReadingUncached
 											error:NULL];
 	}
@@ -1247,10 +1272,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	}
 
 	NSError *directoryError = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: self.urlGuts
-											withIntermediateDirectories: YES
-															 attributes: nil
-																  error: &directoryError]) {
+	if (![self.documentStore ensureWorkingDirectoryWithError:&directoryError]) {
 		if (outError != nil) { *outError = directoryError; }
 		return NO;
 	}
@@ -1373,10 +1395,15 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	// blank.  The deprecated attribute keys stay behind the pragma below.
 	UIImage *thumbnail = self.thumbnail;
 	if (thumbnail == nil) {
-		NSData *imageData = [NSData dataWithContentsOfURL:self.thumbnailURL
-												  options:NSDataReadingUncached
-													error:NULL];
-		if (imageData != nil) thumbnail = [UIImage imageWithData:imageData];
+		NSURL *thumbnailURL = self.thumbnailURL;
+		if (thumbnailURL != nil &&
+			[MADPrivateStorage managedDirectoryIsPrivateAtURL:thumbnailURL.URLByDeletingLastPathComponent] &&
+			[MADPrivateStorage managedFileIsPrivateAtURL:thumbnailURL]) {
+			NSData *imageData = [NSData dataWithContentsOfURL:thumbnailURL
+													  options:NSDataReadingUncached
+														error:NULL];
+			if (imageData != nil) thumbnail = [UIImage imageWithData:imageData];
+		}
 	}
 	if (thumbnail != nil) {
 		thumbnail = thumbnail.copy;
@@ -2158,11 +2185,14 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	// with SQLITE_READONLY.  The removal itself must be synchronous: the
 	// file-coordinated variant deletes on a coordination queue, and the create flow
 	// reopens the store immediately after this call, racing that queue's delete.
-	[self.documentStore close];
-	// The synchronous, uncoordinated delete: the file-coordinated variant runs on a
-	// coordination queue and would race the store reopen the create flow performs
-	// right after this call.
-	[[NSFileManager defaultManager] removeItemAtURL:self.urlGuts error:NULL];
+	// Keep the owner-private workspace root and clear its working-copy contents
+	// while the store is closed: the create flow reopens and writes a new store
+	// into the same private workspace.
+	NSError *clearError = nil;
+	if (![self.documentStore clearWorkingCopyContentsWithError:&clearError]) {
+		os_log_error(GetMadLog(), "Could not clear the document working copy: %s",
+					 clearError.localizedDescription.UTF8String);
+	}
 }
 
 #pragma mark -

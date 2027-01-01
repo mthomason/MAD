@@ -132,7 +132,7 @@ static void testUniqueUrlSkipsExistingFile(void) {
 															 andDocumentsDirectory:directory];
 	[operation execute];
 
-	MAD_PASS_EQUAL(operation.uniqueUrl.lastPathComponent, @"Report 0.mad", "a taken name gets a numbered sibling");
+	MAD_PASS_EQUAL(operation.uniqueUrl.lastPathComponent, @"Report 1.mad", "a taken name gets a numbered sibling");
 
 	[operation release];
 	[[NSFileManager defaultManager] removeItemAtURL:directory error:nil];

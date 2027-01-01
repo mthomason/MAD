@@ -16,6 +16,7 @@
 #import "RptqDatabaseSchemaField.h"
 
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADTemporaryWorkspace.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/madlog.h>
@@ -64,7 +65,9 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 								  nodes:(nullable NSDictionary<NSNumber *, MADDataResult *> *)nodes;
 @end
 
-@implementation MADDocumentExecution
+@implementation MADDocumentExecution {
+	MADTemporaryWorkspace *_fallbackCacheWorkspace;
+}
 @synthesize host = _host;
 
 - (instancetype)initWithHost:(id<MADDocumentExecutionHost>)host {
@@ -89,7 +92,13 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 - (NSURL *)cacheDirectory {
 	NSURL *directory = [self.host cachedFilesDirectory].copy;
 	if (directory == nil) directory = self.documentStore.cacheDirectory;
-	return directory ?: [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+	if (directory != nil) return directory;
+	@synchronized (self) {
+		if (_fallbackCacheWorkspace == nil) {
+			_fallbackCacheWorkspace = [MADTemporaryWorkspace workspaceWithPurpose:@"session" error:NULL];
+		}
+		return _fallbackCacheWorkspace.URL;
+	}
 }
 
 - (NSURL *)urlDataTableCache {
@@ -1495,6 +1504,11 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	_publicationLoadError = nil;
 	[_publicationStateLock unlock];
 	return YES;
+}
+
+
+- (void)dealloc {
+	[_fallbackCacheWorkspace relinquishWithError:NULL];
 }
 
 @end

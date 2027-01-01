@@ -11,6 +11,7 @@
 #endif
 
 #import "MADQueryVisualizationViewController.h"
+#import <MADFoundation/MADPrivateStorage.h>
 #import "AppDelegate.h"
 #import "MADConnectorView.h"
 #import "MADQueryTableViewController.h"
@@ -586,7 +587,21 @@ static inline CGPoint MADPointInsertTable(CGFloat viewHeight, NSUInteger tableCo
 	}];
 }
 
+- (BOOL)prepareVisualizationCacheDirectory {
+	NSURL *fileURL = self.localCacheFileURL;
+	if (fileURL == nil) return NO;
+	NSError *error = nil;
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL:fileURL.URLByDeletingLastPathComponent
+										 createIfMissing:YES
+												   error:&error]) {
+		os_log_error(GetDesignerLog(), "Visualization cache unavailable: %@", error);
+		return NO;
+	}
+	return YES;
+}
+
 - (void)archiveCache {
+	if (![self prepareVisualizationCacheDirectory]) return;
 	[self updateCache];
 	[self.cacheManager archiveCache];
 }
@@ -704,7 +719,8 @@ static inline CGPoint MADPointInsertTable(CGFloat viewHeight, NSUInteger tableCo
 	
 	MADHierarchicalDisplayModel *cacheData = nil;
 	NSString *path = self.localCacheFileURL.filePathURL.path.copy;
-	if (path != nil && [[NSFileManager defaultManager] fileExistsAtPath:path]) {
+	if (path != nil && [self prepareVisualizationCacheDirectory] &&
+		[[NSFileManager defaultManager] fileExistsAtPath:path]) {
 		cacheData = [self.cacheManager loadCache];
 	}
 	

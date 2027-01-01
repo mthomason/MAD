@@ -1,7 +1,7 @@
 # Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 
 # The MADFoundation subset the Windows build compiles (docs/developers/build/windows.md
-# §4): the Linux list (38 of the framework's 41 implementation files plus
+# §4): the Linux list (40 of the framework's 43 implementation files plus
 # madlib.c), unchanged.
 #
 # Excluded, and why (the same exclusions the Linux build makes):
@@ -42,6 +42,8 @@ set(MADFOUNDATION_SOURCES
 	"${SOURCE_DIR}/MADApplication.m"
 	"${SOURCE_DIR}/MADURLFactory.m"
 	"${SOURCE_DIR}/MADPrivateStorage.m"
+	"${SOURCE_DIR}/MADTemporaryWorkspace.m"
+	"${SOURCE_DIR}/MADWindowsSecurity.m"
 	"${SOURCE_DIR}/madlib.c"
 
 	# credential engine (all Foundation-only; no native store lives here)

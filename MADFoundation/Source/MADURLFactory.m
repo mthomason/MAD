@@ -7,7 +7,7 @@
 //
 
 #import "MADURLFactory.h"
-#import "MADPrivateStorage.h"
+#import "MADSHA256.h"
 
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADStringUtilities.h>
@@ -16,10 +16,17 @@
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSException.h>
 #import <Foundation/NSPathUtilities.h>
-#import <Foundation/NSFileManager.h>
+#import <Foundation/NSProcessInfo.h>
+#import <Foundation/NSError.h>
 #import <Foundation/NSArray.h>
+#import <Foundation/NSData.h>
+#import <Foundation/NSString.h>
 #import <Foundation/NSURL.h>
-#import <dispatch/dispatch.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 #if __APPLE__
 #import <TargetConditionals.h>
 #if TARGET_OS_IPHONE
@@ -27,14 +34,57 @@
 #elif TARGET_OS_OSX
 #import <AppKit/NSScreen.h>
 #endif
+#elif defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#include <shlobj.h>
+#include <knownfolders.h>
+#include "MADWindowsSecurity.h"
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 #import "madlog.h"
+
+NSString * const MADURLFactoryErrorDomain = @"com.everydayapps.mad.urlfactory";
 
 static NSString * const MADPathComponentData       = @"Data";
 static NSString * const MADPathComponentDocuments  = @"Documents";
 static NSString * const MADPathComponentCache      = @"Cache";
 static NSString * const MADPathComponentAppSupport = @"Application Support";
-static NSString * const MADPathComponentTemporary  = @"Temporary";
+
+static BOOL MADURLAbsolutePath(NSString *path) {
+	if (path.length == 0) return NO;
+#if defined(_WIN32)
+	if (path.length >= 3 && [path characterAtIndex:1] == ':') {
+		unichar slash = [path characterAtIndex:2];
+		return slash == '/' || slash == '\\';
+	}
+	return [path hasPrefix:@"\\\\"] || [path hasPrefix:@"/"];
+#else
+	return [path hasPrefix:@"/"];
+#endif
+}
+
+static NSString * _Nullable MADURLEnvironmentValue(NSString *name) {
+	if (name.length == 0) return nil;
+	const char *raw = getenv(name.UTF8String);
+	if (raw == NULL || raw[0] == '\0') return nil;
+	return [NSString stringWithUTF8String:raw];
+}
+
+static NSString * _Nullable MADURLTestRoot(NSString *name) {
+#if defined(DEBUG) && DEBUG
+	NSString *value = MADURLEnvironmentValue(name);
+	if (value.length > 0 && MADURLAbsolutePath(value)) {
+		return value.stringByStandardizingPath;
+	}
+#else
+	(void)name;
+#endif
+	return nil;
+}
 
 @implementation MADURLFactory
 
@@ -55,119 +105,260 @@ static NSString * const MADPathComponentTemporary  = @"Temporary";
 	return [NSString stringWithFormat:@"%lu", (unsigned long)tag];
 }
 
+#pragma mark - Stable document key
+
+// A stable full-document key for derived names: SHA-256 over the UTF-8 bytes
+// of the standardized absolute path (or absolute URL string), preserving
+// case.  Unlike NSString.hash it is the same in every process and platform,
+// and unlike a basename it cannot make two same-named documents share a
+// thumbnail.  No path is lowercased: a case-sensitive filesystem keeps
+// distinct documents distinct; on a case-insensitive filesystem a different
+// spelling simply yields a cache miss for an optional thumbnail.
+static NSString *MADURLDocumentKey(NSURL *documentURL) {
+	NSString *identity = documentURL.standardizedURL.path ?: documentURL.absoluteString ?: @"";
+	NSData *bytes = [identity dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+	return [MADSHA256 hexStringForDigest:[MADSHA256 digestOfData:bytes]];
+}
+
+#pragma mark - Documents and caches
+
 + (NSURL *)newURLLocalDocumentWithName:(NSString *)name
-								  extention:(NSString *)extention
-								  fileGroup:(NSString *)fileGroup {
+							 extention:(NSString *)extention
+							 fileGroup:(NSString *)fileGroup {
 	NSURL *url = [MADURLFactory newURLLocalDocumentsDirectoryForGroupIdentifier:fileGroup];
 	NSURL *documentURLWithoutExtension = [url URLByAppendingPathComponent:name];
 	return [documentURLWithoutExtension URLByAppendingPathExtension:extention];
 }
 
-+ (NSURL *)newURLCacheFilesDirectoryForFilename:(NSString *)filename {
++ (nullable NSURL *)newURLCacheFilesDirectoryForFilename:(NSString *)filename {
+	if (filename == nil) return nil;
 	return [MADURLFactory newURLForLocalCacheDirectoryNamed:[MADURLFactory filenameID:filename.hash]];
 }
 
-+ (NSURL *)newURLDocumentArchiveForFileURL:(NSURL *)madUrl extension:(NSString *)extension {
-	// The guts directory is the working directory a document is extracted into and
-	// archived back out of.  It used to be named by the document's basename, so two
-	// same-named documents in different folders collided on one directory and the
-	// last one to open won.  The full, normalized path names the document itself, so
-	// the same document finds its directory again while same-named documents stay
-	// apart (the same key the row cache is named by).
-	NSString *key = madUrl.standardizedURL.path ?: madUrl.absoluteString;
-	NSString *destinationName = [NSString stringWithFormat:@"%@.%@",
-								 [MADURLFactory filenameID:key.hash], extension];
-	NSURL *destinationDirectoryUrl = [MADURLFactory newURLLocalTemporaryDirectory];
-	return [destinationDirectoryUrl URLByAppendingPathComponent: destinationName
-													isDirectory: YES];
-}
-
-+ (NSURL *)newURLThumbnailForURL:(NSURL *)madUrl {
-	return [self newURLThumbnailForHandle: madUrl.lastPathComponent.stringByDeletingPathExtension
-						 andRetinaDisplay: [self isRetinaDisplay]];
-}
-
-+ (NSURL *)newURLThumbnailForHandle:(NSString *)handle andRetinaDisplay:(BOOL)retinaDisplay {
-	NSString *name = retinaDisplay ? [handle stringByAppendingString:@"@2x"] : handle;
++ (nullable NSURL *)newURLThumbnailForURL:(NSURL *)madUrl {
+	if (madUrl == nil) return nil;
+	NSString *key = MADURLDocumentKey(madUrl);
+	NSURL *cacheDirectory = [MADURLFactory newURLForLocalCacheDirectoryNamed:
+		[@"mad-thumb-" stringByAppendingString:key]];
+	if (cacheDirectory == nil) return nil;
+	NSString *handle = madUrl.lastPathComponent.stringByDeletingPathExtension ?: @"";
+	NSString *name = [self isRetinaDisplay] ? [handle stringByAppendingString:@"@2x"] : handle;
 	NSString *filename = [name stringByAppendingPathExtension:@"png"];
-	NSURL *cacheDirectory = [MADURLFactory newURLForLocalCacheDirectoryNamed:[MADURLFactory filenameID:handle.hash]];
 	return [cacheDirectory URLByAppendingPathComponent:filename isDirectory:NO];
 }
 
-+ (NSURL *)newURLWithUniqueFilenameForURL:(NSURL *)originalURL {
+#pragma mark - Unique filename suggestions and reservations
+
+static NSURL * _Nullable MADURLUniqueCandidate(NSURL *originalURL, NSInteger counter) {
+	if (originalURL == nil) return nil;
 	NSString *directoryPath = originalURL.URLByDeletingLastPathComponent.path;
+	if (directoryPath.length == 0) return nil;
 	NSString *baseName = originalURL.lastPathComponent.stringByDeletingPathExtension;
 	NSString *extension = originalURL.pathExtension;
-	
-	NSInteger counter = 0;
-	NSURL *candidateURL = nil;
-	
-	while (true) {
-		NSString *filename = (counter == 0) ? baseName : [NSString stringWithFormat:@"%@ %ld", baseName, (long)counter];
-		if (extension.length > 0) {
-			filename = [filename stringByAppendingPathExtension:extension];
+	if (baseName.length == 0) return nil;
+	NSString *filename = (counter == 0) ? baseName
+		: [NSString stringWithFormat:@"%@ %ld", baseName, (long)counter];
+	if (extension.length > 0) {
+		filename = [filename stringByAppendingPathExtension:extension];
+	}
+	return [NSURL fileURLWithPathComponents:@[directoryPath, filename]];
+}
+
++ (nullable NSURL *)newURLWithUniqueFilenameForURL:(NSURL *)originalURL {
+	if (originalURL == nil) return nil;
+	NSFileManager *manager = [NSFileManager defaultManager];
+	for (NSInteger counter = 0; counter < 100000; counter++) {
+		NSURL *candidate = MADURLUniqueCandidate(originalURL, counter);
+		if (candidate == nil) return nil;
+		if (![manager fileExistsAtPath:candidate.path]) return candidate;
+	}
+	return nil;
+}
+
+static NSError *MADURLReservationError(NSString *message) {
+	return [NSError errorWithDomain: MADURLFactoryErrorDomain
+							   code: MADURLFactoryErrorReservationFailed
+						   userInfo: @{ NSLocalizedDescriptionKey: message }];
+}
+
++ (nullable NSURL *)reserveUniqueFileURLForDesiredURL:(NSURL *)desiredURL
+												error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (desiredURL == nil || desiredURL.path.length == 0) {
+		if (error) *error = MADURLReservationError(@"A file destination path is required.");
+		return nil;
+	}
+#if defined(_WIN32)
+	MADWinIdentity identity;
+	if (!MADWinIdentityInit(&identity)) {
+		if (error) *error = MADURLReservationError(@"The current Windows user identity could not be read.");
+		return nil;
+	}
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	if (!MADWinMakePrivateSecurityDescriptor(&identity, NO, &descriptor, NULL)) {
+		MADWinIdentityFree(&identity);
+		if (error) *error = MADURLReservationError(@"The private file security could not be prepared.");
+		return nil;
+	}
+	SECURITY_ATTRIBUTES attributes;
+	attributes.nLength = sizeof(SECURITY_ATTRIBUTES);
+	attributes.lpSecurityDescriptor = descriptor;
+	attributes.bInheritHandle = FALSE;
+	for (NSInteger counter = 0; counter < 100000; counter++) {
+		NSURL *candidate = MADURLUniqueCandidate(desiredURL, counter);
+		if (candidate == nil) break;
+		wchar_t *wide = MADWinWidePath(candidate.path);
+		if (wide == NULL) {
+			LocalFree(descriptor);
+			MADWinIdentityFree(&identity);
+			if (error) *error = MADURLReservationError(@"The destination path could not be encoded.");
+			return nil;
 		}
-		
-		candidateURL = [NSURL fileURLWithPathComponents:@[directoryPath, filename]];
-		NSString *path = candidateURL.path;
-		if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
-			break;
+		HANDLE handle = CreateFileW(wide, GENERIC_WRITE, 0, &attributes, CREATE_NEW,
+								   FILE_ATTRIBUTE_NORMAL, NULL);
+		DWORD code = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+		free(wide);
+		if (handle != INVALID_HANDLE_VALUE) {
+			CloseHandle(handle);
+			LocalFree(descriptor);
+			MADWinIdentityFree(&identity);
+			return candidate;
 		}
-		
-		counter++;
+		if (code == ERROR_FILE_EXISTS || code == ERROR_ALREADY_EXISTS) continue;
+		LocalFree(descriptor);
+		MADWinIdentityFree(&identity);
+		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+												code: MADURLFactoryErrorReservationFailed
+											userInfo: @{ NSLocalizedDescriptionKey:
+			[NSString stringWithFormat: @"The file could not be reserved (Windows error %lu).", (unsigned long)code] }];
+		return nil;
 	}
-	
-	return candidateURL;
-}
-
-+ (NSURL *)newURLUniqueUrlInDirectory:(NSURL *)directory
-					withDesiredHandle:(NSString *)desiredFileHandle
-						 andExtension:(NSString *)extension {
-	NSAssert(directory != nil, @"Requires a url.");
-	NSURL *baseUrl = [directory URLByAppendingPathComponent: desiredFileHandle];
-	NSURL *fileUrl = extension.length > 0 ? [baseUrl URLByAppendingPathExtension: extension] : baseUrl;
-	NSInteger ctr = 0;
-	BOOL isDir1;
-	NSString *path = fileUrl.path;
-	while ([[NSFileManager defaultManager] fileExistsAtPath: path
-												isDirectory: &isDir1]) {
-		
-			NSString *maybe = [desiredFileHandle stringByAppendingFormat:@" %ld", (long)ctr];
-			NSURL *baseUrlFormatted = [directory URLByAppendingPathComponent: maybe];
-			fileUrl = [baseUrlFormatted URLByAppendingPathExtension: extension];
-			path = ((NSURL *)fileUrl).path;
-			ctr++;
+	LocalFree(descriptor);
+	MADWinIdentityFree(&identity);
+	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+											code: MADURLFactoryErrorTooManyCollisions
+										userInfo: @{ NSLocalizedDescriptionKey: @"No free filename could be reserved." }];
+	return nil;
+#else
+	for (NSInteger counter = 0; counter < 100000; counter++) {
+		NSURL *candidate = MADURLUniqueCandidate(desiredURL, counter);
+		if (candidate == nil) break;
+		const char *path = candidate.path.fileSystemRepresentation;
+		if (path == NULL) break;
+		int descriptor = -1;
+		do {
+			descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+		} while (descriptor < 0 && errno == EINTR);
+		if (descriptor >= 0) {
+			if (fchmod(descriptor, 0600) != 0) {
+				int code = errno;
+				close(descriptor);
+				unlink(path);
+				if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+														code: MADURLFactoryErrorReservationFailed
+													userInfo: @{ NSLocalizedDescriptionKey:
+					[NSString stringWithFormat: @"The reserved file could not be made owner-private: %s.", strerror(code)] }];
+				return nil;
+			}
+			close(descriptor);
+			return candidate;
+		}
+		if (errno == EEXIST) continue;
+		int code = errno;
+		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+												code: MADURLFactoryErrorReservationFailed
+											userInfo: @{ NSLocalizedDescriptionKey:
+			[NSString stringWithFormat: @"The file could not be reserved: %s.", strerror(code)] }];
+		return nil;
 	}
-	return fileUrl;
-	
+	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+											code: MADURLFactoryErrorTooManyCollisions
+										userInfo: @{ NSLocalizedDescriptionKey: @"No free filename could be reserved." }];
+	return nil;
+#endif
 }
 
-+ (NSURL *)newURLUniqueURLForURL:(NSURL *)url {
-	NSAssert(url != nil, @"Requires a url.");
-	return [self newURLUniqueUrlInDirectory: url.URLByDeletingLastPathComponent
-						  withDesiredHandle: url.lastPathComponent.stringByDeletingPathExtension
-							   andExtension: url.lastPathComponent.pathExtension];
-}
-
-+ (NSURL *)newURLForLocalCacheDirectoryNamed:(NSString *)handle {
-	NSURL *cachedArrayDirectories = [[MADURLFactory newURLForLocalCacheDirectory] URLByAppendingPathComponent: handle
-																								  isDirectory: YES];
-	NSError *error = nil;
-	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cachedArrayDirectories
-										 createIfMissing: YES
-												   error: &error]) {
-		// The namespace URL is still returned so document-only operations keep
-		// working; publication and managed-result reads validate the directory
-		// again and refuse with the structured privacy error.
-		os_log_error(GetMadLog(), "The MAD result cache directory could not be made owner-private: %s",
-					 error.localizedDescription.UTF8String);
++ (nullable NSURL *)reserveUniqueDirectoryURLForDesiredURL:(NSURL *)desiredURL
+													 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (desiredURL == nil || desiredURL.path.length == 0) {
+		if (error) *error = MADURLReservationError(@"A directory destination path is required.");
+		return nil;
 	}
-	return cachedArrayDirectories;
+#if defined(_WIN32)
+	MADWinIdentity identity;
+	if (!MADWinIdentityInit(&identity)) {
+		if (error) *error = MADURLReservationError(@"The current Windows user identity could not be read.");
+		return nil;
+	}
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	if (!MADWinMakePrivateSecurityDescriptor(&identity, YES, &descriptor, NULL)) {
+		MADWinIdentityFree(&identity);
+		if (error) *error = MADURLReservationError(@"The private directory security could not be prepared.");
+		return nil;
+	}
+	SECURITY_ATTRIBUTES attributes;
+	attributes.nLength = sizeof(SECURITY_ATTRIBUTES);
+	attributes.lpSecurityDescriptor = descriptor;
+	attributes.bInheritHandle = FALSE;
+	for (NSInteger counter = 0; counter < 100000; counter++) {
+		NSURL *candidate = MADURLUniqueCandidate(desiredURL, counter);
+		if (candidate == nil) break;
+		wchar_t *wide = MADWinWidePath(candidate.path);
+		if (wide == NULL) break;
+		BOOL created = CreateDirectoryW(wide, &attributes) != 0;
+		DWORD code = created ? 0 : GetLastError();
+		free(wide);
+		if (created) {
+			LocalFree(descriptor);
+			MADWinIdentityFree(&identity);
+			return candidate;
+		}
+		if (code == ERROR_ALREADY_EXISTS) continue;
+		LocalFree(descriptor);
+		MADWinIdentityFree(&identity);
+		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+												code: MADURLFactoryErrorReservationFailed
+											userInfo: @{ NSLocalizedDescriptionKey:
+			[NSString stringWithFormat: @"The directory could not be reserved (Windows error %lu).", (unsigned long)code] }];
+		return nil;
+	}
+	LocalFree(descriptor);
+	MADWinIdentityFree(&identity);
+	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+											code: MADURLFactoryErrorTooManyCollisions
+										userInfo: @{ NSLocalizedDescriptionKey: @"No free directory name could be reserved." }];
+	return nil;
+#else
+	for (NSInteger counter = 0; counter < 100000; counter++) {
+		NSURL *candidate = MADURLUniqueCandidate(desiredURL, counter);
+		if (candidate == nil) break;
+		const char *path = candidate.path.fileSystemRepresentation;
+		if (path == NULL) break;
+		if (mkdir(path, 0700) == 0) {
+			chmod(path, 0700);
+			return candidate;
+		}
+		if (errno == EEXIST) continue;
+		int code = errno;
+		if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+												code: MADURLFactoryErrorReservationFailed
+											userInfo: @{ NSLocalizedDescriptionKey:
+			[NSString stringWithFormat: @"The directory could not be reserved: %s.", strerror(code)] }];
+		return nil;
+	}
+	if (error) *error = [NSError errorWithDomain: MADURLFactoryErrorDomain
+											code: MADURLFactoryErrorTooManyCollisions
+										userInfo: @{ NSLocalizedDescriptionKey: @"No free directory name could be reserved." }];
+	return nil;
+#endif
 }
 
-+ (NSURL *)newURLForLocalCachedDirectoryForFileUrl:(NSURL *)fileUrl {
-	NSString *fileNameId = [[NSString alloc] initWithFormat: @"%lu", (unsigned long)fileUrl.lastPathComponent.stringByDeletingPathExtension.hash];
-	return [self newURLForLocalCacheDirectoryNamed:fileNameId];
+#pragma mark - Managed directories (pure selection)
+
++ (nullable NSURL *)newURLForLocalCacheDirectoryNamed:(NSString *)handle {
+	if (handle.length == 0) return nil;
+	NSURL *cacheRoot = [MADURLFactory newURLForLocalCacheDirectory];
+	if (cacheRoot == nil) return nil;
+	return [cacheRoot URLByAppendingPathComponent:handle isDirectory:YES];
 }
 
 + (NSURL *)newURLForLocalDirectoryForGroupIdentifier:(NSString *)groupID
@@ -176,43 +367,12 @@ static NSString * const MADPathComponentTemporary  = @"Temporary";
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 	NSURL *groupUrl = [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier: groupID];
 	NSAssert(groupUrl != nil, @"containerURLForSecurityApplicationGroupIdentifier returned nil "
-							  @"for %@.  Maybe the fucking entitlment file is missing?!?!", groupID);
-
-	NSURL *cacheURL = [groupUrl URLByAppendingPathComponent: pathComponent isDirectory: YES];
-	BOOL isDirectory = NO;
-	BOOL success = NO;
-	NSString *path = cacheURL.path;
-	if (path != nil && path.length > 0) {
-		if ([pathComponent isEqualToString: MADPathComponentCache]) {
-			// The app-group cache namespace holds derived result artifacts; keep
-			// it owner-private while preserving access by sandboxed apps in the
-			// same group (same POSIX user on iOS).
-			NSError *privateError = nil;
-			success = [MADPrivateStorage prepareManagedDirectoryAtURL: cacheURL
-													  createIfMissing: YES
-																error: &privateError];
-			if (!success && privateError != nil) {
-				os_log_error(OS_LOG_DEFAULT, "%s %@", __PRETTY_FUNCTION__, privateError);
-			}
-		} else {
-			success = [[NSFileManager defaultManager] fileExistsAtPath:path  isDirectory: &isDirectory];
-
-			if (!success) {
-				NSError *error = nil;
-				success = [[NSFileManager defaultManager] createDirectoryAtURL: cacheURL
-												   withIntermediateDirectories: YES
-																	attributes: nil
-																		 error: &error];
-				if (!success && error != nil) {
-					os_log_error(OS_LOG_DEFAULT, "%s %@", __PRETTY_FUNCTION__, error);
-				}
-			}
-		}
-	}
-	return success ? cacheURL : [self newURLForURLSelector:alternativeSelector];
+							  @"for %@.  Check the App Group entitlement.", groupID);
+	if (groupUrl == nil) return [self newURLForURLSelector:alternativeSelector];
+	return [groupUrl URLByAppendingPathComponent: pathComponent isDirectory: YES];
 #else
-	// No app-group containers off Apple, so the per-user directory the Apple
-	// path falls back to is the only answer here.
+	// No app-group containers off iOS (or on macOS), so the per-user directory
+	// the Apple path falls back to is the only answer here.
 	(void)groupID;
 	(void)pathComponent;
 	return [self newURLForURLSelector:alternativeSelector];
@@ -226,49 +386,110 @@ static NSString * const MADPathComponentTemporary  = @"Temporary";
 }
 
 + (NSURL *)newURLForLocalCacheDirectoryForGroupIdentifier:(NSString *)groupIdentifier
-													   fileURL:(NSURL *)fileURL {
-	return [MADURLFactory newURLForLocalCacheDirectoryForGroupIdentifier:groupIdentifier
-																  handle:[NSString stringWithFormat:@"%lu", (unsigned long)fileURL.lastPathComponent.stringByDeletingPathExtension.hash]];
-}
-
-+ (NSURL *)newURLForLocalCacheDirectoryForGroupIdentifier:(NSString *)groupIdentifier
-												   handle:(NSString *)handle {
+													handle:(NSString *)handle {
 	NSURL *cacheDirectory = [MADURLFactory newURLForLocalCacheDirectoryForGroupIdentifier:groupIdentifier];
-	NSURL *cacheURL = [cacheDirectory URLByAppendingPathComponent:handle isDirectory:YES];
-	NSError *error = nil;
-	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheURL
-										 createIfMissing: YES
-												   error: &error]) {
-		os_log_error(GetMadLog(), "The app-group MAD result cache directory could not be made owner-private: %s",
-					 error.localizedDescription.UTF8String);
-	}
-	return cacheURL;
+	if (cacheDirectory == nil || handle.length == 0) return cacheDirectory;
+	return [cacheDirectory URLByAppendingPathComponent:handle isDirectory:YES];
 }
 
 + (NSURL *)newURLForLocalDocumentsDirectory {
 	NSArray *documentsDirectories = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-	NSString *firstObject = documentsDirectories.firstObject;
+	NSString *firstObject = documentsDirectories.firstObject ?: [NSHomeDirectory() stringByAppendingPathComponent:MADPathComponentDocuments];
 	// A path makes a file URL, not a scheme-less one: GNUstep's file APIs
 	// (-contentsOfDirectoryAtURL:, -writeToURL:) quietly do nothing with the
 	// latter (measured 2026-10-10), and file:// is the honest answer either way.
-	NSURL *url = [NSURL fileURLWithPath:firstObject isDirectory:YES];
-	return url;
+	return [NSURL fileURLWithPath:firstObject isDirectory:YES];
 }
 
 + (NSURL *)newURLLocalTemporaryDirectory {
-	return [[NSURL fileURLWithPath:NSHomeDirectory() isDirectory:YES] URLByAppendingPathComponent:@"tmp" isDirectory:YES];
+	NSString *override = MADURLTestRoot(@"MAD_TEST_TEMP_ROOT");
+	if (override != nil) return [NSURL fileURLWithPath:override isDirectory:YES];
+#if defined(_WIN32)
+	typedef DWORD (WINAPI *MADGetTempPath2WFunction)(DWORD, LPWSTR);
+	MADGetTempPath2WFunction tempPath2 = (MADGetTempPath2WFunction)
+		GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetTempPath2W");
+	wchar_t buffer[MAX_PATH + 1];
+	DWORD length = 0;
+	if (tempPath2 != NULL) length = tempPath2(MAX_PATH + 1, buffer);
+	if (length == 0 || length > MAX_PATH) length = GetTempPathW(MAX_PATH + 1, buffer);
+	if (length > 0 && length <= MAX_PATH) {
+		NSString *path = [[NSString alloc] initWithCharacters:buffer length:length];
+		while (path.length > 1 && ([path hasSuffix:@"\\"] || [path hasSuffix:@"/"])) {
+			if (path.length == 3 && [path characterAtIndex:1] == ':') break;
+			path = [path substringToIndex:path.length - 1];
+		}
+		if (path.length > 0) return [NSURL fileURLWithPath:path isDirectory:YES];
+	}
+	for (NSString *key in @[@"TEMP", @"TMP"]) {
+		NSString *value = MADURLEnvironmentValue(key);
+		if (value.length > 0 && MADURLAbsolutePath(value)) {
+			return [NSURL fileURLWithPath:value isDirectory:YES];
+		}
+	}
+	return [NSURL fileURLWithPath:@"C:\\Windows\\Temp" isDirectory:YES];
+#elif defined(__linux__)
+	// Linux honors an absolute existing TMPDIR (the standard temporary-root
+	// selection used by automation and test isolation); otherwise the GNUstep
+	// per-user temporary directory, then /tmp.
+	NSString *environment = MADURLEnvironmentValue(@"TMPDIR");
+	if (environment.length > 0 && MADURLAbsolutePath(environment)) {
+		BOOL isDirectory = NO;
+		if ([[NSFileManager defaultManager] fileExistsAtPath:environment isDirectory:&isDirectory] && isDirectory) {
+			return [NSURL fileURLWithPath:environment isDirectory:YES];
+		}
+	}
+	NSString *temporary = NSTemporaryDirectory();
+	if (temporary.length == 0 || !MADURLAbsolutePath(temporary)) temporary = @"/tmp";
+	return [NSURL fileURLWithPath:temporary isDirectory:YES];
+#else
+	NSString *temporary = NSTemporaryDirectory();
+	if (temporary.length == 0 || !MADURLAbsolutePath(temporary)) temporary = @"/tmp";
+	return [NSURL fileURLWithPath:temporary isDirectory:YES];
+#endif
 }
 
-static NSURL *urlForCacheDirectory;
-+ (NSURL *)newURLForLocalCacheDirectory {
-	static dispatch_once_t onceToken;
-	dispatch_once(&onceToken, ^{
-		NSArray *paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
-		NSAssert(paths.count > 0, @"Expect a path.");
-		NSString *firstObject = paths.firstObject;
-		urlForCacheDirectory = [[NSURL alloc] initFileURLWithPath:firstObject isDirectory:YES];
-	});
-	return urlForCacheDirectory;
++ (nullable NSURL *)newURLForLocalCacheDirectory {
+	NSString *override = MADURLTestRoot(@"MAD_TEST_CACHE_ROOT");
+	if (override != nil) return [NSURL fileURLWithPath:override isDirectory:YES];
+#if defined(_WIN32)
+	// Windows Known Folder LocalAppData with a MAD-owned namespace.  A
+	// redirected known folder is not assumed safe here: MADPrivateStorage
+	// validates the local volume, persistent ACLs and privacy before use.
+	PWSTR widePath = NULL;
+	NSString *base = nil;
+	if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, NULL, &widePath)) && widePath != NULL) {
+		base = [[NSString alloc] initWithCharacters:widePath length:wcslen(widePath)];
+		CoTaskMemFree(widePath);
+	}
+	if (base.length == 0) {
+		NSString *env = MADURLEnvironmentValue(@"LOCALAPPDATA");
+		if (env.length > 0 && MADURLAbsolutePath(env)) base = env;
+	}
+	if (base.length == 0) {
+		NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+		if (paths.firstObject.length > 0) {
+			return [NSURL fileURLWithPath:paths.firstObject isDirectory:YES];
+		}
+		return nil;
+	}
+	NSURL *local = [NSURL fileURLWithPath:base isDirectory:YES];
+	return [[local URLByAppendingPathComponent:@"MAD" isDirectory:YES]
+			URLByAppendingPathComponent:@"Cache" isDirectory:YES];
+#elif defined(__linux__)
+	// Linux XDG Base Directory: an absolute XDG_CACHE_HOME, else the standard
+	// per-user fallback ~/.cache.  The MAD namespace lives inside it; the old
+	// GNUstep Library/Caches caches are disposable and simply not found.
+	NSString *base = MADURLEnvironmentValue(@"XDG_CACHE_HOME");
+	if (base.length == 0 || !MADURLAbsolutePath(base)) {
+		base = [NSHomeDirectory() stringByAppendingPathComponent:@".cache"];
+	}
+	return [[NSURL fileURLWithPath:base isDirectory:YES] URLByAppendingPathComponent:@"mad" isDirectory:YES];
+#else
+	NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+	NSString *firstObject = paths.firstObject;
+	if (firstObject.length == 0) return nil;
+	return [NSURL fileURLWithPath:firstObject isDirectory:YES];
+#endif
 }
 
 + (NSURL *)newURLForLocalDataDirectory {
@@ -278,46 +499,20 @@ static NSURL *urlForCacheDirectory;
 + (NSURL *)newURLForLocalApplicationSupportDirectory {
 	NSArray <NSURL *> *possibleUrls = [[NSFileManager defaultManager] URLsForDirectory: NSApplicationSupportDirectory
 																			 inDomains: NSUserDomainMask];
-	NSURL *appSupportDirectory = nil;
-	NSURL *appSupportDirectoryForApp = nil;
-	
-	if (possibleUrls.count >= 1) {
-		appSupportDirectory = possibleUrls[0];
-		
-		BOOL isDirectory;
-		NSString *appSupportPath = appSupportDirectory.path;
-		BOOL fileExist = [[NSFileManager defaultManager] fileExistsAtPath: appSupportPath
-															  isDirectory: &isDirectory];
-		if (fileExist == NO) {
-			NSError *error = nil;
-			[[NSFileManager defaultManager] createDirectoryAtURL: appSupportDirectory
-									 withIntermediateDirectories: YES
-													  attributes: nil
-														   error: &error];
-		}
-		
-		NSString *bundleIdentifier = [NSBundle mainBundle].bundleIdentifier.copy;
-#if __APPLE__
-		if (bundleIdentifier.length == 0) {
-			bundleIdentifier = [MADApplication groupIdentifier];
-		}
-#endif
-		appSupportDirectoryForApp = (bundleIdentifier.length > 0)
-			? [appSupportDirectory URLByAppendingPathComponent:bundleIdentifier]
-			: appSupportDirectory;
-		NSString *path = ((NSURL *)appSupportDirectoryForApp).path;
-		fileExist = [[NSFileManager defaultManager] fileExistsAtPath: path isDirectory: &isDirectory];
-		
-		if (fileExist == NO) {
-			NSError *error = nil;
-			[[NSFileManager defaultManager] createDirectoryAtURL: appSupportDirectoryForApp
-									 withIntermediateDirectories: YES
-													  attributes: nil
-														   error: &error];
-		}
-		
+	NSURL *appSupportDirectory = possibleUrls.firstObject;
+	if (appSupportDirectory == nil) {
+		appSupportDirectory = [NSURL fileURLWithPath:
+			[NSHomeDirectory() stringByAppendingPathComponent:MADPathComponentAppSupport] isDirectory:YES];
 	}
-	return appSupportDirectoryForApp;
+	NSString *bundleIdentifier = [NSBundle mainBundle].bundleIdentifier.copy;
+#if __APPLE__
+	if (bundleIdentifier.length == 0) {
+		bundleIdentifier = [MADApplication groupIdentifier];
+	}
+#endif
+	return (bundleIdentifier.length > 0)
+		? [appSupportDirectory URLByAppendingPathComponent:bundleIdentifier isDirectory:YES]
+		: appSupportDirectory;
 }
 
 + (NSURL *)newURLApplicationSupportFile:(NSString *)filename extension:(NSString *)extension {
@@ -351,6 +546,32 @@ static NSURL *urlForCacheDirectory;
 	return [self newURLForLocalDirectoryForGroupIdentifier: groupIdentifier
 											 pathComponent: MADPathComponentAppSupport
 									   alternativeSelector: @selector(newURLForLocalApplicationSupportDirectory)];
+}
+
+#pragma mark - Temporary-root predicate
+
++ (BOOL)isPathUnderTemporaryRoot:(NSString *)path {
+	if (path.length == 0) return NO;
+	NSURL *rootURL = [MADURLFactory newURLLocalTemporaryDirectory];
+	NSString *root = rootURL.path.stringByStandardizingPath;
+	NSString *candidate = path.stringByStandardizingPath;
+	if (root.length == 0 || candidate.length == 0) return NO;
+#if defined(_WIN32)
+	NSString *normalizedRoot = [root stringByReplacingOccurrencesOfString:@"/" withString:@"\\"];
+	NSString *normalizedCandidate = [candidate stringByReplacingOccurrencesOfString:@"/" withString:@"\\"];
+	while (normalizedRoot.length > 3 && [normalizedRoot hasSuffix:@"\\"]) {
+		normalizedRoot = [normalizedRoot substringToIndex:normalizedRoot.length - 1];
+	}
+	if ([normalizedCandidate caseInsensitiveCompare:normalizedRoot] == NSOrderedSame) return YES;
+	NSString *prefix = [normalizedRoot hasSuffix:@"\\"] ? normalizedRoot : [normalizedRoot stringByAppendingString:@"\\"];
+	return [normalizedCandidate length] > prefix.length &&
+		[[normalizedCandidate substringToIndex:prefix.length] caseInsensitiveCompare:prefix] == NSOrderedSame;
+#else
+	while (root.length > 1 && [root hasSuffix:@"/"]) root = [root substringToIndex:root.length - 1];
+	if ([candidate isEqualToString:root]) return YES;
+	NSString *prefix = [root isEqualToString:@"/"] ? @"/" : [root stringByAppendingString:@"/"];
+	return [candidate hasPrefix:prefix];
+#endif
 }
 
 @end

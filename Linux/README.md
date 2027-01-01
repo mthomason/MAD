@@ -608,7 +608,7 @@ The live fixtures name the server `mac` (`CLI/Fixtures/README.md`). A container
 does not resolve that workstation name, so a manual live run overrides the
 endpoint with `--host`, `--port` and `--database`; the live check below does
 this for you. The refresh cache is written under
-`/root/GNUstep/Library/Caches` inside the container, so it does not survive
+`/root/.cache/mad` inside the container, so it does not survive
 `--rm`; `export` refreshes the document itself, so that is not a problem. Add
 a volume if a cache should persist between runs. The image runs as root; a
 `--user` run needs the sample database (and any document) in that user's own

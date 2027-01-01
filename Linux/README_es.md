@@ -583,7 +583,7 @@ Las fixtures en vivo nombran el servidor `mac` (`CLI/Fixtures/README.md`). Un co
 no resuelve ese nombre de estación de trabajo, así que una ejecución en vivo manual
 anula el extremo con `--host`, `--port` y `--database`; la comprobación en vivo de
 abajo lo hace por usted. La caché de actualización se escribe en
-`/root/GNUstep/Library/Caches` dentro del contenedor, así que no sobrevive a
+`/root/.cache/mad` dentro del contenedor, así que no sobrevive a
 `--rm`; `export` actualiza el documento mismo, así que eso no es un problema. Añada
 un volumen si una caché debe persistir entre ejecuciones. La imagen se ejecuta como root; una
 ejecución con `--user` necesita la base de datos de muestra (y cualquier documento) en

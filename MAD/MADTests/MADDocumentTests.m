@@ -1049,6 +1049,9 @@
 	MADocument *document = [[MADocument alloc] initWithFileURL:documentURL];
 	NSURL *thumbnailURL = document.thumbnailURL;
 	XCTAssertNotNil(thumbnailURL);
+	NSError *privacyError = nil;
+	XCTAssertTrue([MADPrivateStorage prepareManagedDirectoryAtURL:thumbnailURL.URLByDeletingLastPathComponent
+												  createIfMissing:YES error:&privacyError], @"%@", privacyError);
 
 	UIGraphicsBeginImageContextWithOptions(CGSizeMake(2.0, 2.0), YES, 1.0);
 	[[UIColor redColor] setFill];
@@ -1056,6 +1059,8 @@
 	UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
 	UIGraphicsEndImageContext();
 	XCTAssertTrue([UIImagePNGRepresentation(image) writeToURL:thumbnailURL atomically:YES]);
+	[[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions: @0600 }
+									 ofItemAtPath:thumbnailURL.path error:NULL];
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"

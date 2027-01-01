@@ -200,6 +200,7 @@ mad_make_include_shim(MADFoundation "${SOURCE_DIR}")
 mad_add_framework(madfoundation MADFOUNDATION_SOURCES
 	madlogTests
 	MADGNUstepCompatTests
+	MADTemporaryWorkspaceTests
 	MADProgressTests
 	MADStringUtilitiesTests
 	NSDataComparisonTests
@@ -477,6 +478,7 @@ foreach (_mad_header IN LISTS _mad_headers)
 endforeach()
 mad_add_framework(mad MAD_SOURCES
 	MADArchiveManagerTests
+	MADWorkingCopyTests
 	MADCoreLogicTests
 	MADDatabaseDriverDispatchTests
 	MADHeadlessDocumentTests

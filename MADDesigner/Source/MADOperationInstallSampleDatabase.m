@@ -43,6 +43,18 @@ static NSString * const MTDocumentExtentionSqlite3	= @"sqlite3";
 	databaseURL = [MADOperationInstallSampleDatabase newApplicationSupportSampleDatabaseChinook];
 	
 	if (databaseURL == nil) goto FINISH;
+	{
+		// MADURLFactory is a pure location resolver: the caller prepares the
+		// Application Support directory before writing the sample there.
+		NSError *directoryError = nil;
+		if (![[NSFileManager defaultManager] createDirectoryAtURL:databaseURL.URLByDeletingLastPathComponent
+									  withIntermediateDirectories:YES
+													   attributes:nil
+															error:&directoryError]) {
+			os_log_error(GetMadLog(), "Could not prepare the Application Support directory: %@", directoryError);
+			goto FINISH;
+		}
+	}
 
 	BOOL fileExists = [[NSFileManager defaultManager] fileExistsAtPath:databaseURL.path];
 	BOOL installed = [[NSUserDefaults standardUserDefaults] boolForKey:MADUpgradeInstalledChinook] && fileExists;
