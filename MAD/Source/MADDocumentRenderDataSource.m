@@ -36,6 +36,8 @@
 #import <MAD/MADRefreshTelemetry.h>
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/MADVisiblePageAggregateScheduler.h>
+#import <MAD/MADVerifiedResultDelivery.h>
+#import "MADVerifiedRenderingInternal.h"
 
 // The key range a group level covers: levels 0...n.  MADocument's file-static helper,
 // moved with the reads that use it.
@@ -418,7 +420,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 
 @end
 
-@interface MADDocumentRenderDataSource ()
+@interface MADDocumentRenderDataSource () <MADVerifiedRenderHostInspection, MADVerifiedRenderInstalling>
 // YES when an export pinned a specific result with -pinResult:explicitly:YES.  The
 // formatter's own -pinRenderResultToCurrentResult pins with explicitly:NO, so a
 // format that follows an export leaves the export's generation in place rather than
@@ -564,7 +566,108 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 }
 @end
 
-@implementation MADDocumentRenderDataSource
+@implementation MADDocumentRenderDataSource {
+	MADVerifiedRenderBinding *_verifiedRenderBinding;
+	MADDataResult *_verifiedRenderResult;
+	NSError *_verifiedRenderFailure;
+	MADDataResult *_priorRenderResult;
+	BOOL _priorRenderPinnedExplicitly;
+	MADPublicationPin *_priorResultPublicationPin;
+	NSString *_priorLegacyProtectedIdentifier;
+}
+
+- (nullable MADDataResult *)result {
+	if (_verifiedRenderResult != nil) return _verifiedRenderResult;
+	return _result;
+}
+
+- (BOOL)resultPinnedExplicitly {
+	if (_verifiedRenderBinding != nil) return YES;
+	return _resultPinnedExplicitly;
+}
+
+- (nullable MADVerifiedRenderBinding *)verifiedRenderBinding {
+	return _verifiedRenderBinding;
+}
+
+- (nullable NSError *)verifiedRenderFailure {
+	return _verifiedRenderFailure;
+}
+
+- (BOOL)verifiedStickyFailureWithError:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (_verifiedRenderBinding == nil || _verifiedRenderFailure == nil) return NO;
+	if (error != NULL) *error = _verifiedRenderFailure;
+	return YES;
+}
+
+- (void)recordVerifiedRenderFailure:(nullable NSError *)error {
+	if (_verifiedRenderBinding != nil && error != nil && _verifiedRenderFailure == nil) {
+		_verifiedRenderFailure = error;
+	}
+}
+
+- (void)noteVerifiedRenderFailure:(NSError *)error {
+	[self recordVerifiedRenderFailure:error];
+}
+
+- (BOOL)installVerifiedRenderResult:(MADDataResult *)result
+							binding:(MADVerifiedRenderBinding *)binding
+							  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (result == nil || binding == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADReportRenderErrorDomain
+										 code:MADReportRenderErrorPageBuildFailed
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The report could not be rendered.", @"Error when a verified render binding is incomplete.") }];
+		}
+		return NO;
+	}
+	if (_verifiedRenderBinding != nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADReportRenderErrorDomain
+										 code:MADReportRenderErrorPageBuildFailed
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The report could not be rendered.", @"Error when a verified render binding is already active.") }];
+		}
+		return NO;
+	}
+	_priorRenderResult = _result;
+	_result = nil;
+	_priorRenderPinnedExplicitly = _resultPinnedExplicitly;
+	_resultPinnedExplicitly = NO;
+	_priorResultPublicationPin = self.resultPublicationPin;
+	self.resultPublicationPin = nil;
+	_priorLegacyProtectedIdentifier = self.legacyProtectedIdentifier;
+	self.legacyProtectedIdentifier = nil;
+	_verifiedRenderBinding = binding;
+	_verifiedRenderResult = result;
+	_verifiedRenderFailure = nil;
+	self.knownColumnTable = nil;
+	self.knownColumnCount = 0;
+	self.knownColumnIdentifiers = nil;
+	[self clearAggregateResultCache];
+	return YES;
+}
+
+- (void)uninstallVerifiedRenderResultForBinding:(MADVerifiedRenderBinding *)binding {
+	if (binding == nil || _verifiedRenderBinding != binding) return;
+	_verifiedRenderBinding = nil;
+	_verifiedRenderResult = nil;
+	_verifiedRenderFailure = nil;
+	self.knownColumnTable = nil;
+	self.knownColumnCount = 0;
+	self.knownColumnIdentifiers = nil;
+	[self clearAggregateResultCache];
+	_result = _priorRenderResult;
+	_priorRenderResult = nil;
+	_resultPinnedExplicitly = _priorRenderPinnedExplicitly;
+	MADPublicationPin *oldPin = self.resultPublicationPin;
+	self.resultPublicationPin = _priorResultPublicationPin;
+	_priorResultPublicationPin = nil;
+	if (oldPin != nil) [oldPin releasePin];
+	self.legacyProtectedIdentifier = _priorLegacyProtectedIdentifier;
+	_priorLegacyProtectedIdentifier = nil;
+}
 
 - (instancetype)initWithDocument:(id <MADDocumentRenderProtocol>)document {
 	if (self = [super init]) {
@@ -591,10 +694,19 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 }
 
 - (void)dealloc {
+	if (_priorResultPublicationPin != nil) {
+		[_priorResultPublicationPin releasePin];
+		_priorResultPublicationPin = nil;
+	}
+	if (_priorLegacyProtectedIdentifier.length > 0) {
+		MADRefreshReleaseProtectedGeneration(_priorLegacyProtectedIdentifier);
+		_priorLegacyProtectedIdentifier = nil;
+	}
 	[self releaseResultProtection];
 }
 
 - (void)pinResult:(MADDataResult *)result explicitly:(BOOL)explicitly {
+	if (_verifiedRenderBinding != nil) return;
 	[self clearAggregateResultCache];
 	[self releaseResultProtection];
 	self.result = nil;
@@ -645,10 +757,12 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 }
 
 - (void)makePinImplicit {
+	if (_verifiedRenderBinding != nil) return;
 	self.resultPinnedExplicitly = NO;
 }
 
 - (void)clearImplicitPin {
+	if (_verifiedRenderBinding != nil) return;
 	if (!self.resultPinnedExplicitly) {
 		[self clearAggregateResultCache];
 		[self releaseResultProtection];
@@ -661,6 +775,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 - (MADDatabase *)database { return self.document.database; }
 
 - (MADDataTableFast *)dataTable {
+	if (_verifiedRenderResult != nil) return _verifiedRenderResult.dataTable;
 	MADDataResult *result = self.result;
 	// A pinned generation always reads its own table.  An explicit nil pin captured
 	// a document with no published result and must stay empty rather than borrow a
@@ -708,9 +823,11 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 					  column:(NSString *)columnKey
 					   error:(NSError * __autoreleasing *)error {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_cell_value_requests);
+	if ([self verifiedStickyFailureWithError:error]) return nil;
 	MADDataTableFast *table = self.dataTable;
 	if (table == nil) {
 		NSError *renderError = MADRenderDataError(columnKey, nil);
+		[self recordVerifiedRenderFailure:renderError];
 		if (error != NULL) *error = renderError;
 		os_log_error(GetMadLog(), "%s Error: %@", __PRETTY_FUNCTION__, renderError);
 		return nil;
@@ -726,6 +843,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	NSDictionary *result = [table dataForRow:rowID column:columnKey error:&errorQ];
 	if (errorQ != nil) {
 		NSError *renderError = MADRenderDataError(columnKey, errorQ);
+		[self recordVerifiedRenderFailure:renderError];
 		if (error != NULL) *error = renderError;
 		os_log_error(GetMadLog(), "%s Error: %@", __PRETTY_FUNCTION__, errorQ);
 	}
@@ -745,10 +863,12 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 }
 
 - (NSArray <MADResult *> *)groupLevelKeys:(int64_t)rowID {
+	if ([self verifiedStickyFailureWithError:NULL]) return @[];
 	if (self.reportFormatter.numberOfGroups > 0) {
 		NSError *error = nil;
 		NSDictionary <NSString *, MADResult *> *row = [self.dataTable dataForRow: (NSUInteger)rowID error:&error];
 		if (error != nil) {
+			[self recordVerifiedRenderFailure:error];
 			os_log_error(GetMadLog(), "%s Error: %@", __PRETTY_FUNCTION__, error);
 		}
 		return [self.reportFormatter newObjectArrayKeyValuesForResultRow: row];
@@ -781,14 +901,15 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 											 groupID:(int64_t)groupID
 											   error:(NSError * __autoreleasing *)error {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_inmemory_group_evaluations);
+	if ([self verifiedStickyFailureWithError:error]) return nil;
 	MADDataTableFast *table = self.dataTable;
 	if (!table) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The aggregate could not be calculated because the report has no result table.", @"Error when an aggregate is requested without a result table."),
-				NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
-				nil, MTAggregateFunctionTypeUnknown, nil, 0);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The aggregate could not be calculated because the report has no result table.", @"Error when an aggregate is requested without a result table."),
+			NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
+			nil, MTAggregateFunctionTypeUnknown, nil, 0);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (groupID < 0 || groupID >= (int64_t)groupKeys.count) {
@@ -805,12 +926,12 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	NSArray <__kindof NSDictionary *> *dataForGroup = [table objectsForGroupKeys:groupKeysInRange error:&queryError];
 	if (queryError != nil) {
 		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The aggregate could not read its group rows.", @"Error when the in-memory First/Last aggregate cannot read its group rows."),
-				queryError.localizedFailureReason ?: queryError.localizedDescription,
-				nil, MTAggregateFunctionTypeUnknown, queryError, MADDatabaseSqlite3ErrorValueUnrepresentable);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The aggregate could not read its group rows.", @"Error when the in-memory First/Last aggregate cannot read its group rows."),
+			queryError.localizedFailureReason ?: queryError.localizedDescription,
+			nil, MTAggregateFunctionTypeUnknown, queryError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	MAD_AGGREGATE_DIAG_ADD(MADDiag_inmemory_group_rows_materialized, dataForGroup.count);
@@ -821,15 +942,16 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 						 groupNumber:(int64_t)groupNumber
 							   error:(NSError * __autoreleasing *)error {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_group_key_requests);
+	if ([self verifiedStickyFailureWithError:error]) return nil;
 	MADReportFormatter *formatter = self.reportFormatter;
 	MADDataTableFast *table = self.dataTable;
 	if (!table) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The aggregate could not read its group keys because the report has no result table.", @"Error when group keys are requested without a result table."),
-				NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
-				nil, MTAggregateFunctionTypeUnknown, nil, 0);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The aggregate could not read its group keys because the report has no result table.", @"Error when group keys are requested without a result table."),
+			NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
+			nil, MTAggregateFunctionTypeUnknown, nil, 0);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (formatter.numberOfGroups <= 0) {
@@ -844,12 +966,12 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	NSError *rowError = nil;
 	NSDictionary <NSString *, MADResult *> *row = [table dataForRow: (NSUInteger)rowID error:&rowError];
 	if (rowError != nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The aggregate could not read the row for its group keys.", @"Error when a group-key row cannot be read for an aggregate."),
-				rowError.localizedFailureReason ?: rowError.localizedDescription,
-				nil, MTAggregateFunctionTypeUnknown, rowError, MADDatabaseSqlite3ErrorValueUnrepresentable);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The aggregate could not read the row for its group keys.", @"Error when a group-key row cannot be read for an aggregate."),
+			rowError.localizedFailureReason ?: rowError.localizedDescription,
+			nil, MTAggregateFunctionTypeUnknown, rowError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	NSArray <MADResult *> *groupLevelKeys = [formatter newObjectArrayKeyValuesForResultRow: row];
@@ -955,14 +1077,15 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	MAD_AGGREGATE_DIAG_INC(MADAggregateDiagnosticSlot(MADDiag_request_report_sum,
 		(int)groupBy, (int)function));
 	NSString *functionName = MADRenderAggregateFunctionName(function);
+	if ([self verifiedStickyFailureWithError:error]) return nil;
 	MADDataTableFast *table = self.dataTable;
 	if (!table) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				[NSString stringWithFormat: NSLocalizedString(@"The aggregate %@ could not be calculated because the report has no result table.", @"Error when an aggregate is requested without a result table; %@ is the function name."), functionName],
-				NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
-				columnKey, function, nil, 0);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			[NSString stringWithFormat: NSLocalizedString(@"The aggregate %@ could not be calculated because the report has no result table.", @"Error when an aggregate is requested without a result table; %@ is the function name."), functionName],
+			NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
+			columnKey, function, nil, 0);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (!columnKey || columnKey.length == 0) {
@@ -1087,22 +1210,22 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	MADResult *result = [table runSelectQuery:query error:&queryError];
 	if (queryError != nil) {
 		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				[NSString stringWithFormat: NSLocalizedString(@"The aggregate %1$@ for field '%2$@' could not be calculated.", @"Error when an aggregate calculation fails; %1$@ is the function name, %2$@ the field key."), functionName, columnKey],
-				queryError.localizedFailureReason ?: queryError.localizedDescription,
-				columnKey, function, queryError, MADDatabaseSqlite3ErrorValueUnrepresentable);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			[NSString stringWithFormat: NSLocalizedString(@"The aggregate %1$@ for field '%2$@' could not be calculated.", @"Error when an aggregate calculation fails; %1$@ is the function name, %2$@ the field key."), functionName, columnKey],
+			queryError.localizedFailureReason ?: queryError.localizedDescription,
+			columnKey, function, queryError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (result == nil) {
 		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				[NSString stringWithFormat: NSLocalizedString(@"The aggregate %1$@ for field '%2$@' returned no row.", @"Error when an aggregate query completes without a row; %1$@ is the function name, %2$@ the field key."), functionName, columnKey],
-				NSLocalizedString(@"The aggregate query produced no result row.", @"Failure reason when an aggregate query returns no row."),
-				columnKey, function, nil, 0);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			[NSString stringWithFormat: NSLocalizedString(@"The aggregate %1$@ for field '%2$@' returned no row.", @"Error when an aggregate query completes without a row; %1$@ is the function name, %2$@ the field key."), functionName, columnKey],
+			NSLocalizedString(@"The aggregate query produced no result row.", @"Failure reason when an aggregate query returns no row."),
+			columnKey, function, nil, 0);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	[[self aggregateResultCache] storeKey:cacheKey value:result];
@@ -1117,6 +1240,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	groupNumber:(int64_t)groupNumber
 	pageIndex:(NSUInteger)pageIndex
 	error:(NSError * _Nullable __autoreleasing *)error {
+	if ([self verifiedStickyFailureWithError:error]) return nil;
 	if (function != MTAggregateFunctionTypeFirst && function != MTAggregateFunctionTypeLast) {
 		if (error != NULL) {
 			*error = MADRenderAggregateError(MADReportRenderErrorAggregateDefinitionInvalid,
@@ -1129,12 +1253,12 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 	MADDataTableFast *table = self.dataTable;
 	if (table == nil) {
 		MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				[NSString stringWithFormat: NSLocalizedString(@"The aggregate %@ could not read its scope's rows.", @"Error when an in-memory aggregate cannot read rows because the report has no result table; %@ is the function name."), MADRenderAggregateFunctionName(function)],
-				NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
-				columnKey, function, nil, 0);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			[NSString stringWithFormat: NSLocalizedString(@"The aggregate %@ could not read its scope's rows.", @"Error when an in-memory aggregate cannot read rows because the report has no result table; %@ is the function name."), MADRenderAggregateFunctionName(function)],
+			NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
+			columnKey, function, nil, 0);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	NSArray *pageRowIDs = nil;
@@ -1143,12 +1267,12 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 		pageRowIDs = [self.reportFormatter validatedRowIDsForPage:pageIndex error:&layoutError];
 		if (layoutError != nil) {
 			MAD_AGGREGATE_DIAG_INC(MADDiag_aggregate_evaluation_failures);
-			if (error != NULL) {
-				*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-					[NSString stringWithFormat: NSLocalizedString(@"The aggregate %@ could not read its scope's rows.", @"Error when an in-memory aggregate cannot read rows because the page layout is invalid; %@ is the function name."), MADRenderAggregateFunctionName(function)],
-					layoutError.localizedFailureReason ?: layoutError.localizedDescription,
-					columnKey, function, layoutError, 0);
-			}
+			NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+				[NSString stringWithFormat: NSLocalizedString(@"The aggregate %@ could not read its scope's rows.", @"Error when an in-memory aggregate cannot read rows because the page layout is invalid; %@ is the function name."), MADRenderAggregateFunctionName(function)],
+				layoutError.localizedFailureReason ?: layoutError.localizedDescription,
+				columnKey, function, layoutError, 0);
+			[self recordVerifiedRenderFailure:failure];
+			if (error != NULL) *error = failure;
 			return nil;
 		}
 	}
@@ -1212,6 +1336,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 }
 
 - (NSUInteger)rowIDFirstOfReportWithError:(NSError * _Nullable __autoreleasing *)error {
+	if ([self verifiedStickyFailureWithError:error]) return NSUIntegerMax;
 	// Indexed read, not fast enumeration: MADArrayCaching is an NSEnumerator whose
 	// cursor is not reset between enumerations, so a second `for … in` over the
 	// same report would skip pages already visited (rowIDLastOfReport reads by
@@ -1227,6 +1352,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 										 userInfo:@{ NSLocalizedDescriptionKey:
 					NSLocalizedString(@"The report could not be rendered.", @"Error when a report page layout cannot be read.") }];
 			}
+			if (error != NULL) [self recordVerifiedRenderFailure:*error];
 			return NSUIntegerMax;
 		}
 		for (MADSectionRepresentation *pageSection in pageLayout) {
@@ -1246,6 +1372,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 }
 
 - (NSUInteger)rowIDLastOfReportWithError:(NSError * _Nullable __autoreleasing *)error {
+	if ([self verifiedStickyFailureWithError:error]) return NSUIntegerMax;
 	NSUInteger rowID = NSUIntegerMax;
 	MADDocumentSectionType sectionType;
 	bool found = false;
@@ -1260,6 +1387,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 										 userInfo:@{ NSLocalizedDescriptionKey:
 					NSLocalizedString(@"The report could not be rendered.", @"Error when a report page layout cannot be read.") }];
 			}
+			if (error != NULL) [self recordVerifiedRenderFailure:*error];
 			return NSUIntegerMax;
 		}
 		NSEnumerator<MADSectionRepresentation *> *reverseObjectEnumerator = [pageLayout reverseObjectEnumerator];
@@ -1286,10 +1414,14 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 }
 
 - (NSUInteger)rowIDFirstOfPage:(NSUInteger)page error:(NSError * _Nullable __autoreleasing *)error {
+	if ([self verifiedStickyFailureWithError:error]) return NSUIntegerMax;
 	NSUInteger rowID = NSUIntegerMax;
 	MADDocumentSectionType section;
 	NSArray <MADSectionRepresentation *> *pageLayout = [self.reportFormatter validatedLayoutForPage:page error:error];
-	if (pageLayout == nil) return rowID;
+	if (pageLayout == nil) {
+		if (error != NULL) [self recordVerifiedRenderFailure:*error];
+		return rowID;
+	}
 	for (MADSectionRepresentation *pageSection in pageLayout) {
 		section = pageSection.sectionType;
 		if (section == MADDocumentSectionTypeBody) {
@@ -1308,9 +1440,13 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 }
 
 - (NSUInteger)rowIDLastOfPage:(NSUInteger)page error:(NSError * _Nullable __autoreleasing *)error {
+	if ([self verifiedStickyFailureWithError:error]) return NSUIntegerMax;
 	NSUInteger rowID = NSUIntegerMax;
 	NSArray <MADSectionRepresentation *> *pageLayout = [self.reportFormatter validatedLayoutForPage:page error:error];
-	if (pageLayout == nil) return rowID;
+	if (pageLayout == nil) {
+		if (error != NULL) [self recordVerifiedRenderFailure:*error];
+		return rowID;
+	}
 	NSEnumerator <MADSectionRepresentation *> *enumerator = [pageLayout reverseObjectEnumerator];
 	for (MADSectionRepresentation *pageSection in enumerator) {
 		if (pageSection.sectionType == MADDocumentSectionTypeBody) {
@@ -1336,37 +1472,38 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 
 - (NSDictionary *)dataForRowReportFirst:(NSError * __autoreleasing *)error {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_inmemory_report_first_evaluations);
+	if ([self verifiedStickyFailureWithError:error]) return nil;
 	MADDataTableFast *table = self.dataTable;
 	if (table == nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The FIRST aggregate could not read the first row of the report.", @"Error when an in-memory First aggregate cannot read the report row."),
-				NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
-				nil, MTAggregateFunctionTypeFirst, nil, 0);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The FIRST aggregate could not read the first row of the report.", @"Error when an in-memory First aggregate cannot read the report row."),
+			NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
+			nil, MTAggregateFunctionTypeFirst, nil, 0);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	NSError *layoutError = nil;
 	NSUInteger firstRowID = [self rowIDFirstOfReportWithError:&layoutError];
 	if (layoutError != nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The FIRST aggregate could not read the first row of the report.", @"Error when an in-memory First aggregate cannot read the report row."),
-				layoutError.localizedFailureReason ?: layoutError.localizedDescription,
-				nil, MTAggregateFunctionTypeFirst, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The FIRST aggregate could not read the first row of the report.", @"Error when an in-memory First aggregate cannot read the report row."),
+			layoutError.localizedFailureReason ?: layoutError.localizedDescription,
+			nil, MTAggregateFunctionTypeFirst, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (firstRowID == NSUIntegerMax) return nil;
 	NSError *rowError = nil;
 	NSDictionary *row = [table dataForRow:firstRowID error:&rowError];
 	if (rowError != nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The FIRST aggregate could not read the first row of the report.", @"Error when an in-memory First aggregate cannot read the report row."),
-				rowError.localizedFailureReason ?: rowError.localizedDescription,
-				nil, MTAggregateFunctionTypeFirst, rowError, MADDatabaseSqlite3ErrorValueUnrepresentable);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The FIRST aggregate could not read the first row of the report.", @"Error when an in-memory First aggregate cannot read the report row."),
+			rowError.localizedFailureReason ?: rowError.localizedDescription,
+			nil, MTAggregateFunctionTypeFirst, rowError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (row == nil) {
@@ -1384,37 +1521,38 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 
 - (NSDictionary *)dataForRowReportLast:(NSError * __autoreleasing *)error {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_inmemory_report_last_evaluations);
+	if ([self verifiedStickyFailureWithError:error]) return nil;
 	MADDataTableFast *table = self.dataTable;
 	if (table == nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The LAST aggregate could not read the last row of the report.", @"Error when an in-memory Last aggregate cannot read the report row."),
-				NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
-				nil, MTAggregateFunctionTypeLast, nil, 0);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The LAST aggregate could not read the last row of the report.", @"Error when an in-memory Last aggregate cannot read the report row."),
+			NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
+			nil, MTAggregateFunctionTypeLast, nil, 0);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	NSError *layoutError = nil;
 	NSUInteger lastRowID = [self rowIDLastOfReportWithError:&layoutError];
 	if (layoutError != nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The LAST aggregate could not read the last row of the report.", @"Error when an in-memory Last aggregate cannot read the report row."),
-				layoutError.localizedFailureReason ?: layoutError.localizedDescription,
-				nil, MTAggregateFunctionTypeLast, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The LAST aggregate could not read the last row of the report.", @"Error when an in-memory Last aggregate cannot read the report row."),
+			layoutError.localizedFailureReason ?: layoutError.localizedDescription,
+			nil, MTAggregateFunctionTypeLast, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (lastRowID == NSUIntegerMax) return nil;
 	NSError *rowError = nil;
 	NSDictionary *row = [table dataForRow:lastRowID error:&rowError];
 	if (rowError != nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The LAST aggregate could not read the last row of the report.", @"Error when an in-memory Last aggregate cannot read the report row."),
-				rowError.localizedFailureReason ?: rowError.localizedDescription,
-				nil, MTAggregateFunctionTypeLast, rowError, MADDatabaseSqlite3ErrorValueUnrepresentable);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The LAST aggregate could not read the last row of the report.", @"Error when an in-memory Last aggregate cannot read the report row."),
+			rowError.localizedFailureReason ?: rowError.localizedDescription,
+			nil, MTAggregateFunctionTypeLast, rowError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (row == nil) {
@@ -1439,37 +1577,38 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 
 - (NSDictionary *)dataForRowPageFirst:(NSUInteger)pageIndex error:(NSError * __autoreleasing *)error {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_inmemory_page_first_evaluations);
+	if ([self verifiedStickyFailureWithError:error]) return nil;
 	MADDataTableFast *table = self.dataTable;
 	if (table == nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The FIRST aggregate could not read the first row of the page.", @"Error when an in-memory First aggregate cannot read the page row."),
-				NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
-				nil, MTAggregateFunctionTypeFirst, nil, 0);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The FIRST aggregate could not read the first row of the page.", @"Error when an in-memory First aggregate cannot read the page row."),
+			NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
+			nil, MTAggregateFunctionTypeFirst, nil, 0);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	NSError *layoutError = nil;
 	NSUInteger firstRowid = [self rowIDFirstOfPage:pageIndex error:&layoutError];
 	if (layoutError != nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The FIRST aggregate could not read the first row of the page.", @"Error when an in-memory First aggregate cannot read the page row."),
-				layoutError.localizedFailureReason ?: layoutError.localizedDescription,
-				nil, MTAggregateFunctionTypeFirst, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The FIRST aggregate could not read the first row of the page.", @"Error when an in-memory First aggregate cannot read the page row."),
+			layoutError.localizedFailureReason ?: layoutError.localizedDescription,
+			nil, MTAggregateFunctionTypeFirst, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (firstRowid == NSUIntegerMax) return nil;
 	NSError *rowError = nil;
 	NSDictionary *row = [table dataForRow:firstRowid error:&rowError];
 	if (rowError != nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The FIRST aggregate could not read the first row of the page.", @"Error when an in-memory First aggregate cannot read the page row."),
-				rowError.localizedFailureReason ?: rowError.localizedDescription,
-				nil, MTAggregateFunctionTypeFirst, rowError, MADDatabaseSqlite3ErrorValueUnrepresentable);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The FIRST aggregate could not read the first row of the page.", @"Error when an in-memory First aggregate cannot read the page row."),
+			rowError.localizedFailureReason ?: rowError.localizedDescription,
+			nil, MTAggregateFunctionTypeFirst, rowError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (row == nil) {
@@ -1494,37 +1633,38 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 
 - (NSDictionary *)dataForRowPageLast:(NSUInteger)pageIndex error:(NSError * __autoreleasing *)error {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_inmemory_page_last_evaluations);
+	if ([self verifiedStickyFailureWithError:error]) return nil;
 	MADDataTableFast *table = self.dataTable;
 	if (table == nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The LAST aggregate could not read the last row of the page.", @"Error when an in-memory Last aggregate cannot read the page row."),
-				NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
-				nil, MTAggregateFunctionTypeLast, nil, 0);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The LAST aggregate could not read the last row of the page.", @"Error when an in-memory Last aggregate cannot read the page row."),
+			NSLocalizedString(@"No result table is available for the report.", @"Failure reason when a report has no result table."),
+			nil, MTAggregateFunctionTypeLast, nil, 0);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	NSError *layoutError = nil;
 	NSUInteger lastRowid = [self rowIDLastOfPage:pageIndex error:&layoutError];
 	if (layoutError != nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The LAST aggregate could not read the last row of the page.", @"Error when an in-memory Last aggregate cannot read the page row."),
-				layoutError.localizedFailureReason ?: layoutError.localizedDescription,
-				nil, MTAggregateFunctionTypeLast, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The LAST aggregate could not read the last row of the page.", @"Error when an in-memory Last aggregate cannot read the page row."),
+			layoutError.localizedFailureReason ?: layoutError.localizedDescription,
+			nil, MTAggregateFunctionTypeLast, layoutError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (lastRowid == NSUIntegerMax) return nil;
 	NSError *rowError = nil;
 	NSDictionary *row = [table dataForRow:lastRowid error:&rowError];
 	if (rowError != nil) {
-		if (error != NULL) {
-			*error = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
-				NSLocalizedString(@"The LAST aggregate could not read the last row of the page.", @"Error when an in-memory Last aggregate cannot read the page row."),
-				rowError.localizedFailureReason ?: rowError.localizedDescription,
-				nil, MTAggregateFunctionTypeLast, rowError, MADDatabaseSqlite3ErrorValueUnrepresentable);
-		}
+		NSError *failure = MADRenderAggregateError(MADReportRenderErrorAggregateQueryFailed,
+			NSLocalizedString(@"The LAST aggregate could not read the last row of the page.", @"Error when an in-memory Last aggregate cannot read the page row."),
+			rowError.localizedFailureReason ?: rowError.localizedDescription,
+			nil, MTAggregateFunctionTypeLast, rowError, MADDatabaseSqlite3ErrorValueUnrepresentable);
+		[self recordVerifiedRenderFailure:failure];
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	if (row == nil) {
@@ -1542,6 +1682,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 
 - (NSArray <NSNumber *> *)rowIDsForPage:(NSUInteger)pageIndex {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_page_rowid_requests);
+	if (_verifiedRenderBinding != nil && _verifiedRenderFailure != nil) return nil;
 	return [self.reportFormatter rowIDsForPage:pageIndex];
 }
 
@@ -1553,23 +1694,27 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 #pragma mark - MADReportFormatterDataSource
 
 - (NSEnumerator *)enumeratorForReportData {
+	if (_verifiedRenderBinding != nil && _verifiedRenderFailure != nil) return nil;
 	return [self.dataTable enumeratorForKeyObjectsSorted];
 }
 
 - (BOOL)cacheExist {
+	if (_verifiedRenderBinding != nil) return YES;
 	NSString *path = self.document.urlDataTableCache.path;
 	return [[NSFileManager defaultManager] fileExistsAtPath: path];
 }
 
 - (NSDictionary *)dataForRow:(NSUInteger)rowID {
-	return [self.dataTable dataForRow:rowID error:nil];
+	return [self dataForRow:rowID error:NULL];
 }
 
 - (NSDictionary *)dataForRow:(NSUInteger)rowID error:(NSError *__autoreleasing *)outError {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_row_dictionary_reads);
+	if ([self verifiedStickyFailureWithError:outError]) return nil;
 	NSError *error = nil;
 	NSDictionary *result = [self.dataTable dataForRow:rowID error:&error];
 	if (error != nil) {
+		[self recordVerifiedRenderFailure:error];
 		os_log_error(GetMadLog(), "%s Error: %@", __PRETTY_FUNCTION__, error);
 		if (outError != NULL) {
 			*outError = error;

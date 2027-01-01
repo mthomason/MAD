@@ -11,6 +11,9 @@
 #endif
 
 #import "MADReportFormatter.h"
+#import "MADVerifiedResultDelivery.h"
+#import "MADVerifiedRenderingInternal.h"
+#import "MADReportExporting.h"
 #import "MADReportFormatterDataSourceProtocol.h"
 #import "MADSectionRepresentation.h"
 #import "MADReportFormatterState.h"
@@ -136,6 +139,19 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 	}
 }
 
+typedef NS_ENUM(NSInteger, MADReportFormatterVerifiedPassState) {
+	/// No format/load pass recorded yet (fresh formatter or discarded caches):
+	/// requests validate the current binding directly, as before.
+	MADReportFormatterVerifiedPassStateNone = 0,
+	/// The cached pages were produced from ordinary unbound rows.
+	MADReportFormatterVerifiedPassStateOrdinary,
+	/// The cached pages were produced under verifiedPassBinding.
+	MADReportFormatterVerifiedPassStateVerified,
+	/// The pass saw an inconsistent verified document/result binding; requests
+	/// are refused until a later authorized pass.
+	MADReportFormatterVerifiedPassStateInvalid,
+};
+
 @interface MADReportFormatter ()
 
 @property (nonatomic, readwrite, assign)    NSUInteger derivedLayoutRevision;
@@ -147,6 +163,17 @@ static void MADReportFormatterUnregisterScratchPath(NSString *path) {
 @property (nonatomic, readwrite, assign)    NSUInteger validatedPageIndex;
 @property (nonatomic, readwrite, strong, nullable) NSArray <MADSectionRepresentation *> *validatedPageSections;
 @property (nonatomic, readwrite, strong, nullable) NSArray <NSNumber *> *validatedPageRowIDs;
+// Authority of the format pass that produced the cached pages (R1.0D5
+// corrective): each format/load pass records whether it ran under a verified
+// render binding (and which one) or ordinary unbound rows.  Page and cached
+// row-ID requests revalidate that recorded pass binding, so a stale page or
+// row-ID request after unbind, handle close, rebinding or a same-role
+// generation swap is refused instead of pairing one operation's layout with
+// restored ordinary rows or another operation's rows.  A later format pass
+// records its own authority; nothing is inherited implicitly.
+@property (nonatomic, readwrite, assign)    MADReportFormatterVerifiedPassState verifiedPassState;
+@property (nonatomic, readwrite, weak, nullable) MADVerifiedRenderBinding *verifiedPassBinding;
+@property (nonatomic, readwrite, copy, nullable) NSString *verifiedPassGeneration;
 @property (nonatomic, readwrite, assign)    NSUInteger layoutDependencyDigestCachedRevision;
 @property (nonatomic, readwrite, strong, nullable) NSData *layoutDependencyDigestGraph;
 @property (nonatomic, readwrite, weak, nullable) RptqStoreContext *layoutDependencyDigestContext;
@@ -449,6 +476,79 @@ static NSData *MADLayoutCanonicalDefinitionDigest(RptqStoreContext *context) {
 	return [MADSHA256 digestOfData:data];
 }
 
+
+static NSString *MADLayoutRenderQueryIdentifierToken(id<MADDocumentRenderProtocol> layout) {
+	int64_t queryIdentifier = [layout respondsToSelector:@selector(renderQueryIdentifier)]
+		? layout.renderQueryIdentifier : 0;
+	return queryIdentifier == 0 ? @"0" : [NSString stringWithFormat:@"%lld", (long long)queryIdentifier];
+}
+
+static NSError *MADLayoutVerifiedRefusalError(NSString *reason, NSString * _Nullable generation) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The verified report result could not be rendered.",
+		@"Error when a verified render operation is no longer bound to its authorized publication.");
+	if (reason.length > 0) info[MADVerifiedResultReasonErrorKey] = reason;
+	if (generation.length > 0) info[MADVerifiedResultEntryGenerationErrorKey] = generation;
+	return [NSError errorWithDomain:MADVerifiedResultErrorDomain
+							   code:MADVerifiedResultErrorInvalidated
+						   userInfo:info];
+}
+
+static BOOL MADLayoutErrorContainsVerifiedFailure(NSError * _Nullable error) {
+	NSError *current = error;
+	for (NSUInteger depth = 0; current != nil && depth < 8; depth++) {
+		if ([current.domain isEqualToString:MADVerifiedResultErrorDomain] ||
+			[current.domain isEqualToString:MADReceiptV3ErrorDomain]) return YES;
+		if (current.userInfo[MADVerifiedResultFailureCategoryErrorKey] != nil ||
+			current.userInfo[MADReceiptV3FailureCategoryErrorKey] != nil) return YES;
+		id underlying = current.userInfo[NSUnderlyingErrorKey];
+		if (![underlying isKindOfClass:[NSError class]]) break;
+		current = (NSError *)underlying;
+	}
+	return NO;
+}
+
+static BOOL MADLayoutErrorIsCancellation(NSError * _Nullable error) {
+	NSError *current = error;
+	for (NSUInteger depth = 0; current != nil && depth < 6; depth++) {
+		if ([current.domain isEqualToString:@"MADReportExport"] &&
+			current.code == MADReportExportErrorCancelled) return YES;
+		if ([current.domain isEqualToString:MADVerifiedResultErrorDomain] &&
+			current.code == MADVerifiedResultErrorCancelled) return YES;
+		id underlying = current.userInfo[NSUnderlyingErrorKey];
+		if (![underlying isKindOfClass:[NSError class]]) break;
+		current = (NSError *)underlying;
+	}
+	return NO;
+}
+
+#if defined(MAD_TEST_HOOKS)
+// Test-build-only layout trace/diagnostics (never compiled in shipping builds).
+static void MADLayoutTestTrace(NSString *event, NSString *digest) {
+	const char *path = getenv("MAD_TEST_LAYOUT_TRACE_FILE");
+	if (path == NULL || path[0] == '\0') return;
+	FILE *file = fopen(path, "a");
+	if (file == NULL) return;
+	fprintf(file, "%s %s\n", event.UTF8String ?: "", digest.UTF8String ?: "");
+	fclose(file);
+}
+
+static NSInteger MADLayoutTestCancelAfterRows(void) {
+	static NSInteger value = -2;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		const char *raw = getenv("MAD_TEST_LAYOUT_CANCEL_AFTER");
+		value = -1;
+		if (raw != NULL && raw[0] != '\0') {
+			char *end = NULL;
+			long long parsed = strtoll(raw, &end, 10);
+			if (end != raw && *end == '\0' && parsed >= 0) value = (NSInteger)parsed;
+		}
+	});
+	return value;
+}
+#endif
+
 @implementation MADReportFormatter {
 	NSUInteger _numberOfGroups;
 	NSString *_filename;
@@ -484,6 +584,9 @@ static NSData *MADLayoutCanonicalDefinitionDigest(RptqStoreContext *context) {
 	self.validatedPageIndex = NSUIntegerMax;
 	self.validatedPageSections = nil;
 	self.validatedPageRowIDs = nil;
+	self.verifiedPassState = MADReportFormatterVerifiedPassStateNone;
+	self.verifiedPassBinding = nil;
+	self.verifiedPassGeneration = nil;
 	self.layoutIdentityDigest = nil;
 	self.layoutIndexBaseIdentifier = nil;
 	self.layoutBaseIdentifier = nil;
@@ -1089,7 +1192,11 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 }
 
 - (BOOL)loadLayoutAndIndexesFromCache {
-
+	NSError *verifiedRefusal = [self verifiedRenderRefusalError];
+	if (verifiedRefusal != nil) {
+		self.renderError = verifiedRefusal;
+		return NO;
+	}
 	[self finalizeLayoutCaches];
 	self.renderError = nil;
 	self.validatedPageIndex = NSUIntegerMax;
@@ -1152,6 +1259,9 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	if ((!initialized || !pairMatched) && !hasOverride) {
 		// A damaged or mismatched derived generation is disposable: discard only
 		// this identity's versioned namespace and rebuild it once from rows.
+#if defined(MAD_TEST_HOOKS)
+		MADLayoutTestTrace(@"recover", digest);
+#endif
 		[self finalizeLayoutCaches];
 		[self removeVersionedLayoutFilesForDelegate:cachedDelegate digest:digest];
 		initError = nil;
@@ -1260,6 +1370,106 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	self.validatedPageRowIDs = nil;
 }
 
+- (nullable MADVerifiedRenderBinding *)verifiedBindingForRenderResult:(nullable MADDataResult *)result {
+	if (result == nil || ![result conformsToProtocol:@protocol(MADVerifiedRenderResultIdentifying)]) return nil;
+	id<MADVerifiedRenderResultIdentifying> identifying = (id<MADVerifiedRenderResultIdentifying>)result;
+	return identifying.verifiedRenderBinding;
+}
+
+- (nullable NSError *)verifiedRenderFailureFromDatasource {
+	id datasource = self.datasource;
+	if ([datasource respondsToSelector:@selector(verifiedRenderFailure)]) {
+		id<MADVerifiedRenderHostInspection> host = (id<MADVerifiedRenderHostInspection>)datasource;
+		return [host verifiedRenderFailure];
+	}
+	return nil;
+}
+
+- (void)beginVerifiedPassRecord {
+	MADVerifiedRenderBinding *hostBinding = MADVerifiedRenderBindingForObject(self.layout);
+	MADDataResult *result = [self renderResult];
+	MADVerifiedRenderBinding *resultBinding = [self verifiedBindingForRenderResult:result];
+	if (hostBinding == nil && resultBinding == nil) {
+		self.verifiedPassState = MADReportFormatterVerifiedPassStateOrdinary;
+		self.verifiedPassBinding = nil;
+		self.verifiedPassGeneration = nil;
+		return;
+	}
+	self.verifiedPassBinding = nil;
+	self.verifiedPassGeneration = resultBinding.generation ?: hostBinding.generation;
+	if (hostBinding != nil && resultBinding == hostBinding && hostBinding.isActive &&
+		hostBinding.consumedEntryIdentities.count > 0 &&
+		hostBinding.consumedEntryIdentities.firstObject != nil) {
+		self.verifiedPassState = MADReportFormatterVerifiedPassStateVerified;
+		self.verifiedPassBinding = hostBinding;
+		return;
+	}
+	self.verifiedPassState = MADReportFormatterVerifiedPassStateInvalid;
+}
+
+- (nullable NSError *)verifiedRenderRefusalError {
+	MADVerifiedRenderBinding *hostBinding = MADVerifiedRenderBindingForObject(self.layout);
+	MADDataResult *result = [self renderResult];
+	MADVerifiedRenderBinding *resultBinding = [self verifiedBindingForRenderResult:result];
+	MADReportFormatterVerifiedPassState passState = self.verifiedPassState;
+	MADVerifiedRenderBinding *passBinding = self.verifiedPassBinding;
+
+	if (passState == MADReportFormatterVerifiedPassStateOrdinary) {
+		// The cached pages were built from unbound/ordinary rows.  A verified
+		// binding installed later must not inherit them implicitly; a new
+		// authorized format pass is required, and until then every page or
+		// row-ID request is refused.
+		if (hostBinding != nil || resultBinding != nil) {
+			MADVerifiedRenderBinding *appeared = resultBinding ?: hostBinding;
+			return MADLayoutVerifiedRefusalError(@"render_pass_stale",
+				appeared.generation ?: self.verifiedPassGeneration);
+		}
+		return nil;
+	}
+	if (passState == MADReportFormatterVerifiedPassStateVerified) {
+		// The cached pages belong to the recorded pass's binding.  After unbind
+		// (restored ordinary result), handle close, rebinding or a same-role
+		// generation swap the current authority differs, so a stale page or
+		// cached row-ID request is refused rather than pairing this pass's
+		// layout/index with other rows.
+		if (passBinding == nil || hostBinding != passBinding || resultBinding != passBinding) {
+			return MADLayoutVerifiedRefusalError(@"render_pass_stale",
+				self.verifiedPassGeneration ?: resultBinding.generation ?: hostBinding.generation);
+		}
+	} else if (passState == MADReportFormatterVerifiedPassStateInvalid) {
+		NSError *failure = [self verifiedRenderFailureFromDatasource];
+		if (failure != nil) return failure;
+		return MADLayoutVerifiedRefusalError(@"render_binding_inactive",
+			self.verifiedPassGeneration ?: resultBinding.generation ?: hostBinding.generation);
+	} else if (hostBinding == nil && resultBinding == nil) {
+		// Untracked pass (no format/load yet): ordinary use stays permitted.
+		return nil;
+	}
+	MADVerifiedRenderBinding *effectiveBinding = (passState == MADReportFormatterVerifiedPassStateVerified)
+		? passBinding : (resultBinding ?: hostBinding);
+	NSError *failure = [self verifiedRenderFailureFromDatasource];
+	if (failure != nil) return failure;
+	if (result == nil) {
+		return MADLayoutVerifiedRefusalError(@"render_result_missing", effectiveBinding.generation);
+	}
+	if (effectiveBinding == nil || hostBinding == nil || resultBinding == nil ||
+		hostBinding != resultBinding || !effectiveBinding.isActive ||
+		effectiveBinding.consumedEntryIdentities.count == 0 ||
+		effectiveBinding.consumedEntryIdentities.firstObject == nil) {
+		return MADLayoutVerifiedRefusalError(@"render_binding_inactive",
+			resultBinding.generation ?: effectiveBinding.generation);
+	}
+	NSString *expectedRole = MADLayoutRenderQueryIdentifierToken(self.layout);
+	if (![effectiveBinding.queryIdentifier isEqualToString:expectedRole]) {
+		return MADLayoutVerifiedRefusalError(@"render_dependency_mismatch", effectiveBinding.generation);
+	}
+	NSError *revalidationError = nil;
+	if (![effectiveBinding revalidateWithError:&revalidationError]) {
+		return revalidationError ?: MADLayoutVerifiedRefusalError(@"render_binding_inactive", effectiveBinding.generation);
+	}
+	return nil;
+}
+
 - (NSData *)layoutDefinitionDigestData {
 	RptqStoreContext *context = self.layout.storeContext;
 	NSUInteger revision = context != nil ? context.changeRevision : 0;
@@ -1278,7 +1488,7 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 - (NSString *)layoutDependencyDigest {
 	MAD_AGGREGATE_DIAG_INC(MADDiag_layout_identity_computes);
 	NSMutableData *data = [NSMutableData data];
-	MADLayoutDigestAppendString(data, 0x40, @"MAD-LAYOUT-DEPENDENCY-V1");
+	MADLayoutDigestAppendString(data, 0x40, @"MAD-LAYOUT-DEPENDENCY-V2");
 	MADLayoutDigestAppendString(data, 0x41, @"engine-revision-1");
 #if defined(__APPLE__)
 	MADLayoutDigestAppendString(data, 0x42, @"platform-apple");
@@ -1354,6 +1564,11 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	}
 
 	MADLayoutDigestAppendData(data, 0x4c, [self layoutDefinitionDigestData]);
+	MADVerifiedRenderBinding *binding = [self verifiedBindingForRenderResult:result];
+	NSString *verificationClass = binding != nil ? binding.verificationClass : MADVerifiedLayoutVerificationClassUnbound;
+	NSArray<MADVerifiedEntryIdentity *> *consumed = binding != nil ? binding.consumedEntryIdentities : @[];
+	MADLayoutDigestAppendString(data, 0x4d, verificationClass);
+	MADLayoutDigestAppendString(data, 0x4e, MADLayoutDependencyConsumedEntriesDigestV1(verificationClass, consumed));
 	return [MADSHA256 hexStringForDigest:[MADSHA256 digestOfData:data]];
 }
 
@@ -1394,6 +1609,9 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 		return NO;
 	}
 	self.derivedLayoutRecoveryAttempted = YES;
+#if defined(MAD_TEST_HOOKS)
+	MADLayoutTestTrace(@"recover", self.layoutIdentityDigest ?: @"");
+#endif
 	NSUInteger expectedPageCount = (NSUInteger)self.reportLayout.count;
 	// Use the namespace and delegate the live caches were opened with: an export
 	// restores overrideIdentifier after formatting while the scratch caches keep
@@ -1413,6 +1631,16 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 	self.validatedPageSections = nil;
 	self.validatedPageRowIDs = nil;
 	[self removeVersionedLayoutFilesForDelegate:cachedDelegate digest:digest];
+#if defined(MAD_TEST_HOOKS)
+	if (getenv("MAD_TEST_LAYOUT_FAIL_REBUILD") != NULL) {
+		[self finalizeLayoutCaches];
+		if (error != NULL) {
+			*error = [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex
+														 underlying:[self layoutErrorWithCode:MADLayoutRecordErrorStoreWrite]];
+		}
+		return NO;
+	}
+#endif
 	NSError *initError = nil;
 	NSUInteger budget = MADLayoutDecodedByteBudgetForFormatter([self decodedLayoutByteBudget]);
 	if (![self createLayoutCachesWithDelegate:cachedDelegate digest:digest budget:budget error:&initError]) {
@@ -1425,6 +1653,16 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 	[self formatDocument];
 	if (self.renderError != nil) {
 		NSError *rebuildError = self.renderError;
+		NSError *verifiedFailure = [self verifiedRenderFailureFromDatasource];
+		BOOL cancellation = MADLayoutErrorIsCancellation(rebuildError);
+		BOOL verified = verifiedFailure != nil || MADLayoutErrorContainsVerifiedFailure(rebuildError);
+		if (cancellation || verified) {
+			NSError *effective = verifiedFailure ?: rebuildError;
+			self.renderError = effective;
+			[self finalizeLayoutCaches];
+			if (error != NULL) *error = effective;
+			return NO;
+		}
 		self.renderError = previousError;
 		[self finalizeLayoutCaches];
 		if (error != NULL) *error = [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex underlying:rebuildError];
@@ -1451,8 +1689,16 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 - (nullable NSArray <MADSectionRepresentation *> *)validatedLayoutForPage:(NSUInteger)pageIndex
 																	 error:(NSError * _Nullable __autoreleasing *)error {
 	if (error != NULL) *error = nil;
+	NSError *verifiedRefusal = [self verifiedRenderRefusalError];
+	if (verifiedRefusal != nil) {
+		if (self.renderError == nil) self.renderError = verifiedRefusal;
+		if (error != NULL) *error = verifiedRefusal;
+		return nil;
+	}
 	if (self.reportLayout == nil || self.reportIndexes == nil) {
-		if (error != NULL) *error = self.renderError ?: [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema];
+		NSError *failure = self.renderError ?: [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema];
+		if (self.renderError == nil) self.renderError = failure;
+		if (error != NULL) *error = failure;
 		return nil;
 	}
 	NSUInteger pageCount = (NSUInteger)self.reportLayout.count;
@@ -1478,7 +1724,11 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 		} else if (underlying == nil) {
 			underlying = [self layoutErrorWithCode:MADLayoutRecordErrorStoreRead];
 		}
-		if (![self recoverDerivedLayoutFromFailureForPage:pageIndex underlyingError:underlying error:error]) {
+		NSError *recoveryError = nil;
+		if (![self recoverDerivedLayoutFromFailureForPage:pageIndex underlyingError:underlying error:&recoveryError]) {
+			NSError *failure = recoveryError ?: [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex underlying:underlying];
+			if (self.renderError == nil) self.renderError = failure;
+			if (error != NULL) *error = failure;
 			return nil;
 		}
 		// Read the rebuilt page once; no second recovery attempt is allowed.
@@ -1492,8 +1742,10 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 			  [sectionsObject isKindOfClass:[NSArray class]] &&
 			  [rowsObject isKindOfClass:[NSArray class]] &&
 			  MADLayoutSectionsMatchRowIDs((NSArray *)sectionsObject, (NSArray *)rowsObject))) {
-			if (error != NULL) *error = [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex
-																			underlying:readError ?: rowsError ?: underlying];
+			NSError *failure = [self derivedLayoutCorruptionErrorWithPageIndex:pageIndex
+																		underlying:readError ?: rowsError ?: underlying];
+			if (self.renderError == nil) self.renderError = failure;
+			if (error != NULL) *error = failure;
 			return nil;
 		}
 	}
@@ -1506,6 +1758,12 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 - (nullable NSArray <NSNumber *> *)validatedRowIDsForPage:(NSUInteger)pageIndex
 													error:(NSError * _Nullable __autoreleasing *)error {
 	if (error != NULL) *error = nil;
+	NSError *verifiedRefusal = [self verifiedRenderRefusalError];
+	if (verifiedRefusal != nil) {
+		if (self.renderError == nil) self.renderError = verifiedRefusal;
+		if (error != NULL) *error = verifiedRefusal;
+		return nil;
+	}
 	if (self.reportLayout == nil || self.reportIndexes == nil) {
 		if (error != NULL) *error = self.renderError ?: [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema];
 		return nil;
@@ -1525,6 +1783,7 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 	self.validatedPageSections = nil;
 	self.validatedPageRowIDs = nil;
 	[self setLayoutSize: printableSize];
+	[self beginVerifiedPassRecord];
 	return [self loadLayoutAndIndexesFromCache];
 }
 
@@ -1612,6 +1871,9 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 				[layout pinRenderResultToCurrentResult];
 			}
 			[self setLayoutSize:printableSize];
+			// Bind this pass to the verified operation (or ordinary rows) that
+			// authorized it before the cache key, digest or pages are read.
+			[self beginVerifiedPassRecord];
 			if (![self loadLayoutAndIndexesFromCache]) {
 				os_log_error(OS_LOG_DEFAULT, "%s: layout/index cache failed: %@", __PRETTY_FUNCTION__,
 							 self.renderError.localizedDescription);
@@ -1622,12 +1884,18 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 						 __PRETTY_FUNCTION__, contextChanged, needsFormatNow,
 						 needsFormatNow ? @"formatDocument" : @"SKIP (no format)");
 			if (needsFormatNow) {
+#if defined(MAD_TEST_HOOKS)
+				MADLayoutTestTrace(@"build", self.layoutIdentityDigest ?: @"");
+#endif
 				// The build itself clears and replaces the cached pages inside one
 				// publication transaction, so a failed or interrupted build leaves the
 				// previous complete derived generation intact.
 				[self formatDocument];
 			} else {
 				MAD_AGGREGATE_DIAG_INC(MADDiag_layout_skips);
+#if defined(MAD_TEST_HOOKS)
+				MADLayoutTestTrace(@"hit", self.layoutIdentityDigest ?: @"");
+#endif
 			}
 		}
 	} else {
@@ -1709,6 +1977,10 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 	[self formatDocumentAddReportHeader];
 	[self formatDocumentAddPageHeader];
 	[self formatDocumentAddDetail];
+	if (self.renderError == nil) {
+		NSError *stickyFailure = [self verifiedRenderFailureFromDatasource];
+		if (stickyFailure != nil) self.renderError = stickyFailure;
+	}
 	if (self.renderError != nil) {
 		// The row walk failed partway: roll back the derived layout build so no
 		// partial page set can be published or rendered as a complete report.
@@ -1785,6 +2057,22 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 		//    pool lets them go before the next row instead of retaining the whole report's
 		//    transient objects until the loop finishes.
 		@autoreleasepool {
+#if defined(MAD_TEST_HOOKS)
+			NSInteger testCancelAfter = MADLayoutTestCancelAfterRows();
+			if (testCancelAfter >= 0 && (NSInteger)_machineState.rowCounter == testCancelAfter) {
+				MADReportExportCancellation *token = [MADReportExportCancellation currentCancellation];
+				if (token != nil) {
+					[token cancel];
+					self.renderError = [MADReportExportCancellation currentCancellationError];
+					return;
+				}
+			}
+#endif
+			if (_machineState.rowCounter > 0 && (_machineState.rowCounter % 64) == 0 &&
+				[MADReportExportCancellation isCurrentCancelled]) {
+				self.renderError = [MADReportExportCancellation currentCancellationError];
+				return;
+			}
 			
 			//Get row id
 			if (!calculatedRowId) {
@@ -1867,6 +2155,10 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 		lastResultRow = resultRow;
 	}
 	MAD_AGGREGATE_DIAG_ADD(MADDiag_formatter_rows_scanned, _machineState.rowCounter);
+	if ([MADReportExportCancellation isCurrentCancelled]) {
+		self.renderError = [MADReportExportCancellation currentCancellationError];
+		return;
+	}
 	if ([enumeratorForReportData respondsToSelector: @selector(error)]) {
 		id value = [enumeratorForReportData valueForKey: @"error"];
 		if ([value isKindOfClass: [NSError class]]) {
@@ -1881,6 +2173,10 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 			self.renderError = [NSError errorWithDomain: MADReportRenderErrorDomain
 													code: MADReportRenderErrorRowReadFailed
 												userInfo: info];
+			id datasource = self.datasource;
+			if ([datasource respondsToSelector: @selector(noteVerifiedRenderFailure:)]) {
+				[(id<MADVerifiedRenderHostInspection>)datasource noteVerifiedRenderFailure:self.renderError];
+			}
 			os_log_error(GetMadLog(), "%s: row enumeration failed after %lu row(s): %@",
 						 __PRETTY_FUNCTION__, (unsigned long)self.machineState.rowCounter, readError.localizedDescription);
 			return;

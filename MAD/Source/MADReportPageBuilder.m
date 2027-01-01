@@ -13,6 +13,8 @@
 #endif
 
 #import "MADReportPageBuilder.h"
+#import "MADVerifiedResultDelivery.h"
+#import "MADVerifiedRenderingInternal.h"
 
 #import "MADImageResource.h"
 #import "MADDocumentRenderProtocol.h"
@@ -564,6 +566,27 @@ static uint64_t MADPreparedTableSchemaFingerprint(MADDataTableFast *table) {
 		MAD_AGGREGATE_DIAG_INC(MADDiag_page_build_failures);
 		return nil;
 	}
+	MADVerifiedRenderBinding *verifiedBinding = MADVerifiedRenderBindingForObject(datasource);
+	NSError *verifiedSticky = nil;
+	if ([datasource respondsToSelector:@selector(verifiedRenderFailure)]) {
+		verifiedSticky = [(id<MADVerifiedRenderHostInspection>)datasource verifiedRenderFailure];
+	}
+	if (verifiedSticky == nil && verifiedBinding != nil) {
+		NSError *operationalError = nil;
+		if (![verifiedBinding checkOperationalWithError:&operationalError]) {
+			verifiedSticky = operationalError;
+			if ([datasource respondsToSelector:@selector(noteVerifiedRenderFailure:)]) {
+				[(id<MADVerifiedRenderHostInspection>)datasource noteVerifiedRenderFailure:operationalError];
+			}
+		} else if (reportFormatter.renderError != nil) {
+			verifiedSticky = reportFormatter.renderError;
+		}
+	}
+	if (verifiedSticky != nil) {
+		MAD_AGGREGATE_DIAG_INC(MADDiag_page_build_failures);
+		if (error != NULL) *error = verifiedSticky;
+		return nil;
+	}
 
 	// One read transaction for the whole page: every cell read would otherwise pay
 	// autocommit's journal begin/commit on its own.  See docs/project/registers/BUGS.md "Page draws run one
@@ -650,6 +673,27 @@ static uint64_t MADPreparedTableSchemaFingerprint(MADDataTableFast *table) {
 	}
 
 	[datasource commitReadTransaction];
+	if (verifiedBinding != nil) {
+		NSError *lateSticky = nil;
+		if ([datasource respondsToSelector:@selector(verifiedRenderFailure)]) {
+			lateSticky = [(id<MADVerifiedRenderHostInspection>)datasource verifiedRenderFailure];
+		}
+		if (lateSticky == nil && reportFormatter.renderError != nil) lateSticky = reportFormatter.renderError;
+		if (lateSticky == nil) {
+			NSError *operationalError = nil;
+			if (![verifiedBinding checkOperationalWithError:&operationalError]) {
+				lateSticky = operationalError;
+				if ([datasource respondsToSelector:@selector(noteVerifiedRenderFailure:)]) {
+					[(id<MADVerifiedRenderHostInspection>)datasource noteVerifiedRenderFailure:operationalError];
+				}
+			}
+		}
+		if (lateSticky != nil) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_page_build_failures);
+			if (error != NULL) *error = lateSticky;
+			return nil;
+		}
+	}
 
 	return pageRepresentation;
 }

@@ -9,6 +9,8 @@
 //
 
 #import <MAD/MADVerifiedResult.h>
+#import <MAD/MADVerifiedResultDelivery.h>
+#import "../Source/MADVerifiedRenderingInternal.h"
 #import <MAD/MADPublication.h>
 #import <MAD/MADPublicationReceipt.h>
 #import <MAD/MADReportExporting.h>
@@ -8614,6 +8616,221 @@ static void testVerifiedObservationWarmRehashOperationScopedCancellation(void) {
 	MADVRRemoveDirectory(directory);
 }
 
+
+// R1.0D5: layout dependency V2 consumed-entry identity is a deterministic,
+// framed digest over the verification class and each consumed entry's role,
+// generation, row/map digests and lengths, publication metadata, storage
+// contract, capabilities, column contract and parameter fingerprints.
+static MADVerifiedEntryIdentity *MADVRRenderIdentity(NSString *qid, NSString *generation,
+													 NSString *rowSha, uint64_t rowBytes,
+													 NSString *publicationId, NSString *cls) {
+	return [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:qid
+				   generation:generation
+				rowFileSha256:rowSha
+				 rowFileBytes:rowBytes
+			 columnMapSha256:@"1111111111111111111111111111111111111111111111111111111111111111"
+			  columnMapBytes:512
+				  publicationId:publicationId
+				 metadataSha256:@"2222222222222222222222222222222222222222222222222222222222222222"
+			   rowStorageFormat:@"mad-sqlite-result"
+			  rowStorageVersion:1
+		   requiredCapabilities:@[@"cap-b", @"cap-a"]
+		 columnContractTokens:@[@"col:1", @"col:2"]
+	   parameterDeclarationDigest:nil
+	parameterValueFingerprintDigest:nil
+			 verificationClass:cls];
+}
+
+// Digest-only framing coverage for MAD-LAYOUT-CONSUMED-ENTRIES-V1: these checks
+// exercise the canonical digest helper with synthetic multi-entry arrays and
+// must not be read as an end-to-end multi-entry render.  End-to-end verified
+// render bindings are single-entry (one query per binding, see
+// docs/project/design/MAD_LAYOUT_CACHE.md); the end-to-end multi-entry/role
+// behavior is covered by the D5 harness authority and identity cases.
+static void testVerifiedRenderLayoutDependencyIdentityV2(void) {
+	NSString *verified = MADVerifiedLayoutVerificationClassContentVerified;
+	NSString *unbound = MADVerifiedLayoutVerificationClassUnbound;
+	MAD_PASS([verified isEqualToString:@"content-verified"] && [unbound isEqualToString:@"unbound"],
+			 "layout-v2 verification class tokens are stable");
+	NSString *rootSha = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	NSString *childSha = @"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+	NSString *otherSha = @"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+	NSString *pub = @"d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1";
+	MADVerifiedEntryIdentity *root = MADVRRenderIdentity(@"0", @"g-root", rootSha, 4096, pub, verified);
+	MADVerifiedEntryIdentity *childA = MADVRRenderIdentity(@"13", @"g-child", childSha, 2048, pub, verified);
+	MADVerifiedEntryIdentity *childB = MADVRRenderIdentity(@"13", @"g-child", otherSha, 2048, pub, verified);
+	NSString *dRoot = MADLayoutDependencyConsumedEntriesDigestV1(verified, @[root]);
+	NSString *dRoot2 = MADLayoutDependencyConsumedEntriesDigestV1(verified, @[root]);
+	MAD_PASS(dRoot.length == 64 && [dRoot isEqualToString:dRoot2],
+			 "layout-v2 digest is deterministic 64-char hex: %s", MADVRUTF8(dRoot));
+	BOOL lowercaseHex = YES;
+	for (NSUInteger i = 0; i < dRoot.length; i++) {
+		unichar c = [dRoot characterAtIndex:i];
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) { lowercaseHex = NO; break; }
+	}
+	MAD_PASS(lowercaseHex, "layout-v2 digest uses lowercase hex");
+	MAD_PASS([MADLayoutDependencyConsumedEntriesDigestV1(verified, @[root, childA]) isEqualToString:
+			  MADLayoutDependencyConsumedEntriesDigestV1(verified, @[childA, root])],
+			 "layout-v2 consumed entry ordering is canonical and independent of input order");
+	MAD_PASS(![MADLayoutDependencyConsumedEntriesDigestV1(verified, @[root, childA]) isEqualToString:
+			  MADLayoutDependencyConsumedEntriesDigestV1(verified, @[root, childB])],
+			 "changing only a consumed child row digest changes the identity with publication unchanged");
+	MAD_PASS(![MADLayoutDependencyConsumedEntriesDigestV1(verified, @[root, childA]) isEqualToString:
+			  MADLayoutDependencyConsumedEntriesDigestV1(verified, @[childA, root, root])],
+			 "duplicate consumed entries are distinct from a single occurrence");
+	MAD_PASS(![dRoot isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(unbound, @[root])] &&
+			 ![dRoot isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(nil, @[root])],
+			 "verification class is part of the identity; unbound/nil never matches content-verified");
+	MAD_PASS(![MADLayoutDependencyConsumedEntriesDigestV1(verified, @[MADVRRenderIdentity(@"0", @"g-root", rootSha, 4096, pub, unbound)])
+			  isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(unbound, @[MADVRRenderIdentity(@"0", @"g-root", rootSha, 4096, pub, unbound)])],
+			 "entry verification class itself changes the digest");
+	// Role identity: identical content under different query identifiers differs.
+	MADVerifiedEntryIdentity *roleA = MADVRRenderIdentity(@"0", @"g", rootSha, 4096, pub, verified);
+	MADVerifiedEntryIdentity *roleB = MADVRRenderIdentity(@"13", @"g", rootSha, 4096, pub, verified);
+	MAD_PASS(![MADLayoutDependencyConsumedEntriesDigestV1(verified, @[roleA]) isEqualToString:
+			  MADLayoutDependencyConsumedEntriesDigestV1(verified, @[roleB])],
+			 "consumed entry query role separates otherwise identical entries");
+	// Individual field sensitivity.
+	MADVerifiedEntryIdentity *genChanged = MADVRRenderIdentity(@"0", @"g-root-2", rootSha, 4096, pub, verified);
+	MADVerifiedEntryIdentity *shaChanged = MADVRRenderIdentity(@"0", @"g-root", otherSha, 4096, pub, verified);
+	MADVerifiedEntryIdentity *bytesChanged = MADVRRenderIdentity(@"0", @"g-root", rootSha, 4097, pub, verified);
+	MADVerifiedEntryIdentity *pubChanged = MADVRRenderIdentity(@"0", @"g-root", rootSha, 4096,
+		@"e2e2e2e2-e2e2-4d2d-8d2d-e2e2e2e2e2e2", verified);
+	MAD_PASS(![dRoot isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[genChanged])] &&
+			 ![dRoot isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[shaChanged])] &&
+			 ![dRoot isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[bytesChanged])] &&
+			 ![dRoot isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[pubChanged])],
+			 "generation, row digest, row length and publication identity each change the digest");
+	MADVerifiedEntryIdentity *baseFull = [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:@"0" generation:@"g-root" rowFileSha256:rootSha rowFileBytes:4096
+		columnMapSha256:@"3333333333333333333333333333333333333333333333333333333333333333"
+		 columnMapBytes:512 publicationId:pub
+		metadataSha256:@"4444444444444444444444444444444444444444444444444444444444444444"
+		rowStorageFormat:@"mad-sqlite-result" rowStorageVersion:1
+		requiredCapabilities:@[@"cap-b", @"cap-a"]
+		columnContractTokens:@[@"col:1", @"col:2"]
+		parameterDeclarationDigest:@"decl-sha" parameterValueFingerprintDigest:@"fp-sha"
+		verificationClass:verified];
+	NSString *dFull = MADLayoutDependencyConsumedEntriesDigestV1(verified, @[baseFull]);
+	MAD_PASS(dFull.length == 64 && [dFull rangeOfString:@"decl-sha"].location == NSNotFound &&
+			 [dFull rangeOfString:@"fp-sha"].location == NSNotFound,
+			 "digest output is opaque and does not embed parameter fingerprint tokens");
+	MADVerifiedEntryIdentity *mapShaChanged = [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:@"0" generation:@"g-root" rowFileSha256:rootSha rowFileBytes:4096
+		columnMapSha256:@"5555555555555555555555555555555555555555555555555555555555555555"
+		 columnMapBytes:512 publicationId:pub
+		metadataSha256:@"4444444444444444444444444444444444444444444444444444444444444444"
+		rowStorageFormat:@"mad-sqlite-result" rowStorageVersion:1
+		requiredCapabilities:@[@"cap-b", @"cap-a"]
+		columnContractTokens:@[@"col:1", @"col:2"]
+		parameterDeclarationDigest:@"decl-sha" parameterValueFingerprintDigest:@"fp-sha"
+		verificationClass:verified];
+	MADVerifiedEntryIdentity *mapBytesChanged = [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:@"0" generation:@"g-root" rowFileSha256:rootSha rowFileBytes:4096
+		columnMapSha256:@"3333333333333333333333333333333333333333333333333333333333333333"
+		 columnMapBytes:513 publicationId:pub
+		metadataSha256:@"4444444444444444444444444444444444444444444444444444444444444444"
+		rowStorageFormat:@"mad-sqlite-result" rowStorageVersion:1
+		requiredCapabilities:@[@"cap-b", @"cap-a"]
+		columnContractTokens:@[@"col:1", @"col:2"]
+		parameterDeclarationDigest:@"decl-sha" parameterValueFingerprintDigest:@"fp-sha"
+		verificationClass:verified];
+	MADVerifiedEntryIdentity *metaChanged = [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:@"0" generation:@"g-root" rowFileSha256:rootSha rowFileBytes:4096
+		columnMapSha256:@"3333333333333333333333333333333333333333333333333333333333333333"
+		 columnMapBytes:512 publicationId:pub
+		metadataSha256:@"6666666666666666666666666666666666666666666666666666666666666666"
+		rowStorageFormat:@"mad-sqlite-result" rowStorageVersion:1
+		requiredCapabilities:@[@"cap-b", @"cap-a"]
+		columnContractTokens:@[@"col:1", @"col:2"]
+		parameterDeclarationDigest:@"decl-sha" parameterValueFingerprintDigest:@"fp-sha"
+		verificationClass:verified];
+	MADVerifiedEntryIdentity *storageChanged = [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:@"0" generation:@"g-root" rowFileSha256:rootSha rowFileBytes:4096
+		columnMapSha256:@"3333333333333333333333333333333333333333333333333333333333333333"
+		 columnMapBytes:512 publicationId:pub
+		metadataSha256:@"4444444444444444444444444444444444444444444444444444444444444444"
+		rowStorageFormat:@"other-storage" rowStorageVersion:2
+		requiredCapabilities:@[@"cap-b", @"cap-a"]
+		columnContractTokens:@[@"col:1", @"col:2"]
+		parameterDeclarationDigest:@"decl-sha" parameterValueFingerprintDigest:@"fp-sha"
+		verificationClass:verified];
+	MAD_PASS(![dFull isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[mapShaChanged])] &&
+			 ![dFull isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[mapBytesChanged])] &&
+			 ![dFull isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[metaChanged])] &&
+			 ![dFull isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[storageChanged])],
+			 "map digest/length, metadata digest and storage contract change the identity");
+	MADVerifiedEntryIdentity *capsReordered = [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:@"0" generation:@"g-root" rowFileSha256:rootSha rowFileBytes:4096
+		columnMapSha256:@"3333333333333333333333333333333333333333333333333333333333333333"
+		 columnMapBytes:512 publicationId:pub
+		metadataSha256:@"4444444444444444444444444444444444444444444444444444444444444444"
+		rowStorageFormat:@"mad-sqlite-result" rowStorageVersion:1
+		requiredCapabilities:@[@"cap-a", @"cap-b"]
+		columnContractTokens:@[@"col:1", @"col:2"]
+		parameterDeclarationDigest:@"decl-sha" parameterValueFingerprintDigest:@"fp-sha"
+		verificationClass:verified];
+	MADVerifiedEntryIdentity *capsAdded = [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:@"0" generation:@"g-root" rowFileSha256:rootSha rowFileBytes:4096
+		columnMapSha256:@"3333333333333333333333333333333333333333333333333333333333333333"
+		 columnMapBytes:512 publicationId:pub
+		metadataSha256:@"4444444444444444444444444444444444444444444444444444444444444444"
+		rowStorageFormat:@"mad-sqlite-result" rowStorageVersion:1
+		requiredCapabilities:@[@"cap-a", @"cap-b", @"cap-c"]
+		columnContractTokens:@[@"col:1", @"col:2"]
+		parameterDeclarationDigest:@"decl-sha" parameterValueFingerprintDigest:@"fp-sha"
+		verificationClass:verified];
+	MADVerifiedEntryIdentity *colsChanged = [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:@"0" generation:@"g-root" rowFileSha256:rootSha rowFileBytes:4096
+		columnMapSha256:@"3333333333333333333333333333333333333333333333333333333333333333"
+		 columnMapBytes:512 publicationId:pub
+		metadataSha256:@"4444444444444444444444444444444444444444444444444444444444444444"
+		rowStorageFormat:@"mad-sqlite-result" rowStorageVersion:1
+		requiredCapabilities:@[@"cap-b", @"cap-a"]
+		columnContractTokens:@[@"col:1", @"col:2", @"col:3"]
+		parameterDeclarationDigest:@"decl-sha" parameterValueFingerprintDigest:@"fp-sha"
+		verificationClass:verified];
+	MADVerifiedEntryIdentity *declChanged = [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:@"0" generation:@"g-root" rowFileSha256:rootSha rowFileBytes:4096
+		columnMapSha256:@"3333333333333333333333333333333333333333333333333333333333333333"
+		 columnMapBytes:512 publicationId:pub
+		metadataSha256:@"4444444444444444444444444444444444444444444444444444444444444444"
+		rowStorageFormat:@"mad-sqlite-result" rowStorageVersion:1
+		requiredCapabilities:@[@"cap-b", @"cap-a"]
+		columnContractTokens:@[@"col:1", @"col:2"]
+		parameterDeclarationDigest:@"decl-sha-2" parameterValueFingerprintDigest:@"fp-sha"
+		verificationClass:verified];
+	MADVerifiedEntryIdentity *fpChanged = [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:@"0" generation:@"g-root" rowFileSha256:rootSha rowFileBytes:4096
+		columnMapSha256:@"3333333333333333333333333333333333333333333333333333333333333333"
+		 columnMapBytes:512 publicationId:pub
+		metadataSha256:@"4444444444444444444444444444444444444444444444444444444444444444"
+		rowStorageFormat:@"mad-sqlite-result" rowStorageVersion:1
+		requiredCapabilities:@[@"cap-b", @"cap-a"]
+		columnContractTokens:@[@"col:1", @"col:2"]
+		parameterDeclarationDigest:@"decl-sha" parameterValueFingerprintDigest:@"fp-sha-2"
+		verificationClass:verified];
+	MAD_PASS([dFull isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[capsReordered])] &&
+			 ![dFull isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[capsAdded])] &&
+			 ![dFull isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[colsChanged])] &&
+			 ![dFull isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[declChanged])] &&
+			 ![dFull isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[fpChanged])],
+			 "capability ordering is canonical; added capabilities, column contract and parameter digests change identity");
+	MADVerifiedEntryIdentity *nilRow = [[MADVerifiedEntryIdentity alloc]
+		initWithQueryIdentifier:@"0" generation:@"g-root" rowFileSha256:nil rowFileBytes:4096
+		columnMapSha256:nil columnMapBytes:0 publicationId:nil
+		metadataSha256:nil rowStorageFormat:nil rowStorageVersion:0
+		requiredCapabilities:nil columnContractTokens:nil
+		parameterDeclarationDigest:nil parameterValueFingerprintDigest:nil
+		verificationClass:verified];
+	MAD_PASS(MADLayoutDependencyConsumedEntriesDigestV1(verified, @[nilRow]).length == 64 &&
+			 ![dRoot isEqualToString:MADLayoutDependencyConsumedEntriesDigestV1(verified, @[nilRow])] &&
+			 MADLayoutDependencyConsumedEntriesDigestV1(verified, nil).length == 64 &&
+			 MADLayoutDependencyConsumedEntriesDigestV1(verified, @[]).length == 64,
+			 "nil list fields and empty/absent consumed lists are handled deterministically");
+}
+
 #define MAD_VR_FOR_EACH_TEST(X) \
 	X(testVerifiedBasicVerifiedReadZeroRowAndAdapters) \
 	X(testVerifiedReplacementAfterDigestBeforeFirstOpen) \
@@ -8636,6 +8853,7 @@ static void testVerifiedObservationWarmRehashOperationScopedCancellation(void) {
 	X(testVerifiedAvailabilityCancellationContentionAndResourceBoundaries) \
 	X(testVerifiedObservationOperationScopedCancellation) \
 	X(testVerifiedObservationWarmRehashOperationScopedCancellation) \
+	X(testVerifiedRenderLayoutDependencyIdentityV2) \
 	X(testOptInVerifiedResultBenchmark)
 
 #define MAD_VR_DECLARE_TEST(name) static void name(void);

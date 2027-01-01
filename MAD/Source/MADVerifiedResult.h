@@ -31,6 +31,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const MADVerifiedResultErrorDomain;
 
+/// Derived-layout verification-class tokens (R1.0D5, MAD-LAYOUT-DEPENDENCY-V2).
+/// Only `content-verified` identifies rows verified through this handle; every
+/// shipping v1/v2/legacy/session/historical read stays `unbound`.
+FOUNDATION_EXPORT NSString * const MADVerifiedLayoutVerificationClassContentVerified;
+FOUNDATION_EXPORT NSString * const MADVerifiedLayoutVerificationClassUnbound;
+
 /// Keys in MADVerifiedResultErrorDomain errors.  Values are opaque diagnostic
 /// tokens or generation/publication identifiers; never credentials, parameter
 /// values, raw endpoints or row values.
@@ -260,6 +266,48 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultVerificationDepth) {
 @property (nonatomic, readonly) uint64_t observedColumnMapBytes;
 @end
 
+/// Immutable authoritative dependency identity for one verified publication
+/// entry, used as a framed input to MAD-LAYOUT-DEPENDENCY-V2 (R1.0D5).
+/// Carries opaque digests/lengths, storage/column/capability contract tokens
+/// and the verification class only; never credentials, raw parameter values or
+/// private context keys.
+@interface MADVerifiedEntryIdentity : NSObject
+@property (nonatomic, readonly, copy) NSString *queryIdentifier;
+@property (nonatomic, readonly, copy) NSString *generation;
+@property (nonatomic, readonly, copy, nullable) NSString *rowFileSha256;
+@property (nonatomic, readonly) uint64_t rowFileBytes;
+@property (nonatomic, readonly, copy, nullable) NSString *columnMapSha256;
+@property (nonatomic, readonly) uint64_t columnMapBytes;
+@property (nonatomic, readonly, copy, nullable) NSString *publicationId;
+@property (nonatomic, readonly, copy, nullable) NSString *metadataSha256;
+@property (nonatomic, readonly, copy, nullable) NSString *rowStorageFormat;
+@property (nonatomic, readonly) NSInteger rowStorageVersion;
+@property (nonatomic, readonly, copy) NSArray<NSString *> *requiredCapabilities;
+@property (nonatomic, readonly, copy) NSArray<NSString *> *columnContractTokens;
+@property (nonatomic, readonly, copy, nullable) NSString *parameterDeclarationDigest;
+@property (nonatomic, readonly, copy, nullable) NSString *parameterValueFingerprintDigest;
+/// One of MADVerifiedLayoutVerificationClassContentVerified /
+/// MADVerifiedLayoutVerificationClassUnbound.
+@property (nonatomic, readonly, copy) NSString *verificationClass;
+- (instancetype)initWithQueryIdentifier:(NSString *)queryIdentifier
+                             generation:(NSString *)generation
+                          rowFileSha256:(nullable NSString *)rowFileSha256
+                           rowFileBytes:(uint64_t)rowFileBytes
+                        columnMapSha256:(nullable NSString *)columnMapSha256
+                         columnMapBytes:(uint64_t)columnMapBytes
+                          publicationId:(nullable NSString *)publicationId
+                         metadataSha256:(nullable NSString *)metadataSha256
+                       rowStorageFormat:(nullable NSString *)rowStorageFormat
+                      rowStorageVersion:(NSInteger)rowStorageVersion
+                   requiredCapabilities:(nullable NSArray<NSString *> *)requiredCapabilities
+                 columnContractTokens:(nullable NSArray<NSString *> *)columnContractTokens
+           parameterDeclarationDigest:(nullable NSString *)parameterDeclarationDigest
+        parameterValueFingerprintDigest:(nullable NSString *)parameterValueFingerprintDigest
+                     verificationClass:(NSString *)verificationClass NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+@end
+
 /// Immutable observation of one selected entry for a specific operation.
 @interface MADVerifiedResultEntryObservation : NSObject
 @property (nonatomic, readonly, copy) NSString *queryIdentifier;
@@ -409,6 +457,13 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultVerificationDepth) {
 /// row bytes have been verified.
 - (nullable MADVerifiedResultEntry *)entryForQueryIdentifier:(NSString *)queryIdentifier;
 - (nullable MADVerifiedResultEntry *)entryForGeneration:(NSString *)generation;
+
+/// Authoritative dependency identity for a consumed entry (R1.0D5). Returns nil
+/// for an unknown identifier or an unusable handle. The entry's verification
+/// class is `content-verified` only while its current structural/content epoch
+/// is verified and the handle is live; otherwise `unbound`. Performs no hashing
+/// or verification work.
+- (nullable MADVerifiedEntryIdentity *)layoutEntryIdentityForQueryIdentifier:(NSString *)queryIdentifier;
 
 /// Freshly verifies selected entries (all row-content-verified entries when
 /// `queryIdentifiers` is nil).  A digest or identity mismatch invalidates the

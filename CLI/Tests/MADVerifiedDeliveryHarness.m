@@ -25,10 +25,13 @@
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/RptqDatabase.h>
+#import <MAD/RptqDatabase+Extras.h>
 #import <MAD/RptqDatabaseCredentals.h>
 #import <MAD/RptqQuery.h>
+#import <MAD/RptqQuery+Extras.h>
 #import <MAD/RptqQueryTable.h>
 #import <MAD/RptqStoreContext.h>
+#import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADSHA256.h>
 #import <MAD/MADPublication.h>
@@ -39,11 +42,39 @@
 #import "MADReceiptV3WriterInternal.h"
 #import <MAD/MADExecutionDefinition.h>
 #import <MAD/MADVerifiedResult.h>
+#import <MAD/MADVerifiedResultDelivery.h>
+#import "MADVerifiedRenderingInternal.h"
+#import <MAD/MADReportFormatter.h>
+#import <MAD/MADPageOptions.h>
+#import <MAD/MADReportPageBuilder.h>
+#import <MAD/MADDocumentRenderProtocol.h>
+#import <MAD/MADReportExporting.h>
+#import <MAD/MADocumentSectionType.h>
+#import <MAD/RptqDocument.h>
+#import <MAD/RptqDocument+Extras.h>
+#import <MAD/RptqDocumentElement.h>
+#import <MAD/RptqDocumentElement+Extras.h>
+#import <MAD/RptqNumericFormat.h>
+#import "MADReportPageRepresentation.h"
+#import "MADReportSectionRepresentation.h"
+#import "MADReportSectionRowsRepresentation.h"
+#import "MADReportLineRepresentation.h"
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADVerifiedRowAccess.h>
+#if defined(__APPLE__)
+#import <MAD/MADPrintPageRenderer.h>
+#import <MAD/MADReportTextRepresentation.h>
+#import <AppKit/AppKit.h>
+#import <CoreGraphics/CoreGraphics.h>
+#endif
+#if !defined(_WIN32)
+#include <dirent.h>
+#endif
 
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32)
 #include <sys/resource.h>
@@ -265,6 +296,8 @@ static NSDictionary *MADHarnessStagingDiagnosticsRecord(void);
 @property (nonatomic, copy) NSString *stage;
 @property (nonatomic, assign) NSInteger after;
 @property (nonatomic, copy) NSString *action;
+@property (nonatomic, copy, nullable) NSString *file;
+@property (nonatomic, assign) double timeout;
 @property (nonatomic, assign) BOOL fired;
 @end
 @implementation MADHarnessInterlockRule
@@ -297,6 +330,7 @@ static NSDictionary *MADHarnessStagingDiagnosticsRecord(void);
 @property (nonatomic, strong, nullable) MADVerifiedResult *lastHandle;
 @property (nonatomic, assign) BOOL deliveryOpenedEarlyReport;
 @property (nonatomic, strong) id projectionReport;
+@property (nonatomic, strong, nullable) id modeReport;
 @property (nonatomic, strong, nullable) NSDictionary *lastFacts;
 @property (nonatomic, assign) int exitStatus;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *writerResults;
@@ -709,6 +743,8 @@ static MADHarnessWriterRule *MADHarnessParseWriterRule(NSDictionary *raw, NSStri
 		rule.stage = MADHarnessString(raw[@"stage"]) ?: @"";
 		rule.after = [raw[@"after"] isKindOfClass: [NSNumber class]] ? [raw[@"after"] integerValue] : 1;
 		rule.action = MADHarnessString(raw[@"action"]) ?: @"";
+		rule.file = MADHarnessString(raw[@"file"]);
+		rule.timeout = [raw[@"timeout"] isKindOfClass:[NSNumber class]] ? [raw[@"timeout"] doubleValue] : 60.0;
 		if (rule.stage.length == 0 || rule.action.length == 0) continue;
 		[self.rules addObject: rule];
 	}
@@ -741,13 +777,36 @@ static MADHarnessWriterRule *MADHarnessParseWriterRule(NSDictionary *raw, NSStri
 			@"action": rule.action,
 			@"count": count,
 		}];
-		[self performInterlockAction: rule.action];
+		[self performInterlockAction: rule];
 	}
 }
 
-- (void)performInterlockAction:(NSString *)action {
+- (void)performInterlockAction:(MADHarnessInterlockRule *)rule {
+	NSString *action = rule.action;
 	if ([action isEqualToString: @"cancel"]) {
 		atomic_store(&_cancelRequested, YES);
+		return;
+	}
+	if ([action isEqualToString: @"cancel_operation"]) {
+		MADReportExportCancellation *token = [MADReportExportCancellation currentCancellation];
+		if (token != nil) [token cancel];
+		return;
+	}
+	if ([action isEqualToString: @"touch_file"]) {
+		if (rule.file.length > 0) {
+			[[NSFileManager defaultManager] createFileAtPath: rule.file contents: [NSData data] attributes: nil];
+		}
+		return;
+	}
+	if ([action isEqualToString: @"wait_file"]) {
+		if (rule.file.length > 0) {
+			double started = MADHarnessMonotonicSeconds();
+			double limit = rule.timeout > 0 ? rule.timeout : 60.0;
+			while (![[NSFileManager defaultManager] fileExistsAtPath: rule.file]) {
+				if (MADHarnessMonotonicSeconds() - started > limit) break;
+				MADHarnessSleepSeconds(0.02);
+			}
+		}
 		return;
 	}
 	MADVerifiedResult *handle = self.lastHandle;
@@ -1268,6 +1327,7 @@ static MADHarnessWriterRule *MADHarnessParseWriterRule(NSDictionary *raw, NSStri
 	report[@"maxRSSKiB"] = @(MADHarnessMaxRSSKiB());
 	if (self.lastFacts != nil && [self.mode isEqualToString:@"definition"]) report[@"facts"] = self.lastFacts;
 	if (self.projectionReport != nil) report[@"projection"] = self.projectionReport;
+	if (self.modeReport != nil) report[@"renderMode"] = self.modeReport;
 	MADHarnessWriteJSON(self.reportPath, report);
 }
 
@@ -2127,6 +2187,1162 @@ static int MADHarnessRunStagingSession(MADHarnessProvider *provider, NSDictionar
 
 #pragma mark - Entry point
 
+#pragma mark - R1.0D5 verified rendering harness (test-only)
+
+@interface MADReportFormatter (MADHarnessLayoutIdentity)
+- (NSString *)layoutDependencyDigest;
+@end
+
+static void MADHarnessSetEnvironment(const char *name, NSString * _Nullable value) {
+#if defined(_WIN32)
+	_putenv_s(name, value.length > 0 ? value.UTF8String : "");
+#else
+	if (value.length > 0) setenv(name, value.UTF8String, 1);
+	else unsetenv(name);
+#endif
+}
+
+static BOOL MADHarnessRunBarrier(NSDictionary * _Nullable barrier) {
+	if (![barrier isKindOfClass:[NSDictionary class]]) return YES;
+	NSString *ready = MADHarnessString(barrier[@"ready"]);
+	if (ready.length > 0) {
+		[[NSFileManager defaultManager] createFileAtPath:ready contents:[NSData data] attributes:nil];
+	}
+	NSString *go = MADHarnessString(barrier[@"go"]);
+	if (go.length == 0) return YES;
+	double timeout = [barrier[@"timeout"] isKindOfClass:[NSNumber class]]
+		? [barrier[@"timeout"] doubleValue] : 60.0;
+	double started = MADHarnessMonotonicSeconds();
+	while (![[NSFileManager defaultManager] fileExistsAtPath:go]) {
+		if (MADHarnessMonotonicSeconds() - started > timeout) return NO;
+		MADHarnessSleepSeconds(0.02);
+	}
+	return YES;
+}
+
+static NSUInteger MADHarnessCountTemporaryEntries(NSString *prefix) {
+	NSString *temporary = NSTemporaryDirectory();
+	if (temporary.length == 0) return 0;
+	NSArray<NSString *> *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:temporary error:NULL] ?: @[];
+	NSUInteger count = 0;
+	for (NSString *name in items) {
+		if ([name hasPrefix:prefix]) count++;
+	}
+	return count;
+}
+
+#if !defined(_WIN32)
+static NSUInteger MADHarnessOpenFDCount(void) {
+	const char *dirPath = "/dev/fd";
+	DIR *dir = opendir(dirPath);
+#if !defined(__APPLE__)
+	if (dir == NULL) {
+		dirPath = "/proc/self/fd";
+		dir = opendir(dirPath);
+	}
+#endif
+	if (dir == NULL) return 0;
+	NSUInteger count = 0;
+	struct dirent *entry = NULL;
+	while ((entry = readdir(dir)) != NULL) {
+		if (entry->d_name[0] == '.') continue;
+		count++;
+	}
+	closedir(dir);
+	return count > 0 ? count - 1 : 0;
+}
+#else
+static NSUInteger MADHarnessOpenFDCount(void) { return 0; }
+#endif
+
+static NSDictionary *MADHarnessIdentityRecord(MADVerifiedEntryIdentity * _Nullable identity) {
+	if (identity == nil) return @{};
+	return @{
+		@"queryIdentifier": identity.queryIdentifier ?: @"",
+		@"generation": identity.generation ?: @"",
+		@"rowFileSha256": identity.rowFileSha256 ?: [NSNull null],
+		@"rowFileBytes": @(identity.rowFileBytes),
+		@"columnMapSha256": identity.columnMapSha256 ?: [NSNull null],
+		@"columnMapBytes": @(identity.columnMapBytes),
+		@"publicationId": identity.publicationId ?: [NSNull null],
+		@"metadataSha256": identity.metadataSha256 ?: [NSNull null],
+		@"rowStorageFormat": identity.rowStorageFormat ?: [NSNull null],
+		@"rowStorageVersion": @(identity.rowStorageVersion),
+		@"requiredCapabilities": identity.requiredCapabilities ?: @[],
+		@"columnContractTokens": identity.columnContractTokens ?: @[],
+		@"parameterDeclarationDigest": identity.parameterDeclarationDigest ?: [NSNull null],
+		@"parameterValueFingerprintDigest": identity.parameterValueFingerprintDigest ?: [NSNull null],
+		@"verificationClass": identity.verificationClass ?: @"",
+	};
+}
+
+static NSDictionary *MADHarnessPageRecord(MADReportPageRepresentation *page, NSUInteger pageIndex) {
+	NSMutableArray *sections = [NSMutableArray array];
+	for (MADReportSectionRepresentation *section in [page allSections]) {
+		NSString *typeName = NSStringFromMADDocumentSectionType(section.type) ?: @"";
+		if ([typeName hasPrefix:@"MADDocumentSectionType"]) {
+			typeName = [typeName substringFromIndex:@"MADDocumentSectionType".length];
+		}
+		NSMutableArray *rows = [NSMutableArray array];
+		for (MADReportSectionRowsRepresentation *row in [section allRows]) {
+			NSMutableArray *lines = [NSMutableArray array];
+			for (MADReportLineRepresentation *line in [row allLines]) {
+				CGRect frame = line.frame;
+				[lines addObject:@{
+					@"kind": [line label] ?: @"",
+					@"text": [line text] ?: @"",
+					@"elementType": @((NSInteger)line.elementType),
+					@"frame": @[ @(frame.origin.x), @(frame.origin.y), @(frame.size.width), @(frame.size.height) ],
+				}];
+			}
+			[rows addObject:lines];
+		}
+		[sections addObject:@{
+			@"type": @((NSInteger)section.type),
+			@"typeName": typeName,
+			@"groupLevel": @(section.groupLevel),
+			@"visible": @(section.isVisibile),
+			@"rows": rows,
+		}];
+	}
+	return @{ @"index": @(pageIndex), @"sections": sections };
+}
+
+static NSArray<NSNumber *> *MADHarnessPageIndices(id _Nullable raw, NSUInteger pageCount) {
+	NSMutableArray<NSNumber *> *indices = [NSMutableArray array];
+	if ([raw isKindOfClass:[NSArray class]]) {
+		for (id item in (NSArray *)raw) {
+			if ([item isKindOfClass:[NSNumber class]]) [indices addObject:@([(NSNumber *)item unsignedIntegerValue])];
+		}
+		return indices;
+	}
+	NSString *token = MADHarnessString(raw) ?: @"all";
+	if ([token isEqualToString:@"none"]) return @[];
+	if ([token isEqualToString:@"firstlast"]) {
+		if (pageCount > 0) [indices addObject:@0];
+		if (pageCount > 1) [indices addObject:@(pageCount - 1)];
+		return indices;
+	}
+	for (NSUInteger i = 0; i < pageCount; i++) [indices addObject:@(i)];
+	return indices;
+}
+
+static void MADHarnessApplyDefinitionMutation(NSString *mutation,
+											  id<MADDocumentDataProtocol> document,
+											  NSDictionary *renderSpec) {
+	if (mutation.length == 0 || [mutation isEqualToString:@"none"]) return;
+	RptqStoreContext *context = document.storeContext;
+	if (context == nil) return;
+	NSArray *elements = [[context objectsForEntity:@"RptqDocumentElement"] sortedArrayUsingComparator:
+		^NSComparisonResult(RptqDocumentElement *a, RptqDocumentElement *b) {
+			if (a.identifier < b.identifier) return NSOrderedAscending;
+			if (a.identifier > b.identifier) return NSOrderedDescending;
+			return NSOrderedSame;
+		}];
+	RptqDocumentElement *element = elements.firstObject;
+	if (element == nil) return;
+	if ([mutation isEqualToString:@"font"]) {
+		element.fontname = @"Courier";
+		element.fontsize = 17;
+	} else if ([mutation isEqualToString:@"geometry"]) {
+		double height = [renderSpec[@"geometryHeight"] isKindOfClass:[NSNumber class]]
+			? [renderSpec[@"geometryHeight"] doubleValue] : 8.0;
+		[element setSizeHeight:(float)height];
+	} else if ([mutation isEqualToString:@"locale"]) {
+		RptqNumericFormat *format = (RptqNumericFormat *)[context insertObjectForEntity:
+			NSStringFromClass([RptqNumericFormat class]) identifier:0];
+		format.enabled = YES;
+		format.decimalCount = 2;
+		[format setValue:@"fr_FR" forKey:@"locale"];
+		element.numericFormat = format;
+	}
+	[context markObjectChanged:element];
+}
+
+#if defined(__APPLE__)
+@interface MADHarnessPrintRenderer : MADPrintPageRenderer
+@property (nonatomic) NSUInteger actualBuildEntries;
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *buildPageSequence;
+@end
+@implementation MADHarnessPrintRenderer
+- (MADReportPageRepresentation *)buildPageAtIndex:(NSUInteger)pageIndex
+										  context:(CGContextRef)ctx
+									   inPageRect:(CGRect)pageRect
+											 error:(NSError * __autoreleasing *)error {
+	if (self.renderError == nil) self.actualBuildEntries++;
+	[self.buildPageSequence addObject:@(pageIndex)];
+	return [super buildPageAtIndex:pageIndex context:ctx inPageRect:pageRect error:error];
+}
+@end
+#endif
+
+static NSDictionary *MADHarnessRunRenderOperation(NSDictionary *docSpec,
+												  NSDictionary *renderSpec,
+												  MADHarnessProvider *provider) {
+	NSMutableDictionary *record = [NSMutableDictionary dictionary];
+	NSMutableDictionary *bindingRecord = [NSMutableDictionary dictionary];
+	NSMutableDictionary *timings = [NSMutableDictionary dictionary];
+	record[@"binding"] = bindingRecord;
+	record[@"timings"] = timings;
+	NSString *docPath = MADHarnessString(docSpec[@"document"]);
+	NSURL *docURL = docPath.length > 0 ? [NSURL fileURLWithPath:docPath] : nil;
+	NSString *queryIdentifier = MADHarnessString(renderSpec[@"queryIdentifier"]) ?: @"0";
+	NSString *bindingQueryIdentifier = MADHarnessString(renderSpec[@"bindingQueryIdentifier"]) ?: queryIdentifier;
+	NSString *requestedGeneration = MADHarnessString(renderSpec[@"requestedGeneration"]);
+	BOOL preview = [renderSpec[@"preview"] boolValue];
+	NSString *tracePath = MADHarnessString(renderSpec[@"layoutTrace"]);
+	NSNumber *cancelAfterNumber = [renderSpec[@"cancelAfterRows"] isKindOfClass:[NSNumber class]]
+		? renderSpec[@"cancelAfterRows"] : nil;
+	BOOL installCancellation = [renderSpec[@"installCancellation"] boolValue] || cancelAfterNumber != nil;
+	BOOL unboundRender = [renderSpec[@"unbound"] boolValue];
+	BOOL failLayoutRebuild = [renderSpec[@"failLayoutRebuild"] boolValue];
+	record[@"unbound"] = @(unboundRender);
+	record[@"queryIdentifier"] = queryIdentifier;
+	record[@"preview"] = @(preview);
+	record[@"requestedGeneration"] = requestedGeneration ?: (id)[NSNull null];
+	double operationStart = MADHarnessMonotonicSeconds();
+	MADHeadlessDocument *document = nil;
+	MADVerifiedResultDelivery *delivery = nil;
+	MADVerifiedRenderBinding *binding = nil;
+	MADReportExportCancellation *cancelToken = nil;
+	BOOL tokenPushed = NO;
+	BOOL didSetTrace = tracePath.length > 0;
+	BOOL didSetCancel = cancelAfterNumber != nil;
+	if (didSetTrace) MADHarnessSetEnvironment("MAD_TEST_LAYOUT_TRACE_FILE", tracePath);
+	if (didSetCancel) MADHarnessSetEnvironment("MAD_TEST_LAYOUT_CANCEL_AFTER",
+		[NSString stringWithFormat:@"%@", cancelAfterNumber]);
+	if (failLayoutRebuild) MADHarnessSetEnvironment("MAD_TEST_LAYOUT_FAIL_REBUILD", @"1");
+	@try {
+		if (docURL == nil) {
+			record[@"stage"] = @"document_missing";
+			record[@"error"] = MADHarnessErrorTokens([NSError errorWithDomain:MADHarnessErrorDomain code:20
+				userInfo:@{ NSLocalizedDescriptionKey: @"The render specification has no document." }]);
+		} else {
+			NSError *error = nil;
+			double t0 = MADHarnessMonotonicSeconds();
+			document = [MADHeadlessDocument documentWithContentsOfURL:docURL error:&error];
+			timings[@"openDocumentMicros"] = @((MADHarnessMonotonicSeconds() - t0) * 1e6);
+			if (document == nil) {
+				record[@"stage"] = @"open_document";
+				record[@"error"] = MADHarnessErrorTokens(error);
+			}
+		}
+		if (document != nil && unboundRender) {
+			[document resetCache];
+		}
+		if (document != nil && !unboundRender) {
+			NSError *error = nil;
+			double t0 = MADHarnessMonotonicSeconds();
+			delivery = [provider verifiedDeliveryForDocumentAtURL:docURL error:&error];
+			timings[@"openDeliveryMicros"] = @((MADHarnessMonotonicSeconds() - t0) * 1e6);
+			if (delivery == nil) {
+				record[@"stage"] = @"open_delivery";
+				record[@"error"] = MADHarnessErrorTokens(error);
+			}
+		}
+		if (document != nil && delivery != nil && !unboundRender) {
+			NSDictionary *bindingSpec = [docSpec[@"binding"] isKindOfClass:[NSDictionary class]] ? docSpec[@"binding"] : @{};
+			id normalized = [bindingSpec[@"normalizedParameterValues"] isKindOfClass:[NSDictionary class]]
+				? bindingSpec[@"normalizedParameterValues"] : nil;
+			NSError *error = nil;
+			if (![delivery bindToDocumentAtURL:docURL document:document normalizedParameterValues:normalized error:&error]) {
+				record[@"stage"] = @"bind_document";
+				record[@"error"] = MADHarnessErrorTokens(error);
+			}
+		}
+		RptqQuery *query = nil;
+		if (document != nil && delivery != nil && !unboundRender) {
+			NSError *error = nil;
+			if (![queryIdentifier isEqualToString:@"0"]) {
+				query = (RptqQuery *)[document.storeContext objectForEntity:NSStringFromClass([RptqQuery class])
+																  identifier:queryIdentifier.longLongValue];
+				if (query == nil) {
+					record[@"stage"] = @"resolve_query";
+					record[@"error"] = MADHarnessErrorTokens([NSError errorWithDomain:MADHarnessErrorDomain code:21
+						userInfo:@{ NSLocalizedDescriptionKey: @"The requested render query does not exist." }]);
+				}
+			}
+			if (record[@"error"] == nil && requestedGeneration != nil &&
+				![delivery validateRequestedGeneration:requestedGeneration
+									 forQueryIdentifier:queryIdentifier error:&error]) {
+				record[@"stage"] = @"validate_generation";
+				record[@"error"] = MADHarnessErrorTokens(error);
+			}
+		}
+		if (document != nil && delivery != nil && record[@"error"] == nil && !unboundRender) {
+			if (installCancellation) {
+				cancelToken = [[MADReportExportCancellation alloc] init];
+				[MADReportExportCancellation pushCurrentCancellation:cancelToken];
+				tokenPushed = YES;
+			}
+			NSError *error = nil;
+			RptqQuery *bindingQuery = query;
+			if (![bindingQueryIdentifier isEqualToString:queryIdentifier]) {
+				bindingQuery = nil;
+				if (![bindingQueryIdentifier isEqualToString:@"0"]) {
+					bindingQuery = (RptqQuery *)[document.storeContext objectForEntity:NSStringFromClass([RptqQuery class])
+																			 identifier:bindingQueryIdentifier.longLongValue];
+					if (bindingQuery == nil) {
+						record[@"stage"] = @"resolve_binding_query";
+						record[@"error"] = MADHarnessErrorTokens([NSError errorWithDomain:MADHarnessErrorDomain code:24
+							userInfo:@{ NSLocalizedDescriptionKey: @"The requested binding query does not exist." }]);
+					}
+				}
+			}
+			double tBind0 = MADHarnessMonotonicSeconds();
+			if (record[@"error"] == nil) {
+				binding = [delivery newRenderBindingForQueryIdentifier:bindingQueryIdentifier
+															 document:document
+																query:([bindingQueryIdentifier isEqualToString:@"0"] ? nil : bindingQuery)
+																error:&error];
+			}
+			timings[@"bindMicros"] = @((MADHarnessMonotonicSeconds() - tBind0) * 1e6);
+			if (binding == nil) {
+				record[@"stage"] = @"new_render_binding";
+				record[@"error"] = MADHarnessErrorTokens(error);
+			} else {
+				bindingRecord[@"queryIdentifier"] = binding.queryIdentifier ?: @"";
+				bindingRecord[@"generation"] = binding.generation ?: @"";
+				bindingRecord[@"publicationId"] = binding.publicationId ?: @"";
+				bindingRecord[@"metadataSha256"] = binding.metadataSha256 ?: @"";
+				bindingRecord[@"verificationClass"] = binding.verificationClass ?: @"";
+				NSMutableArray *entries = [NSMutableArray array];
+				for (MADVerifiedEntryIdentity *identity in binding.consumedEntryIdentities) {
+					[entries addObject:MADHarnessIdentityRecord(identity)];
+				}
+				bindingRecord[@"consumedEntries"] = entries;
+				bindingRecord[@"consumeView"] = MADHarnessViewRecord(binding.consumeView, nil);
+				bindingRecord[@"isActiveAfterBind"] = @(binding.isActive);
+				record[@"handleTotalsAfterBind"] = MADHarnessTotals(delivery.handle);
+				if ([renderSpec[@"exercisePins"] boolValue] &&
+					[document conformsToProtocol:@protocol(MADDocumentRenderProtocol)]) {
+					id<MADDocumentRenderProtocol> renderDoc = (id<MADDocumentRenderProtocol>)document;
+					if ([renderDoc respondsToSelector:@selector(pinRenderResult:)] &&
+						[renderDoc respondsToSelector:@selector(unpinRenderResult)] &&
+						[renderDoc respondsToSelector:@selector(isRenderResultExplicitlyPinned)] &&
+						[renderDoc respondsToSelector:@selector(pinnedRenderResult)]) {
+						MADDataResult *pinned = [renderDoc pinnedRenderResult];
+						[renderDoc pinRenderResult:pinned];
+						BOOL explicitAfterPin = [renderDoc isRenderResultExplicitlyPinned];
+						BOOL pinnedIsVerified = pinned != nil && [renderDoc pinnedRenderResult] == pinned;
+						[renderDoc unpinRenderResult];
+						BOOL explicitAfterUnpin = [renderDoc isRenderResultExplicitlyPinned];
+						BOOL resultStillVerified = pinned != nil && [renderDoc pinnedRenderResult] == pinned;
+						[renderDoc pinRenderResult:pinned];
+						bindingRecord[@"exercisePins"] = @{
+							@"hasPinnedResult": @(pinned != nil),
+							@"pinnedIsVerified": @(pinnedIsVerified),
+							@"explicitAfterPin": @(explicitAfterPin),
+							@"explicitAfterUnpin": @(explicitAfterUnpin),
+							@"resultStillVerified": @(resultStillVerified),
+							@"explicitLeftPinned": @([renderDoc isRenderResultExplicitlyPinned]),
+						};
+						record[@"handleTotalsAfterPins"] = MADHarnessTotals(delivery.handle);
+					}
+				}
+			}
+		}
+		if (document != nil && delivery != nil && binding != nil && record[@"error"] == nil && !unboundRender) {
+			if (!MADHarnessRunBarrier(renderSpec[@"barrierAfterBind"])) {
+				record[@"stage"] = @"barrier_after_bind";
+				record[@"error"] = MADHarnessErrorTokens([NSError errorWithDomain:MADHarnessErrorDomain code:22
+					userInfo:@{ NSLocalizedDescriptionKey: @"The render barrier timed out." }]);
+			}
+		}
+		if (document != nil && record[@"error"] == nil && (binding != nil || unboundRender)) {
+			MADHarnessApplyDefinitionMutation(MADHarnessString(renderSpec[@"mutateDefinition"]), document, renderSpec);
+			if (MADHarnessString(renderSpec[@"mutateDefinition"]).length > 0 &&
+				![MADHarnessString(renderSpec[@"mutateDefinition"]) isEqualToString:@"none"]) {
+				record[@"mutatedDefinition"] = MADHarnessString(renderSpec[@"mutateDefinition"]);
+			}
+			document.renderQueryIdentifier = [queryIdentifier isEqualToString:@"0"] ? 0 : queryIdentifier.longLongValue;
+			MADReportFormatter *formatter = document.reportFormatter;
+			CGRect bounds = [MADReportPageBuilder pageBoundsForDocument:document];
+			if ([renderSpec[@"pageSize"] isKindOfClass:[NSArray class]]) {
+				NSArray *size = renderSpec[@"pageSize"];
+				if (size.count >= 2) bounds = CGRectMake(0, 0, [size[0] doubleValue], [size[1] doubleValue]);
+			}
+			CGRect trimBox = CGRectInset(bounds, 1.0, 1.0);
+			MADReportPageBuilder *previewBuilder = nil;
+			double formatStart = MADHarnessMonotonicSeconds();
+			if (preview) {
+				NSError *prepareError = nil;
+				previewBuilder = [MADReportPageBuilder builderForDocument:document error:&prepareError];
+				if (previewBuilder == nil && prepareError != nil) {
+					record[@"stage"] = @"prepare_preview";
+					record[@"error"] = MADHarnessErrorTokens(prepareError);
+				}
+			} else {
+				RptqQuery *sortQuery = query;
+				if (sortQuery == nil) {
+					RptqDocument *model = document.activeDocumentModel;
+					sortQuery = model.rootQuery ?: model.defaultDatabase.defaultQuery;
+				}
+				if (sortQuery != nil) {
+					MADDataResult *pinned = [document pinnedRenderResult];
+					MADDataTableFast *renderTable = pinned != nil ? pinned.dataTable : document.dataTable;
+					if (renderTable != nil) {
+						MADDatabase *sortDatabase = [formatter databaseForQuery:sortQuery] ?: document.database;
+						[renderTable sortUsingDescriptors:[sortQuery sortDescriptorsForDatabase:sortDatabase]];
+					}
+				}
+				formatter.layoutSize = bounds.size;
+				if ([renderSpec[@"formatterOptions"] isKindOfClass:[NSNumber class]] &&
+					[document conformsToProtocol:@protocol(MADDocumentRenderProtocol)]) {
+					MADReportFormatterOptions opts = (MADReportFormatterOptions)
+						[renderSpec[@"formatterOptions"] unsignedIntegerValue];
+					MADReportFormatter *replacement = [[MADReportFormatter alloc] initWithDocument:document options:opts];
+					if (replacement != nil) {
+						document.reportFormatter = replacement;
+						formatter = replacement;
+					}
+				}
+				if ([renderSpec[@"margins"] isKindOfClass:[NSArray class]]) {
+					NSArray *margins = renderSpec[@"margins"];
+					if (margins.count >= 4) {
+						CGFloat top = [margins[0] doubleValue], left = [margins[1] doubleValue];
+						CGFloat bottom = [margins[2] doubleValue], right = [margins[3] doubleValue];
+						CGRect printable = CGRectMake(bounds.origin.x + left, bounds.origin.y + top,
+													  bounds.size.width - left - right,
+													  bounds.size.height - top - bottom);
+						[formatter setMarginUsingPrintableRect:printable];
+					}
+				} else {
+					[formatter setMarginUsingPrintableRect:trimBox];
+				}
+				formatter.didRefresh = NO;
+				[formatter format:bounds.size contentChanged:NO];
+			}
+			timings[@"formatMicros"] = @((MADHarnessMonotonicSeconds() - formatStart) * 1e6);
+			record[@"layoutDigest"] = [formatter layoutDependencyDigest] ?: @"";
+			record[@"numberOfGroups"] = @(formatter.numberOfGroups);
+			record[@"pageCount"] = @(formatter.numberOfPages);
+			if (formatter.renderError != nil) {
+				record[@"formatterError"] = MADHarnessErrorTokens(formatter.renderError);
+			}
+			if (previewBuilder == nil && formatter.renderError == nil) {
+				if (!MADHarnessRunBarrier(renderSpec[@"barrierBeforePages"])) {
+					record[@"stage"] = @"barrier_before_pages";
+					record[@"error"] = MADHarnessErrorTokens([NSError errorWithDomain:MADHarnessErrorDomain code:23
+						userInfo:@{ NSLocalizedDescriptionKey: @"The page barrier timed out." }]);
+				}
+			}
+			if (record[@"error"] == nil && record[@"formatterError"] == nil) {
+				MADReportPageBuilder *builder = previewBuilder ?: [[MADReportPageBuilder alloc] initWithDataSource:document];
+				NSArray<NSNumber *> *pageIndices = MADHarnessPageIndices(renderSpec[@"pages"], formatter.numberOfPages);
+				BOOL omitPages = [renderSpec[@"omitPages"] boolValue];
+				NSMutableArray *pages = [NSMutableArray array];
+				NSError *pageError = nil;
+				double pagesStart = MADHarnessMonotonicSeconds();
+				for (NSNumber *pageIndex in pageIndices) {
+					@autoreleasepool {
+						NSError *oneError = nil;
+						MADReportPageRepresentation *page = [builder buildPageAtIndex:pageIndex.unsignedIntegerValue
+																		   inPageRect:trimBox
+																				 draw:NULL
+																				error:&oneError];
+						if (page == nil) {
+							pageError = oneError ?: [NSError errorWithDomain:MADReportRenderErrorDomain
+																		code:MADReportRenderErrorPageBuildFailed
+																	userInfo:@{ NSLocalizedDescriptionKey: @"The page could not be built." }];
+							break;
+						}
+						if (!omitPages) [pages addObject:MADHarnessPageRecord(page, pageIndex.unsignedIntegerValue)];
+					}
+				}
+				timings[@"pagesMicros"] = @((MADHarnessMonotonicSeconds() - pagesStart) * 1e6);
+				record[@"pagesRequested"] = pageIndices;
+				record[@"pages"] = pages;
+				if (pageError != nil) record[@"pageError"] = MADHarnessErrorTokens(pageError);
+				if (previewBuilder != nil) [previewBuilder restoreDocumentRenderState];
+			}
+			id printModeSpec = renderSpec[@"printMode"];
+			if ([printModeSpec isKindOfClass:[NSDictionary class]] ||
+				([printModeSpec isKindOfClass:[NSNumber class]] && [printModeSpec boolValue])) {
+				NSDictionary *printSpec = [printModeSpec isKindOfClass:[NSDictionary class]]
+					? printModeSpec : @{};
+				NSMutableDictionary *printRecord = [NSMutableDictionary dictionary];
+#if defined(__APPLE__)
+				MADHarnessPrintRenderer *renderer = [[MADHarnessPrintRenderer alloc] initWithDataSource:document];
+				renderer.buildPageSequence = [NSMutableArray array];
+				NSUInteger printPages = [printSpec[@"pages"] isKindOfClass:[NSNumber class]]
+					? [printSpec[@"pages"] unsignedIntegerValue]
+					: MIN(formatter.numberOfPages, (NSUInteger)4);
+				NSInteger invalidateAfter = [printSpec[@"invalidateAfter"] isKindOfClass:[NSNumber class]]
+					? [printSpec[@"invalidateAfter"] integerValue] : -1;
+				size_t width = (size_t)MAX(bounds.size.width, 1.0);
+				size_t height = (size_t)MAX(bounds.size.height, 1.0);
+				size_t bytesPerRow = width * 4;
+				unsigned char *bitmap = calloc(height, bytesPerRow);
+				CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+				CGContextRef ctx = bitmap != NULL ? CGBitmapContextCreate(bitmap, width, height, 8,
+					bytesPerRow, colorSpace, kCGImageAlphaPremultipliedLast) : NULL;
+				if (colorSpace != NULL) CGColorSpaceRelease(colorSpace);
+				NSGraphicsContext *graphics = ctx != NULL
+					? [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO] : nil;
+				NSMutableArray *draws = [NSMutableArray array];
+				if (graphics != nil && renderer != nil) {
+					[NSGraphicsContext saveGraphicsState];
+					[NSGraphicsContext setCurrentContext:graphics];
+					for (NSUInteger pageIndex = 0; pageIndex < printPages; pageIndex++) {
+						if (invalidateAfter >= 0 && (NSInteger)pageIndex == invalidateAfter) {
+							[delivery.handle invalidateWithReason:@"harness_print_late_failure"];
+						}
+						[renderer drawPageAtIndex:(NSInteger)pageIndex inRect:trimBox];
+						NSMutableDictionary *drawRecord = [NSMutableDictionary dictionary];
+						drawRecord[@"pageIndex"] = @(pageIndex);
+						drawRecord[@"errorAfter"] = renderer.renderError != nil
+							? MADHarnessErrorTokens(renderer.renderError) : [NSNull null];
+						drawRecord[@"pageRecorded"] = @([renderer.textRepresentation pageIndex:pageIndex] != nil);
+						[draws addObject:drawRecord];
+					}
+					[NSGraphicsContext restoreGraphicsState];
+				}
+				if (ctx != NULL) CGContextRelease(ctx);
+				free(bitmap);
+				printRecord[@"draws"] = draws;
+				printRecord[@"buildPageSequence"] = renderer.buildPageSequence ?: @[];
+				printRecord[@"actualBuildEntries"] = @(renderer.actualBuildEntries);
+				printRecord[@"renderError"] = renderer.renderError != nil
+					? MADHarnessErrorTokens(renderer.renderError) : [NSNull null];
+				printRecord[@"page0Recorded"] = @([renderer.textRepresentation pageIndex:0] != nil);
+				printRecord[@"page1Recorded"] = @([renderer.textRepresentation pageIndex:1] != nil);
+				printRecord[@"page2Recorded"] = @([renderer.textRepresentation pageIndex:2] != nil);
+#else
+				printRecord[@"unsupported"] = @"MADPrintPageRenderer is Apple-only";
+#endif
+				record[@"print"] = printRecord;
+			}
+			NSError *dsFailure = nil;
+			if ([document respondsToSelector:@selector(verifiedRenderFailure)]) {
+				dsFailure = [(id<MADVerifiedRenderHostInspection>)document verifiedRenderFailure];
+			}
+			if (dsFailure != nil) record[@"verifiedRenderFailure"] = MADHarnessErrorTokens(dsFailure);
+			if (formatter.renderError != nil) record[@"formatterError"] = MADHarnessErrorTokens(formatter.renderError);
+			if (binding != nil) {
+				NSError *revalidateError = nil;
+				BOOL revalidated = [binding revalidateWithError:&revalidateError];
+				bindingRecord[@"revalidated"] = @(revalidated);
+				if (!revalidated) bindingRecord[@"revalidateError"] = MADHarnessErrorTokens(revalidateError);
+				bindingRecord[@"isActiveBeforeClose"] = @(binding.isActive);
+				if (binding.failureError != nil) bindingRecord[@"failureError"] = MADHarnessErrorTokens(binding.failureError);
+				record[@"handleBeforeClose"] = [provider handleRecordForIndex:0];
+			}
+		}
+	} @catch (NSException *exception) {
+		record[@"exception"] = @{ @"name": exception.name ?: @"", @"reason": exception.reason ?: @"" };
+	}
+	if (tokenPushed) [MADReportExportCancellation popCurrentCancellation];
+	if (didSetTrace) MADHarnessSetEnvironment("MAD_TEST_LAYOUT_TRACE_FILE", nil);
+	if (didSetCancel) MADHarnessSetEnvironment("MAD_TEST_LAYOUT_CANCEL_AFTER", nil);
+	if (failLayoutRebuild) MADHarnessSetEnvironment("MAD_TEST_LAYOUT_FAIL_REBUILD", nil);
+	if (binding != nil) {
+		[binding unbind];
+		bindingRecord[@"isActiveAfterUnbind"] = @(binding.isActive);
+	}
+	if (delivery != nil) {
+		NSError *closeError = nil;
+		BOOL closed = [delivery closeWithError:&closeError];
+		record[@"deliveryClosed"] = @(closed);
+		if (closeError != nil) record[@"deliveryCloseError"] = MADHarnessErrorTokens(closeError);
+	}
+	record[@"handleAfterClose"] = [provider handleRecordForIndex:0];
+	if (tracePath.length > 0) {
+		NSString *trace = [NSString stringWithContentsOfFile:tracePath encoding:NSUTF8StringEncoding error:NULL];
+		if (trace != nil) {
+			NSMutableArray *lines = [NSMutableArray array];
+			NSCharacterSet *newlines = [NSCharacterSet newlineCharacterSet];
+			for (NSString *line in [trace componentsSeparatedByString:@"\n"]) {
+				// Windows CRT text mode may write CRLF; expose identical events.
+				NSString *trimmed = [line stringByTrimmingCharactersInSet:newlines];
+				if (trimmed.length > 0) [lines addObject:trimmed];
+			}
+			record[@"layoutTrace"] = lines;
+		}
+	}
+	timings[@"totalMicros"] = @((MADHarnessMonotonicSeconds() - operationStart) * 1e6);
+	record[@"maxRSSKiB"] = @(MADHarnessMaxRSSKiB());
+	BOOL failed = record[@"error"] != nil || record[@"formatterError"] != nil ||
+		record[@"pageError"] != nil || record[@"verifiedRenderFailure"] != nil ||
+		record[@"exception"] != nil || (!unboundRender && (bindingRecord[@"revalidated"] == nil ||
+		![bindingRecord[@"revalidated"] boolValue]));
+	record[@"ok"] = failed ? @NO : @YES;
+	return [record copy];
+}
+
+#pragma mark - Render authority sequence (R1.0D5 corrective)
+
+static NSDictionary *MADHarnessRenderMetrics(MADHarnessProvider *provider);
+
+static NSDictionary *MADHarnessAuthorityNullError(id _Nullable error) {
+	return error != nil ? MADHarnessErrorTokens((NSError *)error) : [NSNull null];
+}
+
+static NSArray<NSString *> *MADHarnessAuthorityReadTrace(NSString *path) {
+	NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+	NSMutableArray *lines = [NSMutableArray array];
+	NSCharacterSet *newlines = [NSCharacterSet newlineCharacterSet];
+	for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+		NSString *trimmed = [line stringByTrimmingCharactersInSet:newlines];
+		if (trimmed.length > 0) [lines addObject:trimmed];
+	}
+	return lines;
+}
+
+static NSDictionary *MADHarnessAuthorityFormatStep(MADReportFormatter *formatter, CGSize size,
+												   BOOL contentChanged, NSString *tracePath) {
+	if (tracePath.length > 0) {
+		[[NSFileManager defaultManager] createFileAtPath:tracePath contents:nil attributes:nil];
+		MADHarnessSetEnvironment("MAD_TEST_LAYOUT_TRACE_FILE", tracePath);
+	}
+	[formatter format:size contentChanged:contentChanged];
+	if (tracePath.length > 0) MADHarnessSetEnvironment("MAD_TEST_LAYOUT_TRACE_FILE", nil);
+	return @{
+		@"ok": (formatter.renderError == nil) ? @YES : @NO,
+		@"error": MADHarnessAuthorityNullError(formatter.renderError),
+		@"pageCount": @(formatter.numberOfPages),
+		@"digest": [formatter layoutDependencyDigest] ?: @"",
+		@"trace": MADHarnessAuthorityReadTrace(tracePath),
+	};
+}
+
+static NSDictionary *MADHarnessAuthorityReadPage(MADReportPageBuilder *builder,
+												 MADReportFormatter *formatter,
+												 NSUInteger pageIndex, CGRect trimBox) {
+	NSError *error = nil;
+	MADReportPageRepresentation *page = nil;
+	@try {
+		page = [builder buildPageAtIndex:pageIndex inPageRect:trimBox draw:NULL error:&error];
+	} @catch (NSException *exception) {
+		error = [NSError errorWithDomain:@"MADHarness" code:90
+								userInfo:@{ NSLocalizedDescriptionKey: exception.reason ?: exception.name ?: @"exception" }];
+	}
+	NSMutableDictionary *record = [NSMutableDictionary dictionary];
+	record[@"pageIndex"] = @(pageIndex);
+	record[@"pageReturned"] = (page != nil) ? @YES : @NO;
+	record[@"ok"] = (page != nil && error == nil) ? @YES : @NO;
+	record[@"error"] = MADHarnessAuthorityNullError(error);
+	record[@"formatterError"] = MADHarnessAuthorityNullError(formatter.renderError);
+	if (page != nil) record[@"page"] = MADHarnessPageRecord(page, pageIndex);
+	return [record copy];
+}
+
+static NSDictionary *MADHarnessAuthorityDirectRead(MADReportFormatter *formatter,
+												   MADReportPageBuilder *builder,
+												   NSUInteger pageIndex, CGRect trimBox) {
+	NSArray *validated = [formatter validatedLayoutForPage:pageIndex error:NULL];
+	NSArray<NSNumber *> *rowIDs = [formatter rowIDsForPage:pageIndex];
+	MADReportPageRepresentation *nullErrorPage = nil;
+	@try {
+		nullErrorPage = [builder buildPageAtIndex:pageIndex inPageRect:trimBox draw:NULL error:NULL];
+	} @catch (NSException *exception) {
+		nullErrorPage = nil;
+	}
+	return @{
+		@"pageIndex": @(pageIndex),
+		@"validatedLayoutNil": (validated == nil) ? @YES : @NO,
+		@"validatedLayoutCount": @(validated.count),
+		@"rowIDsNil": (rowIDs == nil) ? @YES : @NO,
+		@"rowIDsCount": @(rowIDs.count),
+		@"builderNullErrorPageNil": (nullErrorPage == nil) ? @YES : @NO,
+		@"formatterError": MADHarnessAuthorityNullError(formatter.renderError),
+	};
+}
+
+static MADDataTableFast * _Nullable MADHarnessAuthorityBuildOrdinaryTable(MADDataTableFast *source,
+																		  NSError * _Nullable * _Nullable outError) {
+	if (source == nil) return nil;
+	NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[@"mad-authority-ordinary-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:(NSUInteger)(source.hash ?: 424242)
+													cacheDirectory:[NSURL fileURLWithPath:dir isDirectory:YES]];
+	NSMutableArray <MADDataColumn *> *columns = [NSMutableArray array];
+	for (NSString *key in source.columnKeys) {
+		MADDataColumn *original = source.columns[key];
+		if (original == nil) continue;
+		MADDataColumn *copy = [[MADDataColumn alloc] initWithIdentifier:original.identifier];
+		copy.fieldName = original.fieldName;
+		copy.type = original.type;
+		copy.nativeType = original.nativeType;
+		copy.dataLength = original.dataLength;
+		copy.dataPercision = original.dataPercision;
+		copy.primaryKey = original.primaryKey;
+		copy.notNull = original.notNull;
+		copy.autoIncrement = original.autoIncrement;
+		copy.caption = original.caption;
+		[table addColumn:copy];
+		[columns addObject:copy];
+	}
+	[table beginBulkInsert];
+	for (NSUInteger rowIndex = 0; rowIndex < 2; rowIndex++) {
+		NSMutableArray *row = [NSMutableArray array];
+		for (MADDataColumn *column in columns) {
+			NSString *name = (column.fieldName ?: column.identifier ?: @"").lowercaseString;
+			id value = nil;
+			if ([name containsString:@"region"]) {
+				value = @"Z9";
+			} else if ([name containsString:@"entry_id"] || [name containsString:@"sale_id"] ||
+					   [name containsString:@"_id"] || [name hasSuffix:@"id"]) {
+				value = @(9001 + (NSInteger)rowIndex);
+			} else if ([name containsString:@"amount"]) {
+				value = @"999.99";
+			} else if ([name containsString:@"qty"]) {
+				value = @0;
+			} else if ([name containsString:@"note"] || [name containsString:@"label"]) {
+				value = @"ordinary-row";
+			} else {
+				switch (column.type) {
+					case MADDataTypeInteger:
+					case MADDataTypeLong:
+					case MADDataTypeLongLong:
+					case MADDataTypeShort:
+					case MADDataTypeInt24:
+					case MADDataTypeYear:
+					case MADDataTypeBit:
+						value = @1;
+						break;
+					case MADDataTypeDecimal:
+						value = @"0.00";
+						break;
+					case MADDataTypeFloat:
+					case MADDataTypeDouble:
+						value = @1.5;
+						break;
+					case MADDataTypeImage:
+					case MADDataTypeBlob:
+						value = [NSData data];
+						break;
+					default:
+						value = @"ordinary";
+						break;
+				}
+			}
+			[row addObject:value ?: [NSNull null]];
+		}
+		NSError *rowError = nil;
+		if (![table addRow:row error:&rowError]) {
+			if (outError != NULL) *outError = rowError;
+			return nil;
+		}
+	}
+	[table endBulkInsert];
+	if (table.storageError != nil) {
+		if (outError != NULL) *outError = table.storageError;
+		return nil;
+	}
+	return table;
+}
+
+#if defined(__APPLE__)
+static NSDictionary *MADHarnessAuthorityPrintDraw(MADHarnessPrintRenderer *renderer, CGRect trimBox, NSUInteger pageIndex) {
+	size_t width = (size_t)MAX(trimBox.size.width, 1.0);
+	size_t height = (size_t)MAX(trimBox.size.height, 1.0);
+	size_t bytesPerRow = width * 4;
+	unsigned char *bitmap = calloc(height, bytesPerRow);
+	CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+	CGContextRef ctx = bitmap != NULL ? CGBitmapContextCreate(bitmap, width, height, 8,
+		bytesPerRow, colorSpace, kCGImageAlphaPremultipliedLast) : NULL;
+	if (colorSpace != NULL) CGColorSpaceRelease(colorSpace);
+	if (ctx == NULL || bitmap == NULL) {
+		if (ctx != NULL) CGContextRelease(ctx);
+		free(bitmap);
+		return @{ @"pageIndex": @(pageIndex), @"drawUnavailable": @YES };
+	}
+	NSGraphicsContext *graphics = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+	if (graphics != nil) {
+		[NSGraphicsContext saveGraphicsState];
+		[NSGraphicsContext setCurrentContext:graphics];
+		[renderer drawPageAtIndex:(NSInteger)pageIndex inRect:trimBox];
+		[NSGraphicsContext restoreGraphicsState];
+	}
+	NSDictionary *record = @{
+		@"pageIndex": @(pageIndex),
+		@"drawUnavailable": @NO,
+		@"pageRecorded": ([renderer.textRepresentation pageIndex:pageIndex] != nil) ? @YES : @NO,
+		@"errorAfter": MADHarnessAuthorityNullError(renderer.renderError),
+	};
+	CGContextRelease(ctx);
+	free(bitmap);
+	return record;
+}
+#endif
+
+static NSDictionary *MADHarnessAuthorityBindingInfo(MADVerifiedRenderBinding * _Nullable binding) {
+	if (binding == nil) return @{ @"active": @NO };
+	NSMutableArray *entries = [NSMutableArray array];
+	for (MADVerifiedEntryIdentity *identity in binding.consumedEntryIdentities) {
+		[entries addObject:identity.queryIdentifier ?: @""];
+	}
+	return @{
+		@"queryIdentifier": binding.queryIdentifier ?: @"",
+		@"generation": binding.generation ?: @"",
+		@"publicationId": binding.publicationId ?: @"",
+		@"isActive": binding.isActive ? @YES : @NO,
+		@"consumedEntries": [entries copy],
+	};
+}
+
+static NSDictionary *MADHarnessAuthorityCurrentBinding(id document) {
+	MADVerifiedRenderBinding *binding = MADVerifiedRenderBindingForObject(document);
+	if (binding == nil) return @{ @"present": @NO };
+	return @{
+		@"present": @YES,
+		@"queryIdentifier": binding.queryIdentifier ?: @"",
+		@"generation": binding.generation ?: @"",
+		@"isActive": binding.isActive ? @YES : @NO,
+	};
+}
+
+static void MADHarnessAuthoritySortRenderTable(MADHeadlessDocument *document, MADReportFormatter *formatter) {
+	NSInteger queryIdentifier = (NSInteger)document.renderQueryIdentifier;
+	RptqDocument *model = document.activeDocumentModel;
+	RptqQuery *sortQuery = nil;
+	if (queryIdentifier != 0) {
+		sortQuery = (RptqQuery *)[document.storeContext objectForEntity:NSStringFromClass([RptqQuery class])
+															 identifier:queryIdentifier];
+	} else {
+		sortQuery = model.rootQuery ?: model.defaultDatabase.defaultQuery;
+	}
+	MADDataResult *pinned = [document pinnedRenderResult];
+	MADDataTableFast *renderTable = pinned != nil ? pinned.dataTable : document.dataTable;
+	if (sortQuery == nil || renderTable == nil) return;
+	MADDatabase *sortDatabase = [formatter databaseForQuery:sortQuery] ?: document.database;
+	[renderTable sortUsingDescriptors:[sortQuery sortDescriptorsForDatabase:sortDatabase]];
+}
+
+static int MADHarnessRunRenderAuthority(NSDictionary *spec, MADHarnessProvider *provider, NSString *reportPath) {
+	(void)reportPath;
+	NSMutableDictionary *record = [NSMutableDictionary dictionary];
+	MADHeadlessDocument *document = nil;
+	MADVerifiedResultDelivery *deliveryA = nil;
+	MADVerifiedResultDelivery *deliveryB = nil;
+	MADVerifiedRenderBinding *bindingA = nil;
+	MADVerifiedRenderBinding *bindingB = nil;
+	MADVerifiedRenderBinding *bindingB2 = nil;
+	MADVerifiedRenderBinding *bindingA2 = nil;
+	MADReportPageBuilder *builder = nil;
+	MADReportFormatter *formatter = nil;
+	MADDataResult *ordinaryResult = nil;
+	MADCLIDocument *publisher = nil;
+#if defined(__APPLE__)
+	MADHarnessPrintRenderer *printRenderer = nil;
+#endif
+	@try {
+		NSString *docPath = MADHarnessString(spec[@"document"]);
+		NSURL *docURL = docPath.length > 0 ? [NSURL fileURLWithPath:docPath] : nil;
+		NSString *caseDir = docPath.stringByDeletingLastPathComponent ?: @"";
+		NSError *error = nil;
+		document = docURL != nil ? [MADHeadlessDocument documentWithContentsOfURL:docURL error:&error] : nil;
+		if (document == nil) {
+			record[@"openError"] = MADHarnessAuthorityNullError(error);
+		} else {
+			deliveryA = [provider verifiedDeliveryForDocumentAtURL:docURL error:&error];
+			if (deliveryA == nil) {
+				record[@"openDeliveryAError"] = MADHarnessAuthorityNullError(error);
+			} else if (![deliveryA bindToDocumentAtURL:docURL document:document normalizedParameterValues:nil error:&error]) {
+				record[@"bindDeliveryAError"] = MADHarnessAuthorityNullError(error);
+			}
+			if (deliveryA != nil && record[@"bindDeliveryAError"] == nil) {
+				bindingA = [deliveryA newRenderBindingForQueryIdentifier:@"0" document:document query:nil error:&error];
+				record[@"bindingA"] = MADHarnessAuthorityBindingInfo(bindingA);
+				if (bindingA == nil) record[@"bindingAError"] = MADHarnessAuthorityNullError(error);
+			}
+		}
+		if (bindingA != nil) {
+			CGRect bounds = [MADReportPageBuilder pageBoundsForDocument:document];
+			NSDictionary *renderSpec = [spec[@"render"] isKindOfClass:[NSDictionary class]] ? spec[@"render"] : @{};
+			if ([renderSpec[@"pageSize"] isKindOfClass:[NSArray class]]) {
+				NSArray *size = renderSpec[@"pageSize"];
+				if (size.count >= 2) bounds = CGRectMake(0, 0, [size[0] doubleValue], [size[1] doubleValue]);
+			}
+			CGRect trimBox = CGRectInset(bounds, 1.0, 1.0);
+			formatter = document.reportFormatter;
+			formatter.layoutSize = bounds.size;
+			[formatter setMarginUsingPrintableRect:trimBox];
+			formatter.didRefresh = NO;
+			builder = [[MADReportPageBuilder alloc] initWithDataSource:document];
+#if defined(__APPLE__)
+			printRenderer = [[MADHarnessPrintRenderer alloc] initWithDataSource:document];
+			printRenderer.buildPageSequence = [NSMutableArray array];
+#endif
+MADHarnessAuthoritySortRenderTable(document, formatter);
+						record[@"formatA"] = MADHarnessAuthorityFormatStep(formatter, bounds.size, YES,
+				[caseDir stringByAppendingPathComponent:@"authority-trace-A.tsv"]);
+			NSUInteger pageCountA = formatter.numberOfPages;
+			NSUInteger lastA = pageCountA > 0 ? pageCountA - 1 : 0;
+			record[@"pageCountA"] = @(pageCountA);
+			record[@"readAFirst"] = MADHarnessAuthorityReadPage(builder, formatter, 0, trimBox);
+			record[@"readALast"] = MADHarnessAuthorityReadPage(builder, formatter, lastA, trimBox);
+#if defined(__APPLE__)
+			record[@"printAHealthy"] = MADHarnessAuthorityPrintDraw(printRenderer, trimBox, 0);
+#endif
+			MADDataResult *verifiedResult = [(id <MADDocumentRenderProtocol>)document pinnedRenderResult];
+			MADDataTableFast *verifiedTable = verifiedResult.dataTable;
+			[bindingA unbind];
+			bindingA = nil;
+			record[@"currentBindingAfterUnbindA"] = MADHarnessAuthorityCurrentBinding(document);
+			NSError *ordinaryError = nil;
+			MADDataTableFast *ordinaryTable = MADHarnessAuthorityBuildOrdinaryTable(verifiedTable, &ordinaryError);
+			if (ordinaryTable == nil) {
+				record[@"ordinaryError"] = MADHarnessAuthorityNullError(ordinaryError);
+			} else {
+				ordinaryResult = [MADDataResult resultWithDataTable:ordinaryTable columnMapURL:nil];
+				[(id <MADDocumentRenderProtocol>)document pinRenderResult:ordinaryResult];
+			}
+			record[@"ordinaryResultPresent"] = (ordinaryResult != nil) ? @YES : @NO;
+			record[@"ordinaryResultIsCurrent"] = (document.pinnedRenderResult == ordinaryResult) ? @YES : @NO;
+			record[@"readAFirstStaleUnbound"] = MADHarnessAuthorityReadPage(builder, formatter, 0, trimBox);
+			record[@"readALastStaleUnbound"] = MADHarnessAuthorityReadPage(builder, formatter, lastA, trimBox);
+			record[@"directStaleUnbound"] = MADHarnessAuthorityDirectRead(formatter, builder, lastA, trimBox);
+#if defined(__APPLE__)
+			record[@"printStaleUnbound"] = MADHarnessAuthorityPrintDraw(printRenderer, trimBox, lastA);
+			record[@"printRendererErrorAfterUnbind"] = MADHarnessAuthorityNullError(printRenderer.renderError);
+			record[@"printBuildSequence"] = [printRenderer.buildPageSequence copy] ?: @[];
+#endif
+			[provider configureWriterDictionary:spec[@"writer"]];
+			NSString *swapFrom = MADHarnessString(spec[@"sourceSwapFrom"]);
+			NSString *swapTo = MADHarnessString(spec[@"sourceSwapTo"]);
+			if (swapFrom.length > 0 && swapTo.length > 0) {
+				NSFileManager *fm = [NSFileManager defaultManager];
+				if ([fm fileExistsAtPath:swapTo]) [fm removeItemAtPath:swapTo error:NULL];
+				NSError *copyError = nil;
+				BOOL copied = [fm copyItemAtPath:swapFrom toPath:swapTo error:&copyError];
+				record[@"sourceSwap"] = @{ @"ok": @(copied), @"error": MADHarnessAuthorityNullError(copyError) };
+			}
+			publisher = docURL != nil ? [MADCLIDocument documentWithURL:docURL error:&error] : nil;
+			if (publisher != nil) {
+				MADCLIAttachReceiptV3WriterConfiguration(provider, publisher.document, docURL);
+				NSError *refreshError = nil;
+				BOOL refreshed = [publisher refreshWithCredentials:nil error:&refreshError];
+				record[@"publishB"] = @{
+					@"ok": @(refreshed),
+					@"error": MADHarnessAuthorityNullError(refreshError),
+					@"writerResult": provider.writerResults.lastObject ?: [NSNull null],
+				};
+			} else {
+				record[@"publishB"] = @{ @"ok": @NO, @"error": @"publisher document open failed" };
+			}
+			publisher = nil;
+
+			NSError *deliveryBError = nil;
+			deliveryB = [provider verifiedDeliveryForDocumentAtURL:docURL error:&deliveryBError];
+			record[@"deliveryBOpenError"] = MADHarnessAuthorityNullError(deliveryBError);
+			if (deliveryB != nil) {
+				NSError *bindBError = nil;
+				BOOL boundB = [deliveryB bindToDocumentAtURL:docURL document:document
+									 normalizedParameterValues:nil error:&bindBError];
+				record[@"deliveryBBindError"] = MADHarnessAuthorityNullError(bindBError);
+				if (boundB) {
+					bindingB = [deliveryB newRenderBindingForQueryIdentifier:@"0" document:document query:nil error:&bindBError];
+				}
+				record[@"bindingB"] = MADHarnessAuthorityBindingInfo(bindingB);
+				if (bindingB == nil) record[@"bindingBError"] = MADHarnessAuthorityNullError(bindBError);
+			}
+		}
+		if (bindingB != nil) {
+			CGRect bounds = formatter.page.layoutSize.width > 0
+				? CGRectMake(0, 0, formatter.page.layoutSize.width, formatter.page.layoutSize.height)
+				: [MADReportPageBuilder pageBoundsForDocument:document];
+			CGRect trimBox = CGRectInset(bounds, 1.0, 1.0);
+			NSUInteger lastA = formatter.numberOfPages > 0 ? formatter.numberOfPages - 1 : 0;
+			record[@"currentBindingWithB"] = MADHarnessAuthorityCurrentBinding(document);
+			record[@"readAFirstStaleBindingB"] = MADHarnessAuthorityReadPage(builder, formatter, 0, trimBox);
+			record[@"readALastStaleBindingB"] = MADHarnessAuthorityReadPage(builder, formatter, lastA, trimBox);
+			record[@"directStaleBindingB"] = MADHarnessAuthorityDirectRead(formatter, builder, lastA, trimBox);
+
+MADHarnessAuthoritySortRenderTable(document, formatter);
+						record[@"formatB"] = MADHarnessAuthorityFormatStep(formatter, bounds.size, NO,
+				[caseDir stringByAppendingPathComponent:@"authority-trace-B.tsv"]);
+			NSUInteger pageCountB = formatter.numberOfPages;
+			NSUInteger lastB = pageCountB > 0 ? pageCountB - 1 : 0;
+			record[@"pageCountB"] = @(pageCountB);
+			record[@"readBFirst"] = MADHarnessAuthorityReadPage(builder, formatter, 0, trimBox);
+			record[@"readBLast"] = MADHarnessAuthorityReadPage(builder, formatter, lastB, trimBox);
+
+MADHarnessAuthoritySortRenderTable(document, formatter);
+						record[@"formatBWarm"] = MADHarnessAuthorityFormatStep(formatter, bounds.size, NO,
+				[caseDir stringByAppendingPathComponent:@"authority-trace-B-warm.tsv"]);
+			record[@"readBFirstWarm"] = MADHarnessAuthorityReadPage(builder, formatter, 0, trimBox);
+
+			[bindingB unbind];
+			bindingB = nil;
+			record[@"currentBindingAfterUnbindB"] = MADHarnessAuthorityCurrentBinding(document);
+			record[@"ordinaryRestoredAfterUnbindB"] = (document.pinnedRenderResult == ordinaryResult) ? @YES : @NO;
+MADHarnessAuthoritySortRenderTable(document, formatter);
+						record[@"formatOrdinary"] = MADHarnessAuthorityFormatStep(formatter, bounds.size, NO,
+				[caseDir stringByAppendingPathComponent:@"authority-trace-ordinary.tsv"]);
+			NSUInteger ordinaryPages = formatter.numberOfPages;
+			record[@"ordinaryPageCount"] = @(ordinaryPages);
+			if (ordinaryPages > 0) {
+				record[@"readOrdinaryFirst"] = MADHarnessAuthorityReadPage(builder, formatter, 0, trimBox);
+				record[@"readOrdinaryLast"] = MADHarnessAuthorityReadPage(builder, formatter, ordinaryPages - 1, trimBox);
+			}
+
+			NSError *bindingB2Error = nil;
+			bindingB2 = [deliveryB newRenderBindingForQueryIdentifier:@"0" document:document query:nil error:&bindingB2Error];
+			record[@"bindingB2"] = MADHarnessAuthorityBindingInfo(bindingB2);
+			if (bindingB2 == nil) record[@"bindingB2Error"] = MADHarnessAuthorityNullError(bindingB2Error);
+		}
+		if (bindingB2 != nil) {
+			CGRect bounds = CGRectMake(0, 0, formatter.page.layoutSize.width, formatter.page.layoutSize.height);
+			CGRect trimBox = CGRectInset(bounds, 1.0, 1.0);
+			NSUInteger ordinaryLast = formatter.numberOfPages > 0 ? (NSUInteger)formatter.numberOfPages - 1 : 0;
+			record[@"readOrdinaryFirstStaleBindingB2"] = MADHarnessAuthorityReadPage(builder, formatter, 0, trimBox);
+			record[@"readOrdinaryLastStaleBindingB2"] = MADHarnessAuthorityReadPage(builder, formatter, ordinaryLast, trimBox);
+			record[@"directStaleBindingB2"] = MADHarnessAuthorityDirectRead(formatter, builder, ordinaryLast, trimBox);
+MADHarnessAuthoritySortRenderTable(document, formatter);
+						record[@"formatB2"] = MADHarnessAuthorityFormatStep(formatter, bounds.size, NO,
+				[caseDir stringByAppendingPathComponent:@"authority-trace-B2.tsv"]);
+			record[@"readB2First"] = MADHarnessAuthorityReadPage(builder, formatter, 0, trimBox);
+			record[@"readB2Last"] = MADHarnessAuthorityReadPage(builder, formatter,
+				formatter.numberOfPages > 0 ? (NSUInteger)formatter.numberOfPages - 1 : 0, trimBox);
+			[bindingB2 unbind];
+			bindingB2 = nil;
+		}
+		if (deliveryA != nil && formatter != nil) {
+			NSError *bindingA2Error = nil;
+			bindingA2 = [deliveryA newRenderBindingForQueryIdentifier:@"0" document:document query:nil error:&bindingA2Error];
+			record[@"bindingA2"] = MADHarnessAuthorityBindingInfo(bindingA2);
+			if (bindingA2 == nil) record[@"bindingA2Error"] = MADHarnessAuthorityNullError(bindingA2Error);
+			if (bindingA2 != nil) {
+				CGRect bounds = CGRectMake(0, 0, formatter.page.layoutSize.width, formatter.page.layoutSize.height);
+				CGRect trimBox = CGRectInset(bounds, 1.0, 1.0);
+MADHarnessAuthoritySortRenderTable(document, formatter);
+							record[@"formatA2"] = MADHarnessAuthorityFormatStep(formatter, bounds.size, NO,
+					[caseDir stringByAppendingPathComponent:@"authority-trace-A2.tsv"]);
+				record[@"readA2First"] = MADHarnessAuthorityReadPage(builder, formatter, 0, trimBox);
+				[deliveryA.handle invalidateWithReason:@"harness_authority_handle_close"];
+				record[@"readA2AfterHandleClose"] = MADHarnessAuthorityReadPage(builder, formatter, 0, trimBox);
+				record[@"directAfterHandleClose"] = MADHarnessAuthorityDirectRead(formatter, builder, 0, trimBox);
+				[bindingA2 unbind];
+				bindingA2 = nil;
+			}
+		}
+	} @catch (NSException *exception) {
+		record[@"exception"] = @{ @"name": exception.name ?: @"", @"reason": exception.reason ?: @"" };
+	}
+	if (bindingA != nil) [bindingA unbind];
+	if (bindingB != nil) [bindingB unbind];
+	if (bindingB2 != nil) [bindingB2 unbind];
+	if (bindingA2 != nil) [bindingA2 unbind];
+	record[@"bindingAfterCleanup"] = MADHarnessAuthorityCurrentBinding(document);
+	if (deliveryA != nil) [deliveryA closeWithError:NULL];
+	if (deliveryB != nil) [deliveryB closeWithError:NULL];
+	record[@"metricsAfter"] = MADHarnessRenderMetrics(provider);
+	record[@"ok"] = (record[@"exception"] == nil && record[@"openDeliveryAError"] == nil &&
+					  record[@"bindingAError"] == nil && record[@"openError"] == nil) ? @YES : @NO;
+	provider.mode = @"render-authority";
+	provider.modeReport = [record copy];
+	provider.exitStatus = [record[@"ok"] boolValue] ? 0 : 1;
+	[provider writeReport];
+	return provider.exitStatus;
+}
+
+static NSDictionary *MADHarnessRenderMetrics(MADHarnessProvider *provider) {
+	(void)provider;
+	return @{
+		@"maxRSSKiB": @(MADHarnessMaxRSSKiB()),
+		@"openFDs": @(MADHarnessOpenFDCount()),
+		@"tempRenderDirs": @(MADHarnessCountTemporaryEntries(@"mad-report-")),
+		@"snapshotDirs": @(MADHarnessCountTemporaryEntries(@"mad-verified-")),
+	};
+}
+
+static int MADHarnessRunRenderMode(NSDictionary *spec, MADHarnessProvider *provider, NSString *reportPath) {
+	(void)reportPath;
+	NSDictionary *renderSpec = [spec[@"render"] isKindOfClass:[NSDictionary class]] ? spec[@"render"] : @{};
+	NSDictionary *result = MADHarnessRunRenderOperation(spec, renderSpec, provider);
+	provider.mode = @"render";
+	provider.modeReport = result;
+	provider.exitStatus = [result[@"ok"] boolValue] ? 0 : 1;
+	[provider writeReport];
+	return provider.exitStatus;
+}
+
+static int MADHarnessRunRenderSession(NSDictionary *spec, MADHarnessProvider *provider, NSString *reportPath) {
+	(void)reportPath;
+	NSDictionary *documents = [spec[@"documents"] isKindOfClass:[NSDictionary class]] ? spec[@"documents"] : @{};
+	NSMutableArray *steps = [NSMutableArray array];
+	char *buffer = (char *)malloc(1 << 20);
+	if (buffer == NULL) return 1;
+	while (fgets(buffer, 1 << 20, stdin) != NULL) {
+		@autoreleasepool {
+			NSString *line = [NSString stringWithUTF8String:buffer] ?: @"";
+			line = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+			if (line.length == 0) continue;
+			id parsed = [NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding]
+														options:0 error:NULL];
+			if (![parsed isKindOfClass:[NSDictionary class]]) {
+				NSDictionary *error = @{ @"ok": @NO, @"error": @"malformed request" };
+				NSData *data = [NSJSONSerialization dataWithJSONObject:error options:0 error:NULL];
+				fwrite(data.bytes, 1, data.length, stdout); fputc('\n', stdout); fflush(stdout);
+				continue;
+			}
+			NSDictionary *request = (NSDictionary *)parsed;
+			NSString *command = MADHarnessString(request[@"cmd"]) ?: @"";
+			if ([command isEqualToString:@"quit"]) {
+				NSDictionary *response = @{ @"ok": @YES };
+				NSData *data = [NSJSONSerialization dataWithJSONObject:response options:0 error:NULL];
+				fwrite(data.bytes, 1, data.length, stdout); fputc('\n', stdout); fflush(stdout);
+				break;
+			}
+			NSMutableDictionary *response = [NSMutableDictionary dictionary];
+			NSMutableDictionary *lastStep = nil;
+			@autoreleasepool {
+				if (![command isEqualToString:@"render"]) {
+					response[@"ok"] = @NO;
+					response[@"error"] = @"unknown command";
+				} else {
+					NSString *docName = MADHarnessString(request[@"document"]) ?: @"";
+					NSDictionary *docSpec = [documents[docName] isKindOfClass:[NSDictionary class]] ? documents[docName] : nil;
+					if (docSpec == nil) {
+						response[@"ok"] = @NO;
+						response[@"error"] = @"unknown document";
+					} else {
+						MADHarnessProvider *sessionProvider = [[MADHarnessProvider alloc] init];
+						sessionProvider.spec = docSpec;
+						sessionProvider.mode = @"render-session-step";
+						[sessionProvider installInterlocksFromSpec];
+						NSDictionary *renderSpec = [request[@"render"] isKindOfClass:[NSDictionary class]] ? request[@"render"] : @{};
+						double started = MADHarnessMonotonicSeconds();
+						NSDictionary *result = MADHarnessRunRenderOperation(docSpec, renderSpec, sessionProvider);
+						double elapsed = MADHarnessMonotonicSeconds() - started;
+						[sessionProvider clearInterlocks];
+						NSDictionary *metrics = MADHarnessRenderMetrics(sessionProvider);
+						NSMutableDictionary *step = [NSMutableDictionary dictionary];
+						step[@"document"] = docName;
+						step[@"render"] = result;
+						step[@"wallSeconds"] = @(elapsed);
+						step[@"metrics"] = metrics;
+						lastStep = step;
+						[steps addObject:step];
+						response[@"ok"] = result[@"ok"];
+						response[@"render"] = result;
+						response[@"metrics"] = metrics;
+						response[@"wallSeconds"] = @(elapsed);
+					}
+				}
+			}
+			if (lastStep != nil) {
+				NSDictionary *drained = MADHarnessRenderMetrics(provider);
+				lastStep[@"metricsAfterRelease"] = drained;
+				response[@"metricsAfterRelease"] = drained;
+			}
+			NSData *data = [NSJSONSerialization dataWithJSONObject:response options:0 error:NULL];
+			fwrite(data.bytes, 1, data.length, stdout);
+			fputc('\n', stdout);
+			fflush(stdout);
+		}
+	}
+	free(buffer);
+	provider.mode = @"render-session";
+	provider.modeReport = @{ @"steps": steps, @"metricsAfter": MADHarnessRenderMetrics(provider) };
+	provider.exitStatus = 0;
+	[provider writeReport];
+	return 0;
+}
+
 int main(int argc, const char *argv[]) {
 	@autoreleasepool {
 #if defined(_WIN32)
@@ -2145,6 +3361,9 @@ int main(int argc, const char *argv[]) {
 		BOOL receiptV3InspectMode = NO;
 		BOOL receiptV3RecoverMode = NO;
 		BOOL stagingSessionMode = NO;
+		BOOL renderMode = NO;
+		BOOL renderSessionMode = NO;
+		BOOL renderAuthorityMode = NO;
 		NSMutableArray<NSString *> *cliArguments = [NSMutableArray array];
 		BOOL afterTerminator = NO;
 		for (int i = 1; i < argc; i++) {
@@ -2162,6 +3381,9 @@ int main(int argc, const char *argv[]) {
 			if ([arg isEqualToString: @"--receipt-v3-inspect"]) { receiptV3InspectMode = YES; continue; }
 			if ([arg isEqualToString: @"--receipt-v3-recover"]) { receiptV3RecoverMode = YES; continue; }
 			if ([arg isEqualToString: @"--staging-session"]) { stagingSessionMode = YES; continue; }
+			if ([arg isEqualToString: @"--render"]) { renderMode = YES; continue; }
+			if ([arg isEqualToString: @"--render-session"]) { renderSessionMode = YES; continue; }
+			if ([arg isEqualToString: @"--render-authority"]) { renderAuthorityMode = YES; continue; }
 			if ([arg isEqualToString: @"--spec"] && i + 1 < argc) {
 				specPath = [NSString stringWithUTF8String: argv[++i]] ?: nil;
 				continue;
@@ -2173,7 +3395,7 @@ int main(int argc, const char *argv[]) {
 			[cliArguments addObject: arg];
 		}
 		if (specPath.length == 0) {
-			fprintf(stderr, "Usage: mad-verified-delivery-harness --spec FILE [--report FILE] [--provision-only | --projection | --definition | --receipt-v3-inspect | --receipt-v3-recover | --staging-session | -- CLI-ARGS...]\n");
+			fprintf(stderr, "Usage: mad-verified-delivery-harness --spec FILE [--report FILE] [--provision-only | --projection | --definition | --receipt-v3-inspect | --receipt-v3-recover | --staging-session | --render | --render-session | --render-authority | -- CLI-ARGS...]\n");
 			return 2;
 		}
 		NSData *specData = [NSData dataWithContentsOfFile: specPath];
@@ -2229,6 +3451,21 @@ int main(int argc, const char *argv[]) {
 			provider.exitStatus = status;
 			[provider clearInterlocks];
 			[provider writeReport];
+			return status;
+		}
+		if (renderMode) {
+			int status = MADHarnessRunRenderMode([spec copy], provider, reportPath);
+			[provider clearInterlocks];
+			return status;
+		}
+		if (renderSessionMode) {
+			int status = MADHarnessRunRenderSession([spec copy], provider, reportPath);
+			[provider clearInterlocks];
+			return status;
+		}
+		if (renderAuthorityMode) {
+			int status = MADHarnessRunRenderAuthority([spec copy], provider, reportPath);
+			[provider clearInterlocks];
 			return status;
 		}
 		if (stagingSessionMode) {

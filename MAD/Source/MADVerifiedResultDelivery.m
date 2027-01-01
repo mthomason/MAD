@@ -8,6 +8,7 @@
 //
 
 #import "MADVerifiedResultDelivery.h"
+#import "MADVerifiedRenderingInternal.h"
 
 #import <MAD/MADDocumentDataProtocol.h>
 #import <MAD/MADPublicationReceipt.h>
@@ -17,7 +18,10 @@
 #import <MAD/RptqDocument.h>
 #import <MAD/RptqQuery.h>
 #import <MAD/RptqQuery+Extras.h>
+#import <MAD/MADDocumentRenderDataSource.h>
+#import <MADFoundation/MADSHA256.h>
 #import <MADSqlite3/MADDataTableFast.h>
+#import "../../MADSqlite3/Source/MADDataTableFastInternal.h"
 
 @interface MADVerifiedResultView ()
 @property (nonatomic, readwrite) MADVerifiedResultOperation operation;
@@ -575,6 +579,406 @@ static BOOL MADVerifiedDeliveryValidateParameterBinding(NSArray<MADQLParameterDe
 	BOOL ok = [self.handle closeWithError: error];
 	if (ok || self.handle.isClosed) self.isClosed = YES;
 	return ok;
+}
+
+@end
+
+#pragma mark - Verified rendering (R1.0D5)
+
+static void MADVerifiedLayoutAppendU64(NSMutableData *data, uint64_t value) {
+	uint8_t bytes[8];
+	for (unsigned i = 0; i < 8; i++) bytes[i] = (uint8_t)((value >> (56u - 8u * i)) & 0xffu);
+	[data appendBytes:bytes length:sizeof(bytes)];
+}
+
+static void MADVerifiedLayoutAppendI64(NSMutableData *data, int64_t value) {
+	MADVerifiedLayoutAppendU64(data, (uint64_t)value);
+}
+
+static void MADVerifiedLayoutAppendString(NSMutableData *data, uint8_t tag, NSString * _Nullable string) {
+	uint8_t header[2] = { tag, string != nil ? 1 : 0 };
+	[data appendBytes:header length:2];
+	if (string == nil) return;
+	NSData *utf8 = [string dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+	MADVerifiedLayoutAppendU64(data, (uint64_t)utf8.length);
+	if (utf8.length > 0) [data appendData:utf8];
+}
+
+static BOOL MADVerifiedRoleIsDecimal(NSString *role) {
+	if (role.length == 0) return NO;
+	for (NSUInteger i = 0; i < role.length; i++) {
+		unichar c = [role characterAtIndex:i];
+		if (c < '0' || c > '9') return NO;
+	}
+	return YES;
+}
+
+static NSComparisonResult MADVerifiedCompareEntries(MADVerifiedEntryIdentity *left, MADVerifiedEntryIdentity *right) {
+	NSString *l = left.queryIdentifier ?: @"";
+	NSString *r = right.queryIdentifier ?: @"";
+	BOOL ld = MADVerifiedRoleIsDecimal(l);
+	BOOL rd = MADVerifiedRoleIsDecimal(r);
+	if (ld && rd) {
+		long long lv = [l longLongValue];
+		long long rv = [r longLongValue];
+		if (lv != rv) return lv < rv ? NSOrderedAscending : NSOrderedDescending;
+	} else if (ld != rd) {
+		return ld ? NSOrderedAscending : NSOrderedDescending;
+	} else {
+		NSComparisonResult c = [l compare:r];
+		if (c != NSOrderedSame) return c;
+	}
+	NSArray<NSString *> *leftTie = @[ left.generation ?: @"", left.rowFileSha256 ?: @"",
+		left.columnMapSha256 ?: @"", left.publicationId ?: @"", left.metadataSha256 ?: @"" ];
+	NSArray<NSString *> *rightTie = @[ right.generation ?: @"", right.rowFileSha256 ?: @"",
+		right.columnMapSha256 ?: @"", right.publicationId ?: @"", right.metadataSha256 ?: @"" ];
+	return [[leftTie componentsJoinedByString:@"\x1f"] compare:[rightTie componentsJoinedByString:@"\x1f"]];
+}
+
+NSString *MADLayoutDependencyConsumedEntriesDigestV1(NSString *verificationClass,
+													 NSArray<MADVerifiedEntryIdentity *> *consumedEntries) {
+	NSString *classToken = verificationClass.length > 0
+		? verificationClass : MADVerifiedLayoutVerificationClassUnbound;
+	NSArray<MADVerifiedEntryIdentity *> *entries = [consumedEntries ?: @[]
+		sortedArrayUsingComparator:^NSComparisonResult(MADVerifiedEntryIdentity *left, MADVerifiedEntryIdentity *right) {
+			return MADVerifiedCompareEntries(left, right);
+		}];
+	NSMutableData *data = [NSMutableData data];
+	MADVerifiedLayoutAppendString(data, 0x01, @"MAD-LAYOUT-CONSUMED-ENTRIES-V1");
+	MADVerifiedLayoutAppendString(data, 0x02, classToken);
+	MADVerifiedLayoutAppendU64(data, (uint64_t)entries.count);
+	for (MADVerifiedEntryIdentity *entry in entries) {
+		MADVerifiedLayoutAppendString(data, 0x10, entry.queryIdentifier);
+		MADVerifiedLayoutAppendString(data, 0x11, entry.generation);
+		MADVerifiedLayoutAppendString(data, 0x12, entry.verificationClass);
+		MADVerifiedLayoutAppendString(data, 0x13, entry.rowFileSha256);
+		MADVerifiedLayoutAppendU64(data, entry.rowFileBytes);
+		MADVerifiedLayoutAppendString(data, 0x14, entry.columnMapSha256);
+		MADVerifiedLayoutAppendU64(data, entry.columnMapBytes);
+		MADVerifiedLayoutAppendString(data, 0x15, entry.publicationId);
+		MADVerifiedLayoutAppendString(data, 0x16, entry.metadataSha256);
+		MADVerifiedLayoutAppendString(data, 0x17, entry.rowStorageFormat);
+		MADVerifiedLayoutAppendI64(data, (int64_t)entry.rowStorageVersion);
+		NSArray<NSString *> *capabilities = [entry.requiredCapabilities sortedArrayUsingSelector:@selector(compare:)];
+		MADVerifiedLayoutAppendU64(data, (uint64_t)capabilities.count);
+		for (NSString *capability in capabilities) MADVerifiedLayoutAppendString(data, 0x18, capability);
+		MADVerifiedLayoutAppendU64(data, (uint64_t)entry.columnContractTokens.count);
+		for (NSString *token in entry.columnContractTokens) MADVerifiedLayoutAppendString(data, 0x19, token);
+		MADVerifiedLayoutAppendString(data, 0x1a, entry.parameterDeclarationDigest);
+		MADVerifiedLayoutAppendString(data, 0x1b, entry.parameterValueFingerprintDigest);
+	}
+	return [MADSHA256 hexStringForDigest:[MADSHA256 digestOfData:data]];
+}
+
+@interface MADVerifiedRenderResult : MADDataResult <MADVerifiedRenderResultIdentifying>
+- (instancetype)initWithGeneration:(NSString *)generation
+							 table:(MADDataTableFast *)table
+						   binding:(MADVerifiedRenderBinding *)binding;
+@end
+
+@implementation MADVerifiedRenderResult {
+	MADVerifiedRenderBinding *_verifiedRenderBinding;
+}
+
+- (instancetype)initWithGeneration:(NSString *)generation
+							 table:(MADDataTableFast *)table
+						   binding:(MADVerifiedRenderBinding *)binding {
+	if (self = [super initWithIdentifier:generation
+							  dataTable:table
+						 rowDatabaseURL:table.rowDatabaseURL
+						   columnMapURL:(NSURL * _Nonnull)nil]) {
+		_verifiedRenderBinding = binding;
+	}
+	return self;
+}
+
+- (MADVerifiedRenderBinding *)verifiedRenderBinding {
+	return _verifiedRenderBinding;
+}
+
+@end
+
+@interface MADVerifiedRenderBinding ()
+@property (nonatomic, readwrite, strong, nullable) MADVerifiedResultDelivery *delivery;
+@property (nonatomic, readwrite, copy) NSString *queryIdentifier;
+@property (nonatomic, readwrite, copy) NSString *generation;
+@property (nonatomic, readwrite, copy) NSString *publicationId;
+@property (nonatomic, readwrite, copy) NSString *metadataSha256;
+@property (nonatomic, readwrite, copy) NSString *verificationClass;
+@property (nonatomic, readwrite, copy) NSArray<MADVerifiedEntryIdentity *> *consumedEntryIdentities;
+@property (nonatomic, readwrite, strong) MADVerifiedResultView *consumeView;
+@property (nonatomic, readwrite, strong, nullable) MADDataTableFast *verifiedTable;
+@property (nonatomic, readwrite, weak, nullable) MADDocumentRenderDataSource *datasource;
+@property (nonatomic, readwrite) BOOL active;
+@property (nonatomic, readwrite, copy, nullable) NSError *failureError;
+@end
+
+@implementation MADVerifiedRenderBinding
+
+- (instancetype)initWithDelivery:(MADVerifiedResultDelivery *)delivery
+				 queryIdentifier:(NSString *)queryIdentifier
+					  generation:(NSString *)generation
+				   publicationId:(NSString *)publicationId
+				  metadataSha256:(NSString *)metadataSha256
+			 verificationClass:(NSString *)verificationClass
+		 consumedEntryIdentities:(NSArray<MADVerifiedEntryIdentity *> *)consumedEntryIdentities
+					 consumeView:(MADVerifiedResultView *)consumeView
+						   table:(MADDataTableFast *)table {
+	if (self = [super init]) {
+		_delivery = delivery;
+		_queryIdentifier = [queryIdentifier copy];
+		_generation = [generation copy];
+		_publicationId = [publicationId copy];
+		_metadataSha256 = [metadataSha256 copy];
+		_verificationClass = [verificationClass copy] ?: MADVerifiedLayoutVerificationClassUnbound;
+		_consumedEntryIdentities = [consumedEntryIdentities copy] ?: @[];
+		_consumeView = consumeView;
+		_verifiedTable = table;
+	}
+	return self;
+}
+
+- (BOOL)isActive {
+	if (!self.active || self.delivery == nil) return NO;
+	MADVerifiedResult *handle = self.delivery.handle;
+	return handle != nil && !self.delivery.isClosed && !handle.isClosed && !handle.isInvalidated;
+}
+
+- (BOOL)installOnDocument:(id<MADDocumentDataProtocol>)document
+					error:(NSError * _Nullable __autoreleasing *)error {
+	if (document == nil || ![document conformsToProtocol:@protocol(MADDocumentRenderProtocol)]) {
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidRequest, nil,
+			@"render_host_unavailable", @"The document cannot render a verified result.", nil);
+		return NO;
+	}
+	id<MADVerifiedRenderHostInspection> host = (id<MADVerifiedRenderHostInspection>)document;
+	if (![host respondsToSelector:@selector(renderDataSource)]) {
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidRequest, nil,
+			@"render_host_unavailable", @"The document cannot render a verified result.", nil);
+		return NO;
+	}
+	MADDocumentRenderDataSource *datasource = [host renderDataSource];
+	if (datasource == nil) {
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidRequest, nil,
+			@"render_host_unavailable", @"The document render source is unavailable.", nil);
+		return NO;
+	}
+	MADVerifiedRenderResult *result = [[MADVerifiedRenderResult alloc] initWithGeneration:self.generation
+																				   table:self.verifiedTable
+																				 binding:self];
+	if (result == nil) {
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"render_binding_inactive", @"The verified render binding could not be created.", self.generation);
+		return NO;
+	}
+	NSError *installError = nil;
+	id<MADVerifiedRenderInstalling> installer = (id<MADVerifiedRenderInstalling>)datasource;
+	if (![installer installVerifiedRenderResult:result binding:self error:&installError]) {
+		if (error != NULL) *error = installError ?: MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"render_binding_inactive", @"The verified render binding could not be installed.", self.generation);
+		return NO;
+	}
+	self.datasource = datasource;
+	self.active = YES;
+	return YES;
+}
+
+- (BOOL)checkOperationalWithError:(NSError * _Nullable __autoreleasing *)error {
+	if (!self.isActive || self.delivery == nil || self.verifiedTable == nil) {
+		NSError *failure = self.failureError ?: MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"render_binding_inactive", @"The verified render binding is no longer active.", self.generation);
+		self.failureError = failure;
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	return YES;
+}
+
+- (BOOL)revalidateWithError:(NSError * _Nullable __autoreleasing *)error {
+	if (!self.isActive || self.delivery == nil || self.verifiedTable == nil) {
+		NSError *failure = self.failureError ?: MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"render_binding_inactive", @"The verified render binding is no longer active.", self.generation);
+		self.failureError = failure;
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	NSError *viewError = nil;
+	if (![self.delivery revalidateView:self.consumeView error:&viewError]) {
+		NSError *failure = viewError ?: MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"entry_not_usable", @"The verified render entry is no longer usable.", self.generation);
+		if (self.failureError == nil) self.failureError = failure;
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	MADVerifiedResultEntry *entry = [self.delivery.handle entryForQueryIdentifier:self.queryIdentifier];
+	if (entry == nil || entry.contentVerificationState != MADVerifiedResultContentStateVerified ||
+		entry.structureState != MADVerifiedResultStructureStateValid || !entry.rowContentVerified) {
+		NSError *failure = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"entry_not_usable", @"The verified render entry is no longer usable.", self.generation);
+		if (self.failureError == nil) self.failureError = failure;
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	return YES;
+}
+
+- (nullable MADReportExportSource *)newExportSourceWithDocument:(id<MADDocumentDataProtocol>)document
+														  query:(nullable RptqQuery *)query
+														  error:(NSError * _Nullable __autoreleasing *)error {
+	if (![self revalidateWithError:error]) return nil;
+	if (self.delivery == nil) {
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"render_binding_inactive", @"The verified render binding is no longer active.", self.generation);
+		return nil;
+	}
+	return [self.delivery newExportSourceForQueryIdentifier:self.queryIdentifier
+												  document:document
+													 query:query
+											   consumeView:self.consumeView
+													 error:error];
+}
+
+- (void)unbind {
+	if (!self.active && self.verifiedTable == nil) return;
+	self.active = NO;
+	MADDocumentRenderDataSource *datasource = self.datasource;
+	self.datasource = nil;
+	if (datasource != nil) {
+		id<MADVerifiedRenderInstalling> installer = (id<MADVerifiedRenderInstalling>)datasource;
+		[installer uninstallVerifiedRenderResultForBinding:self];
+	}
+	MADDataTableFast *table = self.verifiedTable;
+	self.verifiedTable = nil;
+	[table closeConnections];
+}
+
+- (void)dealloc {
+	[self unbind];
+}
+
+@end
+
+MADVerifiedRenderBinding *MADVerifiedRenderBindingForObject(id _Nullable object) {
+	if (object == nil) return nil;
+	id<MADVerifiedRenderHostInspection> host = (id<MADVerifiedRenderHostInspection>)object;
+	MADVerifiedRenderBinding *binding = nil;
+	if ([host respondsToSelector:@selector(verifiedRenderBinding)]) {
+		binding = [host verifiedRenderBinding];
+	}
+	if (binding == nil && [host respondsToSelector:@selector(renderDataSource)]) {
+		MADDocumentRenderDataSource *datasource = [host renderDataSource];
+		if (datasource != nil) {
+			id<MADVerifiedRenderHostInspection> dsHost = (id<MADVerifiedRenderHostInspection>)datasource;
+			if ([dsHost respondsToSelector:@selector(verifiedRenderBinding)]) {
+				binding = [dsHost verifiedRenderBinding];
+			}
+		}
+	}
+	return [binding isKindOfClass:[MADVerifiedRenderBinding class]] ? binding : nil;
+}
+
+BOOL MADVerifiedRenderingSupportsExporterClass(Class _Nullable exporterClass) {
+	if (exporterClass == Nil) return NO;
+	if (![exporterClass respondsToSelector:@selector(supportsVerifiedRendering)]) return NO;
+	Class<MADVerifiedRenderingExporter> cls = (Class<MADVerifiedRenderingExporter>)exporterClass;
+	return [cls supportsVerifiedRendering];
+}
+
+@implementation MADVerifiedResultDelivery (VerifiedRendering)
+
+- (nullable MADVerifiedRenderBinding *)newRenderBindingForQueryIdentifier:(NSString *)queryIdentifier
+																 document:(id<MADDocumentDataProtocol>)document
+																	query:(nullable RptqQuery *)query
+																	error:(NSError * _Nullable __autoreleasing *)error {
+	if (self.isClosed || self.handle == nil || self.handle.isClosed || self.handle.isInvalidated) {
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"render_binding_inactive", @"The verified result is no longer available.", nil);
+		return nil;
+	}
+	if (queryIdentifier.length == 0 || document == nil) {
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidRequest, nil,
+			@"render_request_invalid", @"The verified render request is incomplete.", nil);
+		return nil;
+	}
+	RptqDocument *model = document.activeDocumentModel;
+	BOOL root = query == nil || (model != nil && [query isLayoutRootInDocument:model]);
+	NSString *expectedIdentifier = root ? @"0" : [NSString stringWithFormat:@"%lld", (long long)query.identifier];
+	if (![expectedIdentifier isEqualToString:queryIdentifier]) {
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidRequest, nil,
+			@"render_dependency_mismatch", @"The requested render node does not match the verified selection.", nil);
+		return nil;
+	}
+	MADVerifiedResultEntry *entry = [self.handle entryForQueryIdentifier:queryIdentifier];
+	if (entry == nil) {
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidRequest, nil,
+			@"entry_not_found", @"The requested result entry is not part of this verified publication.", nil);
+		return nil;
+	}
+	NSError *viewError = nil;
+	MADVerifiedResultView *view = [self consumeViewForQueryIdentifier:queryIdentifier
+														 freshContent:YES
+																  error:&viewError];
+	if (view == nil || !view.mayConsumeRows || view.failureError != nil || view.cancelled ||
+		view.structureState != MADVerifiedResultStructureStateValid ||
+		view.contentVerificationState != MADVerifiedResultContentStateVerified) {
+		NSError *failure = view.failureError ?: viewError ?:
+			MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+				@"entry_not_usable", @"The verified render entry is not consumable.", entry.generation);
+		if (error != NULL) *error = failure;
+		return nil;
+	}
+	NSError *tableError = nil;
+	MADDataTableFast *table = [self.handle newVerifiedTableForQueryIdentifier:queryIdentifier
+													 freshContentVerification:NO
+																		error:&tableError];
+	if (table == nil) {
+		if (error != NULL) *error = tableError ?: MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"verified_table_load_failed", @"The verified result table could not be loaded.", entry.generation);
+		return nil;
+	}
+	if (![table adoptFreshEpochForVerifiedEntryGeneration:entry.generation]) {
+		[table closeConnections];
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"verified_epoch_reuse_refused", @"The verified stream epoch could not be bound to this render operation.", entry.generation);
+		return nil;
+	}
+	int64_t numericIdentifier = root ? 0 : (int64_t)queryIdentifier.longLongValue;
+	NSError *validationError = nil;
+	if (![MADReportExportSource validateResultTable:table
+									queryIdentifier:numericIdentifier
+										   document:document
+											  error:&validationError]) {
+		[table closeConnections];
+		if (error != NULL) *error = validationError ?: MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorStructuralDamage, @"structural_damage",
+			@"column_contract_mismatch", @"The verified result columns do not match the document declaration.", entry.generation);
+		return nil;
+	}
+	MADVerifiedEntryIdentity *identity = [self.handle layoutEntryIdentityForQueryIdentifier:queryIdentifier];
+	if (identity == nil || ![identity.verificationClass isEqualToString:MADVerifiedLayoutVerificationClassContentVerified]) {
+		[table closeConnections];
+		if (error != NULL) *error = MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"entry_identity_unavailable", @"The verified render entry identity is unavailable.", entry.generation);
+		return nil;
+	}
+	NSString *verificationClass = identity.verificationClass;
+	MADVerifiedRenderBinding *binding = [[MADVerifiedRenderBinding alloc]
+		initWithDelivery:self
+		 queryIdentifier:queryIdentifier
+			  generation:entry.generation
+		   publicationId:self.handle.publicationId
+		  metadataSha256:self.handle.metadataSha256
+	 verificationClass:verificationClass
+ consumedEntryIdentities:@[ identity ]
+			 consumeView:view
+				   table:table];
+	NSError *installError = nil;
+	if (![binding installOnDocument:document error:&installError]) {
+		[binding unbind];
+		if (error != NULL) *error = installError ?: MADVerifiedDeliverySyntheticFailure(MADVerifiedResultErrorInvalidated, nil,
+			@"render_binding_inactive", @"The verified render binding could not be installed.", entry.generation);
+		return nil;
+	}
+	return binding;
 }
 
 @end

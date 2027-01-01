@@ -72,11 +72,48 @@ BOOL MADCLIVerifiedErrorIsCancellation(NSError *error) {
 	if (MADCLIErrorChainHasVerifiedCode(error, MADVerifiedResultErrorCancelled)) return YES;
 	NSError *current = error;
 	for (NSUInteger depth = 0; depth < 8 && [current isKindOfClass: [NSError class]]; depth++) {
+		if ([current.domain isEqualToString: @"MADReportExport"] && current.code == 11) return YES;
 		if ([current.domain isEqualToString: MADQLErrorDomain] &&
 			[current.userInfo[MADQLDiagnosticCodeErrorKey] isEqualToString: @"E_CANCELLED"]) return YES;
 		id underlying = current.userInfo[NSUnderlyingErrorKey];
 		if (![underlying isKindOfClass: [NSError class]]) break;
 		current = (NSError *)underlying;
+	}
+	return NO;
+}
+
+static BOOL MADCLIVerifiedErrorIsConfirmedInvalid(NSError *error);
+
+BOOL MADCLIVerifiedErrorIsIntegrityFailure(NSError *error) {
+	if (error == nil) return NO;
+	if (MADCLIVerifiedErrorIsCancellation(error)) return NO;
+	if (MADCLIVerifiedErrorIsConfirmedInvalid(error)) return YES;
+	NSString *category = nil;
+	NSString *reason = nil;
+	MADCLICollectErrorTokens(error, &category, &reason);
+	if (category.length > 0 && ![category isEqualToString: @"cancelled"]) return YES;
+	if (reason.length > 0 && ![reason isEqualToString: @"cancelled"]) return YES;
+	static const NSInteger codes[] = {
+		MADVerifiedResultErrorReceiptUnavailable,
+		MADVerifiedResultErrorReceiptInvalid,
+		MADVerifiedResultErrorUnsupportedPublication,
+		MADVerifiedResultErrorVerificationEvidenceUnavailable,
+		MADVerifiedResultErrorDefinitionIncompatible,
+		MADVerifiedResultErrorContextIncompatible,
+		MADVerifiedResultErrorStructuralDamage,
+		MADVerifiedResultErrorContentDigestMismatch,
+		MADVerifiedResultErrorUnverifiedHistorical,
+		MADVerifiedResultErrorDatabaseInUse,
+		MADVerifiedResultErrorPublicationChanged,
+		MADVerifiedResultErrorInvalidated,
+		MADVerifiedResultErrorAdapterUnavailable,
+		MADVerifiedResultErrorPermission,
+		MADVerifiedResultErrorIO,
+		MADVerifiedResultErrorInvalidRequest,
+		MADVerifiedResultErrorCloseTimedOut,
+	};
+	for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+		if (MADCLIErrorChainHasVerifiedCode(error, (MADVerifiedResultErrorCode)codes[i])) return YES;
 	}
 	return NO;
 }
