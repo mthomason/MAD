@@ -83,8 +83,12 @@ def run_mad(mad: Mad, args, case: Path, home: Path, extra_env=None, timeout: int
     env = mad.env(home)
     if extra_env:
         env.update(extra_env)
+    # Decode explicitly: Windows child output can contain UTF-8 curly quotes that
+    # the locale codec (cp1252) rejects; text=True alone would raise in the
+    # subprocess reader thread and leave stdout/stderr None.
     proc = subprocess.run([str(mad.binary), *args], cwd=str(case), env=env,
-                          input="", capture_output=True, text=True, timeout=timeout)
+                          input="", capture_output=True, encoding="utf-8", errors="replace",
+                          timeout=timeout)
     return proc
 
 
