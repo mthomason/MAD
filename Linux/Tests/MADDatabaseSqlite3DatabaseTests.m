@@ -28,8 +28,18 @@
 #import <MADFoundation/MADDataColumn.h>
 #import <MADAPI/MADQuery.h>
 #import <MADAPI/MADDatabaseDataBinding.h>
+#import <MADAPI/MADConnectionsPropertiesProtocol.h>
 #include <limits.h>
 #include <string.h>
+#include <errno.h>
+#include <stdlib.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #import <MADSqlite3/sqlite3.h>
 
@@ -146,6 +156,88 @@
 @end
 
 #pragma mark - Fixture helpers
+
+// BUG-112 source-file fixtures.  These inspect the platform's 64-bit length
+// and kind directly so the assertions also cover files above 2 GiB without
+// depending on Foundation's attributes path.
+static BOOL MADSourceTestInspectPath(NSString *path, BOOL *outExists, BOOL *outRegular, unsigned long long *outLength) {
+	if (outExists != NULL) *outExists = NO;
+	if (outRegular != NULL) *outRegular = NO;
+	if (outLength != NULL) *outLength = 0;
+#if defined(_WIN32)
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return NO;
+	int wideCount = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (wideCount <= 0) return NO;
+	wchar_t *wide = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)wideCount);
+	if (wide == NULL) return NO;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, wideCount) <= 0) { free(wide); return NO; }
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	memset(&data, 0, sizeof(data));
+	BOOL ok = GetFileAttributesExW(wide, GetFileExInfoStandard, &data);
+	free(wide);
+	if (!ok) return NO;
+	if (outExists != NULL) *outExists = YES;
+	if (outRegular != NULL) {
+		*outRegular = ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+					   (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) ? YES : NO;
+	}
+	if (outLength != NULL) {
+		*outLength = ((unsigned long long)data.nFileSizeHigh << 32) | (unsigned long long)data.nFileSizeLow;
+	}
+	return YES;
+#else
+	struct stat st;
+	memset(&st, 0, sizeof(st));
+	if (path.length == 0 || stat(path.fileSystemRepresentation, &st) != 0) return NO;
+	if (outExists != NULL) *outExists = YES;
+	if (outRegular != NULL) *outRegular = S_ISREG(st.st_mode) ? YES : NO;
+	if (outLength != NULL) *outLength = (unsigned long long)st.st_size;
+	return YES;
+#endif
+}
+
+static BOOL MADSourceTestCreateSparseFile(NSString *path, unsigned long long length) {
+#if defined(_WIN32)
+	const char *utf8 = path.UTF8String;
+	if (utf8 == NULL) return NO;
+	int wideCount = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (wideCount <= 0) return NO;
+	wchar_t *wide = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)wideCount);
+	if (wide == NULL) return NO;
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, wideCount) <= 0) { free(wide); return NO; }
+	HANDLE handle = CreateFileW(wide, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+								CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	DWORD openError = (handle == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+	free(wide);
+	if (handle == INVALID_HANDLE_VALUE) { errno = (int)openError; return NO; }
+	LARGE_INTEGER position;
+	position.QuadPart = (LONGLONG)length;
+	BOOL ok = SetFilePointerEx(handle, position, NULL, FILE_BEGIN) && SetEndOfFile(handle);
+	if (!ok) errno = (int)GetLastError();
+	if (!CloseHandle(handle)) ok = NO;
+	return ok ? YES : NO;
+#else
+	int descriptor = open(path.fileSystemRepresentation, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+	if (descriptor < 0) return NO;
+	int result = ftruncate(descriptor, (off_t)length);
+	int savedErrno = errno;
+	if (close(descriptor) != 0 && result == 0) {
+		result = -1;
+		savedErrno = errno;
+	}
+	errno = savedErrno;
+	return result == 0 ? YES : NO;
+#endif
+}
+
+@interface MADSourceTestCredentials : NSObject <MADConnectionsPropertiesProtocol>
+@property (nonatomic, copy, readwrite) NSString *host;
+@property (nonatomic, copy, readwrite) NSString *database;
+@end
+
+@implementation MADSourceTestCredentials
+@end
 
 static NSURL *makeTempDirectory(void) {
 	NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
@@ -1106,11 +1198,16 @@ static void testConnectWithConnectionToMissingFileDoesNotCreateZeroByteFile(void
 	removeTempDirectory(tempDirectory);
 }
 
-static void testConnectWithConnectionRemovesPreExistingZeroByteArtifact(void) {
+static void testConnectWithConnectionPreservesPreExistingZeroByteFile(void) {
 	NSURL *tempDirectory = makeTempDirectory();
 	NSURL *zeroURL = [tempDirectory URLByAppendingPathComponent:@"zero_artifact.sqlite3"];
 	[[NSData data] writeToURL:zeroURL atomically:YES];
-	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath:zeroURL.path], "0-byte artifact exists before connect");
+	BOOL existsBefore = NO;
+	BOOL regularBefore = NO;
+	unsigned long long lengthBefore = 99;
+	MAD_PASS(MADSourceTestInspectPath(zeroURL.path, &existsBefore, &regularBefore, &lengthBefore) &&
+			 existsBefore && regularBefore && lengthBefore == 0,
+			 "the 0-byte source file exists before connect");
 
 	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:zeroURL];
 	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
@@ -1118,10 +1215,200 @@ static void testConnectWithConnectionRemovesPreExistingZeroByteArtifact(void) {
 
 	NSError *error = nil;
 	id handle = [database connectWithConnection:connection credentals:nil connectionError:&error];
-	MAD_PASS(handle == nil, "connectWithConnection rejects 0-byte artifact");
-	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorFileNotFound, "0-byte artifact reports FileNotFound");
-	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:zeroURL.path],
-			 "0-byte artifact is removed from disk");
+	MAD_PASS(handle == nil, "connectWithConnection refuses a 0-byte source file");
+	MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+			 error.code == MADDatabaseSqlite3ErrorFileEmpty,
+			 "the 0-byte source reports MADDatabaseSqlite3ErrorFileEmpty");
+	MAD_PASS(error != nil && error.localizedFailureReason.length > 0, "the empty-source error explains the file was left in place");
+
+	BOOL existsAfter = NO;
+	BOOL regularAfter = NO;
+	unsigned long long lengthAfter = 99;
+	MAD_PASS(MADSourceTestInspectPath(zeroURL.path, &existsAfter, &regularAfter, &lengthAfter) &&
+			 existsAfter && regularAfter && lengthAfter == 0,
+			 "the 0-byte source file is preserved on disk");
+
+	id nullHandle = [database connectWithConnection:connection credentals:nil connectionError:NULL];
+	MAD_PASS(nullHandle == nil, "connectWithConnection refuses a 0-byte source with error:NULL");
+	MAD_PASS(MADSourceTestInspectPath(zeroURL.path, &existsAfter, &regularAfter, &lengthAfter) &&
+			 existsAfter && lengthAfter == 0,
+			 "error:NULL refusal keeps the 0-byte source file");
+	removeTempDirectory(tempDirectory);
+}
+
+static void testConnectWithConnectionPreservesDirectoryAtSourcePath(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *directoryURL = [tempDirectory URLByAppendingPathComponent:@"source_directory"];
+	[[NSFileManager defaultManager] createDirectoryAtURL:directoryURL
+							 withIntermediateDirectories:NO
+											  attributes:nil
+												   error:NULL];
+	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:directoryURL];
+	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
+	database.databaseConnection = connection;
+	NSError *error = nil;
+	id handle = [database connectWithConnection:connection credentals:nil connectionError:&error];
+	MAD_PASS(handle == nil, "connectWithConnection refuses a directory source path");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorConnectFailed,
+			 "a directory source path reports ConnectFailed");
+	BOOL isDirectory = NO;
+	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath:directoryURL.path isDirectory:&isDirectory] && isDirectory,
+			 "a directory at the source path is preserved");
+	removeTempDirectory(tempDirectory);
+}
+
+static void testConnectWithConnectionPreservesInvalidNonEmptySource(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *invalidURL = [tempDirectory URLByAppendingPathComponent:@"invalid_source.sqlite3"];
+	NSMutableData *garbage = [NSMutableData dataWithLength:4096];
+	memset(garbage.mutableBytes, 0x5A, garbage.length);
+	MAD_PASS([garbage writeToURL:invalidURL atomically:YES], "the invalid nonempty source is written");
+
+	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:invalidURL];
+	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
+	database.databaseConnection = connection;
+	NSError *error = nil;
+	id handle = [database connectWithConnection:connection credentals:nil connectionError:&error];
+	if (handle == nil) {
+		MAD_PASS(error != nil && (error.code == MADDatabaseSqlite3ErrorConnectFailed ||
+								  error.code == MADDatabaseSqlite3ErrorExecuteFailed),
+				 "an invalid nonempty source is refused without touching it");
+	} else {
+		MADWritePortRecorder *destination = [[MADWritePortRecorder alloc] init];
+		NSError *queryError = nil;
+		BOOL queried = [database executeSQL:@"SELECT name FROM sqlite_master WHERE type = 'table'"
+								  fieldKeys:@[]
+							   onConnection:nil
+							intoResultTable:destination
+							 transactionSet:NO
+							returnsResults:YES
+							binaryBindings:nil
+								  withError:&queryError];
+		MAD_PASS(!queried, "an invalid nonempty source fails its first query");
+		MAD_PASS(queryError != nil && [queryError.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+				 queryError.code == MADDatabaseSqlite3ErrorExecuteFailed,
+				 "the invalid source surfaces ExecuteFailed");
+		NSString *detail = [NSString stringWithFormat:@"%@ %@", queryError.localizedDescription ?: @"",
+							queryError.localizedFailureReason ?: @""];
+		MAD_PASS([detail rangeOfString:@"not a database" options:NSCaseInsensitiveSearch].location != NSNotFound,
+				 "the invalid source reports file is not a database");
+		[database closeDatabaseConnectionIfOpen];
+	}
+	BOOL existsAfter = NO;
+	BOOL regularAfter = NO;
+	unsigned long long lengthAfter = 0;
+	MAD_PASS(MADSourceTestInspectPath(invalidURL.path, &existsAfter, &regularAfter, &lengthAfter) &&
+			 existsAfter && regularAfter && lengthAfter == garbage.length,
+			 "the invalid nonempty source keeps its length");
+	NSData *after = [NSData dataWithContentsOfURL:invalidURL];
+	MAD_PASS(after != nil && [after isEqualToData:garbage], "the invalid nonempty source bytes are unchanged");
+	removeTempDirectory(tempDirectory);
+}
+
+static void testConnectWithConnectionPreservesTwoGiBSizeBoundarySources(void) {
+	const unsigned long long sizes[3] = { 2147483647ULL, 2147483648ULL, 2147483649ULL };
+	NSURL *tempDirectory = makeTempDirectory();
+	for (int index = 0; index < 3; index++) {
+		NSURL *sparseURL = [tempDirectory URLByAppendingPathComponent:
+			[NSString stringWithFormat:@"boundary_%d.sqlite3", index]];
+		if (!MADSourceTestCreateSparseFile(sparseURL.path, sizes[index])) {
+			MAD_PASS(0, "the sparse boundary fixture is created");
+			continue;
+		}
+		BOOL exists = NO;
+		BOOL regular = NO;
+		unsigned long long length = 0;
+		MAD_PASS(MADSourceTestInspectPath(sparseURL.path, &exists, &regular, &length) &&
+				 exists && regular && length == sizes[index],
+				 "the sparse boundary fixture has the requested length");
+
+		MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:sparseURL];
+		MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
+		database.databaseConnection = connection;
+		NSError *error = nil;
+		id handle = [database connectWithConnection:connection credentals:nil connectionError:&error];
+		MAD_PASS(handle != nil && error == nil,
+				 "a boundary-size path is not misreported as missing or empty");
+		if (index == 1 && handle != nil) {
+			MADWritePortRecorder *destination = [[MADWritePortRecorder alloc] init];
+			NSError *queryError = nil;
+			BOOL queried = [database executeSQL:@"SELECT name FROM sqlite_master WHERE type = 'table'"
+									  fieldKeys:@[]
+								   onConnection:nil
+								intoResultTable:destination
+								 transactionSet:NO
+								returnsResults:YES
+								binaryBindings:nil
+									  withError:&queryError];
+			MAD_PASS(!queried && queryError != nil && queryError.code == MADDatabaseSqlite3ErrorExecuteFailed,
+					 "a 2 GiB zero-filled file is invalid data, not a valid database");
+		}
+		[database closeDatabaseConnectionIfOpen];
+		BOOL existsAfter = NO;
+		BOOL regularAfter = NO;
+		unsigned long long lengthAfter = 0;
+		MAD_PASS(MADSourceTestInspectPath(sparseURL.path, &existsAfter, &regularAfter, &lengthAfter) &&
+				 existsAfter && regularAfter && lengthAfter == sizes[index],
+				 "the boundary-size source file is preserved with its exact length");
+	}
+	removeTempDirectory(tempDirectory);
+}
+
+static void testReadWriteSourceOpenOnMissingPathDoesNotCreateFile(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *missingURL = [tempDirectory URLByAppendingPathComponent:@"never_created.sqlite3"];
+	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:missingURL];
+	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
+	database.databaseConnection = connection;
+	NSError *error = nil;
+	BOOL readWriteOpened = [database openDatabaseWithFlags:(SQLITE_OPEN_READWRITE | SQLITE_OPEN_SHAREDCACHE | SQLITE_OPEN_FULLMUTEX)
+													error:&error];
+	MAD_PASS(!readWriteOpened && error != nil, "READWRITE without CREATE fails on a missing source");
+	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:missingURL.path],
+			 "READWRITE without CREATE must not create a missing source");
+	error = nil;
+	BOOL readOnlyOpened = [database openDatabaseWithFlags:(SQLITE_OPEN_READONLY | SQLITE_OPEN_SHAREDCACHE | SQLITE_OPEN_FULLMUTEX)
+												   error:&error];
+	MAD_PASS(!readOnlyOpened && error != nil, "the READONLY fallback fails on a missing source");
+	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:missingURL.path],
+			 "the READONLY fallback must not create a missing source");
+	removeTempDirectory(tempDirectory);
+}
+
+static void testResolvedSourcePathPreservesZeroByteAndLargeCandidates(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *documentURL = [NSURL fileURLWithPath:[tempDirectory.path stringByAppendingPathComponent:@"Doc.mad"]];
+	NSString *uniqueName = [NSString stringWithFormat:@"candidate-%@.sqlite3", [[NSUUID UUID] UUIDString]];
+
+	NSURL *zeroURL = [tempDirectory URLByAppendingPathComponent:uniqueName];
+	[[NSData data] writeToURL:zeroURL atomically:YES];
+	MADSourceTestCredentials *zeroCredentials = [[MADSourceTestCredentials alloc] init];
+	zeroCredentials.database = uniqueName;
+	NSURL *zeroResolved = [MADDatabaseConnectionSqlite3 resolvedDatabaseURLForCredentials:zeroCredentials
+																		   documentURL:documentURL];
+	MAD_PASS(zeroResolved != nil && [zeroResolved.path isEqualToString:zeroURL.path],
+			 "zero-byte candidate resolution keeps the expected fallback path");
+	BOOL exists = NO;
+	BOOL regular = NO;
+	unsigned long long length = 99;
+	MAD_PASS(MADSourceTestInspectPath(zeroURL.path, &exists, &regular, &length) && exists && length == 0,
+			 "path resolution must not delete a zero-byte candidate");
+
+	NSString *largeName = [NSString stringWithFormat:@"large-%@.sqlite3", [[NSUUID UUID] UUIDString]];
+	NSURL *largeURL = [tempDirectory URLByAppendingPathComponent:largeName];
+	if (MADSourceTestCreateSparseFile(largeURL.path, 2147483649ULL)) {
+		MADSourceTestCredentials *largeCredentials = [[MADSourceTestCredentials alloc] init];
+		largeCredentials.database = largeName;
+		NSURL *largeResolved = [MADDatabaseConnectionSqlite3 resolvedDatabaseURLForCredentials:largeCredentials
+																			   documentURL:documentURL];
+		MAD_PASS(largeResolved != nil && [largeResolved.path isEqualToString:largeURL.path],
+				 "path resolution selects an existing >2 GiB source candidate");
+		MAD_PASS(MADSourceTestInspectPath(largeURL.path, &exists, &regular, &length) &&
+				 exists && regular && length == 2147483649ULL,
+				 "path resolution preserves the >2 GiB source candidate");
+	} else {
+		MAD_PASS(0, "the >2 GiB resolver fixture is created");
+	}
 	removeTempDirectory(tempDirectory);
 }
 
@@ -2976,7 +3263,12 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testPrepareAndStepErrorsAreDistinguishedFromSQLiteDone),
 	MAD_TEST(testCheckpointStoreAtURLFoldsTheWal),
 	MAD_TEST(testConnectWithConnectionToMissingFileDoesNotCreateZeroByteFile),
-	MAD_TEST(testConnectWithConnectionRemovesPreExistingZeroByteArtifact),
+	MAD_TEST(testConnectWithConnectionPreservesPreExistingZeroByteFile),
+	MAD_TEST(testConnectWithConnectionPreservesDirectoryAtSourcePath),
+	MAD_TEST(testConnectWithConnectionPreservesInvalidNonEmptySource),
+	MAD_TEST(testConnectWithConnectionPreservesTwoGiBSizeBoundarySources),
+	MAD_TEST(testReadWriteSourceOpenOnMissingPathDoesNotCreateFile),
+	MAD_TEST(testResolvedSourcePathPreservesZeroByteAndLargeCandidates),
 	MAD_TEST(testDecimalCompareScalarIsExactNullSafeAndRejectsMalformedText),
 	MAD_TEST(testExecuteSQLWithParametersBindsExactValues),
 	MAD_TEST(testExecuteSQLWithParametersFiltersRepeatedAndRejectsBadBindings),

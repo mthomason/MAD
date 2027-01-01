@@ -1197,6 +1197,7 @@ $allObjects = New-Object System.Collections.Generic.List[string]
 $hookSensitiveObjects = @(
 	"mad_MADDocumentExecution.obj", "mad_MADOperationRefresh.obj", "mad_MADReceiptV3Writer.obj",
 	"mad_MADPublication.obj", "mad_MADReportFormatter.obj",
+	"sql_MADDatabaseSqlite3.obj", "sql_MADDatabaseConnectionSqlite3.obj",
 	"cli_MADCLIPublication.obj", "cli_MADCLIReportCommands.obj", "cli_MADCLIVerifiedDelivery.obj",
 	"cli_MADCLIServe.obj", "cli_MADCLIParser.obj", "harness_MADVerifiedDeliveryHarness.obj"
 )
@@ -1294,6 +1295,15 @@ $fdFlags = {
 
 $arcFlags = { param($f) return @("-fobjc-arc") }
 
+# The SQLite source-file metadata seam (BUG-112) compiles only into the
+# explicit test-hooks build, exactly like the Linux madsqlite3 target.
+$sqlFlags = {
+	param($f)
+	$flags = @("-fobjc-arc")
+	if ($VerifiedDeliveryHarness) { $flags += "-DMAD_TEST_HOOKS=1" }
+	return $flags
+}
+
 # The driver frameworks expose C headers the Xcode targets keep Public:
 #   <MADTds/sybdb.h> and <MADTds/tds_sysdep_public.h>    (freetds)
 #   <MADTdsClient/MADTdsClient.h>                         (the umbrella above Source/)
@@ -1338,7 +1348,7 @@ $driverIncludeDirs = @($mariadbInclude, $SybdbShimDir, $UmbrellaShimDir, $LibpqS
 Compile-FrameworkSources "MADDataStructures" "ds_" $dsSource (Join-Path $EngineDir "cmake\MADDataStructuresSources.cmake") $dsFlags
 Compile-FrameworkSources "MADFoundation" "fd_" $fdSource (Join-Path $EngineDir "cmake\MADFoundationSources.cmake") $fdFlags
 Compile-FrameworkSources "MADAPI" "api_" $apiSource (Join-Path $EngineDir "cmake\MADAPISources.cmake") $arcFlags
-Compile-FrameworkSources "MADSqlite3" "sql_" $sqlite3Source (Join-Path $EngineDir "cmake\MADSqlite3Sources.cmake") $arcFlags
+Compile-FrameworkSources "MADSqlite3" "sql_" $sqlite3Source (Join-Path $EngineDir "cmake\MADSqlite3Sources.cmake") $sqlFlags
 Compile-FrameworkSources "MADCocoaExtensions" "coco_" $cocoSource (Join-Path $EngineDir "cmake\MADCocoaExtensionsSources.cmake") $arcFlags
 Compile-FrameworkSources "MADFileManager" "fm_" $fmSource (Join-Path $EngineDir "cmake\MADFileManagerSources.cmake") $arcFlags
 # MADBarcodes before MAD: MADPrintPageElementBarcode imports <MADBarcodes/...>.

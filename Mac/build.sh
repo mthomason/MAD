@@ -316,27 +316,31 @@ assemble_cli() {
 
 	local hook_frameworks=""
 	if [[ -n "${test_hook_flags}" ]]; then
-		# The internal receipt-v3 writer and its document-execution hooks are
-		# compiled only into this separate test-hooks framework build.  Shipping
-		# products (built without MAD_TEST_HOOKS) contain no writer API or symbols.
+		# The internal receipt-v3 writer and its document-execution hooks, and the
+		# SQLite source-file metadata seam (BUG-112), are compiled only into this
+		# separate test-hooks framework build.  Shipping products (built without
+		# MAD_TEST_HOOKS) contain no hook API, seam or strings.
 		local hooks_dd="${DERIVED_DATA}-test-hooks"
 		local hooks_products="${hooks_dd}/Build/Products/Debug"
-		echo "==> Building test-only MAD framework (MAD_TEST_HOOKS=1)..."
-		xcodebuild build \
-			-workspace "${REPO_ROOT}/Reports.xcworkspace" \
-			-scheme MAD \
-			-destination 'platform=macOS,arch=arm64' \
-			-derivedDataPath "${hooks_dd}" \
-			GCC_PREPROCESSOR_DEFINITIONS='$(inherited) MAD_TEST_HOOKS=1' \
-			-quiet < /dev/null
+		echo "==> Building test-only MAD and MADSqlite3 frameworks (MAD_TEST_HOOKS=1)..."
+		local hook_scheme
+		for hook_scheme in MAD MADSqlite3; do
+			xcodebuild build \
+				-workspace "${REPO_ROOT}/Reports.xcworkspace" \
+				-scheme "${hook_scheme}" \
+				-destination 'platform=macOS,arch=arm64' \
+				-derivedDataPath "${hooks_dd}" \
+				GCC_PREPROCESSOR_DEFINITIONS='$(inherited) MAD_TEST_HOOKS=1' \
+				-quiet < /dev/null
+		done
 		hook_frameworks="${hooks_products}"
 	fi
 
 	local fw
 	for fw in "${FRAMEWORKS[@]}"; do
 		local source_product="${PRODUCTS}/${fw}.framework"
-		if [[ "${fw}" == "MAD" && -n "${hook_frameworks}" ]]; then
-			source_product="${hook_frameworks}/MAD.framework"
+		if [[ -n "${hook_frameworks}" && ( "${fw}" == "MAD" || "${fw}" == "MADSqlite3" ) ]]; then
+			source_product="${hook_frameworks}/${fw}.framework"
 		fi
 		if [[ ! -d "${source_product}" ]]; then
 			echo "ERROR: Missing ${source_product}. Run ./Mac/build.sh without --no-frameworks first." >&2

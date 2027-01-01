@@ -24,6 +24,10 @@ typedef NS_ENUM(NSInteger, MADDatabaseSqlite3ErrorCode) {
 	MADDatabaseSqlite3ErrorExecuteFailed = 4784,
 	MADDatabaseSqlite3ErrorConnectFailed = 4832,
 	MADDatabaseSqlite3ErrorFileNotFound  = 4833,
+	/// The configured SQLite source path names an existing regular file of zero
+	/// bytes.  The file is user property: it is reported, never removed, and
+	/// its path is not opened as a database.
+	MADDatabaseSqlite3ErrorFileEmpty = 4834,
 	MADDatabaseSqlite3ErrorValueUnrepresentable = 4786,
 	/// A read-only row database's physical size disagrees with its SQLite header
 	/// (for example a truncated file whose missing pages SQLite would zero-fill and
