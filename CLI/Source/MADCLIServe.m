@@ -614,6 +614,7 @@ static NSData *MADCLIServeJSONData(id object) {
 			dataUsingEncoding: NSUTF8StringEncoding];
 }
 
+static void MADCLIServeRunActiveExportCleanup(void);
 #if defined(MAD_TEST_HOOKS)
 /// Test-only response-boundary observation for MADCLIServeExport cleanup
 /// ordering; implemented after MADCLIServeExportCleanup so it can report the
@@ -622,6 +623,12 @@ static void MADCLIServeTestObserveResponse(NSDictionary *response);
 #endif
 
 static void MADCLIServeWrite(id requestID, NSDictionary *response) {
+	// Release every export-owned resource before the first response (success or
+	// error) can be observed.  MADCLIServeExport also runs this guard explicitly
+	// before a successful reply; the guard is idempotent, so this is a no-op
+	// there and covers ordinary error returns, while the strong-local release and
+	// dispatcher exception catch remain exactly-once bounds for every other exit.
+	MADCLIServeRunActiveExportCleanup();
 #if defined(MAD_TEST_HOOKS)
 	MADCLIServeTestObserveResponse(response);
 #endif
@@ -2544,9 +2551,11 @@ static BOOL MADCLIServeExportTestFailOnce(NSString *stage) {
 - (void)run;
 @end
 
-#if defined(MAD_TEST_HOOKS)
-static __unsafe_unretained MADCLIServeExportCleanup *MADCLIServeTestActiveCleanup = nil;
-#endif
+static __unsafe_unretained MADCLIServeExportCleanup *MADCLIServeActiveExportCleanup = nil;
+
+static void MADCLIServeRunActiveExportCleanup(void) {
+	[MADCLIServeActiveExportCleanup run];
+}
 
 @implementation MADCLIServeExportCleanup
 - (void)dealloc {
@@ -2583,9 +2592,7 @@ static __unsafe_unretained MADCLIServeExportCleanup *MADCLIServeTestActiveCleanu
 		}
 	}
 	self.renderDocument = nil;
-#if defined(MAD_TEST_HOOKS)
-	if (MADCLIServeTestActiveCleanup == self) MADCLIServeTestActiveCleanup = nil;
-#endif
+	if (MADCLIServeActiveExportCleanup == self) MADCLIServeActiveExportCleanup = nil;
 }
 @end
 
@@ -2600,7 +2607,7 @@ static void MADCLIServeTestObserveResponse(NSDictionary *response) {
 	if (path == NULL || path[0] == '\0') return;
 	FILE *stream = fopen(path, "a");
 	if (stream == NULL) return;
-	MADCLIServeExportCleanup *cleanup = MADCLIServeTestActiveCleanup;
+	MADCLIServeExportCleanup *cleanup = MADCLIServeActiveExportCleanup;
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	BOOL pending = (cleanup != nil && !cleanup.ran);
 	BOOL binding = (cleanup != nil && cleanup.verifiedBinding != nil && cleanup.verifiedBinding.isActive);
@@ -3125,9 +3132,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	MADReportExportSource *verifiedSource = nil;
 	BOOL verifiedPath = NO;
 	MADCLIServeExportCleanup *exportCleanup = [[MADCLIServeExportCleanup alloc] init];
-#if defined(MAD_TEST_HOOKS)
-	MADCLIServeTestActiveCleanup = exportCleanup;
-#endif
+	MADCLIServeActiveExportCleanup = exportCleanup;
 	exportCleanup.ownerEntry = entry;
 	entry.activeExportCleanup = exportCleanup;
 	exportCleanup.stagedURL = stagedURL;
