@@ -50,6 +50,19 @@ a temporary root. `MADPrivateStorage` derives its supported roots from the same
 resolver (temporary root and cache root; app-group `Cache` remains structurally
 recognized on Apple).
 
+Shared temporary consumers resolve the temporary root through `MADURLFactory`
+rather than GNUstep's `NSTemporaryDirectory()`: `MADQLExecutor` workspaces,
+`MADQLDocumentAuthoring` apply copies, `MADVerifiedResult` snapshots,
+`MADPublicationDirectoryIsUnpublished` session checks, `MADReportExportWriter`
+and `MADReportExporterHTMLFlow` spools, `MADDatabaseConnection` verified-CA
+staging, and the CLI session cache, preview, demo, serve-capture and
+layout-verify paths. GNUstep reads `TEMP`/`TMP` (ignoring `TMPDIR`) and appends
+`GNUstepSecure<uid>` for a non-private base, so an isolated `TMPDIR`-only
+environment produced a path `MADPrivateStorage` refused (`BUG-115`); resolving
+every consumer through the one policy keeps validation and creation in step.
+The Foundation-only `MADCLIRowOutput` unlinked stdout spool and the Apple-only
+PDF preview retain direct `NSTemporaryDirectory()` use.
+
 ## Owned working copies and extraction privacy
 
 `MADTemporaryWorkspace` creates one unique owner-private directory
@@ -87,6 +100,12 @@ child, so archive extraction replacement never replaces the workspace identity:
   manifests; broader Windows customer document/export paths near or beyond
   `MAX_PATH` remain limited and are recorded separately as `BUG-114` (for
   example export staging sibling names near the limit).
+
+A document's portable-store notification handlers observe only its already-open
+store context and never lazy-open the store; `-readFromURL:error:` also closes
+any pre-existing context and cached model before extracting the archive, so a
+pending notification from another context cannot create an empty working-copy
+stub ahead of the extracted definition (`BUG-116`).
 
 Archive extraction ignores archive member modes for protection: extraction
 roots, created directories and staging directories are `0700`, extracted files
