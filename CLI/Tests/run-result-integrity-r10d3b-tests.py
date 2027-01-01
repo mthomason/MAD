@@ -274,6 +274,20 @@ class Mad:
             "TMPDIR": str(home / "tmp"), "TMP": str(home / "tmp"), "TEMP": str(home / "tmp"),
             "NO_COLOR": "1", "MAD_LOCALE": "en",
         })
+        if os.name == "nt":
+            win_home = home.resolve()
+            for sub in ("AppData/Local", "AppData/Roaming", "Library/Caches",
+                        "GNUstep/Library/Caches", "GNUstep/Library/ApplicationSupport", "recovery"):
+                (win_home / sub).mkdir(parents=True, exist_ok=True)
+            drive, tail = os.path.splitdrive(str(win_home))
+            env.update({
+                "HOME": str(win_home), "CFFIXED_USER_HOME": str(win_home),
+                "USERPROFILE": str(win_home), "HOMEDRIVE": drive, "HOMEPATH": tail,
+                "APPDATA": str(win_home / "AppData" / "Roaming"),
+                "LOCALAPPDATA": str(win_home / "AppData" / "Local"),
+                "TMPDIR": str(win_home / "tmp"), "TMP": str(win_home / "tmp"), "TEMP": str(win_home / "tmp"),
+                "MAD_RECOVERY_DIR": str(win_home / "recovery"),
+            })
         if self.messages is not None:
             env["MAD_CLI_MESSAGES"] = str(self.messages)
         return env
