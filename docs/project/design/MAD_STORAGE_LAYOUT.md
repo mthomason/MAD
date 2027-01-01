@@ -166,9 +166,11 @@ guts/StoreContent directories and `store.sqlite` through `MADPrivateStorage`
   - Rename/move uses an exclusive no-replace move inside the file coordinator
     (`renamex_np(RENAME_EXCL)` on Apple, `renameat2(RENAME_NOREPLACE)` with a
     hard-link/unlink fallback on Linux, `MoveFileExW` without the replace flag
-    on Windows). The coordinator destination option is not "replace"; if a
-    filename suggestion is claimed concurrently the next available name is
-    retried.
+    on Windows). On the Linux fallback, cleanup after a failed `unlink(source)`
+    removes the linked destination only when its device/inode still matches
+    the source, so it cannot delete an intervening replacement. The coordinator
+    destination option is not "replace"; if a filename suggestion is claimed
+    concurrently the next available name is retried.
   - The Designer create-document operation saves a brand-new document through
     `MADocument -saveNewDocumentExclusivelyToURL:completionHandler:`, which
     writes the new archive to a unique temporary sibling and publishes it with
