@@ -327,7 +327,6 @@ static BOOL MADMapWindowsPrivateSecurity(HANDLE handle, NSError **error) {
 	}
 	return YES;
 }
-}
 
 static MADMapFileState MADMapWindowsInspectAndRead(NSString *path, NSData **data, NSError **error) {
 	*data = nil;

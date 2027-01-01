@@ -106,10 +106,16 @@ static void testConcurrentHeadlessDocumentsUseDistinctPrivateWorkspaces(void) {
 static void testFailedHeadlessCreateReleasesWorkspaceAndRetryWorks(void) {
 	NSFileManager *manager = [NSFileManager defaultManager];
 	NSURL *isolatedRoot = uniqueTempDirectory(@"mad-workcopy-temp");
-	NSString *oldTemp = captureEnv(@"MAD_TEST_TEMP_ROOT");
-	setEnv(@"MAD_TEST_TEMP_ROOT", isolatedRoot.path);
-
+	// Create the test's own work directory before isolating the platform temp
+	// root, so GNUstep platforms that compute NSTemporaryDirectory from the
+	// environment do not place it inside the workspace root under inspection.
 	NSURL *work = uniqueTempDirectory(@"mad-workcopy-work");
+	NSString *oldTmpdir = captureEnv(@"TMPDIR");
+	NSString *oldTmp = captureEnv(@"TMP");
+	NSString *oldTemp = captureEnv(@"TEMP");
+	setEnv(@"TMPDIR", isolatedRoot.path);
+	setEnv(@"TMP", isolatedRoot.path);
+	setEnv(@"TEMP", isolatedRoot.path);
 	NSURL *documentURL = [work URLByAppendingPathComponent:@"created.mad"];
 	NSURL *missingSource = [work URLByAppendingPathComponent:@"missing.sqlite3"];
 	MADDatabaseConnectionSqlite3 *badConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:missingSource];
@@ -155,7 +161,9 @@ static void testFailedHeadlessCreateReleasesWorkspaceAndRetryWorks(void) {
 	[goodConnection release];
 	[manager removeItemAtPath:work.path error:NULL];
 	[manager removeItemAtPath:isolatedRoot.path error:NULL];
-	setEnv(@"MAD_TEST_TEMP_ROOT", oldTemp);
+	setEnv(@"TMPDIR", oldTmpdir);
+	setEnv(@"TMP", oldTmp);
+	setEnv(@"TEMP", oldTemp);
 }
 
 static void testArchiveExtractionIsOwnerPrivateRegardlessOfMemberModes(void) {

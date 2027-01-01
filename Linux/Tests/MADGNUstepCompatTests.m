@@ -381,9 +381,13 @@ static void testOwnerRightsValidationPolicy(void) {
 	NSFileManager *manager = [NSFileManager defaultManager];
 	MAD_PASS([manager createDirectoryAtPath:root withIntermediateDirectories:NO attributes:nil error:NULL], "fixture root");
 	NSString *oldTemp = nil;
-	const char *rawTemp = getenv("MAD_TEST_TEMP_ROOT");
+	NSString *oldTmp = nil;
+	const char *rawTmp = getenv("TMP");
+	const char *rawTemp = getenv("TEMP");
+	if (rawTmp != NULL) oldTmp = [NSString stringWithUTF8String:rawTmp];
 	if (rawTemp != NULL) oldTemp = [NSString stringWithUTF8String:rawTemp];
-	setenv("MAD_TEST_TEMP_ROOT", root.UTF8String, 1);
+	setenv("TMP", root.UTF8String, 1);
+	setenv("TEMP", root.UTF8String, 1);
 	NSString *user = MADCompatCurrentUserSID();
 	MAD_PASS(user != nil, "the current user SID is available");
 
@@ -473,8 +477,10 @@ static void testOwnerRightsValidationPolicy(void) {
 	}
 	MADWinIdentityFree(&identity);
 
-	if (oldTemp != nil) setenv("MAD_TEST_TEMP_ROOT", oldTemp.UTF8String, 1);
-	else unsetenv("MAD_TEST_TEMP_ROOT");
+	if (oldTmp != nil) setenv("TMP", oldTmp.UTF8String, 1);
+	else unsetenv("TMP");
+	if (oldTemp != nil) setenv("TEMP", oldTemp.UTF8String, 1);
+	else unsetenv("TEMP");
 	[manager removeItemAtPath:root error:NULL];
 }
 #endif

@@ -8,7 +8,9 @@
 #import "MADWindowsSecurity.h"
 
 #if defined(_WIN32)
+#include <errno.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <wchar.h>
 #include <sddl.h>
@@ -156,6 +158,32 @@ BOOL MADWinSidIsAllowedForOwner(PSID sid,
 	return EqualSid(sid, identity->ownerRights) && MADWinOwnerIsAcceptable(verifiedOwner, identity);
 }
 
+wchar_t *MADWinCopyLocalAppDataPath(void) {
+	// SHGetKnownFolderPath(FOLDERID_LocalAppData): {F1B32785-6FBA-4FCF-9D55-7B8E7F157091}.
+	// Declared locally to avoid pulling shobjidl/exdisp COM interfaces into an
+	// Objective-C translation unit; the ABI takes a pointer to the 16-byte GUID.
+	static const struct { uint32_t data1; uint16_t data2; uint16_t data3; uint8_t data4[8]; } localAppData = {
+		0xF1B32785u, 0x6FBAu, 0x4FCFu, { 0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91 }
+	};
+	typedef HRESULT (WINAPI *MADSHGetKnownFolderPathFunction)(const void *, DWORD, HANDLE, PWSTR *);
+	typedef void (WINAPI *MADCoTaskMemFreeFunction)(void *);
+	HMODULE shell = GetModuleHandleW(L"shell32.dll");
+	if (shell == NULL) return NULL;
+	MADSHGetKnownFolderPathFunction getPath = (MADSHGetKnownFolderPathFunction)
+		GetProcAddress(shell, "SHGetKnownFolderPath");
+	HMODULE ole = GetModuleHandleW(L"ole32.dll");
+	MADCoTaskMemFreeFunction freeTask = ole != NULL ? (MADCoTaskMemFreeFunction)
+		GetProcAddress(ole, "CoTaskMemFree") : NULL;
+	if (getPath == NULL || freeTask == NULL) return NULL;
+	PWSTR widePath = NULL;
+	if (FAILED(getPath(&localAppData, 0, NULL, &widePath)) || widePath == NULL) return NULL;
+	size_t length = wcslen(widePath);
+	wchar_t *copy = malloc((length + 1) * sizeof(wchar_t));
+	if (copy != NULL) memcpy(copy, widePath, (length + 1) * sizeof(wchar_t));
+	freeTask(widePath);
+	return copy;
+}
+
 wchar_t *MADWinWidePath(NSString *path) {
 	if (path.length == 0) return NULL;
 	wchar_t *wide = MADCompatPathCopyWideUTF8(path.UTF8String);
@@ -164,6 +192,113 @@ wchar_t *MADWinWidePath(NSString *path) {
 		if (*p == L'/') *p = L'\\';
 	}
 	return wide;
+}
+
+static NSError *MADWinSecurityError(NSString *message, DWORD code) {
+	NSString *detail = message ?: @"The Windows security operation failed.";
+	if (code != 0) detail = [NSString stringWithFormat:@"%@ (Windows error %lu).", detail, (unsigned long)code];
+	return [NSError errorWithDomain: NSPOSIXErrorDomain
+							   code: (NSInteger)(code == ERROR_ALREADY_EXISTS ? EEXIST : code)
+						   userInfo: @{ NSLocalizedDescriptionKey: detail }];
+}
+
+BOOL MADWinCreatePrivateDirectory(NSString *path, NSError **error) {
+	if (path.length == 0) {
+		if (error) *error = MADWinSecurityError(@"The private directory path is empty.", 0);
+		return NO;
+	}
+	MADWinIdentity identity;
+	if (!MADWinIdentityInit(&identity)) {
+		if (error) *error = MADWinSecurityError(@"The current Windows user identity could not be read.", 0);
+		return NO;
+	}
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	DWORD descriptorError = 0;
+	if (!MADWinMakePrivateSecurityDescriptor(&identity, YES, &descriptor, &descriptorError)) {
+		MADWinIdentityFree(&identity);
+		if (error) *error = MADWinSecurityError(@"The private directory access control could not be prepared.", descriptorError);
+		return NO;
+	}
+	SECURITY_ATTRIBUTES attributes;
+	attributes.nLength = sizeof(SECURITY_ATTRIBUTES);
+	attributes.lpSecurityDescriptor = descriptor;
+	attributes.bInheritHandle = FALSE;
+	wchar_t *wide = MADWinWidePath(path);
+	BOOL created = wide != NULL && CreateDirectoryW(wide, &attributes) != 0;
+	DWORD createError = created ? 0 : GetLastError();
+	if (created) {
+		DWORD dirAttributes = GetFileAttributesW(wide);
+		if (dirAttributes == INVALID_FILE_ATTRIBUTES ||
+			(dirAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+			(dirAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+			RemoveDirectoryW(wide);
+			created = NO;
+			createError = ERROR_IO_DEVICE;
+		}
+	}
+	free(wide);
+	LocalFree(descriptor);
+	MADWinIdentityFree(&identity);
+	if (!created) {
+		if (error) *error = MADWinSecurityError(@"The private directory could not be created.", createError);
+		return NO;
+	}
+	return YES;
+}
+
+BOOL MADWinHardenPrivateDirectory(NSString *path, NSError **error) {
+	if (path.length == 0) {
+		if (error) *error = MADWinSecurityError(@"The private directory path is empty.", 0);
+		return NO;
+	}
+	MADWinIdentity identity;
+	if (!MADWinIdentityInit(&identity)) {
+		if (error) *error = MADWinSecurityError(@"The current Windows user identity could not be read.", 0);
+		return NO;
+	}
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	DWORD descriptorError = 0;
+	if (!MADWinMakePrivateSecurityDescriptor(&identity, YES, &descriptor, &descriptorError)) {
+		MADWinIdentityFree(&identity);
+		if (error) *error = MADWinSecurityError(@"The private directory access control could not be prepared.", descriptorError);
+		return NO;
+	}
+	BOOL present = NO, defaulted = NO;
+	PACL dacl = NULL;
+	if (!GetSecurityDescriptorDacl(descriptor, &present, &dacl, &defaulted) || !present || dacl == NULL) {
+		LocalFree(descriptor);
+		MADWinIdentityFree(&identity);
+		if (error) *error = MADWinSecurityError(@"The private directory access control is unavailable.", ERROR_INVALID_ACL);
+		return NO;
+	}
+	wchar_t *wide = MADWinWidePath(path);
+	HANDLE handle = wide != NULL ? CreateFileW(wide, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL) : INVALID_HANDLE_VALUE;
+	free(wide);
+	BOOL ok = NO;
+	DWORD code = 0;
+	if (handle != INVALID_HANDLE_VALUE) {
+		BY_HANDLE_FILE_INFORMATION information;
+		memset(&information, 0, sizeof(information));
+		if (GetFileInformationByHandle(handle, &information) &&
+			(information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+			(information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+			code = SetSecurityInfo(handle, SE_FILE_OBJECT,
+				DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+				NULL, NULL, dacl, NULL);
+			ok = (code == ERROR_SUCCESS);
+		} else {
+			code = ERROR_DIRECTORY;
+		}
+		CloseHandle(handle);
+	} else {
+		code = GetLastError();
+	}
+	LocalFree(descriptor);
+	MADWinIdentityFree(&identity);
+	if (!ok && error) *error = MADWinSecurityError(@"The private directory access control could not be hardened.", code ? code : ERROR_ACCESS_DENIED);
+	return ok;
 }
 
 BOOL MADWinMakePrivateSecurityDescriptor(const MADWinIdentity *identity,

@@ -38,9 +38,6 @@
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
-#include <objbase.h>
-#include <shlobj.h>
-#include <knownfolders.h>
 #include "MADWindowsSecurity.h"
 #else
 #include <fcntl.h>
@@ -76,7 +73,11 @@ static NSString * _Nullable MADURLEnvironmentValue(NSString *name) {
 }
 
 static NSString * _Nullable MADURLTestRoot(NSString *name) {
-#if defined(DEBUG) && DEBUG
+	// Test-only root injection is compiled only into the explicit test-hooks
+	// configuration (MAD_TEST_HOOKS=1); shipping/default builds ignore these
+	// environment variables.  GNUstep itself passes -DDEBUG even to Release
+	// builds, so DEBUG cannot serve as the isolation gate.
+#if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
 	NSString *value = MADURLEnvironmentValue(name);
 	if (value.length > 0 && MADURLAbsolutePath(value)) {
 		return value.stringByStandardizingPath;
@@ -454,18 +455,20 @@ static NSError *MADURLReservationError(NSString *message) {
 	NSString *override = MADURLTestRoot(@"MAD_TEST_CACHE_ROOT");
 	if (override != nil) return [NSURL fileURLWithPath:override isDirectory:YES];
 #if defined(_WIN32)
-	// Windows Known Folder LocalAppData with a MAD-owned namespace.  A
-	// redirected known folder is not assumed safe here: MADPrivateStorage
-	// validates the local volume, persistent ACLs and privacy before use.
-	PWSTR widePath = NULL;
-	NSString *base = nil;
-	if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, NULL, &widePath)) && widePath != NULL) {
-		base = [[NSString alloc] initWithCharacters:widePath length:wcslen(widePath)];
-		CoTaskMemFree(widePath);
-	}
-	if (base.length == 0) {
-		NSString *env = MADURLEnvironmentValue(@"LOCALAPPDATA");
-		if (env.length > 0 && MADURLAbsolutePath(env)) base = env;
+	// Windows LocalAppData with a MAD-owned namespace.  An absolute
+	// LOCALAPPDATA redirection is honoured first (the standard profile
+	// variable normally equals the Known Folder and lets isolated automation
+	// keep its cache out of the user's profile); otherwise use the Known
+	// Folder API.  Neither source is assumed safe: MADPrivateStorage validates
+	// the local volume, persistent ACLs and privacy before use.
+	NSString *base = MADURLEnvironmentValue(@"LOCALAPPDATA");
+	if (base.length == 0 || !MADURLAbsolutePath(base)) {
+		base = nil;
+		wchar_t *widePath = MADWinCopyLocalAppDataPath();
+		if (widePath != NULL) {
+			base = [[NSString alloc] initWithCharacters:widePath length:wcslen(widePath)];
+			free(widePath);
+		}
 	}
 	if (base.length == 0) {
 		NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);

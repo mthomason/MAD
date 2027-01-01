@@ -108,9 +108,6 @@ def main():
     env["TMPDIR"] = isolated_temp
     env["TMP"] = isolated_temp
     env["TEMP"] = isolated_temp
-    # Debug headless builds honour the test-only absolute root override; release
-    # builds use TMPDIR / GetTempPath2W above.
-    env["MAD_TEST_TEMP_ROOT"] = isolated_temp
     env["MAD_RECOVERY_DIR"] = os.path.join(base, "recovery")
 
     # The legacy ~/tmp sentinel is POSIX-only here: on Windows the account's

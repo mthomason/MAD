@@ -32,9 +32,6 @@
 #include <process.h>
 #include <sys/stat.h>
 #include <windows.h>
-#include <objbase.h>
-#include <shlobj.h>
-#include <knownfolders.h>
 #import <MADFoundation/MADWindowsSecurity.h>
 #else
 #include <fcntl.h>
@@ -456,6 +453,97 @@ static BOOL MADRecoveryAbsolutePath(NSString *path) {
 #endif
 }
 
+#if defined(_WIN32)
+static BOOL MADRecoveryWindowsInspectDirectory(NSString *path,
+												BOOL *outOwnerAcceptable,
+												BOOL *outPrivate,
+												NSError **error) {
+	if (outOwnerAcceptable != NULL) *outOwnerAcceptable = NO;
+	if (outPrivate != NULL) *outPrivate = NO;
+	wchar_t *wide = MADWinWidePath(path);
+	HANDLE handle = wide != NULL ? CreateFileW(wide, READ_CONTROL | FILE_READ_ATTRIBUTES,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL) : INVALID_HANDLE_VALUE;
+	free(wide);
+	if (handle == INVALID_HANDLE_VALUE) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory could not be opened safely.");
+		return NO;
+	}
+	PSID owner = NULL;
+	PACL dacl = NULL;
+	PSECURITY_DESCRIPTOR descriptor = NULL;
+	DWORD status = GetSecurityInfo(handle, SE_FILE_OBJECT,
+		OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+		&owner, NULL, &dacl, NULL, &descriptor);
+	BY_HANDLE_FILE_INFORMATION information;
+	memset(&information, 0, sizeof(information));
+	BOOL gotInfo = GetFileInformationByHandle(handle, &information);
+	SECURITY_DESCRIPTOR_CONTROL control = 0;
+	DWORD revision = 0;
+	BOOL controlOK = descriptor != NULL && GetSecurityDescriptorControl(descriptor, &control, &revision);
+	CloseHandle(handle);
+	BOOL realDirectory = gotInfo &&
+		(information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+		(information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+	if (status != ERROR_SUCCESS || !realDirectory) {
+		if (descriptor != NULL) LocalFree(descriptor);
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory is not a real directory owned by the current user.");
+		return NO;
+	}
+	MADWinIdentity identity;
+	BOOL identityReady = MADWinIdentityInit(&identity);
+	BOOL ownerOK = owner != NULL && identityReady && MADWinOwnerIsAcceptable(owner, &identity);
+	BOOL privateOK = ownerOK && dacl != NULL && controlOK &&
+		(control & SE_DACL_PROTECTED) != 0;
+	if (privateOK) {
+		privateOK = MADWinVisitDacl(dacl, ^BOOL(ACE_HEADER *header, PSID sid, ACCESS_MASK mask) {
+			(void)mask;
+			if (header->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+				if (MADWinSidIsAllowedForOwner(sid, owner, &identity, YES)) return YES;
+				// CREATOR OWNER (S-1-3-0) is the inherit-only placeholder older
+				// Windows profiles leave on user-owned directories; it names the
+				// verified owner accepted by the existing ownership policy.
+				return IsWellKnownSid(sid, WinCreatorOwnerSid) && MADWinOwnerIsAcceptable(owner, &identity);
+			}
+			if (header->AceType == ACCESS_DENIED_ACE_TYPE) return sid != NULL;
+			return NO;
+		});
+	}
+	if (identityReady) MADWinIdentityFree(&identity);
+	if (descriptor != NULL) LocalFree(descriptor);
+	if (outOwnerAcceptable != NULL) *outOwnerAcceptable = ownerOK;
+	if (outPrivate != NULL) *outPrivate = privateOK;
+	return YES;
+}
+
+static BOOL MADRecoveryWindowsEnsureDirectoryPrivate(NSString *path, NSError **error) {
+	BOOL ownerOK = NO;
+	BOOL privateOK = NO;
+	if (!MADRecoveryWindowsInspectDirectory(path, &ownerOK, &privateOK, error)) return NO;
+	if (!ownerOK) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory is owned by another account; it was left unchanged.");
+		return NO;
+	}
+	if (privateOK) return YES;
+	NSError *hardenError = nil;
+	if (!MADWinHardenPrivateDirectory(path, &hardenError)) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			hardenError.localizedDescription ?: @"The recovery directory could not be made owner-private.");
+		return NO;
+	}
+	if (!MADRecoveryWindowsInspectDirectory(path, &ownerOK, &privateOK, error)) return NO;
+	if (!ownerOK || !privateOK) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory is not owner-private; it was left unchanged.");
+		return NO;
+	}
+	return YES;
+}
+#endif
+
 + (instancetype)defaultStore {
 	// Tests, the serve process and embedders may isolate recovery storage.  The
 	// override is a directory the caller owns; it never changes what a document
@@ -469,10 +557,10 @@ static BOOL MADRecoveryAbsolutePath(NSString *path) {
 	// tree exists only at the legacy %LOCALAPPDATA% spelling (a redirected or
 	// environment-only profile), keep discovering it rather than stranding it.
 	NSString *known = nil;
-	PWSTR widePath = NULL;
-	if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, NULL, &widePath)) && widePath != NULL) {
+	wchar_t *widePath = MADWinCopyLocalAppDataPath();
+	if (widePath != NULL) {
 		known = [[NSString alloc] initWithCharacters:widePath length:wcslen(widePath)];
-		CoTaskMemFree(widePath);
+		free(widePath);
 	}
 	NSString *legacy = MADRecoveryEnvironment(@"LOCALAPPDATA");
 	if (legacy.length > 0 && !MADRecoveryAbsolutePath(legacy)) legacy = nil;
@@ -614,56 +702,8 @@ static BOOL MADRecoveryAbsolutePath(NSString *path) {
 		}
 		MADWinIdentityFree(&identity);
 	}
-	HANDLE handle = CreateFileW(wideTarget, READ_CONTROL | FILE_READ_ATTRIBUTES,
-		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
 	free(wideTarget);
-	if (handle == INVALID_HANDLE_VALUE) {
-		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
-			@"The recovery directory could not be opened safely.");
-		return NO;
-	}
-	PSID owner = NULL;
-	PACL dacl = NULL;
-	PSECURITY_DESCRIPTOR descriptor = NULL;
-	DWORD status = GetSecurityInfo(handle, SE_FILE_OBJECT,
-		OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-		&owner, NULL, &dacl, NULL, &descriptor);
-	BY_HANDLE_FILE_INFORMATION information;
-	BOOL isDirectory = GetFileInformationByHandle(handle, &information) &&
-		(information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
-		(information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
-	CloseHandle(handle);
-	BOOL ok = status == ERROR_SUCCESS && isDirectory && dacl != NULL;
-	MADWinIdentity identity;
-	if (!ok || !MADWinIdentityInit(&identity)) {
-		if (descriptor != NULL) LocalFree(descriptor);
-		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
-			@"The recovery directory could not be validated.");
-		return NO;
-	}
-	if (!MADWinOwnerIsAcceptable(owner, &identity)) ok = NO;
-	if (ok) {
-		ok = MADWinVisitDacl(dacl, ^BOOL(ACE_HEADER *header, PSID sid, ACCESS_MASK mask) {
-			(void)mask;
-			if (header->AceType == ACCESS_ALLOWED_ACE_TYPE) {
-				if (MADWinSidIsAllowedForOwner(sid, owner, &identity, YES)) return YES;
-				// CREATOR OWNER (S-1-3-0) is the inherit-only placeholder older
-				// Windows profiles leave on user-owned directories; it names the
-				// verified owner accepted by the existing ownership policy, not a foreign principal.
-				return IsWellKnownSid(sid, WinCreatorOwnerSid) && MADWinOwnerIsCurrentUser(owner, &identity);
-			}
-			if (header->AceType == ACCESS_DENIED_ACE_TYPE) return sid != NULL;
-			return NO;
-		});
-	}
-	MADWinIdentityFree(&identity);
-	if (descriptor != NULL) LocalFree(descriptor);
-	if (!ok) {
-		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
-			@"The recovery directory is not owner-private; it was left unchanged.");
-		return NO;
-	}
+	if (!MADRecoveryWindowsEnsureDirectoryPrivate(path, error)) return NO;
 	return [self hardenChildDirectoriesOfURL:url error:error];
 #else
 	struct stat information;

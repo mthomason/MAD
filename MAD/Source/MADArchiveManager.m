@@ -18,6 +18,7 @@
 #endif
 #if defined(_WIN32)
 #import <windows.h>
+#import <MADFoundation/MADWindowsSecurity.h>
 #endif
 #import <MADFoundation/madlog.h>
 #import <MADFoundation/MADDataType.h>
@@ -210,8 +211,13 @@ static BOOL MADPrepareDirectory(NSString *directory, NSMutableArray<NSString *> 
 	}
 	for (NSString *path in missing) {
 		NSError *createError = nil;
-		if (![manager createDirectoryAtPath: path withIntermediateDirectories: NO
-								 attributes: nil error: &createError]) {
+#if defined(_WIN32)
+		BOOL createdOK = MADWinCreatePrivateDirectory(path, &createError);
+#else
+		BOOL createdOK = [manager createDirectoryAtPath: path withIntermediateDirectories: NO
+											  attributes: nil error: &createError];
+#endif
+		if (!createdOK) {
 			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 				[NSString stringWithFormat: @"Could not create '%@': %@", path,
 					createError.localizedDescription ?: @"unknown error"], createError);
@@ -241,19 +247,21 @@ static BOOL MADMakeStagingDirectory(NSString *parent, NSString **outPath,
 		NSString *path = MADUniqueSiblingPath(parent, @".mex-");
 		if (path == nil) break;
 		NSError *createError = nil;
-#if !defined(_WIN32)
-		NSDictionary *privateAttributes = @{ NSFilePosixPermissions: @0700 };
-#else
-		NSDictionary *privateAttributes = nil;
-#endif
-		if ([manager createDirectoryAtPath: path withIntermediateDirectories: NO
-								attributes: privateAttributes error: &createError]) {
-#if !defined(_WIN32)
-			(void)chmod(path.fileSystemRepresentation, 0700);
-#endif
+#if defined(_WIN32)
+		BOOL createdOK = MADWinCreatePrivateDirectory(path, &createError);
+		if (createdOK) {
 			if (outPath) *outPath = path;
 			return YES;
 		}
+#else
+		NSDictionary *privateAttributes = @{ NSFilePosixPermissions: @0700 };
+		if ([manager createDirectoryAtPath: path withIntermediateDirectories: NO
+								attributes: privateAttributes error: &createError]) {
+			(void)chmod(path.fileSystemRepresentation, 0700);
+			if (outPath) *outPath = path;
+			return YES;
+		}
+#endif
 		if (![manager fileExistsAtPath: path]) {
 			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 				[NSString stringWithFormat: @"Could not create the private staging directory in '%@': %@",
@@ -370,13 +378,14 @@ static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPat
 		}
 		if (child.isDirectory) {
 			NSError *createError = nil;
-#if !defined(_WIN32)
-			NSDictionary *privateAttributes = @{ NSFilePosixPermissions: @0700 };
+#if defined(_WIN32)
+			BOOL createdDir = MADWinCreatePrivateDirectory(targetPath, &createError);
 #else
-			NSDictionary *privateAttributes = nil;
+			NSDictionary *privateAttributes = @{ NSFilePosixPermissions: @0700 };
+			BOOL createdDir = [manager createDirectoryAtPath: targetPath withIntermediateDirectories: NO
+												  attributes: privateAttributes error: &createError];
 #endif
-			if (![manager createDirectoryAtPath: targetPath withIntermediateDirectories: NO
-									 attributes: privateAttributes error: &createError]) {
+			if (!createdDir) {
 				MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 					[NSString stringWithFormat: @"Could not create '%@': %@", targetPath,
 						createError.localizedDescription ?: @"unknown error"], createError);

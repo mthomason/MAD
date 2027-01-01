@@ -16,7 +16,7 @@ fails.
 | Purpose | Apple | Linux | Windows |
 |---|---|---|---|
 | Temporary root | `NSTemporaryDirectory()` | absolute existing `TMPDIR`, else GNUstep `NSTemporaryDirectory()`, else `/tmp` | `GetTempPath2W` (via `GetProcAddress`, fallback `GetTempPathW`), then absolute `TEMP`/`TMP` |
-| Derived cache root | per-user `NSCachesDirectory` (app-group `Cache` only for group callers) | absolute `XDG_CACHE_HOME/mad`, else `~/.cache/mad` | Known Folder `LocalAppData` + `MAD\Cache` (`SHGetKnownFolderPath`; env fallback) |
+| Derived cache root | per-user `NSCachesDirectory` (app-group `Cache` only for group callers) | absolute `XDG_CACHE_HOME/mad`, else `~/.cache/mad` | `LocalAppData` + `MAD\Cache` (absolute `LOCALAPPDATA` redirect when set, else Known Folder `LocalAppData`; privacy validation applies) |
 | Recovery root (unchanged discovery) | Application Support/MAD Designer/Recovery | absolute `XDG_STATE_HOME/mad/recovery`, else `~/.local/state/mad/recovery` | Known Folder `LocalAppData`/MAD Designer/Recovery; a legacy `%LOCALAPPDATA%` session tree is still discovered when it is the only one present |
 | Credentials | unchanged platform locations | unchanged `XDG_CONFIG_HOME`/`~/.config/mad` | unchanged |
 
@@ -25,8 +25,12 @@ working copies are abandoned and left untouched: no migration, adoption,
 cleanup or bulk deletion is performed. A clean cache miss is first-use behavior
 with explicit Refresh; successful zero-row results persist normally.
 
-Debug/test builds accept absolute `MAD_TEST_TEMP_ROOT` and `MAD_TEST_CACHE_ROOT`
-overrides for isolated tests; release builds ignore them. The temporary-root
+Tests isolate home/temp/cache roots through the standard platform
+environment (`HOME`/`TMPDIR`/`XDG_CACHE_HOME` on Linux, `TMP`/`TEMP`/
+`LOCALAPPDATA` on Windows). An explicit test-hooks build (`MAD_TEST_HOOKS=1`)
+additionally accepts absolute `MAD_TEST_TEMP_ROOT` and `MAD_TEST_CACHE_ROOT`
+overrides; default and shipping builds compile them out and ignore those
+variables (verified by `MADURLFactoryTests`). The temporary-root
 predicate is `MADURLFactory -isPathUnderTemporaryRoot:` (exposed to cache
 consumers as `MADPrivateStorage +isCallerTemporaryPath:`); `~/tmp` is no longer
 a temporary root. `MADPrivateStorage` derives its supported roots from the same

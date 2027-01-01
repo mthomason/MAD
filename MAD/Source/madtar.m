@@ -28,6 +28,7 @@
 #import <direct.h>
 #import <io.h>
 #import <windows.h>
+#import <MADFoundation/MADWindowsSecurity.h>
 #endif
 
 #import "archive.h"
@@ -366,10 +367,12 @@ static BOOL MADArchivePathIsSymlink(NSFileManager *manager, NSString *path) {
 /// children inherit the private workspace DACL from their parent).
 static BOOL MADArchiveCreatePrivateDirectory(NSString *path, NSError **error) {
 #if defined(_WIN32)
-	return [[NSFileManager defaultManager] createDirectoryAtPath: path
-									 withIntermediateDirectories: NO
-													  attributes: nil
-														   error: error];
+	NSError *createError = nil;
+	if (!MADWinCreatePrivateDirectory(path, &createError)) {
+		if (error) *error = createError;
+		return NO;
+	}
+	return YES;
 #else
 	if (![[NSFileManager defaultManager] createDirectoryAtPath: path
 									withIntermediateDirectories: NO

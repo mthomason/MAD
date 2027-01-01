@@ -35,6 +35,9 @@ function(mad_add_framework library sources_var)
 		${${sources_var}})
 	target_include_directories(${library} PUBLIC "${SHIM_DIR}" PRIVATE ${MAD_COMPAT_INCLUDE_DIRS})
 	target_compile_definitions(${library} PRIVATE $<$<CONFIG:Debug>:DEBUG=1>)
+	if (MAD_TEST_HOOKS)
+		target_compile_definitions(${library} PRIVATE MAD_TEST_HOOKS=1)
+	endif()
 	target_compile_options(${library} PRIVATE
 		-Wall
 		$<$<COMPILE_LANGUAGE:OBJC,OBJCXX>:-fobjc-arc>

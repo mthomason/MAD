@@ -20,6 +20,7 @@
 #import <Foundation/Foundation.h>
 #include <windows.h>
 #include <aclapi.h>
+#include <accctrl.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -83,6 +84,21 @@ BOOL MADWinSidIsAllowedForOwner(PSID _Nullable sid,
 /// Converts a UTF-8 path to a newly allocated wide string with '/' normalized
 /// to '\'.  The caller frees the result.
 wchar_t * _Nullable MADWinWidePath(NSString *path);
+
+/// Copies the Windows LocalAppData Known Folder path to a newly malloc'd wide
+/// string (free with free()), or NULL when the Known Folder is unavailable.
+/// Uses the documented FOLDERID_LocalAppData GUID directly so the Shell COM
+/// headers are not pulled into Objective-C translation units.
+wchar_t * _Nullable MADWinCopyLocalAppDataPath(void);
+
+/// Creates a new directory with the owner-private protected security
+/// descriptor below.  Fails if the path already exists or cannot be created.
+BOOL MADWinCreatePrivateDirectory(NSString *path, NSError * _Nullable * _Nullable error);
+
+/// Replaces an existing directory's DACL with the protected owner-private DACL
+/// (owner unchanged), for hardening recovery directories without stranding
+/// their contents.  Refuses reparse points and non-directories.
+BOOL MADWinHardenPrivateDirectory(NSString *path, NSError * _Nullable * _Nullable error);
 
 /// Creates an owner-private security descriptor (owner/group = the current
 /// user; protected DACL granting only the current user, SYSTEM and

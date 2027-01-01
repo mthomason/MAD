@@ -45,12 +45,24 @@ static NSURL *makeTempRoot(void) {
 
 static void testCreatePrivateAndRelinquish(void) {
 	NSURL *root = makeTempRoot();
-	NSString *old = captureEnv(@"MAD_TEST_TEMP_ROOT");
-	setEnv(@"MAD_TEST_TEMP_ROOT", root.path);
+	NSString *oldTmpdir = captureEnv(@"TMPDIR");
+	NSString *oldTmp = captureEnv(@"TMP");
+	NSString *oldTemp = captureEnv(@"TEMP");
+	setEnv(@"TMPDIR", root.path);
+	setEnv(@"TMP", root.path);
+	setEnv(@"TEMP", root.path);
 	NSError *error = nil;
 	MADTemporaryWorkspace *workspace = [MADTemporaryWorkspace workspaceWithPurpose:@"Test Purpose" error:&error];
 	MAD_PASS(workspace != nil, "a workspace is created: %s", [[error description] UTF8String]);
+#if defined(_WIN32)
+	NSString *workspaceCompare = [workspace.URL.path stringByReplacingOccurrencesOfString:@"\\" withString:@"/"].lowercaseString;
+	NSString *rootCompare = [root.path stringByReplacingOccurrencesOfString:@"\\" withString:@"/"].lowercaseString;
+	MAD_PASS([workspaceCompare hasPrefix:rootCompare],
+			 "the workspace lives under the injected temporary root (%s vs %s)",
+			 workspace.URL.path.UTF8String, root.path.UTF8String);
+#else
 	MAD_PASS([workspace.URL.path hasPrefix:root.path], "the workspace lives under the injected temporary root");
+#endif
 	MAD_PASS([workspace.URL.lastPathComponent hasPrefix:@"mad-test-purpose-"], "the name carries the sanitized purpose");
 	MAD_PASS_EQUAL(workspace.purpose, @"test-purpose", "the sanitized purpose is reported");
 	MAD_PASS(workspace.isOwnedAndPresent, "the workspace is owned and present");
@@ -72,14 +84,20 @@ static void testCreatePrivateAndRelinquish(void) {
 	MAD_PASS([[NSFileManager defaultManager] fileExistsAtPath:root.path], "the temporary root is preserved");
 	MAD_PASS([workspace relinquishWithError:NULL], "a second relinquish is an idempotent no-op");
 	MAD_PASS(!workspace.isOwnedAndPresent, "the workspace is no longer owned after relinquish");
-	setEnv(@"MAD_TEST_TEMP_ROOT", old);
+	setEnv(@"TMPDIR", oldTmpdir);
+	setEnv(@"TMP", oldTmp);
+	setEnv(@"TEMP", oldTemp);
 	[[NSFileManager defaultManager] removeItemAtPath:root.path error:NULL];
 }
 
 static void testUniqueWorkspacesAndInvalidPurpose(void) {
 	NSURL *root = makeTempRoot();
-	NSString *old = captureEnv(@"MAD_TEST_TEMP_ROOT");
-	setEnv(@"MAD_TEST_TEMP_ROOT", root.path);
+	NSString *oldTmpdir = captureEnv(@"TMPDIR");
+	NSString *oldTmp = captureEnv(@"TMP");
+	NSString *oldTemp = captureEnv(@"TEMP");
+	setEnv(@"TMPDIR", root.path);
+	setEnv(@"TMP", root.path);
+	setEnv(@"TEMP", root.path);
 	MADTemporaryWorkspace *first = [MADTemporaryWorkspace workspaceWithPurpose:@"one" error:NULL];
 	MADTemporaryWorkspace *second = [MADTemporaryWorkspace workspaceWithPurpose:@"one" error:NULL];
 	MAD_PASS(first != nil && second != nil, "two workspaces are created");
@@ -90,14 +108,20 @@ static void testUniqueWorkspacesAndInvalidPurpose(void) {
 			 "the refusal reports the workspace error domain");
 	[first relinquishWithError:NULL];
 	[second relinquishWithError:NULL];
-	setEnv(@"MAD_TEST_TEMP_ROOT", old);
+	setEnv(@"TMPDIR", oldTmpdir);
+	setEnv(@"TMP", oldTmp);
+	setEnv(@"TEMP", oldTemp);
 	[[NSFileManager defaultManager] removeItemAtPath:root.path error:NULL];
 }
 
 static void testClearContentsKeepsPrivateRoot(void) {
 	NSURL *root = makeTempRoot();
-	NSString *old = captureEnv(@"MAD_TEST_TEMP_ROOT");
-	setEnv(@"MAD_TEST_TEMP_ROOT", root.path);
+	NSString *oldTmpdir = captureEnv(@"TMPDIR");
+	NSString *oldTmp = captureEnv(@"TMP");
+	NSString *oldTemp = captureEnv(@"TEMP");
+	setEnv(@"TMPDIR", root.path);
+	setEnv(@"TMP", root.path);
+	setEnv(@"TEMP", root.path);
 	MADTemporaryWorkspace *workspace = [MADTemporaryWorkspace workspaceWithPurpose:@"reset" error:NULL];
 	NSURL *childDirectory = [workspace.URL URLByAppendingPathComponent:@"StoreContent" isDirectory:YES];
 	MAD_PASS([[NSFileManager defaultManager] createDirectoryAtURL:childDirectory
@@ -113,14 +137,20 @@ static void testClearContentsKeepsPrivateRoot(void) {
 	NSArray *children = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:workspace.URL.path error:NULL];
 	MAD_PASS(children.count == 0, "the contents are gone");
 	MAD_PASS([workspace relinquishWithError:NULL], "the cleared workspace relinquishes");
-	setEnv(@"MAD_TEST_TEMP_ROOT", old);
+	setEnv(@"TMPDIR", oldTmpdir);
+	setEnv(@"TMP", oldTmp);
+	setEnv(@"TEMP", oldTemp);
 	[[NSFileManager defaultManager] removeItemAtPath:root.path error:NULL];
 }
 
 static void testRelinquishRefusesSubstitutedDirectory(void) {
 	NSURL *root = makeTempRoot();
-	NSString *old = captureEnv(@"MAD_TEST_TEMP_ROOT");
-	setEnv(@"MAD_TEST_TEMP_ROOT", root.path);
+	NSString *oldTmpdir = captureEnv(@"TMPDIR");
+	NSString *oldTmp = captureEnv(@"TMP");
+	NSString *oldTemp = captureEnv(@"TEMP");
+	setEnv(@"TMPDIR", root.path);
+	setEnv(@"TMP", root.path);
+	setEnv(@"TEMP", root.path);
 	MADTemporaryWorkspace *workspace = [MADTemporaryWorkspace workspaceWithPurpose:@"substitute" error:NULL];
 	NSURL *original = workspace.URL;
 	NSURL *moved = [root URLByAppendingPathComponent:[original.lastPathComponent stringByAppendingString:@".ours"]];
@@ -138,14 +168,20 @@ static void testRelinquishRefusesSubstitutedDirectory(void) {
 	MAD_PASS([manager fileExistsAtPath:moved.path], "the original directory is not deleted");
 	[manager removeItemAtURL:original error:NULL];
 	[manager removeItemAtURL:moved error:NULL];
-	setEnv(@"MAD_TEST_TEMP_ROOT", old);
+	setEnv(@"TMPDIR", oldTmpdir);
+	setEnv(@"TMP", oldTmp);
+	setEnv(@"TEMP", oldTemp);
 	[[NSFileManager defaultManager] removeItemAtPath:root.path error:NULL];
 }
 
 static void testEnsureRecreatesRemovedWorkspacePrivately(void) {
 	NSURL *root = makeTempRoot();
-	NSString *old = captureEnv(@"MAD_TEST_TEMP_ROOT");
-	setEnv(@"MAD_TEST_TEMP_ROOT", root.path);
+	NSString *oldTmpdir = captureEnv(@"TMPDIR");
+	NSString *oldTmp = captureEnv(@"TMP");
+	NSString *oldTemp = captureEnv(@"TEMP");
+	setEnv(@"TMPDIR", root.path);
+	setEnv(@"TMP", root.path);
+	setEnv(@"TEMP", root.path);
 	MADTemporaryWorkspace *workspace = [MADTemporaryWorkspace workspaceWithPurpose:@"ensure" error:NULL];
 	NSFileManager *manager = [NSFileManager defaultManager];
 	MAD_PASS([manager removeItemAtURL:workspace.URL error:NULL], "the workspace directory is removed externally");
@@ -155,7 +191,9 @@ static void testEnsureRecreatesRemovedWorkspacePrivately(void) {
 	MAD_PASS(workspace.isOwnedAndPresent, "the recreated directory is owned");
 	MAD_PASS([MADPrivateStorage managedDirectoryIsPrivateAtURL:workspace.URL], "the recreated directory is private");
 	MAD_PASS([workspace relinquishWithError:NULL], "the recreated workspace relinquishes");
-	setEnv(@"MAD_TEST_TEMP_ROOT", old);
+	setEnv(@"TMPDIR", oldTmpdir);
+	setEnv(@"TMP", oldTmp);
+	setEnv(@"TEMP", oldTemp);
 	[[NSFileManager defaultManager] removeItemAtPath:root.path error:NULL];
 }
 

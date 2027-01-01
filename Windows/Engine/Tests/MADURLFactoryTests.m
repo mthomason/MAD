@@ -120,27 +120,46 @@ static void testLinuxEnvironmentRoots(void) {
 #endif
 }
 
-static void testCacheRootOverrideIsPureAndPreparable(void) {
+static NSURL *platformCacheRootForBase(NSURL *base) {
+#if defined(_WIN32)
+	return [[base URLByAppendingPathComponent:@"MAD" isDirectory:YES] URLByAppendingPathComponent:@"Cache" isDirectory:YES];
+#else
+	return [base URLByAppendingPathComponent:@"mad" isDirectory:YES];
+#endif
+}
+
+static void testPlatformCacheRootIsPureAndPreparable(void) {
 	NSURL *root = scratchDirectory();
-	NSURL *oldCache = [MADURLFactory newURLForLocalCacheDirectory];
-	NSString *original = captureEnv(@"MAD_TEST_CACHE_ROOT");
-	setEnv(@"MAD_TEST_CACHE_ROOT", root.path);
+#if defined(_WIN32)
+	NSString *original = captureEnv(@"LOCALAPPDATA");
+	setEnv(@"LOCALAPPDATA", root.path);
+#else
+	NSString *original = captureEnv(@"XDG_CACHE_HOME");
+	setEnv(@"XDG_CACHE_HOME", root.path);
+#endif
+	NSURL *expected = platformCacheRootForBase(root);
 	NSURL *cache = [MADURLFactory newURLForLocalCacheDirectory];
-	MAD_PASS_EQUAL(cache.path.stringByStandardizingPath, root.path.stringByStandardizingPath, "the injected cache root");
+	MAD_PASS_EQUAL(cache.path.stringByStandardizingPath, expected.path.stringByStandardizingPath,
+				   "the cache root follows the isolated platform environment");
 	NSURL *named = [MADURLFactory newURLForLocalCacheDirectoryNamed:@"MADURLFactoryTests-pure"];
-	MAD_PASS_EQUAL(named.URLByDeletingLastPathComponent.path, cache.path, "the named leaf sits under the injected root");
+	MAD_PASS_EQUAL(named.URLByDeletingLastPathComponent.path.stringByStandardizingPath,
+				   cache.path.stringByStandardizingPath, "the named leaf sits under the platform cache root");
 	MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:named.path],
 			 "location lookup creates nothing");
 	NSError *error = nil;
 	MAD_PASS([MADPrivateStorage prepareManagedDirectoryAtURL:named createIfMissing:YES error:&error],
 			 "the caller prepares the location explicitly: %s", [[error description] UTF8String]);
 	MAD_PASS([MADPrivateStorage managedDirectoryIsPrivateAtURL:named], "the prepared namespace is owner-private");
+#if !defined(_WIN32)
 	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:named.path error:NULL];
 	MAD_PASS(([attributes[NSFilePosixPermissions] unsignedShortValue] & 0077) == 0,
 			 "the prepared leaf has no group/other bits");
-	[[NSFileManager defaultManager] removeItemAtPath:root.path error:NULL];
-	setEnv(@"MAD_TEST_CACHE_ROOT", original);
-	(void)oldCache;
+#endif
+#if defined(_WIN32)
+	setEnv(@"LOCALAPPDATA", original);
+#else
+	setEnv(@"XDG_CACHE_HOME", original);
+#endif
 	[[NSFileManager defaultManager] removeItemAtPath:root.path error:NULL];
 }
 
@@ -321,24 +340,78 @@ static void testTemporaryRootPredicate(void) {
 	MAD_PASS(![MADURLFactory isPathUnderTemporaryRoot:@"/"], "the root path does not match");
 }
 
-static void testTemporaryRootOverrideIsTestOnly(void) {
+static void testTemporaryRootEnvIsolation(void) {
 	NSURL *root = scratchDirectory();
-	NSString *original = captureEnv(@"MAD_TEST_TEMP_ROOT");
-	setEnv(@"MAD_TEST_TEMP_ROOT", root.path);
+	NSString *oldTmpdir = captureEnv(@"TMPDIR");
+	NSString *oldTmp = captureEnv(@"TMP");
+	NSString *oldTemp = captureEnv(@"TEMP");
+	setEnv(@"TMPDIR", root.path);
+	setEnv(@"TMP", root.path);
+	setEnv(@"TEMP", root.path);
 	NSURL *temporary = [MADURLFactory newURLLocalTemporaryDirectory];
 	MAD_PASS_EQUAL(temporary.path.stringByStandardizingPath, root.path.stringByStandardizingPath,
-				   "the injected temporary root is used");
+				   "the isolated platform temporary root is used");
 	MAD_PASS([MADURLFactory isPathUnderTemporaryRoot:[root.path stringByAppendingPathComponent:@"child"]],
-			 "the predicate follows the injected root");
-	setEnv(@"MAD_TEST_TEMP_ROOT", original);
+			 "the predicate follows the isolated root");
+	setEnv(@"TMPDIR", oldTmpdir);
+	setEnv(@"TMP", oldTmp);
+	setEnv(@"TEMP", oldTemp);
 	[[NSFileManager defaultManager] removeItemAtPath:root.path error:NULL];
+}
+
+static void testTestOnlyRootOverridesAreHookGated(void) {
+	NSURL *platformRoot = scratchDirectory();
+	NSURL *overrideRoot = scratchDirectory();
+	NSString *oldTmpdir = captureEnv(@"TMPDIR");
+	NSString *oldTmp = captureEnv(@"TMP");
+	NSString *oldTemp = captureEnv(@"TEMP");
+	NSString *oldTempOverride = captureEnv(@"MAD_TEST_TEMP_ROOT");
+	NSString *oldCacheOverride = captureEnv(@"MAD_TEST_CACHE_ROOT");
+#if defined(_WIN32)
+	NSString *oldPlatformCache = captureEnv(@"LOCALAPPDATA");
+	setEnv(@"LOCALAPPDATA", platformRoot.path);
+#else
+	NSString *oldPlatformCache = captureEnv(@"XDG_CACHE_HOME");
+	setEnv(@"XDG_CACHE_HOME", platformRoot.path);
+#endif
+	setEnv(@"TMPDIR", platformRoot.path);
+	setEnv(@"TMP", platformRoot.path);
+	setEnv(@"TEMP", platformRoot.path);
+	setEnv(@"MAD_TEST_TEMP_ROOT", overrideRoot.path);
+	setEnv(@"MAD_TEST_CACHE_ROOT", overrideRoot.path);
+	NSURL *temporary = [MADURLFactory newURLLocalTemporaryDirectory];
+	NSURL *cache = [MADURLFactory newURLForLocalCacheDirectory];
+	NSURL *platformCache = platformCacheRootForBase(platformRoot);
+#if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
+	MAD_PASS_EQUAL(temporary.path.stringByStandardizingPath, overrideRoot.path.stringByStandardizingPath,
+				   "the test-hooks build honors MAD_TEST_TEMP_ROOT");
+	MAD_PASS_EQUAL(cache.path.stringByStandardizingPath, overrideRoot.path.stringByStandardizingPath,
+				   "the test-hooks build honors MAD_TEST_CACHE_ROOT");
+#else
+	MAD_PASS_EQUAL(temporary.path.stringByStandardizingPath, platformRoot.path.stringByStandardizingPath,
+				   "the default build ignores MAD_TEST_TEMP_ROOT");
+	MAD_PASS_EQUAL(cache.path.stringByStandardizingPath, platformCache.path.stringByStandardizingPath,
+				   "the default build ignores MAD_TEST_CACHE_ROOT");
+#endif
+	setEnv(@"TMPDIR", oldTmpdir);
+	setEnv(@"TMP", oldTmp);
+	setEnv(@"TEMP", oldTemp);
+#if defined(_WIN32)
+	setEnv(@"LOCALAPPDATA", oldPlatformCache);
+#else
+	setEnv(@"XDG_CACHE_HOME", oldPlatformCache);
+#endif
+	setEnv(@"MAD_TEST_TEMP_ROOT", oldTempOverride);
+	setEnv(@"MAD_TEST_CACHE_ROOT", oldCacheOverride);
+	[[NSFileManager defaultManager] removeItemAtPath:platformRoot.path error:NULL];
+	[[NSFileManager defaultManager] removeItemAtPath:overrideRoot.path error:NULL];
 }
 
 MAD_TEST_MAIN("MADURLFactoryTests",
 	MAD_TEST(testLocalTemporaryDirectoryUsesPlatformTemp),
 	MAD_TEST(testLocalCacheDirectoryIsPlatformPolicy),
 	MAD_TEST(testLinuxEnvironmentRoots),
-	MAD_TEST(testCacheRootOverrideIsPureAndPreparable),
+	MAD_TEST(testPlatformCacheRootIsPureAndPreparable),
 	MAD_TEST(testLocalDocumentsDirectory),
 	MAD_TEST(testDocumentsDirectoryForGroupIdentifier),
 	MAD_TEST(testCacheFilesDirectoryIsKeyedByFilenameHash),
@@ -352,4 +425,5 @@ MAD_TEST_MAIN("MADURLFactoryTests",
 	MAD_TEST(testReserveUniqueDirectoryDoesNotOverwriteSibling),
 	MAD_TEST(testConcurrentReservationsAreDistinct),
 	MAD_TEST(testTemporaryRootPredicate),
-	MAD_TEST(testTemporaryRootOverrideIsTestOnly));
+	MAD_TEST(testTemporaryRootEnvIsolation),
+	MAD_TEST(testTestOnlyRootOverridesAreHookGated));
