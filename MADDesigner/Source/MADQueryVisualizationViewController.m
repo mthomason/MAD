@@ -12,6 +12,7 @@
 
 #import "MADQueryVisualizationViewController.h"
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/madlog.h>
 #import "AppDelegate.h"
 #import "MADConnectorView.h"
 #import "MADQueryTableViewController.h"
