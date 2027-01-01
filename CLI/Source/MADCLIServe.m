@@ -3510,6 +3510,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		publishedAt = exportManifest[@"publishedAt"];
 		if (![publishedAt isKindOfClass: [NSString class]]) publishedAt = [NSNull null];
 	}
+	NSDictionary *resultPayload = nil;
 	if (capture) {
 		NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL];
 		NSString *data = bytes.length > 0
@@ -3519,19 +3520,25 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 				[NSString stringWithFormat: @"export: --format %@ did not produce readable text output.", format]);
 			return;
 		}
-		MADCLIServeWriteResult(requestID, @{ @"format": format, @"data": data,
-											@"generation": exportedGeneration,
-											@"publishedAt": publishedAt });
+		resultPayload = @{ @"format": format, @"data": data,
+						   @"generation": exportedGeneration,
+						   @"publishedAt": publishedAt };
 	} else {
 		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: destinationURL.path error: NULL];
-		MADCLIServeWriteResult(requestID, @{
+		resultPayload = @{
 			@"format": format,
 			@"path": path,
 			@"bytes": attributes[NSFileSize] ?: @0,
 			@"generation": exportedGeneration,
 			@"publishedAt": publishedAt,
-		});
+		};
 	}
+	// Finish the guard's idempotent cleanup before reporting success so a
+	// client inspecting the session immediately after the response never
+	// observes residual bindings, temporary files or formatter scratch; the
+	// strong-local release and dispatcher catch still cover every other exit.
+	[exportCleanup run];
+	MADCLIServeWriteResult(requestID, resultPayload);
 }
 
 static BOOL MADCLIServePathIsAbsolute(NSString *path) {
