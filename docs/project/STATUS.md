@@ -546,6 +546,29 @@ cooperative cancellation/test synchronization).
   verified-result ownership, private context, save/restamp, verification states/
   delivery, legacy policy (D5), layout identity and error/machine contracts
   remain owner decisions (DESIGN-014/017; design §11).
+- **BUG-112 SQLite source preservation (review-ready on branch
+  `fix/bug112-sqlite-source-preservation`; base merged master `d83d45b38`; PR
+  open, not merged).** Connecting to or validating a configured SQLite source
+  never removes, truncates, recreates or replaces it. The legacy
+  `[attrs fileSize] == 0` removal branch in `MADDatabaseSqlite3
+  -connectWithConnection:` and the resolver's zero-byte cleanup are replaced by
+  a shared read-only 64-bit classifier distinguishing missing, zero-length,
+  inaccessible/non-regular and readable sources (`MADDatabaseSqlite3ErrorFileEmpty`
+  = 4834 for zero-length; `FileNotFound`/`ConnectFailed`/`ExecuteFailed`
+  otherwise); invalid non-empty data fails its first query without modifying
+  bytes and >2 GiB sources are classified readable. A `MAD_TEST_HOOKS`-only
+  metadata-failure seam covers unavailable metadata. Verification: Apple
+  `MADSqlite3` macOS/iOS 224/223 tests (5 documented benchmark skips, 0
+  failures), Linux MADSqlite3 65 tests/1 need/0 failed, public CLI acceptance
+  `run-source-preservation-bug112-tests.py` 83/0 macOS and Linux 79/0 (1
+  root-only permission skip) and Windows 79/0 (1 POSIX-permission skip, after
+  acceptance-script UTF-8 child-output decoding fix `f30628da1`); Windows
+  native build 138 executables/137 suites/1,738 tests/13 needs/56 skips/0
+  failures and original unscaled D4 X scenario 5/0 against the fixed
+  source-built engine; `BUG-112` moved to `BUGS_FIXED.md` (`420778d01`,
+  `f30628da1`). The safety PR is independent
+  of PR #165; the R1.0D5 branch's open BUG-112 register entry resolves to this
+  fixed record at merge reconciliation.
 - **Result-integrity sequence (intended, not authorization).** R1.0A SQLite
   read failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR
   #140; R1.0B schema validation and complete error propagation (`BUG-076`,

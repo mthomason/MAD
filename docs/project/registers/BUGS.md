@@ -1244,6 +1244,8 @@ wrong answer.
 
 * BUG-063 — fixed 2026-12-20: see [BUGS_FIXED.md](BUGS_FIXED.md) (MADSqlite3).
 
+* BUG-112 — fixed 2026-12-31: see [BUGS_FIXED.md](BUGS_FIXED.md) (MADSqlite3).
+
 ### `MADDatabaseSqlite3 +databaseResultValueCast:…` frees sqlite's own text pointer
 - **Status:** Confirmed (latent -- no callers in-tree)
 - **Where:** `MADSqlite3/Source/MADDatabaseSqlite3.m:1288` and `:1313`
