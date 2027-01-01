@@ -2513,6 +2513,16 @@ def _tmp_names(home: Path) -> list:
     return sorted(p.name for p in tmp.iterdir()) if tmp.is_dir() else []
 
 
+def _export_tmp_remnants(home: Path, base: list) -> list:
+    # Export-owned temporary/scratch names only: capture temporary files
+    # (mad-serve-*) and formatter scratch directories (mad-report-*).  Session
+    # documents and verified handles legitimately create mad-headless-* and
+    # mad-verified-* directories under the same temporary directory and remove
+    # them when closed; they are not owned by MADCLIServeExportCleanup.
+    return [n for n in _tmp_names(home)
+            if n not in base and (n.startswith("mad-serve-") or n.startswith("mad-report-"))]
+
+
 def section_export_response_ordering(mad, harness, work):
     """G: ordinary serve export failures release owned resources before the error response."""
     sentinel = b"G SERVE EXPORT SENTINEL\n"
@@ -2537,7 +2547,7 @@ def section_export_response_ordering(mad, harness, work):
             handle = (opened.get("result") or {}).get("handle")
             first = serve.request("export", {"handle": handle, "format": "json-report",
                                              "path": str(node_dest), "query": child_qid})
-            tmp_new_after = [n for n in _tmp_names(composed.home) if n not in base_tmp]
+            tmp_new_after = _export_tmp_remnants(composed.home, base_tmp)
             staged_after = _export_files_in(node_dir)
             sentinel_same = node_dest.read_bytes() == sentinel if node_dest.is_file() else False
             obs_after_error = _response_observations(obs_node)
@@ -2583,14 +2593,14 @@ def section_export_response_ordering(mad, harness, work):
             handle = (opened.get("result") or {}).get("handle")
             base_tmp = _tmp_names(grouped.home)
             first = serve_export(serve, handle, "html", path=pub_sentinel)
-            tmp_new_after = [n for n in _tmp_names(grouped.home) if n not in base_tmp]
+            tmp_new_after = _export_tmp_remnants(grouped.home, base_tmp)
             staged_after = _export_files_in(pub_dir)
             sentinel_same = pub_sentinel.read_bytes() == sentinel if pub_sentinel.is_file() else False
             obs_after_error = _response_observations(obs_pub)
             retry = serve_export(serve, handle, "html", path=pub_retry)
             retry_result = retry.get("result") or {}
             retry_text = pub_retry.read_text(encoding="utf-8", errors="replace") if pub_retry.is_file() else ""
-            tmp_new_retry = [n for n in _tmp_names(grouped.home) if n not in base_tmp]
+            tmp_new_retry = _export_tmp_remnants(grouped.home, base_tmp)
             staged_retry = _export_files_in(pub_dir)
             serve.request("close", {"handle": handle})
             serve.request("shutdown", {})
@@ -2627,12 +2637,12 @@ def section_export_response_ordering(mad, harness, work):
             handle = (cap_opened.get("result") or {}).get("handle")
             base_tmp = _tmp_names(grouped.home)
             first = serve.request("export", {"handle": handle, "format": "html"})
-            tmp_new_after = [n for n in _tmp_names(grouped.home) if n not in base_tmp]
+            tmp_new_after = _export_tmp_remnants(grouped.home, base_tmp)
             obs_after_error = _response_observations(obs_cap)
             retry = serve.request("export", {"handle": handle, "format": "html"})
             retry_result = retry.get("result") or {}
             retry_data = retry_result.get("data") or ""
-            tmp_new_retry = [n for n in _tmp_names(grouped.home) if n not in base_tmp]
+            tmp_new_retry = _export_tmp_remnants(grouped.home, base_tmp)
             serve.request("close", {"handle": handle})
             serve.request("shutdown", {})
         report_path = grouped.case / "serve-report-g-order-capture.json"
@@ -2667,7 +2677,7 @@ def section_export_response_ordering(mad, harness, work):
             handle = (opened.get("result") or {}).get("handle")
             base_tmp = _tmp_names(grouped.home)
             first = serve_export(serve, handle, "not-a-format", path=early_dest)
-            tmp_new_after = [n for n in _tmp_names(grouped.home) if n not in base_tmp]
+            tmp_new_after = _export_tmp_remnants(grouped.home, base_tmp)
             sentinel_same = early_dest.read_bytes() == sentinel if early_dest.is_file() else False
             obs_after_error = _response_observations(obs_early)
             retry = serve_export(serve, handle, "html", path=early_dir / "retry.html")
