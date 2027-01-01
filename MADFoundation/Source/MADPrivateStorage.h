@@ -224,6 +224,11 @@ typedef BOOL (^MADPrivateStorageWriterBlock)(NSURL *temporaryURL, NSError * _Nul
 					 durable:(BOOL)durable
 					   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
+/// YES when `path` is the platform temporary root or lies inside it.  This is
+/// the single caller-temporary predicate used by the cache consumers; the
+/// legacy ~/tmp location is not part of it.
++ (BOOL)isCallerTemporaryPath:(NSString *)path;
+
 /// Read-only diagnostics (create nothing, repair nothing, no POSIX descriptor
 /// opened for the entry): YES only for an existing current-user-owned real
 /// directory with no effective group/other access under the same path,

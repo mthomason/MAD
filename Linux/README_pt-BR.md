@@ -336,7 +336,7 @@ As fixtures ativas nomeiam o servidor `mac` (`CLI/Fixtures/README.md`). Um cont�
 não resolve esse nome de estação de trabalho, então uma execução ativa manual substitui o
 endpoint com `--host`, `--port` e `--database`; a verificação ativa abaixo faz isso por
 você. O cache de atualização é gravado em
-`/root/GNUstep/Library/Caches` dentro do contêiner, então ele não sobrevive a
+`/root/.cache/mad` dentro do contêiner, então ele não sobrevive a
 `--rm`; `export` atualiza o próprio documento, então isso não é um problema. Adicione
 um volume se um cache precisar persistir entre execuções. A imagem executa como root; uma
 execução com `--user` precisa do banco de dados de exemplo (e de qualquer documento) no

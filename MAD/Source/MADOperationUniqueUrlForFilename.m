@@ -48,9 +48,14 @@
 		return [self finish];
 	}
 
-	NSURL *uniqueUrl = [MADURLFactory newURLUniqueUrlInDirectory: self.documentsDirectory
-											   withDesiredHandle: self.desiredFilename
-													andExtension: self.pathExtension];
+	NSURL *desiredURL = nil;
+	if (self.documentsDirectory != nil && self.desiredFilename.length > 0) {
+		desiredURL = [self.documentsDirectory URLByAppendingPathComponent:self.desiredFilename];
+		if (self.pathExtension.length > 0) {
+			desiredURL = [desiredURL URLByAppendingPathExtension:self.pathExtension];
+		}
+	}
+	NSURL *uniqueUrl = [MADURLFactory newURLWithUniqueFilenameForURL:desiredURL];
 
 	if (uniqueUrl != nil) {
 		self.uniqueUrl = uniqueUrl;

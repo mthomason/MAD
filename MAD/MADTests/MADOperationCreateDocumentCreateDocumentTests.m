@@ -200,6 +200,87 @@
 						  urlOperation.uniqueUrl.lastPathComponent);
 }
 
+- (void)testExecuteWithExistingFileUrlPreservesSentinel {
+	NSURL *directory = [self newTemporaryDirectory];
+	NSURL *url = [directory URLByAppendingPathComponent:@"existing-created.mad"];
+	NSData *sentinel = [@"existing-document-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sentinel writeToURL:url options:NSDataWritingAtomic error:NULL]);
+
+	MADOperationCreateDocumentCreateDocument *operation;
+	operation = [[MADOperationCreateDocumentCreateDocument alloc] initWithFileUrl:url];
+	[operation execute];
+
+	XCTAssertTrue(operation.isFinished);
+	XCTAssertGreaterThan(operation.errors.count, (NSUInteger)0);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:url], sentinel,
+						  @"creating a document must not replace an existing file");
+}
+
+- (void)testInterveningCreationRefusesAndFreshUniqueUrlRetrySucceeds {
+	NSURL *directory = [self newTemporaryDirectory];
+	MADOperationUniqueUrlForFilename *firstSuggestion;
+	firstSuggestion = [[MADOperationUniqueUrlForFilename alloc] initWithDesiredFilename:@"Report"
+																		pathExtension:@"mad"
+															 andDocumentsDirectory:directory];
+	[firstSuggestion execute];
+	NSURL *suggested = firstSuggestion.uniqueUrl;
+	XCTAssertNotNil(suggested);
+	NSData *sentinel = [@"intervening-document-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sentinel writeToURL:suggested options:NSDataWritingAtomic error:NULL]);
+
+	MADOperationCreateDocumentCreateDocument *refused;
+	refused = [[MADOperationCreateDocumentCreateDocument alloc] initWithDatabaseConnection:nil];
+	[refused addDependency:firstSuggestion];
+	[refused execute];
+	XCTAssertTrue(refused.isFinished);
+	XCTAssertGreaterThan(refused.errors.count, (NSUInteger)0);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:suggested], sentinel,
+						  @"the intervening file is preserved byte for byte");
+	NSArray<NSString *> *refusedNames = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory.path error:NULL] ?: @[];
+	for (NSString *name in refusedNames) {
+		XCTAssertFalse([name hasPrefix:@".mad-create-"] || [name hasPrefix:@".mads-"] || [name hasPrefix:@".madb-"],
+					   @"failed exclusive creation cleans temporary archive files: %@", name);
+	}
+
+	MADOperationUniqueUrlForFilename *retrySuggestion;
+	retrySuggestion = [[MADOperationUniqueUrlForFilename alloc] initWithDesiredFilename:@"Report"
+																		 pathExtension:@"mad"
+																 andDocumentsDirectory:directory];
+	[retrySuggestion execute];
+	XCTAssertEqualObjects(retrySuggestion.uniqueUrl.lastPathComponent, @"Report 1.mad");
+	MADOperationCreateDocumentCreateDocument *retried;
+	retried = [[MADOperationCreateDocumentCreateDocument alloc] initWithDatabaseConnection:nil];
+	[retried addDependency:retrySuggestion];
+	[retried execute];
+	XCTAssertTrue(retried.isFinished);
+	XCTAssertEqual(retried.errors.count, (NSUInteger)0);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:retrySuggestion.uniqueUrl.path]);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:suggested], sentinel,
+						  @"the retry leaves the earlier intervening file untouched");
+}
+
+- (void)testConcurrentCreateForSameUrlHasOneWinner {
+	NSURL *directory = [self newTemporaryDirectory];
+	NSURL *url = [directory URLByAppendingPathComponent:@"concurrent-created.mad"];
+	MADOperationCreateDocumentCreateDocument *first;
+	MADOperationCreateDocumentCreateDocument *second;
+	first = [[MADOperationCreateDocumentCreateDocument alloc] initWithFileUrl:url];
+	second = [[MADOperationCreateDocumentCreateDocument alloc] initWithFileUrl:url];
+	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+	dispatch_group_t group = dispatch_group_create();
+	dispatch_group_async(group, queue, ^{ [first execute]; });
+	dispatch_group_async(group, queue, ^{ [second execute]; });
+	long waitResult = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
+	XCTAssertEqual(waitResult, 0L);
+	XCTAssertTrue(first.isFinished && second.isFinished);
+	NSInteger successes = (first.errors.count == 0 && first.document != nil ? 1 : 0) +
+						  (second.errors.count == 0 && second.document != nil ? 1 : 0);
+	NSInteger failures = (first.errors.count > 0 ? 1 : 0) + (second.errors.count > 0 ? 1 : 0);
+	XCTAssertEqual(successes, (NSInteger)1);
+	XCTAssertEqual(failures, (NSInteger)1);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:url.path]);
+}
+
 - (void)testExecuteCancelledFinishesWithoutCreatingTheDocument {
 	NSURL *directory = [self newTemporaryDirectory];
 	NSURL *url = [directory URLByAppendingPathComponent:

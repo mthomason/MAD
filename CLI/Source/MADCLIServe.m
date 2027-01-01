@@ -73,6 +73,7 @@
 #import <MADSqlite3/MADDataTableFast.h>
 
 #import <MADFoundation/MADCredential.h>
+#import <MADFoundation/MADURLFactory.h>
 
 #include <errno.h>
 #include <math.h>
@@ -1289,10 +1290,10 @@ static void MADCLIServeCreate(NSDictionary *params, NSMutableDictionary <NSNumbe
 															   credentials: credentials
 																	 error: &error];
 	if (document == nil) {
-		// The failed create opened the portable store before connecting, which leaves
-		// its guts directory in the temp dir. Remove it so a bad connection leaves no
-		// artifact behind.
-		[[NSFileManager defaultManager] removeItemAtURL: [MADDocumentStore storeForDocumentURL: url].gutsURL error: NULL];
+		// A failed create owns its per-instance private workspace; the document
+		// closes its store and relinquishes that exact workspace on this return.
+		// Reconstructing the old default factory path here would clean up a
+		// different document's working copy, so this path never touches it.
 		MADCLIServeWriteError(requestID, MADCLIExitDatabaseUnreachable, MADCLIDescriptionForError(error));
 		return;
 	}
@@ -3452,9 +3453,9 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		return;
 	}
 	if (capture) {
-		temporaryURL = [NSURL fileURLWithPath:
-			[NSTemporaryDirectory() stringByAppendingPathComponent:
-				[@"mad-serve-" stringByAppendingString: NSUUID.UUID.UUIDString]]];
+		temporaryURL = [[MADURLFactory newURLLocalTemporaryDirectory]
+			URLByAppendingPathComponent:
+				[@"mad-serve-" stringByAppendingString: NSUUID.UUID.UUIDString]];
 		exportCleanup.temporaryURL = temporaryURL;
 		outURL = temporaryURL;
 	} else if (destinationURL != nil) {

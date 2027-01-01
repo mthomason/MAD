@@ -141,6 +141,15 @@ NSComparisonResult (^sortComparator)(MADMetaData *, MADMetaData *) = ^NSComparis
 	
 		NSURL *documents = [MADURLFactory newURLForLocalDataDirectoryForGroupIdentifier:groupIdentifier];
 		NSURL *data = [MADURLFactory newURLLocalDocumentsDirectoryForGroupIdentifier:groupIdentifier];
+		// The lookup only resolves URLs; as in the cloud branch above, the
+		// application prepares both local directories before handing them to
+		// the file browser.
+		for (NSURL *directory in @[documents, data]) {
+			[[NSFileManager defaultManager] createDirectoryAtURL:directory
+									 withIntermediateDirectories:YES
+												  attributes:nil
+													   error:NULL];
+		}
 		if (handleCompletion != nil) handleCompletion(NO, documents, data);
 	
 	}

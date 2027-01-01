@@ -28,6 +28,7 @@
 #import <direct.h>
 #import <io.h>
 #import <windows.h>
+#import <MADFoundation/MADWindowsSecurity.h>
 #endif
 
 #import "archive.h"
@@ -361,6 +362,51 @@ static BOOL MADArchivePathIsSymlink(NSFileManager *manager, NSString *path) {
 		[attributes[NSFileType] isEqualToString: NSFileTypeSymbolicLink];
 }
 
+/// Creates one directory for an extracted working copy with owner-private
+/// permissions independent of any archive member mode: 0700 on POSIX (Windows
+/// children inherit the private workspace DACL from their parent).
+static BOOL MADArchiveCreatePrivateDirectory(NSString *path, NSError **error) {
+#if defined(_WIN32)
+	NSError *createError = nil;
+	if (!MADWinCreatePrivateDirectory(path, &createError)) {
+		if (error) *error = createError;
+		return NO;
+	}
+	return YES;
+#else
+	if (![[NSFileManager defaultManager] createDirectoryAtPath: path
+									withIntermediateDirectories: NO
+													 attributes: @{ NSFilePosixPermissions: @0700 }
+														  error: error]) {
+		return NO;
+	}
+	if (chmod(path.fileSystemRepresentation, 0700) != 0) {
+		if (error) {
+			*error = [NSError errorWithDomain: NSPOSIXErrorDomain
+										 code: errno
+									 userInfo: @{ NSLocalizedDescriptionKey:
+				[NSString stringWithFormat: @"Could not make %@ owner-private.", path] }];
+		}
+		return NO;
+	}
+	return YES;
+#endif
+}
+
+/// Restricts an extracted regular file to owner read/write on POSIX; Windows
+/// files inherit the private workspace DACL.
+static BOOL MADArchiveProtectExtractedFile(NSString *path, int descriptor) {
+#if defined(_WIN32)
+	(void)path;
+	(void)descriptor;
+	return YES;
+#else
+	if (descriptor >= 0 && fchmod(descriptor, 0600) != 0) return NO;
+	if (descriptor < 0 && chmod(path.fileSystemRepresentation, 0600) != 0) return NO;
+	return YES;
+#endif
+}
+
 /// Creates every missing directory component of `path` below `stopAt` (which
 /// already exists) and records the ones created so a failure can remove them.
 static BOOL MADArchiveCreateDirectoriesBelow(NSString *stopAt, NSString *path,
@@ -394,7 +440,7 @@ static BOOL MADArchiveCreateDirectoriesBelow(NSString *stopAt, NSString *path,
 			continue;
 		}
 		NSError *error = nil;
-		if (![manager createDirectoryAtPath: cursor withIntermediateDirectories: NO attributes: nil error: &error]) {
+		if (!MADArchiveCreatePrivateDirectory(cursor, &error)) {
 			if (outReason) *outReason = [NSString stringWithFormat: @"Cannot create %@: %@",
 				cursor, error.localizedDescription ?: @"directory creation failed"];
 			return NO;
@@ -430,7 +476,7 @@ static BOOL MADArchiveEnsurePath(NSString *path, NSMutableArray<NSString *> *cre
 	}
 	for (NSString *directory in missing) {
 		NSError *error = nil;
-		if (![manager createDirectoryAtPath: directory withIntermediateDirectories: NO attributes: nil error: &error]) {
+		if (!MADArchiveCreatePrivateDirectory(directory, &error)) {
 			if (outReason) *outReason = [NSString stringWithFormat: @"Cannot create %@: %@",
 				directory, error.localizedDescription ?: @"directory creation failed"];
 			for (NSString *createdPath in [createdDirectories reverseObjectEnumerator]) {
@@ -579,7 +625,7 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 			return ARCHIVE_FAILED;
 		}
 		NSError *rootError = nil;
-		if (![manager createDirectoryAtPath: rootPath withIntermediateDirectories: NO attributes: nil error: &rootError]) {
+		if (!MADArchiveCreatePrivateDirectory(rootPath, &rootError)) {
 			MADArchiveSetReason(outReason, [NSString stringWithFormat: @"Cannot create the extraction root %@: %@",
 				rootPath, rootError.localizedDescription ?: @"unknown error"]);
 			MADArchiveCloseFd(sourceFd);
@@ -590,6 +636,20 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 		}
 		rootCreated = YES;
 	}
+#if !defined(_WIN32)
+	// An existing extraction root is a working copy too: keep it owner-private
+	// before any member is written.
+	if (chmod(rootPath.fileSystemRepresentation, 0700) != 0) {
+		MADArchiveSetReason(outReason, [NSString stringWithFormat: @"Cannot restrict the extraction root %@: %s",
+			rootPath, strerror(errno)]);
+		MADArchiveCloseFd(sourceFd);
+		if (rootCreated) [manager removeItemAtPath: rootPath error: NULL];
+		for (NSString *directory in [createdAncestors reverseObjectEnumerator]) {
+			[manager removeItemAtPath: directory error: NULL];
+		}
+		return ARCHIVE_FAILED;
+	}
+#endif
 
 	MADArchiveReadState state;
 	state.fd = sourceFd;
@@ -717,6 +777,13 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 					targetPath, strerror(errno)];
 				break;
 			}
+			if (!MADArchiveProtectExtractedFile(targetPath, fd)) {
+				failureReason = [NSString stringWithFormat: @"Cannot restrict the archive file %@: %s",
+					targetPath, strerror(errno)];
+				MADArchiveCloseFd(fd);
+				[createdFiles addObject: targetPath];
+				break;
+			}
 			[createdFiles addObject: targetPath];
 			BOOL wrote = YES;
 			la_ssize_t count = 0;
@@ -741,9 +808,10 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 				wrote = NO;
 			}
 			if (!wrote) break;
+			// Keep the owner-private 0600 mode regardless of the archive member
+			// mode; only the modification date comes from the entry.
 			[manager setAttributes: @{
 				NSFileModificationDate: MADArchiveEntryDate(entry),
-				NSFilePosixPermissions: @(archive_entry_perm(entry) & 0777),
 			} ofItemAtPath: targetPath error: NULL];
 		}
 	}
@@ -760,9 +828,9 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 			return left > right ? NSOrderedAscending : NSOrderedDescending;
 		}];
 		for (NSDictionary *attributes in sortedDirectories) {
+			// Directories stay owner-private 0700 regardless of the archive mode.
 			[manager setAttributes: @{
 				NSFileModificationDate: attributes[@"date"],
-				NSFilePosixPermissions: attributes[@"permissions"],
 			} ofItemAtPath: attributes[@"path"] error: NULL];
 		}
 		result = ARCHIVE_OK;

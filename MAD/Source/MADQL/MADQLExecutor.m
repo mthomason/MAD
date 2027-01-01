@@ -27,6 +27,7 @@
 #import <MADAPI/MADDatabaseProtocol.h>
 #import <MADAPI/MADDatabaseSQLProtocol.h>
 #import <MADFoundation/MADCredential.h>
+#import <MADFoundation/MADURLFactory.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataTableVirtual.h>
@@ -4300,8 +4301,19 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 #pragma mark - Local workspace
 
 - (BOOL)openLocalDatabaseWithError:(NSError **)error {
-	_temporaryDirectory = [NSTemporaryDirectory() stringByAppendingPathComponent:
-						   [NSString stringWithFormat: @"mad-run-%@", NSUUID.UUID.UUIDString]];
+	NSString *temporaryRoot = [MADURLFactory newURLLocalTemporaryDirectory].path;
+	_temporaryDirectory = temporaryRoot.length > 0
+		? [temporaryRoot stringByAppendingPathComponent:
+		   [NSString stringWithFormat: @"mad-run-%@", NSUUID.UUID.UUIDString]]
+		: nil;
+	if (_temporaryDirectory.length == 0) {
+		if (error) {
+			*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
+									@"Could not create a temporary workspace: The temporary directory is unavailable.",
+									@"execute", nil, nil, nil);
+		}
+		return NO;
+	}
 	NSError *createError = nil;
 	NSURL *workspaceURL = [NSURL fileURLWithPath: _temporaryDirectory isDirectory: YES];
 	if (![MADPrivateStorage prepareManagedDirectoryAtURL: workspaceURL

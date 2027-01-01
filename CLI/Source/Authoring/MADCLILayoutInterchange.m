@@ -55,6 +55,7 @@
 #import <MAD/MADAggregateFunctionGroupByType.h>
 #import <MAD/MADQueryLinkType.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADURLFactory.h>
 
 static NSString *MADCLISectionTypeName(MADDocumentSectionType type) {
 	switch (type) {
@@ -1295,8 +1296,16 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 							  @"message": @"This build has no json-report renderer to walk pages with." }];
 		return issues;
 	}
-	NSString *temporary = [NSTemporaryDirectory() stringByAppendingPathComponent:
-		[NSString stringWithFormat: @"mad-layout-verify-%@.json", [[NSUUID UUID] UUIDString]]];
+	NSString *temporaryRoot = [MADURLFactory newURLLocalTemporaryDirectory].path;
+	NSString *temporary = temporaryRoot.length > 0
+		? [temporaryRoot stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"mad-layout-verify-%@.json", [[NSUUID UUID] UUIDString]]]
+		: nil;
+	if (temporary.length == 0) {
+		[issues addObject: @{ @"severity": @"error", @"code": @"render-failed",
+							  @"message": @"The page walk failed." }];
+		return issues;
+	}
 	NSURL *temporaryURL = [NSURL fileURLWithPath: temporary];
 	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 	NSError *exportError = nil;

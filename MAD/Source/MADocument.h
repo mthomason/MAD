@@ -120,7 +120,11 @@ extern NSString * const MADDocumentInfoKeyThumbnail;
 
 - (void)archiveAndRemoveFileWrapper; //Cleans any cache that may exist.
 
-- (NSURL *)thumbnailURL;
+- (nullable NSURL *)thumbnailURL;
+
+/// Monotonic revision of the document's rendered content/identity; a thumbnail
+/// writer captures it before rendering and skips publishing if it changed.
+- (NSUInteger)thumbnailRevision;
 
 - (BOOL)dataTableMakeCache;
 - (BOOL)dataTableMakeCache:(NSURL *)url;

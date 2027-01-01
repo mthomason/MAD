@@ -119,7 +119,7 @@
 															 andDocumentsDirectory:directory];
 	[operation execute];
 
-	XCTAssertEqualObjects(operation.uniqueUrl.lastPathComponent, @"Report 0.mad");
+	XCTAssertEqualObjects(operation.uniqueUrl.lastPathComponent, @"Report 1.mad");
 }
 
 - (void)testUniqueUrlWithoutExtension {

@@ -23,6 +23,15 @@
 /// aggregate still being evaluated by the visible-page scheduler.
 @property (nonatomic, assign, readonly) BOOL hasPendingAggregate;
 
+/// YES when the delegate still presents the same thumbnail and document paths
+/// and content revision captured when a thumbnail render began. The writer
+/// calls this on the main queue before and after asynchronous PNG encoding so
+/// a stale render cannot overwrite a newer thumbnail.
++ (BOOL)isThumbnailPublicationCurrentForDelegate:(nullable id <MADReportPageViewProtocol>)delegate
+							expectedThumbnailURL:(nullable NSURL *)expectedThumbnailURL
+							  expectedDocumentURL:(nullable NSURL *)expectedDocumentURL
+								expectedRevision:(NSUInteger)expectedRevision;
+
 @end
 
 #endif

@@ -175,6 +175,22 @@ material. Search existing IDs and run `python3 -I scripts/docs/check_registers.p
 - **Impact:** A similar pattern elsewhere could let `error:NULL` callers skip required state transitions (sticky failure, cleanup, invalidation, release or publication-state recording) while receiving a failure return, producing incorrect later state or resource behavior without a visible diagnostic; the defect class is not currently observable outside the corrected streaming component.
 - **Next decision / missing proof:** Bounded owner-approved correctness investigation: define a targeted search/review scope for optional `NSError **` handling where error output controls state transitions, prioritize publication/verification, transaction, cleanup and cancellation paths, reproduce any confirmed defects with `error:NULL` negative tests, and record findings in `BUGS.md`/fix scope separately. Do not conduct a broad audit or change production code from this debt entry. Related: `MAD_ERROR_AND_NULLABILITY.md`, `DESIGN-014`, PR #143.
 
+### DEBT-022 — MADPrivateStorage still keeps platform preparation and atomic I/O in one large file
+- **Component:** MADFoundation / private result storage implementation structure
+- **Status:** Open
+- **Where:** `MADFoundation/Source/MADPrivateStorage.m` (about 4,900 lines after the shared Windows inspection extraction in `MADWindowsSecurity.m`), `MADFoundation/Source/MADWindowsSecurity.{h,m}`, `MADFoundation/Source/MADURLFactory.m`, `MADFoundation/Source/MADTemporaryWorkspace.{h,m}`.
+- **Evidence:** The 2027-01-01 storage modernization extracted Windows SID/DACL inspection mechanics into the shared `MADWindowsSecurity` unit, moved managed-root selection into the pure `MADURLFactory`, and added the separate `MADTemporaryWorkspace` owner. Root policy, POSIX preparation/tightening, Windows preparation/tightening, the active-SQLite registry and atomic write/copy operations still live in `MADPrivateStorage.m` behind `#if defined(_WIN32)` blocks. The source inventory and security tests remain intact; no atomic-I/O or SQLite-protection rewrite was attempted for file-size reduction.
+- **Impact:** Future changes to platform permission rules or atomic publication still edit one large security-critical file with interleaved platform code, increasing review surface and the risk of an unintended cross-platform change; the shared inspection module already reduces the duplicated Windows policy risk.
+- **Next decision / missing proof:** Owner decides whether further internal extraction (for example POSIX/Windows preparation and atomic I/O modules behind the existing public header) is justified; no wholesale rewrite of atomic I/O or SQLite protections is authorized by this record. Related `DESIGN-017`, `BUG-083`, `BUG-107`; [MAD_STORAGE_LAYOUT.md](../design/MAD_STORAGE_LAYOUT.md).
+
+### DEBT-023 — Abandoned legacy ~/tmp working copies are left untouched by policy
+- **Component:** Document working-copy location and cleanup policy
+- **Status:** Open (owner-directed no automatic cleanup or migration, 2027-01-01)
+- **Where:** Previously `MADURLFactory -newURLLocalTemporaryDirectory`/`-newURLDocumentArchiveForFileURL:extension:` (`~/tmp/<hash>.mada`); current `MADTemporaryWorkspace`, `MADDocumentStore`, `MADHeadlessDocument`, `MADCLIContainer`.
+- **Evidence:** The research review observed 402 `<hash>.mada` directories (255 MiB) on the development Mac with mode 0755 dirs and 0644 `store.sqlite`. New working copies use unique owner-private workspaces under the platform temporary root and are cleaned by their owners; the assignment forbids automatic cleanup, adoption or migration of legacy `~/tmp` contents, and test evidence in the review verifies a legacy sentinel survives. These directories may contain definitions or unsaved edits and cannot be classified as disposable caches.
+- **Impact:** Existing Mac installations retain the legacy directories and their disk usage/privacy exposure until the owner decides disposition; MAD does not read or delete them, and no automatic sweep or bulk deletion is permitted.
+- **Next decision / missing proof:** Owner decides disposition (for example an explicit, verified recovery/inspection tool or documented manual removal) after confirming no unsaved work remains; do not delete or migrate automatically. Related `BUG-083`, `DESIGN-017`, `MAD_STORAGE_LAYOUT.md`.
+
 ## Resolved
 
 ### DEBT-004 — Cyclic LRU working sets beyond 32 entries re-decode per placement while byte budgets sit far below their ceilings

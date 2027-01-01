@@ -574,7 +574,7 @@ MADCLICommandError *MADCLIErrorFromNSError(NSError *error, NSString *fallbackCod
 NSString *MADCLIExecutionCacheDirectory(void) {
 	NSURL *url = [MADURLFactory newURLCacheFilesDirectoryForFilename: @"mad"];
 	NSString *path = url.path;
-	if (path.length == 0) return NSTemporaryDirectory();
+	if (path.length == 0) return [MADURLFactory newURLLocalTemporaryDirectory].path;
 	(void)[MADPrivateStorage prepareManagedDirectoryAtURL: url createIfMissing: YES error: NULL];
 	return path;
 }

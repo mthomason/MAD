@@ -277,6 +277,24 @@ def main() -> int:
         baseline_scratch = {str(p) for p in scratch_paths(tmp)}
         check("healthy export leaves no scratch directory", not new_scratch(), new_scratch())
 
+        # A deep temporary root (the length of a default Python 3.13 temporary
+        # workspace on Windows) must not push versioned per-operation layout
+        # cache filenames past MAX_PATH; the scratch directory is unique per
+        # operation, so the filename omits the publication generation there.
+        deep_tmp = root / "deep-temp-root"
+        while len(str(deep_tmp)) < 96:
+            deep_tmp = deep_tmp / "nested-long-temp-segment"
+        deep_tmp.mkdir(parents=True, exist_ok=True)
+        deep_dest = out / "deep-temp.html"
+        deep_env = dict(env, TMPDIR=str(deep_tmp), TMP=str(deep_tmp), TEMP=str(deep_tmp))
+        p = run(mad, export_args(doc, "html", deep_dest), root, deep_env)
+        check("deep temporary root HTML export succeeds and leaves no scratch directory",
+              p.returncode == 0 and deep_dest.exists() and
+              sha_bytes(deep_dest.read_bytes()) == oracle_sha and
+              not list(deep_tmp.glob("mad-report-*")),
+              f"rc={p.returncode} tmp={deep_tmp} stderr={p.stderr[-300:]}")
+        deep_dest.unlink(missing_ok=True)
+
         def run_failing(arguments: list[str], case_env: dict) -> subprocess.CompletedProcess:
             prefix = [] if args.instrumented else sandbox_prefix
             if prefix:

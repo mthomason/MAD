@@ -21,6 +21,7 @@
 #import <MAD/MADReportExportSource.h>
 
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADURLFactory.h>
 #import <MADFoundation/MADStreamingSHA256.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
@@ -3708,7 +3709,7 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 				if (handleStopped) stopFailure = [_failureError copy];
 				if (live && _snapshotDirectoryURL == nil) {
 					NSString *dirName = [NSString stringWithFormat:@"mad-verified-%@", NSUUID.UUID.UUIDString.lowercaseString];
-					NSURL *dirURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:dirName] isDirectory:YES];
+					NSURL *dirURL = [[MADURLFactory newURLLocalTemporaryDirectory] URLByAppendingPathComponent:dirName isDirectory:YES];
 					if ([MADPrivateStorage prepareManagedDirectoryAtURL:dirURL createIfMissing:YES error:&dirError]) {
 						_snapshotDirectoryURL = dirURL;
 					} else {

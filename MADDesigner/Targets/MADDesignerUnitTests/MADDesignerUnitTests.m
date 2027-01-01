@@ -171,6 +171,7 @@
 - (IBAction)actionAbout:(id)sender;
 - (IBAction)actionCancel:(id)sender;
 - (IBAction)actionDone:(id)sender;
+- (IBAction)actionPaste:(id)sender;
 - (void)done:(id)sender;
 @end
 
@@ -239,6 +240,34 @@ static BOOL MADSwizzledIsMADViewer(id self, SEL _cmd) {
 @end
 
 @interface MADDesignerElementView : UIView
+@end
+
+// Declared locally because the app target's headers are reached through the
+// host, not imported into this test target.
+@interface MADReportPageView : UIView
++ (BOOL)isThumbnailPublicationCurrentForDelegate:(id)delegate
+							expectedThumbnailURL:(NSURL *)expectedThumbnailURL
+							  expectedDocumentURL:(NSURL *)expectedDocumentURL
+								expectedRevision:(NSUInteger)expectedRevision;
+@end
+
+@interface MADThumbnailPublicationDelegateStub : NSObject {
+	NSURL *_thumbnailURL;
+	NSURL *_documentURL;
+	NSUInteger _revision;
+	BOOL _respondsToRevision;
+}
+@property (nonatomic, copy) NSURL *thumbnailURL;
+@property (nonatomic, copy) NSURL *documentURL;
+@property (nonatomic, assign) NSUInteger thumbnailRevision;
+@property (nonatomic, assign) BOOL respondsToRevision;
+@end
+
+@implementation MADThumbnailPublicationDelegateStub
+- (BOOL)respondsToSelector:(SEL)aSelector {
+	if (sel_isEqual(aSelector, @selector(thumbnailRevision))) return self.respondsToRevision;
+	return [super respondsToSelector:aSelector];
+}
 @end
 
 @interface MADDesignerUnitTests : XCTestCase
@@ -882,6 +911,11 @@ static BOOL MADSwizzledIsMADViewer(id self, SEL _cmd) {
 	NSData *afterData = [[NSData alloc] initWithContentsOfURL:londonURL];
 	XCTAssertEqualObjects(afterData, sentinelData, @"Existing London.mad should not be overwritten");
 	XCTAssertTrue([[NSUserDefaults standardUserDefaults] boolForKey:flagKey]);
+	BOOL sampleStagingLeft = NO;
+	for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:docsDir.path error:NULL]) {
+		if ([name hasPrefix:@".mad-file-stage-"]) sampleStagingLeft = YES;
+	}
+	XCTAssertFalse(sampleStagingLeft, @"sample document installation leaves no staging object");
 
 	[[NSUserDefaults standardUserDefaults] removeObjectForKey:flagKey];
 	if (originalBackup != nil) {
@@ -889,6 +923,48 @@ static BOOL MADSwizzledIsMADViewer(id self, SEL _cmd) {
 	} else {
 		[[NSFileManager defaultManager] removeItemAtURL:londonURL error:NULL];
 	}
+}
+
+- (void)testExplorerPasteReservesUniqueDestinationAndPreservesSentinel {
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *directory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-paste-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
+	XCTAssertTrue([manager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:NULL]);
+	NSURL *source = [directory URLByAppendingPathComponent:@"Pasted.mad"];
+	NSData *sourceData = [@"pasted-file-bytes" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sourceData writeToURL:source options:NSDataWritingAtomic error:NULL]);
+	NSURL *sentinelURL = [directory URLByAppendingPathComponent:@"Pasted 1.mad"];
+	NSData *sentinel = [@"paste-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sentinel writeToURL:sentinelURL options:NSDataWritingAtomic error:NULL]);
+
+	UIStoryboard *explorerStoryboard = [UIStoryboard storyboardWithName:@"MADExplorer" bundle:[NSBundle mainBundle]];
+	UINavigationController *explorerNav = [explorerStoryboard instantiateInitialViewController];
+	MADExplorerController *explorerVC = (MADExplorerController *)explorerNav.topViewController;
+	[explorerVC loadViewIfNeeded];
+	UIPasteboard *pasteboard = [UIPasteboard generalPasteboard];
+	NSURL *previousURL = pasteboard.URL;
+	pasteboard.URL = source;
+	@try {
+		[explorerVC actionPaste:nil];
+	} @finally {
+		if (previousURL != nil) pasteboard.URL = previousURL;
+		else pasteboard.items = @[];
+	}
+	NSURL *pastedURL = [directory URLByAppendingPathComponent:@"Pasted 2.mad"];
+	XCTAssertTrue([manager fileExistsAtPath:pastedURL.path],
+				  @"paste claims the next free name after the existing sibling");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:pastedURL], sourceData,
+						  @"the pasted destination contains the source bytes");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:sentinelURL], sentinel,
+						  @"the existing sibling sentinel is preserved");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:source], sourceData,
+						  @"the paste source is unchanged");
+	BOOL pasteStagingLeft = NO;
+	for (NSString *name in [manager contentsOfDirectoryAtPath:directory.path error:NULL]) {
+		if ([name hasPrefix:@".mad-file-stage-"]) pasteStagingLeft = YES;
+	}
+	XCTAssertFalse(pasteStagingLeft, @"Explorer paste leaves no staging object");
+	[manager removeItemAtURL:directory error:NULL];
 }
 
 - (void)testMADViewerModeHidesTabBarOmitsDesignerTabsAndHidesAddDocumentButton {
@@ -954,6 +1030,65 @@ static BOOL MADSwizzledIsMADViewer(id self, SEL _cmd) {
 	}
 	XCTAssertNotNil(info[@"MADSourceCommitShort"]);
 	XCTAssertNotNil(info[@"MADAppVersion"]);
+}
+
+#pragma mark - Thumbnail publication identity
+
+- (void)testThumbnailPublicationRejectsStaleDocumentRevisionOrURL {
+	NSURL *thumbnailA = [NSURL fileURLWithPath:@"/tmp/cache/mad-thumb-a/doc@2x.png"];
+	NSURL *thumbnailB = [NSURL fileURLWithPath:@"/tmp/cache/mad-thumb-b/doc@2x.png"];
+	NSURL *documentA = [NSURL fileURLWithPath:@"/tmp/Documents/A.mad"];
+	NSURL *documentB = [NSURL fileURLWithPath:@"/tmp/Documents/B.mad"];
+	MADThumbnailPublicationDelegateStub *stub = [[MADThumbnailPublicationDelegateStub alloc] init];
+	stub.thumbnailURL = thumbnailA;
+	stub.documentURL = documentA;
+	stub.thumbnailRevision = 4;
+	stub.respondsToRevision = YES;
+
+	XCTAssertTrue([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														expectedThumbnailURL:thumbnailA
+														  expectedDocumentURL:documentA
+															expectedRevision:4]);
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														 expectedThumbnailURL:thumbnailB
+														   expectedDocumentURL:documentA
+															 expectedRevision:4]);
+	stub.thumbnailURL = thumbnailB;
+	XCTAssertTrue([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														expectedThumbnailURL:thumbnailB
+														  expectedDocumentURL:documentA
+															expectedRevision:4]);
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														 expectedThumbnailURL:thumbnailB
+														   expectedDocumentURL:documentB
+															 expectedRevision:4]);
+	stub.thumbnailRevision = 5;
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														 expectedThumbnailURL:thumbnailB
+														   expectedDocumentURL:documentA
+															 expectedRevision:4]);
+	stub.thumbnailRevision = 4;
+	XCTAssertTrue([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														expectedThumbnailURL:thumbnailB
+														  expectedDocumentURL:documentA
+															expectedRevision:4]);
+	stub.respondsToRevision = NO;
+	XCTAssertTrue([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														expectedThumbnailURL:thumbnailB
+														  expectedDocumentURL:documentA
+															expectedRevision:0]);
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														 expectedThumbnailURL:thumbnailB
+														   expectedDocumentURL:documentA
+															 expectedRevision:1]);
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:nil
+														 expectedThumbnailURL:thumbnailB
+														   expectedDocumentURL:documentA
+															 expectedRevision:0]);
+	XCTAssertFalse([MADReportPageView isThumbnailPublicationCurrentForDelegate:stub
+														 expectedThumbnailURL:nil
+														   expectedDocumentURL:documentA
+															 expectedRevision:0]);
 }
 
 @end

@@ -343,27 +343,34 @@
 
 - (IBAction)actionPaste:(id __unused)sender {
 	NSURL *url = [[UIPasteboard generalPasteboard].URL copy];
+	if (url == nil) return;
 	NSData *data = [[NSData alloc] initWithContentsOfURL:url];
-	NSURL *destinationUrl = [MADURLFactory newURLWithUniqueFilenameForURL: url];
-
-	NSFileWrapper *fileWrapper = [[NSFileWrapper alloc] initWithSerializedRepresentation:data];
-	NSError *fileWrittingError = nil;
-	[fileWrapper writeToURL: destinationUrl
-					options: NSFileWrapperWritingAtomic | NSFileWrapperWritingWithNameUpdating
-		originalContentsURL: url
-					  error: &fileWrittingError];
-	if (fileWrittingError != nil) {
-		os_log_error(GetDesignerLog(), "Error: %@", fileWrittingError);
-		NSError *error = nil;
-		[fileWrapper writeToURL: destinationUrl
-						options: NSFileWrapperWritingAtomic | NSFileWrapperWritingWithNameUpdating
-			originalContentsURL: url
-						  error: &error];
-		if (error != nil) {
-			os_log_error(GetDesignerLog(), "Error: %@", error);
+	if (data == nil) {
+		os_log_error(GetDesignerLog(), "Paste could not read the pasted file.");
+		return;
+	}
+	// Write through an owned private staging handle and publish under a unique
+	// sibling name that never replaces an existing or intervening destination
+	// (and never reuses the pasted source pathname).
+	NSError *reserveError = nil;
+	MADFileReservation *reservation = [MADFileReservation reservationForUniqueFileURL:url
+																		excludingURL:url
+																			  error:&reserveError];
+	if (reservation == nil) {
+		os_log_error(GetDesignerLog(), "Paste could not reserve a destination: %@", reserveError);
+		return;
+	}
+	NSError *fileWritingError = nil;
+	if (![reservation writeData:data error:&fileWritingError]) {
+		[reservation cancel];
+		os_log_error(GetDesignerLog(), "Error: %@", fileWritingError);
+	} else {
+		NSError *publishError = nil;
+		NSURL *published = [reservation publishWithError:&publishError];
+		if (published == nil) {
+			os_log_error(GetDesignerLog(), "Error: %@", publishError);
 		}
 	}
-	
 	[self.collectionView reloadData];
 }
 

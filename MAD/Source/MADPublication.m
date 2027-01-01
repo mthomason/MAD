@@ -16,6 +16,7 @@
 #import "MADRefreshTelemetry.h"
 
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADURLFactory.h>
 #import <MADFoundation/MADSHA256.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/madlog.h>
@@ -487,8 +488,12 @@ static void MADPublicationSleepMilliseconds(int milliseconds) {
 		return lock;
 	}
 	NSError *privacyError = nil;
+	// MADURLFactory is a pure location resolver, so the cache directory may not
+	// exist yet on a first read.  Acquiring the publication lock is the point
+	// where the namespace must exist privately (the lock file below is created
+	// in it); prepare it here instead of relying on a factory side effect.
 	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
-										 createIfMissing: NO
+										 createIfMissing: YES
 												   error: &privacyError]) {
 		if (error) *error = MADPublicationMakeError(MADPublicationErrorLockUnavailable, @"E_GENERATION",
 			@"private_storage_unavailable", privacyError.localizedDescription, privacyError);
@@ -678,7 +683,7 @@ BOOL MADPublicationDirectoryIsUnpublished(NSURL *cacheDirectory) {
 	if (path.length == 0) return NO;
 	NSString *name = path.lastPathComponent;
 	if (![name hasPrefix: @"mad-session-"] && ![name hasPrefix: @"mad-mac-designer-"]) return NO;
-	NSString *temporary = NSTemporaryDirectory();
+	NSString *temporary = [MADURLFactory newURLLocalTemporaryDirectory].path;
 	if (temporary.length == 0) return NO;
 #if defined(_WIN32)
 	return [path.lowercaseString hasPrefix: temporary.lowercaseString];

@@ -37,6 +37,7 @@
 #import "MADSectionLayout.h"
 #import "MADSectionGroupLayout.h"
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADTemporaryWorkspace.h>
 
 #import <MADAPI/MADAliases.h>
 #import <MADAPI/MADDatabase.h>
@@ -100,6 +101,7 @@ typedef NSComparisonResult (*MADGroupLevelComparator)(id value, id value2, MADDa
 /// document's shared cache directory and are consumed read-only.
 @interface MADReportFormatterScratchCache : NSObject <MADCacheProtocol>
 @property (nonatomic, strong) NSURL *directory;
+@property (nonatomic, strong, nullable) MADTemporaryWorkspace *workspace;
 @end
 @implementation MADReportFormatterScratchCache
 - (NSURL *)cachedFilesDirectory { return self.directory; }
@@ -596,9 +598,9 @@ static NSInteger MADLayoutTestCancelAfterRows(void) {
 		return;
 	}
 	NSString *path = _scratchCacheDirectory.path;
-	NSFileManager *manager = [NSFileManager defaultManager];
+	MADTemporaryWorkspace *workspace = self.scratchCache.workspace;
 	NSError *removeError = nil;
-	BOOL exists = [manager fileExistsAtPath: path];
+	BOOL exists = workspace.isOwnedAndPresent;
 #if defined(MAD_TEST_HOOKS)
 	static int testRemoveFailures = -1;
 	if (testRemoveFailures < 0) {
@@ -612,7 +614,8 @@ static NSInteger MADLayoutTestCancelAfterRows(void) {
 									  userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(@"The report could not be rendered.", @"Error when a deferred scratch removal is deferred.") }];
 	} else
 #endif
-	if (!exists || [manager removeItemAtPath: path error: &removeError]) {
+	if (!exists || (workspace != nil ? [workspace relinquishWithError:&removeError]
+									  : [[NSFileManager defaultManager] removeItemAtPath:path error:&removeError])) {
 		self.scratchCache = nil;
 		MADReportFormatterUnregisterScratchPath(path);
 		_scratchCacheDirectory = nil;
@@ -771,10 +774,20 @@ static NSInteger MADLayoutTestCancelAfterRows(void) {
 }
 
 - (NSString *)newStringNameCurrentReportIndexes:(CGSize)size andHash:(unsigned long)hash {
+	// An operation override uses a fresh per-operation scratch directory, so its
+	// layout cache filename does not need the publication UUID.  Omitting it keeps
+	// the versioned scratch path below Windows MAX_PATH for deep temporary roots;
+	// shared document-cache layout files keep the generation in their name.
+	if (self.overrideIdentifier.length > 0) {
+		return [[NSString alloc] initWithFormat:@"%lu%s%@", (unsigned long)[self layoutIdentifier], "ih", NSStringFromCGSize(_page.layoutSize)];
+	}
 	return [[NSString alloc] initWithFormat:@"%lu%s%@_%@", (unsigned long)[self layoutIdentifier], "ih", NSStringFromCGSize(_page.layoutSize), [self generationIdentifier]];
 }
 
 - (NSString *)newStringNameCurrentReportLayout:(CGSize)size andHash:(unsigned long)hash {
+	if (self.overrideIdentifier.length > 0) {
+		return [[NSString alloc] initWithFormat:@"%lu%s%@", (unsigned long)[self layoutIdentifier], "lh", NSStringFromCGSize(_page.layoutSize)];
+	}
 	return [[NSString alloc] initWithFormat:@"%lu%s%@_%@", (unsigned long)[self layoutIdentifier], "lh", NSStringFromCGSize(_page.layoutSize), [self generationIdentifier]];
 }
 
@@ -1133,16 +1146,6 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 		}
 	}
 	if (self.scratchCache != nil) return YES;
-	NSString *temporary = NSTemporaryDirectory();
-	if (temporary.length == 0) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADReportRenderErrorDomain
-										 code:MADReportRenderErrorScratchUnavailable
-									 userInfo:@{ NSLocalizedDescriptionKey:
-				NSLocalizedString(@"The report could not be rendered.", @"Error when the temporary directory is unset.") }];
-		}
-		return NO;
-	}
 #if defined(MAD_TEST_HOOKS)
 	if (getenv("MAD_TEST_FAIL_SCRATCH_DIRECTORY") != NULL) {
 		if (error != NULL) {
@@ -1154,13 +1157,9 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 		return NO;
 	}
 #endif
-	NSString *name = [[NSString alloc] initWithFormat: @"mad-report-%@", NSUUID.UUID.UUIDString];
-	NSURL *directory = [[NSURL fileURLWithPath: temporary isDirectory: YES]
-		URLByAppendingPathComponent: name isDirectory: YES];
 	NSError *directoryError = nil;
-	if (![MADPrivateStorage prepareManagedDirectoryAtURL: directory
-										 createIfMissing: YES
-												   error: &directoryError]) {
+	MADTemporaryWorkspace *workspace = [MADTemporaryWorkspace workspaceWithPurpose:@"report" error:&directoryError];
+	if (workspace == nil) {
 		os_log_error(OS_LOG_DEFAULT, "Report formatter scratch cache unavailable: %@",
 					 directoryError.localizedDescription);
 		if (error != NULL) {
@@ -1174,8 +1173,10 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 		}
 		return NO;
 	}
+	NSURL *directory = workspace.URL;
 	MADReportFormatterScratchCache *scratch = [[MADReportFormatterScratchCache alloc] init];
 	scratch.directory = directory;
+	scratch.workspace = workspace;
 	self.scratchCache = scratch;
 	self.scratchCacheDirectory = directory;
 	MADReportFormatterRegisterScratchPath(directory.path);

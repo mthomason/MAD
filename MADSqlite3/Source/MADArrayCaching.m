@@ -131,22 +131,6 @@ void sqliteCallbackFunc(void *foo, const char* statement) {
 // preparation fails the factory still returns a URL for document-only work,
 // so the cache must verify or re-establish that directory before opening its
 // SQLite file.  Caller-supplied temporary directories keep their contract.
-static BOOL MADArrayCachingPathIsCallerTemporary(NSString *path) {
-	if (path.length == 0) return NO;
-	static NSString *temporary = nil;
-	static NSString *homeTemporary = nil;
-	static dispatch_once_t onceToken;
-	dispatch_once(&onceToken, ^{
-		temporary = NSTemporaryDirectory().stringByStandardizingPath;
-		homeTemporary = [[NSHomeDirectory() stringByAppendingPathComponent:@"tmp"] stringByStandardizingPath];
-	});
-	NSString *standard = path.stringByStandardizingPath;
-	if (temporary.length > 0 && ([standard isEqualToString:temporary] ||
-								 [standard hasPrefix:[temporary stringByAppendingString:@"/"]])) return YES;
-	if (homeTemporary.length > 0 && ([standard isEqualToString:homeTemporary] ||
-									 [standard hasPrefix:[homeTemporary stringByAppendingString:@"/"]])) return YES;
-	return NO;
-}
 
 static BOOL MADArrayCachingPrepareStorageDirectory(NSURL *fileURL, NSError **outError) {
 	NSURL *parent = fileURL.URLByDeletingLastPathComponent;
@@ -160,7 +144,7 @@ static BOOL MADArrayCachingPrepareStorageDirectory(NSURL *fileURL, NSError **out
 		}
 		return NO;
 	}
-	if (MADArrayCachingPathIsCallerTemporary(parentPath)) return YES;
+	if ([MADPrivateStorage isCallerTemporaryPath: parentPath]) return YES;
 	NSError *directoryError = nil;
 	if (![MADPrivateStorage prepareManagedDirectoryAtURL:parent createIfMissing:YES error:&directoryError]) {
 		if (outError != NULL) {

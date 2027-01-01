@@ -32,6 +32,7 @@
 #include <process.h>
 #include <sys/stat.h>
 #include <windows.h>
+#import <MADFoundation/MADWindowsSecurity.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -433,31 +434,308 @@ static NSDate *MADRecoveryDate(NSString *text) {
 
 @implementation MADDocumentRecoveryStore
 
+static NSString * _Nullable MADRecoveryEnvironment(NSString *name) {
+	const char *raw = getenv(name.UTF8String);
+	if (raw == NULL || raw[0] == '\0') return nil;
+	return [NSString stringWithUTF8String:raw];
+}
+
+static BOOL MADRecoveryAbsolutePath(NSString *path) {
+	if (path.length == 0) return NO;
+#if defined(_WIN32)
+	if (path.length >= 3 && [path characterAtIndex:1] == ':') {
+		unichar slash = [path characterAtIndex:2];
+		return slash == '/' || slash == '\\';
+	}
+	return [path hasPrefix:@"\\\\"] || [path hasPrefix:@"/"];
+#else
+	return [path hasPrefix:@"/"];
+#endif
+}
+
+#if defined(_WIN32)
+static BOOL MADRecoveryWindowsDaclIsPrivate(PSID owner, PACL dacl,
+												SECURITY_DESCRIPTOR_CONTROL control,
+												const MADWinIdentity *identity) {
+	if (owner == NULL || dacl == NULL || identity == NULL) return NO;
+	if ((control & SE_DACL_PROTECTED) == 0) return NO;
+	return MADWinVisitDacl(dacl, ^BOOL(ACE_HEADER *header, PSID sid, ACCESS_MASK mask) {
+		(void)mask;
+		if (header->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+			if (MADWinSidIsAllowedForOwner(sid, owner, identity, YES)) return YES;
+			// CREATOR OWNER (S-1-3-0) is the inherit-only placeholder older
+			// Windows profiles leave on user-owned directories; it names the
+			// verified owner accepted by the existing ownership policy.
+			return IsWellKnownSid(sid, WinCreatorOwnerSid) && MADWinOwnerIsAcceptable(owner, identity);
+		}
+		if (header->AceType == ACCESS_DENIED_ACE_TYPE) return sid != NULL;
+		return NO;
+	});
+}
+
+/// Opens exactly the directory object at `path` without following reparse
+/// points and validates ownership/type (and optionally private DACL) on that
+/// handle.  When `allowRepair` is YES the private DACL is applied to the same
+/// opened handle, so a pathname replacement after validation cannot redirect
+/// the permission change to a different object.
+static BOOL MADRecoveryWindowsCheckDirectory(NSString *path,
+											 BOOL requirePrivate,
+											 BOOL allowRepair,
+											 NSError **error) {
+	wchar_t *wide = MADWinWidePath(path);
+	DWORD access = READ_CONTROL | FILE_READ_ATTRIBUTES | (allowRepair ? WRITE_DAC : 0);
+	HANDLE handle = wide != NULL ? CreateFileW(wide, access,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL) : INVALID_HANDLE_VALUE;
+	free(wide);
+	if (handle == INVALID_HANDLE_VALUE) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory could not be opened safely.");
+		return NO;
+	}
+	BY_HANDLE_FILE_INFORMATION information;
+	memset(&information, 0, sizeof(information));
+	BOOL gotInfo = GetFileInformationByHandle(handle, &information);
+	BOOL realDirectory = gotInfo &&
+		(information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+		(information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+	if (!realDirectory) {
+		CloseHandle(handle);
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory is not a real directory.");
+		return NO;
+	}
+	MADWinIdentity identity;
+	BOOL identityReady = MADWinIdentityInit(&identity);
+	BOOL ownerOK = NO;
+	BOOL privateOK = !requirePrivate;
+	for (int pass = 0; pass < 2; pass++) {
+		PSID owner = NULL;
+		PACL dacl = NULL;
+		PSECURITY_DESCRIPTOR descriptor = NULL;
+		DWORD status = GetSecurityInfo(handle, SE_FILE_OBJECT,
+			OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+			&owner, NULL, &dacl, NULL, &descriptor);
+		SECURITY_DESCRIPTOR_CONTROL control = 0;
+		DWORD revision = 0;
+		BOOL controlOK = descriptor != NULL && GetSecurityDescriptorControl(descriptor, &control, &revision);
+		ownerOK = status == ERROR_SUCCESS && owner != NULL && identityReady &&
+			MADWinOwnerIsAcceptable(owner, &identity);
+		if (ownerOK && requirePrivate) {
+			privateOK = controlOK && MADRecoveryWindowsDaclIsPrivate(owner, dacl, control, &identity);
+		}
+		if (!ownerOK || !requirePrivate || privateOK || !allowRepair || pass != 0) {
+			if (descriptor != NULL) LocalFree(descriptor);
+			break;
+		}
+		// Not private yet: apply the private protected DACL to the same handle.
+		PSECURITY_DESCRIPTOR privateDescriptor = NULL;
+		DWORD descriptorCode = 0;
+		if (!MADWinMakePrivateSecurityDescriptor(&identity, YES, &privateDescriptor, &descriptorCode)) {
+			if (descriptor != NULL) LocalFree(descriptor);
+			if (identityReady) MADWinIdentityFree(&identity);
+			CloseHandle(handle);
+			if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+				@"The recovery directory access control could not be prepared.");
+			return NO;
+		}
+		BOOL present = NO, defaulted = NO;
+		PACL privateDACL = NULL;
+		BOOL extracted = GetSecurityDescriptorDacl(privateDescriptor, &present, &privateDACL, &defaulted) &&
+			present && privateDACL != NULL;
+		DWORD setStatus = extracted ? SetSecurityInfo(handle, SE_FILE_OBJECT,
+			DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+			NULL, NULL, privateDACL, NULL) : ERROR_INVALID_ACL;
+		LocalFree(privateDescriptor);
+		if (descriptor != NULL) LocalFree(descriptor);
+		if (setStatus != ERROR_SUCCESS) {
+			if (identityReady) MADWinIdentityFree(&identity);
+			CloseHandle(handle);
+			if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+				@"The recovery directory could not be made owner-private.");
+			return NO;
+		}
+	}
+	CloseHandle(handle);
+	if (identityReady) MADWinIdentityFree(&identity);
+	if (!ownerOK) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory is owned by another account; it was left unchanged.");
+		return NO;
+	}
+	if (requirePrivate && !privateOK) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory is not owner-private; it was left unchanged.");
+		return NO;
+	}
+	return YES;
+}
+
+static BOOL MADRecoveryWindowsEnsureDirectoryPrivate(NSString *path, NSError **error) {
+	return MADRecoveryWindowsCheckDirectory(path, YES, YES, error);
+}
+#endif
+
+static BOOL MADRecoveryDirectoryHasManagedArtifacts(NSString *directoryPath) {
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directoryPath error:NULL];
+	if (names == nil) return NO;
+	for (NSString *name in names) {
+		if ([name isEqualToString:@"session.json"] || [name isEqualToString:@"owner.json"] ||
+			[name isEqualToString:@".owner.lock"] || [name isEqualToString:@".discard"]) return YES;
+		if ([name hasPrefix:@"checkpoint-"] &&
+			([name.pathExtension isEqualToString:@"mad"] || [name.pathExtension isEqualToString:@"revision"])) return YES;
+		if ([name hasPrefix:@".checkpoint-"] && [name.pathExtension isEqualToString:@"mad"]) return YES;
+	}
+	return NO;
+}
+
+#if !defined(_WIN32)
+static BOOL MADRecoveryPOSIXPathMatchesFD(NSString *path, const struct stat *fdInfo) {
+	struct stat pathInfo;
+	if (lstat(path.fileSystemRepresentation, &pathInfo) != 0) return NO;
+	return pathInfo.st_dev == fdInfo->st_dev && pathInfo.st_ino == fdInfo->st_ino;
+}
+
+/// Opens `path` with O_NOFOLLOW, verifies it is a real directory owned by the
+/// effective user on the same object as the pathname, and optionally tightens
+/// that opened descriptor to 0700.  Permission changes happen only through
+/// fchmod on this verified descriptor and only when `tighten` is YES.
+static BOOL MADRecoveryPOSIXSecureDirectory(NSString *path, BOOL tighten, NSError **error) {
+	const char *fsPath = path.fileSystemRepresentation;
+	if (fsPath == NULL) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory path is empty.");
+		return NO;
+	}
+	int descriptor = -1;
+	do {
+		descriptor = open(fsPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	} while (descriptor < 0 && errno == EINTR);
+	if (descriptor < 0) {
+		int code = errno;
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			code == ENOENT ? @"The recovery directory does not exist."
+			: @"The recovery directory is not a real directory owned by the current user.");
+		return NO;
+	}
+	struct stat info;
+	if (fstat(descriptor, &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != geteuid() ||
+		!MADRecoveryPOSIXPathMatchesFD(path, &info)) {
+		close(descriptor);
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory is not a real directory owned by the current user.");
+		return NO;
+	}
+	if (tighten && (info.st_mode & 0777) != 0700) {
+		if (fchmod(descriptor, 0700) != 0 || fstat(descriptor, &info) != 0 ||
+			!S_ISDIR(info.st_mode) || info.st_uid != geteuid() ||
+			(info.st_mode & 0777) != 0700 ||
+			!MADRecoveryPOSIXPathMatchesFD(path, &info)) {
+			close(descriptor);
+			if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+				@"The recovery directory could not be made owner-private.");
+			return NO;
+		}
+	}
+	close(descriptor);
+	return YES;
+}
+
+/// Creates the missing recovery directory chain with 0700 from creation.  A
+/// concurrently created component (EEXIST) is validated as a real current-user
+/// directory but is never chmod'ed here; only the final recovery boundary is
+/// tightened by MADRecoveryPOSIXSecureDirectory.
+static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error) {
+	NSMutableArray<NSString *> *missing = [NSMutableArray array];
+	NSString *cursor = path;
+	while (cursor.length > 1) {
+		struct stat probe;
+		if (lstat(cursor.fileSystemRepresentation, &probe) == 0) break;
+		if (errno != ENOENT) {
+			if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+				@"The recovery directory could not be inspected.");
+			return NO;
+		}
+		[missing insertObject:cursor atIndex:0];
+		NSString *parent = cursor.stringByDeletingLastPathComponent;
+		if (parent.length == 0 || [parent isEqualToString:cursor]) break;
+		cursor = parent;
+	}
+	for (NSString *component in missing) {
+		if (mkdir(component.fileSystemRepresentation, 0700) == 0) {
+			// We created this component; verify and establish 0700 through its
+			// opened descriptor (never a pathname chmod after an EEXIST race).
+			if (!MADRecoveryPOSIXSecureDirectory(component, YES, error)) return NO;
+			continue;
+		}
+		if (errno != EEXIST) {
+			if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+				@"The recovery directory could not be created.");
+			return NO;
+		}
+		// A concurrent creator won this component.  Validate the real
+		// current-user directory without modifying its permissions; the final
+		// recovery root is validated and tightened below on its own descriptor.
+		if (!MADRecoveryPOSIXSecureDirectory(component, NO, error)) return NO;
+	}
+	(void)path;
+	return YES;
+}
+#endif
+
 + (instancetype)defaultStore {
 	// Tests, the serve process and embedders may isolate recovery storage.  The
 	// override is a directory the caller owns; it never changes what a document
 	// or credential provider treats as the user's storage.
-	NSString *override = [NSProcessInfo processInfo].environment[@"MAD_RECOVERY_DIR"];
+	NSString *override = MADRecoveryEnvironment(@"MAD_RECOVERY_DIR");
 	if (override.length > 0) {
 		return [[self alloc] initWithDirectory: [NSURL fileURLWithPath: override isDirectory: YES]];
 	}
-	NSString *base = nil;
 #if defined(_WIN32)
-	base = [NSProcessInfo processInfo].environment[@"LOCALAPPDATA"];
-	if (base.length == 0) base = NSHomeDirectory();
+	// The Known Folder is authoritative for new sessions; if a prior session
+	// tree exists only at the legacy %LOCALAPPDATA% spelling (a redirected or
+	// environment-only profile), keep discovering it rather than stranding it.
+	NSString *known = nil;
+	wchar_t *widePath = MADWinCopyLocalAppDataPath();
+	if (widePath != NULL) {
+		known = [[NSString alloc] initWithCharacters:widePath length:wcslen(widePath)];
+		free(widePath);
+	}
+	NSString *legacy = MADRecoveryEnvironment(@"LOCALAPPDATA");
+	if (legacy.length > 0 && !MADRecoveryAbsolutePath(legacy)) legacy = nil;
+	NSURL *knownDirectory = known.length > 0
+		? [[NSURL fileURLWithPath: known isDirectory: YES] URLByAppendingPathComponent: @"MAD Designer/Recovery" isDirectory: YES]
+		: nil;
+	NSURL *legacyDirectory = legacy.length > 0
+		? [[NSURL fileURLWithPath: legacy isDirectory: YES] URLByAppendingPathComponent: @"MAD Designer/Recovery" isDirectory: YES]
+		: nil;
+	BOOL knownExists = knownDirectory != nil &&
+		[[NSFileManager defaultManager] fileExistsAtPath:knownDirectory.path];
+	BOOL legacyExists = legacyDirectory != nil &&
+		[[NSFileManager defaultManager] fileExistsAtPath:legacyDirectory.path];
+	if (!knownExists && legacyExists) return [[self alloc] initWithDirectory: legacyDirectory];
+	if (knownDirectory != nil) return [[self alloc] initWithDirectory: knownDirectory];
+	if (legacyDirectory != nil) return [[self alloc] initWithDirectory: legacyDirectory];
 	return [[self alloc] initWithDirectory:
-		[[NSURL fileURLWithPath: base] URLByAppendingPathComponent: @"MAD Designer/Recovery"]];
+		[[NSURL fileURLWithPath: NSHomeDirectory() isDirectory: YES] URLByAppendingPathComponent: @"MAD Designer/Recovery" isDirectory: YES]];
 #elif defined(__linux__)
-	base = [NSProcessInfo processInfo].environment[@"XDG_STATE_HOME"];
-	if (base.length == 0) {
-		base = [NSHomeDirectory() stringByAppendingPathComponent: @".local/state"];
+	// XDG_STATE_HOME must be absolute; a relative value is ignored and the
+	// standard per-user fallback is used.
+	NSString *base = MADRecoveryEnvironment(@"XDG_STATE_HOME");
+	if (base.length == 0 || !MADRecoveryAbsolutePath(base)) {
+		// GNUstep's NSHomeDirectory() uses the account database rather than
+		// HOME; honour an absolute HOME first so isolated automation reaches
+		// the standard per-user state fallback inside its own namespace.
+		NSString *home = MADRecoveryEnvironment(@"HOME");
+		if (home.length == 0 || !MADRecoveryAbsolutePath(home)) home = NSHomeDirectory();
+		base = [home stringByAppendingPathComponent: @".local/state"];
 	}
 	return [[self alloc] initWithDirectory:
 		[[NSURL fileURLWithPath: base] URLByAppendingPathComponent: @"mad/recovery"]];
 #else
 	NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
 																	 NSUserDomainMask, YES);
-	base = paths.firstObject ?: NSHomeDirectory();
+	NSString *base = paths.firstObject ?: NSHomeDirectory();
 	return [[self alloc] initWithDirectory:
 		[[NSURL fileURLWithPath: base] URLByAppendingPathComponent: @"MAD Designer/Recovery"]];
 #endif
@@ -472,26 +750,132 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	return self;
 }
 
+- (BOOL)hardenManagedSessionChildrenOfURL:(NSURL *)url error:(NSError **)error {
+	// Only direct children that are recognizably MAD recovery sessions are
+	// candidates: valid UUID directory name with MAD recovery artifacts.  The
+	// caller-provided recovery root may contain unrelated sibling or nested
+	// directories; those are never chmod'ed or hardened recursively.
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:url.path error:NULL];
+	for (NSString *name in names) {
+		if ([[NSUUID alloc] initWithUUIDString:name] == nil) continue;
+		NSString *childPath = [url.path stringByAppendingPathComponent:name];
+		if (!MADRecoveryDirectoryHasManagedArtifacts(childPath)) continue;
+		if (![self ensureDirectory:[NSURL fileURLWithPath:childPath isDirectory:YES] error:error]) return NO;
+	}
+	return YES;
+}
+
+/// Prepares one recovery directory owner-privately without stranding prior
+/// sessions: an existing directory is validated (current-user owner, real
+/// directory, no link/reparse point, only trusted principals) and, on POSIX,
+/// tightened to 0700.  A missing directory is created privately from the
+/// start.  Existing session files are never moved or removed here.
 - (BOOL)ensureDirectory:(NSURL *)url error:(NSError **)error {
-	NSFileManager *manager = [NSFileManager defaultManager];
-	BOOL directory = NO;
-	if ([manager fileExistsAtPath: url.path isDirectory: &directory]) {
-		return directory ? YES : NO;
+	NSString *path = url.path;
+	if (path.length == 0) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory path is empty.");
+		return NO;
 	}
-	NSError *createError = nil;
+	// Every session directory is a direct child of the store's recovery root.
+	// Revalidate the root first so a root replaced by a symbolic link, reparse
+	// point or foreign directory after the session began cannot redirect session
+	// directory creation or hardening into another tree.
+	if (![path isEqualToString:self.directory.path] &&
+		![self ensureDirectory:self.directory error:error]) {
+		return NO;
+	}
 #if defined(_WIN32)
-	BOOL created = [manager createDirectoryAtURL: url withIntermediateDirectories: YES attributes: nil error: &createError];
-#else
-	BOOL created = [manager createDirectoryAtURL: url
-					 withIntermediateDirectories: YES
-									  attributes: @{ NSFilePosixPermissions: @0700 }
-										   error: &createError];
-#endif
-	if (!created) {
-		if (error) *error = createError ?: MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
-			@"The recovery directory could not be created.");
+	wchar_t *wideTarget = MADWinWidePath(path);
+	if (wideTarget == NULL) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"The recovery directory path cannot be represented.");
+		return NO;
 	}
-	return created;
+	DWORD targetAttributes = GetFileAttributesW(wideTarget);
+	DWORD missingCode = targetAttributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : 0;
+	free(wideTarget);
+	if (targetAttributes == INVALID_FILE_ATTRIBUTES) {
+		if (missingCode != ERROR_FILE_NOT_FOUND && missingCode != ERROR_PATH_NOT_FOUND) {
+			if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+				@"The recovery directory could not be inspected.");
+			return NO;
+		}
+		// Create only the missing chain, each level privately; existing
+		// ancestors (for example the user's AppData) are never retightened.
+		NSMutableArray<NSString *> *missing = [NSMutableArray array];
+		NSString *cursor = path;
+		while (cursor.length > 1) {
+			wchar_t *wideCursor = MADWinWidePath(cursor);
+			DWORD attributes = wideCursor != NULL ? GetFileAttributesW(wideCursor) : INVALID_FILE_ATTRIBUTES;
+			free(wideCursor);
+			if (attributes != INVALID_FILE_ATTRIBUTES) break;
+			[missing insertObject:cursor atIndex:0];
+			NSString *parent = cursor.stringByDeletingLastPathComponent;
+			if (parent.length == 0 || [parent isEqualToString:cursor]) break;
+			cursor = parent;
+		}
+		MADWinIdentity identity;
+		if (!MADWinIdentityInit(&identity)) {
+			if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+				@"The current Windows user identity could not be read for recovery storage.");
+			return NO;
+		}
+		for (NSString *component in missing) {
+			wchar_t *wide = MADWinWidePath(component);
+			PSECURITY_DESCRIPTOR descriptor = NULL;
+			SECURITY_ATTRIBUTES security;
+			security.nLength = sizeof(SECURITY_ATTRIBUTES);
+			security.lpSecurityDescriptor = NULL;
+			security.bInheritHandle = FALSE;
+			BOOL ready = wide != NULL && MADWinMakePrivateSecurityDescriptor(&identity, YES, &descriptor, NULL);
+			BOOL created = NO;
+			if (ready) {
+				security.lpSecurityDescriptor = descriptor;
+				created = CreateDirectoryW(wide, &security) != 0;
+			}
+			DWORD code = created ? 0 : GetLastError();
+			if (descriptor != NULL) LocalFree(descriptor);
+			free(wide);
+			if (created) {
+				// Verify the object we created is the private directory; if it
+				// was replaced before validation, fail without repairing it.
+				if (!MADRecoveryWindowsCheckDirectory(component, YES, NO, error)) {
+					MADWinIdentityFree(&identity);
+					return NO;
+				}
+			} else if (code == ERROR_ALREADY_EXISTS) {
+				// A concurrent creator won this component.  Validate the real
+				// directory/owner without changing its permissions; only the
+				// final recovery boundary is hardened.
+				if (!MADRecoveryWindowsCheckDirectory(component, NO, NO, error)) {
+					MADWinIdentityFree(&identity);
+					return NO;
+				}
+			} else {
+				MADWinIdentityFree(&identity);
+				if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+					[NSString stringWithFormat:@"The recovery directory could not be created (Windows error %lu).",
+						(unsigned long)code]);
+				return NO;
+			}
+		}
+		MADWinIdentityFree(&identity);
+	}
+	if (!MADRecoveryWindowsEnsureDirectoryPrivate(path, error)) return NO;
+	return YES;
+#else
+	struct stat probe;
+	if (lstat(path.fileSystemRepresentation, &probe) != 0) {
+		if (errno != ENOENT) {
+			if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+				@"The recovery directory could not be inspected.");
+			return NO;
+		}
+		if (!MADRecoveryPOSIXCreateDirectoryChain(path, error)) return NO;
+	}
+	return MADRecoveryPOSIXSecureDirectory(path, YES, error);
+#endif
 }
 
 - (NSURL *)sessionURL:(NSString *)sessionID {
@@ -557,6 +941,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	NSString *sessionID = [[NSUUID UUID] UUIDString];
 	NSURL *directory = [self sessionURL: sessionID];
 	if (![self ensureDirectory: self.directory error: error] ||
+		![self hardenManagedSessionChildrenOfURL: self.directory error: error] ||
 		![self ensureDirectory: directory error: error]) {
 		return nil;
 	}
@@ -609,8 +994,12 @@ static NSDate *MADRecoveryDate(NSString *text) {
 	NSUInteger sequence = [self nextSequenceForDirectory: directory session: session];
 	NSString *name = [NSString stringWithFormat: @"checkpoint-%lu.mad", (unsigned long)sequence];
 	NSURL *destination = [directory URLByAppendingPathComponent: name];
+	// Use the same short unique token as the atomic sidecar writer: the
+	// session lock already serializes durable writes, and a full UUID here
+	// pushed deep Unicode recovery roots past Windows MAX_PATH.
+	NSString *temporaryToken = [[[NSUUID UUID] UUIDString] substringToIndex: 8];
 	NSURL *temporary = [directory URLByAppendingPathComponent:
-		[NSString stringWithFormat: @".checkpoint-%@.mad", [[NSUUID UUID] UUIDString]]];
+		[NSString stringWithFormat: @".checkpoint-%@.mad", temporaryToken]];
 	NSError *writeError = nil;
 	if (![document writeCheckpointToURL: temporary error: &writeError]) {
 		[[NSFileManager defaultManager] removeItemAtURL: temporary error: NULL];
@@ -689,6 +1078,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 
 - (BOOL)ensureSessionDirectory:(NSURL *)directory isOwnedWithSession:(MADRecoverySession *)session
 						 error:(NSError **)error {
+	if (![self ensureDirectory:self.directory error:error]) return NO;
 	if (MADRecoverySessionIsTombstoned(directory)) {
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorConflict,
 			@"The recovery session is being discarded.");
@@ -1024,6 +1414,7 @@ static NSDate *MADRecoveryDate(NSString *text) {
 		return NO;
 	}
 	NSURL *directory = [self sessionURL: session.sessionID];
+	if (![self ensureDirectory: directory error: error]) return NO;
 	int lock = MADRecoveryOpenSessionLock(directory);
 	if (!MADRecoveryLockSession(lock)) {
 		MADRecoveryCloseSessionLock(lock);

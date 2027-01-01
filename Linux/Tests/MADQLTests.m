@@ -46,6 +46,7 @@
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADURLFactory.h>
 
 #if !__has_feature(objc_arc)
 #define MADQL_TEST_RELEASE(object) do { [(object) release]; (object) = nil; } while (0)
@@ -5908,6 +5909,80 @@ static void testExecutorTimeoutDeadlineIncludesPreparation(void) {
 	}
 }
 
+// Hosted Linux runs export TMPDIR as the isolated scratch root without TMP or
+// TEMP; GNUstep's NSTemporaryDirectory() ignores TMPDIR and would use
+// /tmp/GNUstepSecure<uid>, which MADPrivateStorage does not accept as a managed
+// root.  The executor workspace must come from the MADURLFactory location
+// policy, the same resolver MADPrivateStorage validates against.
+static void testExecutorWorkspaceFollowsLocationPolicyWhenTMPDIRDiffersFromGNUstepTemp(void) {
+#if defined(__linux__)
+	[MADQLTestWorkspaceObserver install];
+	const char *oldValue = getenv("TMPDIR");
+	char *saved = oldValue != NULL ? strdup(oldValue) : NULL;
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *policyRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat: @"madql-location-policy-%@", NSUUID.UUID.UUIDString]];
+	BOOL created = [fileManager createDirectoryAtPath: policyRoot
+						  withIntermediateDirectories: NO
+										   attributes: @{ NSFilePosixPermissions: @(0700) }
+												error: NULL];
+	if (created) {
+		[fileManager setAttributes: @{ NSFilePosixPermissions: @(0700) }
+					   ofItemAtPath: policyRoot error: NULL];
+	}
+	MAD_PASS(created, "the isolated TMPDIR root is created");
+	if (created) {
+		NSSet<NSString *> *before = MADQLTemporaryEntryNames();
+		setenv("TMPDIR", policyRoot.fileSystemRepresentation, 1);
+		MAD_PASS_EQUAL([MADURLFactory newURLLocalTemporaryDirectory].path.stringByStandardizingPath,
+					   policyRoot.stringByStandardizingPath,
+					   "MADURLFactory honors the revised TMPDIR");
+		MAD_PASS(![[NSTemporaryDirectory() stringByStandardizingPath] isEqualToString:
+				   policyRoot.stringByStandardizingPath],
+				 "GNUstep's cached temporary directory differs from the policy root");
+
+		NSDictionary<NSString *, NSURL *> *urls = MADQLFixtureSources();
+		MADQLTestProvider *provider = [[MADQLTestProvider alloc] init];
+		provider.urls = urls;
+		BOOL gotResult = NO;
+		BOOL gotNoError = NO;
+		NSUInteger gotRows = 0;
+		NSString *errorSummary = nil;
+		// The result owns its detached workspace until released, so let the
+		// pool drain before checking that the workspace directory is gone.
+		@autoreleasepool {
+			NSError *error = nil;
+			MADQueryResult *result = MADQLExecuteProgramText(
+				@"SELECT o.OrderCode, o.AccountId FROM alpha.Orders AS o "
+				@"ORDER BY o.AccountId DESC, o.OrderCode ASC;",
+				urls, provider, nil, &error);
+			gotResult = result != nil;
+			gotNoError = error == nil;
+			gotRows = result.rowCount;
+			if (error != nil) errorSummary = [[error description] copy];
+		}
+		MAD_PASS(gotResult, "the executor creates its workspace under the TMPDIR policy root: %s",
+				 [errorSummary UTF8String] ?: "(no error)");
+		MAD_PASS(gotNoError, "the executor leaves no error for the policy-root workspace");
+		MAD_PASS(gotRows == 5, "the query returns all five rows from the policy-root workspace");
+		NSArray<NSString *> *leftovers = [fileManager contentsOfDirectoryAtPath: policyRoot error: NULL];
+		MAD_PASS(leftovers.count == 0, "the workspace under the policy root is removed after execution");
+		for (NSString *name in MADQLNewTemporaryEntryNames(before, MADQLTemporaryEntryNames())) {
+			MAD_PASS(![name hasPrefix: @"mad-run-"],
+					 "no executor workspace is left in GNUstep's temporary directory: %s",
+					 [name UTF8String] ?: "(nil)");
+		}
+		[errorSummary release];
+		if (saved != NULL) setenv("TMPDIR", saved, 1);
+		else unsetenv("TMPDIR");
+		free(saved);
+		[fileManager removeItemAtPath: policyRoot error: NULL];
+	}
+#else
+	MAD_SKIP(YES, "Linux TMPDIR versus GNUstep NSTemporaryDirectory split");
+#endif
+}
+
 static void testWorkspaceOwnershipObservationNegativeControl(void) {
 	[MADQLTestWorkspaceObserver install];
 #if !defined(__APPLE__)
@@ -6819,6 +6894,7 @@ MAD_TEST_MAIN("MADQLTests",
 	MAD_TEST(testExecutorLocalTimeoutDetectsIneffectiveInterrupt),
 	MAD_TEST(testExecutorTimeoutDeadlineIncludesPreparation),
 	MAD_TEST(testExecutorMaterializedSourceCacheBoundary),
+	MAD_TEST(testExecutorWorkspaceFollowsLocationPolicyWhenTMPDIRDiffersFromGNUstepTemp),
 	MAD_TEST(testWorkspaceOwnershipObservationNegativeControl),
 	MAD_TEST(testWorkspaceOwnershipIsolatesRepeatedConcurrentExecutions),
 	MAD_TEST(testExecutorWithSharedNodeExecutesOnce),

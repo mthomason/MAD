@@ -18,6 +18,8 @@
 #import "MADConstants.h"
 
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADTemporaryWorkspace.h>
 #import <MADFoundation/madlog.h>
 
 #import <Foundation/NSData.h>
@@ -45,6 +47,7 @@ static NSString * const MADDocumentStoreFileName			= @"store.sqlite";
 @property (nonatomic, copy, readwrite) NSURL *documentURL;
 @property (nonatomic, copy, readwrite) NSURL *gutsURL;
 @property (nonatomic, copy, readwrite) NSURL *metadataURL;
+@property (nonatomic, strong, nullable) MADTemporaryWorkspace *ownedWorkspace;
 @end
 
 @implementation MADDocumentStore
@@ -57,10 +60,53 @@ static NSString * const MADDocumentStoreFileName			= @"store.sqlite";
 	return store;
 }
 
-+ (instancetype)storeForDocumentURL:(NSURL *)documentURL {
-	return [self storeForDocumentURL: documentURL
-							 gutsURL: [MADURLFactory newURLDocumentArchiveForFileURL: documentURL
-																		 extension: MADFileExtentionMobleApplicationDocumentArchive]];
++ (nullable instancetype)storeForDocumentURL:(NSURL *)documentURL {
+	MADTemporaryWorkspace *workspace = [MADTemporaryWorkspace workspaceWithPurpose:@"document" error:NULL];
+	if (workspace == nil) return nil;
+	// The workspace is the stable owned container; the guts directory is a
+	// child so archive replacement (extraction installs a new directory at the
+	// guts path) never replaces the workspace identity itself.
+	NSURL *gutsURL = [workspace.URL URLByAppendingPathComponent:@"WorkingCopy" isDirectory:YES];
+	MADDocumentStore *store = [self storeForDocumentURL: documentURL gutsURL: gutsURL];
+	store.ownedWorkspace = workspace;
+	return store;
+}
+
+- (void)dealloc {
+	[self close];
+	[_ownedWorkspace relinquishWithError:NULL];
+}
+
+- (BOOL)ensureWorkingDirectoryWithError:(NSError * __autoreleasing *)error {
+	if (self.ownedWorkspace != nil) {
+		if (![self.ownedWorkspace ensureDirectoryWithError:error]) return NO;
+	}
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL:self.gutsURL
+										   createIfMissing:YES
+													 error:error]) {
+		return NO;
+	}
+	NSURL *contentDirectory = [self.gutsURL URLByAppendingPathComponent: MADDocumentStoreContentDirectory isDirectory: YES];
+	return [MADPrivateStorage prepareManagedDirectoryAtURL:contentDirectory
+										   createIfMissing:YES
+													 error:error];
+}
+
+- (BOOL)clearWorkingCopyContentsWithError:(NSError * __autoreleasing *)error {
+	[self close];
+	if (self.ownedWorkspace != nil) {
+		return [self.ownedWorkspace clearContentsWithError:error];
+	}
+	NSFileManager *manager = [NSFileManager defaultManager];
+	NSArray<NSURL *> *children = [manager contentsOfDirectoryAtURL:self.gutsURL
+										  includingPropertiesForKeys:nil
+															 options:0
+															   error:error];
+	if (children == nil) return NO;
+	for (NSURL *child in children) {
+		if (![manager removeItemAtURL:child error:error]) return NO;
+	}
+	return YES;
 }
 
 - (NSURL *)portableStoreURL {
@@ -323,14 +369,11 @@ static NSString *MADDocumentStoreCanonicalPosixPath(NSString *path) {
 		NSURL *storeURL = [self portableStoreURL];
 		NSFileManager *fileManager = [NSFileManager defaultManager];
 
-		// A new document has no guts directory yet; UIManagedDocument used to create
-		// its StoreContent directory when the persistent store came up, so the
-		// portable store creates its own before opening.
+		// The guts and StoreContent directories are owner-private working-copy
+		// storage (0700 dirs, 0600 files; protected current-user DACL on Windows),
+		// created before anything reads or writes the store.
 		NSError *directoryError = nil;
-		if (![fileManager createDirectoryAtURL: [storeURL URLByDeletingLastPathComponent]
-				   withIntermediateDirectories: YES
-									attributes: nil
-										 error: &directoryError]) {
+		if (![self ensureWorkingDirectoryWithError:&directoryError]) {
 			os_log_error(GetMadLog(), "Error creating the portable store directory: %s",
 						 directoryError.localizedDescription.UTF8String);
 			if (error != NULL) *error = directoryError;
@@ -344,11 +387,21 @@ static NSString *MADDocumentStoreCanonicalPosixPath(NSString *path) {
 		// no converter reports that plainly.
 		NSURL *legacyStoreURL = [[self.gutsURL URLByAppendingPathComponent: MADLegacyStoreDirectory isDirectory: YES]
 								 URLByAppendingPathComponent: MADLegacyStoreName];
+		BOOL convertedLegacyStore = NO;
 		if (![fileManager fileExistsAtPath: storeURL.path] &&
 			[fileManager fileExistsAtPath: legacyStoreURL.path]) {
 			if (![self convertLegacyStoreAtURL: legacyStoreURL toStoreAtURL: storeURL error: error]) {
 				return NO;
 			}
+			convertedLegacyStore = YES;
+		}
+		(void)convertedLegacyStore;
+		NSError *storePrivacyError = nil;
+		if (![MADPrivateStorage prepareManagedFileAtURL:storeURL
+										createIfMissing:YES
+												  error:&storePrivacyError]) {
+			if (error != NULL) *error = storePrivacyError;
+			return NO;
 		}
 
 		MADStore *store = [MADStore storeWithURL: storeURL];

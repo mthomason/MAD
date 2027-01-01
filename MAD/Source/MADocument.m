@@ -12,6 +12,9 @@
 
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
+#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
 #import <Foundation/NSLock.h>
 #import "MADocument.h"
 #import <MAD/RptqStoreContext.h>
@@ -225,6 +228,9 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 }
 
 @implementation MADocument
+{
+	NSUInteger _thumbnailRevision;
+}
 @synthesize renderQueryIdentifier = _renderQueryIdentifier;
 
 @dynamic filename;
@@ -260,6 +266,11 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	os_log_debug(OS_LOG_DEFAULT, "%s: refreshed=%d formatter=%p",
 				 __PRETTY_FUNCTION__, refreshed, _reportFormatter);
 	_reportFormatter.didRefresh = refreshed;
+	if (refreshed) _thumbnailRevision++;
+}
+
+- (NSUInteger)thumbnailRevision {
+	return _thumbnailRevision;
 }
 
 - (void)formatContentChange {
@@ -290,6 +301,7 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 #pragma mark - Publication and cache state (shared execution)
 
 - (void)resetCache {
+	_thumbnailRevision++;
 	if (self.execution.suppressCacheLoad) {
 		[self.execution resetCache];
 		return;
@@ -494,9 +506,9 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 		[[NSFileManager defaultManager] fileExistsAtPath:self.ownedSessionCacheDirectory.path]) {
 		return self.ownedSessionCacheDirectory;
 	}
-	NSURL *directory = [NSURL fileURLWithPath:
-		[NSTemporaryDirectory() stringByAppendingPathComponent:
-			[NSString stringWithFormat:@"mad-session-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
+	NSURL *directory = [[MADURLFactory newURLLocalTemporaryDirectory]
+		URLByAppendingPathComponent:
+			[NSString stringWithFormat:@"mad-session-%@", NSUUID.UUID.UUIDString] isDirectory:YES];
 	NSError *createError = nil;
 	if (![MADPrivateStorage prepareManagedDirectoryAtURL:directory
 										 createIfMissing:YES
@@ -849,6 +861,11 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 		_autosaveEnabled = YES;
 		_saveTargetURL = url.copy;
 		_documentStore = [MADDocumentStore storeForDocumentURL: url];
+		if (_documentStore == nil) {
+			os_log_error(GetMadLog(), "Could not create an owner-private working copy for %s",
+						 url.path.UTF8String);
+			return nil;
+		}
 		_execution = [[MADDocumentExecution alloc] initWithHost:self];
 		
 		MADocumentState *documentState = [[MADocumentState alloc] init];
@@ -861,13 +878,15 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 			_database = [MADDatabase newDatabaseWithConnection: databaseConnection];
 		}
 		_database.delegate = self;
-		// These Core Data notifications are not posted by the portable store yet, and
 		// `object:` used to name the managed-object context -- which opened the store
 		// lazily during init, right before the create flow's cleanup deleted it out
 		// from under the open handle.  Register against nil and let the handlers
-		// filter on the document's own store context, so a Core Data context in
-		// another part of the process (a legacy conversion, say) cannot mark this
-		// document dirty.
+		// filter on the document's already-open store context (never the lazy
+		// `storeContext` getter), so a pending notification from another context
+		// -- the fixture writer, another open document, a legacy conversion -- cannot
+		// open this document's store or mark it dirty.  Opening a store before the
+		// archive is extracted creates an empty working copy stub that would then be
+		// reused by the real open.
 		[[NSNotificationCenter defaultCenter] addObserver: self
 												 selector: @selector(handleManagedObjectContextDidChange:)
 													 name: RptqStoreContextObjectsDidChangeNotification
@@ -965,9 +984,13 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 }
 
 - (NSURL *)thumbnailURL {
-	NSString *name = self.fileURL.lastPathComponent.stringByDeletingPathExtension;
-	return [MADURLFactory newURLThumbnailForHandle: name
-								  andRetinaDisplay: YES];
+	// Keyed by the full document identity, never just the basename: two
+	// same-named documents in different folders (and a Save As under a new
+	// name) each get their own thumbnail path.  The document store's URL is
+	// rebound on Save As, so the reader follows the current identity.
+	NSURL *documentURL = self.documentStore.documentURL ?: (self.saveTargetURL ?: self.fileURL);
+	if (documentURL == nil) return nil;
+	return [MADURLFactory newURLThumbnailForURL: documentURL];
 }
 
 - (NSURL *)urlDataTableCache {
@@ -1015,6 +1038,17 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 
 - (BOOL)readFromURL:(NSURL *)url error:(NSError * __autoreleasing *)outError {
 
+	// The extracted archive is the authoritative definition.  If the working-copy
+	// store was opened before extraction -- for example by a caller reaching the
+	// model before UIDocument finished opening -- that context describes a
+	// placeholder store, not this document, and SQLite must not keep the old file
+	// open while extraction replaces the working copy.  Closing drops any such
+	// context (a no-op when none is open) and the cached model so the open below
+	// loads the extracted store.
+	[self.documentStore close];
+	_activeDocumentModel = nil;
+	_documentModel = nil;
+
 	BOOL success = NO;
 	if (url.pathExtension.length > 0 &&
 		[url.pathExtension caseInsensitiveCompare: MADFileExtentionMobleApplicationDocument] == NSOrderedSame) {
@@ -1059,9 +1093,16 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 - (void)readDocumentMetadata {
 
 	NSData *imageData = nil;
-	NSString *thumbnailPath = self.thumbnailURL.path;
-	if (thumbnailPath != nil && [[NSFileManager defaultManager] fileExistsAtPath:thumbnailPath]) {
-		imageData = [NSData dataWithContentsOfURL:self.thumbnailURL
+	NSURL *thumbnailURL = self.thumbnailURL;
+	NSString *thumbnailPath = thumbnailURL.path;
+	// A thumbnail is an optional derived artifact: read it only from an
+	// owner-private managed cache file; a failed privacy check yields a
+	// placeholder and never blocks opening the document.
+	if (thumbnailPath != nil &&
+		[MADPrivateStorage managedDirectoryIsPrivateAtURL:thumbnailURL.URLByDeletingLastPathComponent] &&
+		[MADPrivateStorage managedFileIsPrivateAtURL:thumbnailURL] &&
+		[[NSFileManager defaultManager] fileExistsAtPath:thumbnailPath]) {
+		imageData = [NSData dataWithContentsOfURL:thumbnailURL
 										  options:NSDataReadingUncached
 											error:NULL];
 	}
@@ -1147,6 +1188,37 @@ static BOOL MADocumentURLsReferToSamePath(NSURL *left, NSURL *right) {
 
 // UIDocument's save machinery is built around the file-wrapper model; the document's
 // persistence is the portable store plus the archive, so the save is that, directly.
+/// Publishes a completed archive at a new document path without replacing an
+/// object created by another operation.  RENAME_EXCL fails with EEXIST on an
+/// existing target, so a racing creator's bytes stay intact and the caller can
+/// report the refusal or retry with the next unique name.
+static BOOL MADocumentPublishArchiveExclusively(NSURL *temporaryURL, NSURL *destinationURL, NSError **outError) {
+	if (temporaryURL.path.length == 0 || destinationURL.path.length == 0) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:MADocumentErrorDomain
+											 code:MADocumentErrorSaveDestinationUnavailable
+										 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The document has no destination to save to.", @"Save error when no destination URL is available.") }];
+		}
+		return NO;
+	}
+	if (renamex_np(temporaryURL.path.fileSystemRepresentation,
+				   destinationURL.path.fileSystemRepresentation, RENAME_EXCL) == 0) {
+		return YES;
+	}
+	int code = errno;
+	if (outError != NULL) {
+		NSString *message = code == EEXIST
+			? NSLocalizedString(@"A file already exists at the document destination.", @"Save error when creating a document whose destination already exists.")
+			: [NSString stringWithFormat: NSLocalizedString(@"The document could not be saved at its destination: %s.", @"Save error when publishing the new archive fails."), strerror(code)];
+		*outError = [NSError errorWithDomain:NSCocoaErrorDomain
+										code:code == EEXIST ? NSFileWriteFileExistsError : NSFileWriteUnknownError
+									userInfo:@{ NSLocalizedDescriptionKey: message,
+												NSFilePathErrorKey: destinationURL.path ?: @"" }];
+	}
+	return NO;
+}
+
 - (void)saveToURL:(NSURL *)url
  forSaveOperation:(UIDocumentSaveOperation)__unused saveOperation
 completionHandler:(void (^ __nullable)(BOOL))completionHandler {
@@ -1157,6 +1229,23 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		// UIDocument's own save machinery records the write this way; without the
 		// modification date the document state stays Closed and the close flow
 		// treats it as already closed, skipping its save.
+		[self setFileModificationDate:[NSDate date]];
+		[self updateChangeCount:UIDocumentChangeCleared];
+	}
+	if (completionHandler != nil) completionHandler(success);
+}
+
+/// Exclusive creation entry used by the create-document operation.  Unlike an
+/// explicit Save As through -saveToURL:forSaveOperation: (which may deliberately
+/// overwrite an existing destination), a brand-new document must not replace an
+/// intervening file claimed at the same name; the caller reports the refusal
+/// and retries with a fresh unique suggestion.
+- (void)saveNewDocumentExclusivelyToURL:(NSURL *)url
+					  completionHandler:(void (^ __nullable)(BOOL))completionHandler {
+	NSURL *target = url ?: (self.saveTargetURL ?: self.fileURL);
+	BOOL success = [self writeStoreAndArchiveToURL:target exclusiveCreation:YES error:NULL];
+	if (success) {
+		self.saveTargetURL = target;
 		[self setFileModificationDate:[NSDate date]];
 		[self updateChangeCount:UIDocumentChangeCleared];
 	}
@@ -1206,6 +1295,12 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 /// previous document is never written by it.
 - (BOOL)writeStoreAndArchiveToURL:(NSURL *)destinationURL
 							error:(NSError * __autoreleasing *)outError {
+	return [self writeStoreAndArchiveToURL:destinationURL exclusiveCreation:NO error:outError];
+}
+
+- (BOOL)writeStoreAndArchiveToURL:(NSURL *)destinationURL
+				exclusiveCreation:(BOOL)exclusiveCreation
+							error:(NSError * __autoreleasing *)outError {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *target = destinationURL ?: (self.saveTargetURL ?: self.fileURL);
 	if (target == nil) {
@@ -1214,6 +1309,16 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 											code:MADocumentErrorSaveDestinationUnavailable
 										userInfo:@{ NSLocalizedDescriptionKey:
 				NSLocalizedString(@"The document has no destination to save to.", @"Save error when no destination URL is available.") }];
+		}
+		return NO;
+	}
+	if (exclusiveCreation && [fileManager fileExistsAtPath:target.path]) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:NSCocoaErrorDomain
+											code:NSFileWriteFileExistsError
+										userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"A file already exists at the document destination.", @"Save error when creating a document whose destination already exists."),
+				NSFilePathErrorKey: target.path ?: @"" }];
 		}
 		return NO;
 	}
@@ -1247,17 +1352,21 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	}
 
 	NSError *directoryError = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: self.urlGuts
-											withIntermediateDirectories: YES
-															 attributes: nil
-																  error: &directoryError]) {
+	if (![self.documentStore ensureWorkingDirectoryWithError:&directoryError]) {
 		if (outError != nil) { *outError = directoryError; }
 		return NO;
 	}
 	[self writeDocumentMetadata];
 
+	NSURL *archiveDestination = target;
+	NSURL *temporaryArchiveURL = nil;
+	if (exclusiveCreation) {
+		temporaryArchiveURL = [target.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+			[NSString stringWithFormat:@".mad-create-%@.mad", NSUUID.UUID.UUIDString]];
+		archiveDestination = temporaryArchiveURL;
+	}
 	MADArchiveManager *archiveManager = [[MADArchiveManager alloc] initWithFileWrapperURL:self.urlGuts
-																		   archiveURL:target];
+																		   archiveURL:archiveDestination];
 	archiveManager.checkpointed = YES;
 	archiveManager.composed = composed;
 	archiveManager.madql = self.storeContext.store.isMADQLStore;
@@ -1266,6 +1375,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	archiveManager.canonicalBarcode = [self.storeContext hasCanonicalBarcodeElements];
 	NSError *archiveError = nil;
 	if (![archiveManager archive:YES error:&archiveError]) {
+		if (temporaryArchiveURL != nil) [fileManager removeItemAtURL:temporaryArchiveURL error:NULL];
 		if (outError != nil) {
 			*outError = archiveError ?: [NSError errorWithDomain: NSStringFromClass([self class])
 															code: 21
@@ -1273,6 +1383,14 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 				NSLocalizedString(@"The document could not be written.", @"Save error when archiving fails without a detailed error.") }];
 		}
 		return NO;
+	}
+	if (exclusiveCreation) {
+		NSError *publishError = nil;
+		if (!MADocumentPublishArchiveExclusively(temporaryArchiveURL, target, &publishError)) {
+			[fileManager removeItemAtURL:temporaryArchiveURL error:NULL];
+			if (outError != NULL) *outError = publishError;
+			return NO;
+		}
 	}
 	NSString *committedDigest = MADPublicationFileSHA256(target);
 	self.saveTargetURL = target;
@@ -1373,10 +1491,15 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	// blank.  The deprecated attribute keys stay behind the pragma below.
 	UIImage *thumbnail = self.thumbnail;
 	if (thumbnail == nil) {
-		NSData *imageData = [NSData dataWithContentsOfURL:self.thumbnailURL
-												  options:NSDataReadingUncached
-													error:NULL];
-		if (imageData != nil) thumbnail = [UIImage imageWithData:imageData];
+		NSURL *thumbnailURL = self.thumbnailURL;
+		if (thumbnailURL != nil &&
+			[MADPrivateStorage managedDirectoryIsPrivateAtURL:thumbnailURL.URLByDeletingLastPathComponent] &&
+			[MADPrivateStorage managedFileIsPrivateAtURL:thumbnailURL]) {
+			NSData *imageData = [NSData dataWithContentsOfURL:thumbnailURL
+													  options:NSDataReadingUncached
+														error:NULL];
+			if (imageData != nil) thumbnail = [UIImage imageWithData:imageData];
+		}
 	}
 	if (thumbnail != nil) {
 		thumbnail = thumbnail.copy;
@@ -1536,20 +1659,29 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 #pragma mark -
 #pragma mark Store Context Notifications
 
+// These handlers must never call the lazy -storeContext getter: a notification
+// posted by a different context while this document is opening would open an
+// empty working-copy store before -readFromURL:error: extracts the archive, and
+// the real open would then keep that empty context.  Only an already-open
+// document store context can be the sender we care about.
+
 - (void)handleManagedObjectContextDidChange:(NSNotification *)notification {
-	if (notification.object != self.storeContext) return;
+	RptqStoreContext *openContext = self.documentStore.context;
+	if (openContext == nil || notification.object != openContext) return;
 	self.documentStatus.needsSave = YES;
 	self.documentStatus.contextChagned = YES;
 }
 
 - (void)handleManagedObjectContextDidSave:(NSNotification *)notification {
-	if (notification.object != self.storeContext) return;
+	RptqStoreContext *openContext = self.documentStore.context;
+	if (openContext == nil || notification.object != openContext) return;
 	self.documentStatus.saveInProgress = NO;
 	self.documentStatus.needsSave = NO;
 }
 
 - (void)handleManagedObjectContextWillSave:(NSNotification *)notification {
-	if (notification.object != self.storeContext) return;
+	RptqStoreContext *openContext = self.documentStore.context;
+	if (openContext == nil || notification.object != openContext) return;
 	self.documentStatus.saveInProgress = YES;
 }
 
@@ -2158,11 +2290,14 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	// with SQLITE_READONLY.  The removal itself must be synchronous: the
 	// file-coordinated variant deletes on a coordination queue, and the create flow
 	// reopens the store immediately after this call, racing that queue's delete.
-	[self.documentStore close];
-	// The synchronous, uncoordinated delete: the file-coordinated variant runs on a
-	// coordination queue and would race the store reopen the create flow performs
-	// right after this call.
-	[[NSFileManager defaultManager] removeItemAtURL:self.urlGuts error:NULL];
+	// Keep the owner-private workspace root and clear its working-copy contents
+	// while the store is closed: the create flow reopens and writes a new store
+	// into the same private workspace.
+	NSError *clearError = nil;
+	if (![self.documentStore clearWorkingCopyContentsWithError:&clearError]) {
+		os_log_error(GetMadLog(), "Could not clear the document working copy: %s",
+					 clearError.localizedDescription.UTF8String);
+	}
 }
 
 #pragma mark -

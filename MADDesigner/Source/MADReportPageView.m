@@ -15,6 +15,7 @@
 #import "MADReportPageViewProtocol.h"
 #import "MADTextPosition.h"
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADPrivateStorage.h>
 
 #import <MAD/MADNotificationFileUpdate.h>
 #import <MAD/MADImageThumbnail.h>
@@ -149,10 +150,26 @@ static NSString *MADRenderErrorDetail(NSError * _Nullable error, NSString *fallb
 		
 		os_log_debug(GetDesignerLog(), "%s: Drawing thumbnail", __PRETTY_FUNCTION__);
 		MADPrintPageRenderer *renderer = printPageRenderer;
-		
+		// Capture the document/thumbnail identity and content revision with the
+		// render.  A late completion for an older render, a refresh, a rename or
+		// a Save As is discarded instead of publishing a stale thumbnail.
+		NSURL *expectedThumbnailURL = [[delegatePage thumbnailURL] copy];
+		NSURL *expectedDocumentURL = [[delegatePage documentURL] copy];
+		NSUInteger expectedRevision = [delegatePage respondsToSelector:@selector(thumbnailRevision)]
+			? [delegatePage thumbnailRevision] : 0;
+		__weak typeof(self) weakSelf = self;
 		dispatch_async(dispatch_get_main_queue(), ^{
-			NSURL *thumbnailURL = [[delegatePage thumbnailURL] copy];
-			UIImage *thumbnail = [MADImageThumbnail newImageThumbnailWithRenderer:renderer];
+			MADReportPageView *strongSelf = weakSelf;
+			if (strongSelf == nil) return;
+			id <MADReportPageViewProtocol> currentDelegate = strongSelf.delegatePage;
+			if (currentDelegate == nil) return;
+			if (![MADReportPageView isThumbnailPublicationCurrentForDelegate:currentDelegate
+													expectedThumbnailURL:expectedThumbnailURL
+													  expectedDocumentURL:expectedDocumentURL
+														expectedRevision:expectedRevision]) return;
+			NSURL *thumbnailURL = [[currentDelegate thumbnailURL] copy];
+			MADPrintPageRenderer *currentRenderer = [currentDelegate printPageRenderer] ?: renderer;
+			UIImage *thumbnail = [MADImageThumbnail newImageThumbnailWithRenderer:currentRenderer];
 			if (thumbnail == nil) {
 				os_log_error(GetDesignerLog(), "Could not render the thumbnail for %@; keeping any existing file.", thumbnailURL);
 				return;
@@ -166,29 +183,65 @@ static NSString *MADRenderErrorDetail(NSError * _Nullable error, NSString *fallb
 					os_log_error(GetDesignerLog(), "Could not encode the thumbnail for %@; keeping any existing file.", thumbnailURL);
 					return;
 				}
-				NSError *error = nil;
-				// Atomic: the explorer may be reading the same path while the
-				// refresh rewrites it, and a half-written PNG decodes as blank.
-				NSDataWritingOptions options = NSDataWritingAtomic | NSDataWritingFileProtectionNone;
-				BOOL wroteToUrl = [pngImage writeToURL:thumbnailURL options:options error:&error];
-				if (error != nil) {
-					os_log_error(GetDesignerLog(), "Error: %@", error);
-				} else {
-					if (wroteToUrl) {
-						os_log_debug(GetDesignerLog(), "%s: Wrote thumbnail to URL: %@", __PRETTY_FUNCTION__, thumbnailURL);
-						dispatch_async(dispatch_get_main_queue(), ^{
-							MADNotificationFileUpdate *fileUpdate = [[MADNotificationFileUpdate alloc] initWithURL:[delegatePage documentURL]];
-							[fileUpdate notify];
-							os_log_debug(GetDesignerLog(), "%s: Notifited of file update (thumbnail)", __PRETTY_FUNCTION__);
-						});
+				dispatch_async(dispatch_get_main_queue(), ^{
+					MADReportPageView *mainSelf = weakSelf;
+					if (mainSelf == nil) return;
+					id <MADReportPageViewProtocol> latestDelegate = mainSelf.delegatePage;
+					if (latestDelegate == nil) return;
+					if (![MADReportPageView isThumbnailPublicationCurrentForDelegate:latestDelegate
+															expectedThumbnailURL:thumbnailURL
+															  expectedDocumentURL:expectedDocumentURL
+																expectedRevision:expectedRevision]) return;
+					// The thumbnail is optional derived storage: prepare its managed
+					// leaf privately and fail closed (no write) when preparation fails,
+					// without affecting the open document.
+					NSError *privacyError = nil;
+					if (![MADPrivateStorage prepareManagedDirectoryAtURL:thumbnailURL.URLByDeletingLastPathComponent
+														 createIfMissing:YES
+																   error:&privacyError]) {
+						os_log_error(GetDesignerLog(), "Thumbnail cache unavailable for %@: %@",
+									 thumbnailURL, privacyError);
+						return;
 					}
-				}
+					NSError *error = nil;
+					// Atomic: the explorer may be reading the same path while the
+					// refresh rewrites it, and a half-written PNG decodes as blank.
+					NSDataWritingOptions options = NSDataWritingAtomic | NSDataWritingFileProtectionNone;
+					BOOL wroteToUrl = [pngImage writeToURL:thumbnailURL options:options error:&error];
+					if (error != nil) {
+						os_log_error(GetDesignerLog(), "Error: %@", error);
+					} else if (wroteToUrl) {
+#if !defined(_WIN32)
+						[[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions: @0600 }
+														 ofItemAtPath:thumbnailURL.path error:NULL];
+#endif
+						os_log_debug(GetDesignerLog(), "%s: Wrote thumbnail to URL: %@", __PRETTY_FUNCTION__, thumbnailURL);
+						MADNotificationFileUpdate *fileUpdate = [[MADNotificationFileUpdate alloc] initWithURL:[[latestDelegate documentURL] copy]];
+						[fileUpdate notify];
+						os_log_debug(GetDesignerLog(), "%s: Notifited of file update (thumbnail)", __PRETTY_FUNCTION__);
+					}
+				});
 			});
 		});
 	}
 }
 
 #pragma mark -
+
++ (BOOL)isThumbnailPublicationCurrentForDelegate:(nullable id <MADReportPageViewProtocol>)delegate
+							expectedThumbnailURL:(nullable NSURL *)expectedThumbnailURL
+							  expectedDocumentURL:(nullable NSURL *)expectedDocumentURL
+								expectedRevision:(NSUInteger)expectedRevision {
+	if (delegate == nil || expectedThumbnailURL == nil || expectedDocumentURL == nil) return NO;
+	NSURL *thumbnailURL = [delegate thumbnailURL];
+	if (thumbnailURL == nil || ![thumbnailURL.path isEqualToString:expectedThumbnailURL.path]) return NO;
+	NSURL *documentURL = [delegate documentURL];
+	if (documentURL == nil || ![documentURL.path isEqualToString:expectedDocumentURL.path]) return NO;
+	NSUInteger currentRevision = [delegate respondsToSelector:@selector(thumbnailRevision)]
+		? [delegate thumbnailRevision] : 0;
+	if (currentRevision != expectedRevision) return NO;
+	return YES;
+}
 
 + (NSError *)fallbackRenderError {
 	return [NSError errorWithDomain:MADReportRenderErrorDomain

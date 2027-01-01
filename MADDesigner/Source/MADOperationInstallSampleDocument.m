@@ -62,29 +62,63 @@
 																	   isDirectory: NO]
 							  URLByAppendingPathExtension: _fileExtension];
 		
-		// !!!: Do an extra check to hanle the case of upgrades.
-		BOOL isDirectory;
-		NSString *path = destination.path;
-		if (path != nil && path.length > 0) {
-			installed = [[NSFileManager defaultManager] fileExistsAtPath: path
-															 isDirectory: &isDirectory];
-			
+		// MADURLFactory is a pure location resolver: prepare the group Documents
+		// directory before writing the first-run sample into it.
+		NSError *directoryError = nil;
+		if (![[NSFileManager defaultManager] createDirectoryAtURL:destination.URLByDeletingLastPathComponent
+									  withIntermediateDirectories:YES
+													   attributes:nil
+															error:&directoryError]) {
+			os_log_error(GetDesignerLog(), "%s: %@", __PRETTY_FUNCTION__, directoryError);
+			[self finish];
+			return;
+		}
+
+		if (self.cancelled) {
+			return [self finish];
+		}
+		// Write the sample into an owned private staging file and publish it
+		// with an exact exclusive no-replace operation: an existing document
+		// (including one created concurrently) is preserved byte-for-byte and
+		// treated as already installed, and failure cleanup removes only our
+		// own staging object.
+		NSError *reserveError = nil;
+		MADFileReservation *reservation = [MADFileReservation reservationForExactFileURL:destination error:&reserveError];
+		if (reservation != nil) {
 			if (self.cancelled) {
+				[reservation cancel];
 				return [self finish];
 			}
-			
-			if (!installed) {
-				NSError *error;
-				NSDataAsset *sampleDoc = [[NSDataAsset alloc] initWithName:_filename];
-				installed = [sampleDoc.data writeToURL:destination options:NSDataWritingAtomic error:&error];
-				if (!installed && error != nil) {
-					os_log_error(GetDesignerLog(), "%s: %@", __PRETTY_FUNCTION__, error);
+			NSDataAsset *sampleDoc = [[NSDataAsset alloc] initWithName:_filename];
+			NSData *sample = sampleDoc.data;
+			NSError *writeError = nil;
+			BOOL wrote = sample != nil && [reservation writeData:sample error:&writeError];
+			if (wrote) {
+				NSError *publishError = nil;
+				NSURL *published = [reservation publishWithError:&publishError];
+				if (published != nil) {
+					installed = YES;
+				} else if ([publishError.domain isEqualToString:MADURLFactoryErrorDomain] &&
+						   publishError.code == MADURLFactoryErrorAlreadyExists) {
+					installed = YES;
+				} else {
+					installed = NO;
+					os_log_error(GetDesignerLog(), "%s: %@", __PRETTY_FUNCTION__, publishError ?: @"sample document could not be published");
 				}
-				_sampleDocumentInstalled = installed ? true : false;
 			} else {
-				_sampleDocumentInstalled = true;
+				[reservation cancel];
+				installed = NO;
+				os_log_error(GetDesignerLog(), "%s: %@", __PRETTY_FUNCTION__, writeError ?: @"sample document data unavailable");
 			}
+			_sampleDocumentInstalled = installed ? true : false;
 			[[NSUserDefaults standardUserDefaults] setBool:installed forKey:_installFlag];
+		} else if ([reserveError.domain isEqualToString:MADURLFactoryErrorDomain] &&
+				   reserveError.code == MADURLFactoryErrorAlreadyExists) {
+			installed = YES;
+			_sampleDocumentInstalled = true;
+			[[NSUserDefaults standardUserDefaults] setBool:installed forKey:_installFlag];
+		} else {
+			os_log_error(GetDesignerLog(), "%s: %@", __PRETTY_FUNCTION__, reserveError);
 		}
 	}
 	[self finish];

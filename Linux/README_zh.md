@@ -276,7 +276,7 @@ Linux 凭据适配器是通过 `libsecret-1` 使用的会话 Secret Service。�
 		mad refresh /docs/MySQL.employees.mad --credentials-stdin \
 		--expect-endpoint "$ENDPOINT" --rows 50
 
-实时测试夹具将服务器命名为 `mac`（`CLI/Fixtures/README.md`）。容器不会解析该工作站名称，因此手动实时运行会用 `--host`、`--port` 和 `--database` 覆盖端点；下面的实时检查会替你完成这件事。刷新缓存写入容器内的 `/root/GNUstep/Library/Caches`，因此不会在 `--rm` 之后保留；`export` 会刷新文档本身，所以这不是问题。如果缓存需要在多次运行之间持久保留，请添加数据卷。镜像以 root 运行；以 `--user` 运行时，需要将示例数据库（以及任何文档）放在该用户自己的 Application Support 目录中。
+实时测试夹具将服务器命名为 `mac`（`CLI/Fixtures/README.md`）。容器不会解析该工作站名称，因此手动实时运行会用 `--host`、`--port` 和 `--database` 覆盖端点；下面的实时检查会替你完成这件事。刷新缓存写入容器内的 `/root/.cache/mad`，因此不会在 `--rm` 之后保留；`export` 会刷新文档本身，所以这不是问题。如果缓存需要在多次运行之间持久保留，请添加数据卷。镜像以 root 运行；以 `--user` 运行时，需要将示例数据库（以及任何文档）放在该用户自己的 Application Support 目录中。
 
 **`--verify` 是可重复的检查。** 它会重新构建运行时镜像，并在其中以只读方式挂载仓库来运行 `Linux/verify-cli.sh`：报表动词、每个导出格式对照其固定摘要、`pdf` 的结构检查、`--reproducible` 写入器的字节、退出码、镜像自身的形态（没有 clang、cmake、git 或构建树），以及 Stage 1 命令接口面套件（`CLI/Tests/run-cli-tests.sh`，使用安装后的 `mad` 和安装后的消息目录运行）。任何失败都会使脚本以非零状态退出。
 

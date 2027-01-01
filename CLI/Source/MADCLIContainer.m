@@ -13,6 +13,7 @@
 // so this resolves on both platforms without an extra include path.
 #import <MAD/MADArchiveManager.h>
 #import <MAD/MADConstants.h>
+#import <MADFoundation/MADTemporaryWorkspace.h>
 
 static NSString * const MADCLIMetaPlistName		= @"meta.plist";
 static NSString * const MADCLIStoreDirectory	= @"StoreContent";
@@ -54,14 +55,21 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 @property (nonatomic) MADCLIFormatVersion formatVersion;
 @property (nonatomic) uint32_t formatFlags;
 @property (nonatomic, copy) NSDictionary *meta;
+@property (nonatomic, strong, nullable) MADTemporaryWorkspace *workspace;
 @end
 
 @implementation MADCLIContainer
 
 - (void)discard {
-	if (self.gutsURL) {
-		[[NSFileManager defaultManager] removeItemAtURL: self.gutsURL error: NULL];
+	if (self.workspace != nil) {
+		[self.workspace relinquishWithError:NULL];
+		self.workspace = nil;
+		self.gutsURL = nil;
 	}
+}
+
+- (void)dealloc {
+	[self.workspace relinquishWithError:NULL];
 }
 
 + (instancetype)containerWithContentsOfURL:(NSURL *)url error:(NSError **)error {
@@ -106,13 +114,21 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 		container.formatFlags = 0;
 	}
 
-	// The guts live in a directory of our own making, in the temporary directory,
-	// so a run leaves nothing behind but what --out asks for.
-	NSString *gutsName = [NSString stringWithFormat: @"mad-cli-%@-%@",
-						  url.lastPathComponent.stringByDeletingPathExtension,
-						  NSUUID.UUID.UUIDString];
-	NSURL *temporaryDirectory = [NSURL fileURLWithPath: NSTemporaryDirectory() isDirectory: YES];
-	container.gutsURL = [temporaryDirectory URLByAppendingPathComponent: gutsName isDirectory: YES];
+	// The guts live in an owner-private workspace of our own making, so a run
+	// leaves nothing behind but what --out asks for and extraction works only
+	// inside that private root.
+	NSError *workspaceError = nil;
+	MADTemporaryWorkspace *workspace = [MADTemporaryWorkspace workspaceWithPurpose:@"cli" error:&workspaceError];
+	if (workspace == nil) {
+		if (error) *error = MADCLIContainerError(MADCLIExitBadDocument,
+												 workspaceError.localizedDescription ?:
+												 @"The private working directory could not be created.");
+		return nil;
+	}
+	container.workspace = workspace;
+	// The guts live inside the workspace container so extraction replacement
+	// never replaces the workspace identity itself.
+	container.gutsURL = [workspace.URL URLByAppendingPathComponent:@"Contents" isDirectory:YES];
 
 	MADArchiveManager *manager = [[MADArchiveManager alloc] initWithFileWrapperURL: container.gutsURL
 																	   archiveURL: url];

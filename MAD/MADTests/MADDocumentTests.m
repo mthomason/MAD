@@ -816,6 +816,10 @@
 	XCTAssertEqual(document.documentState, UIDocumentStateNormal,
 				   @"an open document reports UIDocumentStateNormal");
 	XCTAssertNotNil(document.storeContext, @"an open document has a live store context");
+	XCTAssertEqual([document.storeContext objectsForEntity:@"RptqDocument"].count, (NSUInteger)1,
+				   @"the open loaded the archived document, not an empty store opened early");
+	XCTAssertEqual(document.activeDocumentModel.papersize, MTPaperTypeLetter,
+				   @"the active model came from the archived document");
 
 	// Close it the way the app does.
 	XCTestExpectation *closed = [self expectationWithDescription:@"close"];
@@ -830,6 +834,62 @@
 				   @"the close released the document's file presenter");
 
 	[[NSFileManager defaultManager] removeItemAtURL:documentURL.URLByDeletingLastPathComponent error:NULL];
+}
+
+// A store context posts its change notifications asynchronously on the main
+// queue.  A document that is being created or opening must ignore a pending
+// notification from another context (the fixture writer, another open document):
+// the document's notification handlers used to compare against the lazy
+// -storeContext getter, which opened an empty working-copy store before
+// UIDocument extracted the archive; the real open then reused that empty
+// context and reported "No documents found" on the first refresh.
+- (void)testPendingForeignChangeNotificationDoesNotPreOpenEmptyStore {
+	NSURL *directory = [self newTestDirectory];
+	NSURL *documentURL = [directory URLByAppendingPathComponent:
+						  [NSString stringWithFormat:@"pending-notification-%@.mad", directory.lastPathComponent]];
+
+	MADocument *writer = [[MADocument alloc] initWithFileURL:documentURL];
+	RptqStoreContext *writerContext = writer.storeContext;
+	XCTAssertNotNil(writerContext, @"the writer's store context did not open");
+	RptqDocument *model = [writerContext insertObjectForEntity:@"RptqDocument" identifier:0];
+	model.papersize = MTPaperTypeLegal;
+	XCTAssertTrue([writerContext save:NULL]);
+	NSError *error = nil;
+	XCTAssertTrue([writer writeContents:nil
+						  andAttributes:nil
+							safelyToURL:documentURL
+					   forSaveOperation:UIDocumentSaveForCreating
+								  error:&error],
+				  @"the fixture document did not save: %@", error);
+	[writer closeWithCompletionHandler:nil];
+	writer = nil;
+
+	// Queue the foreign notification ahead of the open, the order a fixture
+	// writer or a neighbouring open document produces in the app.
+	RptqStoreContext *foreignContext = writerContext;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[[NSNotificationCenter defaultCenter] postNotificationName:RptqStoreContextObjectsDidChangeNotification
+															object:foreignContext
+														  userInfo:nil];
+	});
+	XCTAssertNotNil(foreignContext);
+
+	MADocument *document = [[MADocument alloc] initWithFileURL:documentURL];
+	XCTestExpectation *opened = [self expectationWithDescription:@"open"];
+	[document openWithCompletionHandler:^(BOOL success) {
+		XCTAssertTrue(success, @"opening the saved document failed");
+		[opened fulfill];
+	}];
+	[self waitForExpectations:@[ opened ] timeout:60];
+
+	RptqStoreContext *openedContext = document.storeContext;
+	XCTAssertEqual([openedContext objectsForEntity:@"RptqDocument"].count, (NSUInteger)1,
+				   @"a foreign change notification opened an empty store ahead of extraction");
+	XCTAssertEqual(document.activeDocumentModel.papersize, MTPaperTypeLegal,
+				   @"the opened document's own model is active");
+
+	[document closeWithCompletionHandler:nil];
+	[[NSFileManager defaultManager] removeItemAtURL:directory error:NULL];
 }
 #endif
 
@@ -1049,6 +1109,9 @@
 	MADocument *document = [[MADocument alloc] initWithFileURL:documentURL];
 	NSURL *thumbnailURL = document.thumbnailURL;
 	XCTAssertNotNil(thumbnailURL);
+	NSError *privacyError = nil;
+	XCTAssertTrue([MADPrivateStorage prepareManagedDirectoryAtURL:thumbnailURL.URLByDeletingLastPathComponent
+												  createIfMissing:YES error:&privacyError], @"%@", privacyError);
 
 	UIGraphicsBeginImageContextWithOptions(CGSizeMake(2.0, 2.0), YES, 1.0);
 	[[UIColor redColor] setFill];
@@ -1056,6 +1119,8 @@
 	UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
 	UIGraphicsEndImageContext();
 	XCTAssertTrue([UIImagePNGRepresentation(image) writeToURL:thumbnailURL atomically:YES]);
+	[[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions: @0600 }
+									 ofItemAtPath:thumbnailURL.path error:NULL];
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -1067,6 +1132,68 @@
 					@"the cached PNG must supply the file-attribute thumbnail");
 #pragma clang diagnostic pop
 
+	[[NSFileManager defaultManager] removeItemAtURL:thumbnailURL error:NULL];
+}
+
+- (void)testThumbnailURLIsIdentityScopedAndTracksRefreshRevision {
+	NSString *firstName = [[NSString alloc] initWithFormat:@"Thumbnail-A-%@", NSUUID.UUID.UUIDString];
+	NSString *secondName = [[NSString alloc] initWithFormat:@"Thumbnail-A-%@", NSUUID.UUID.UUIDString];
+	NSURL *firstURL = [NSURL fileURLWithPath:
+					   [NSTemporaryDirectory() stringByAppendingPathComponent:[firstName stringByAppendingPathExtension:@"mad"]]];
+	NSURL *secondURL = [NSURL fileURLWithPath:
+						[NSTemporaryDirectory() stringByAppendingPathComponent:[secondName stringByAppendingPathExtension:@"mad"]]];
+	MADocument *firstDocument = [[MADocument alloc] initWithFileURL:firstURL];
+	MADocument *secondDocument = [[MADocument alloc] initWithFileURL:secondURL];
+	XCTAssertNotNil(firstDocument.thumbnailURL);
+	XCTAssertNotNil(secondDocument.thumbnailURL);
+	XCTAssertNotEqualObjects(firstDocument.thumbnailURL.path, secondDocument.thumbnailURL.path,
+							 @"a changed document path must not reuse another document's thumbnail");
+	XCTAssertEqualObjects(firstDocument.thumbnailURL.pathExtension, @"png", @"");
+	XCTAssertEqualObjects(secondDocument.thumbnailURL.pathExtension, @"png", @"");
+	XCTAssertTrue([firstDocument.thumbnailURL.lastPathComponent containsString:firstName], @"");
+	XCTAssertTrue([secondDocument.thumbnailURL.lastPathComponent containsString:secondName], @"");
+	NSUInteger before = firstDocument.thumbnailRevision;
+	[firstDocument resetCache];
+	XCTAssertGreaterThan(firstDocument.thumbnailRevision, before,
+						 @"a refresh must invalidate a pending thumbnail render");
+}
+
+- (void)testFileAttributesIgnoreThumbnailWithLoosePermissions {
+	NSString *name = [[NSString alloc] initWithFormat:@"Thumbnail-Privacy-%@", NSUUID.UUID.UUIDString];
+	NSURL *documentURL = [NSURL fileURLWithPath:
+						  [NSTemporaryDirectory() stringByAppendingPathComponent:
+						   [name stringByAppendingPathExtension:@"mad"]]];
+	MADocument *document = [[MADocument alloc] initWithFileURL:documentURL];
+	NSURL *thumbnailURL = document.thumbnailURL;
+	XCTAssertNotNil(thumbnailURL);
+	XCTAssertTrue([MADPrivateStorage prepareManagedDirectoryAtURL:thumbnailURL.URLByDeletingLastPathComponent
+												  createIfMissing:YES error:NULL]);
+	UIGraphicsBeginImageContextWithOptions(CGSizeMake(2.0, 2.0), YES, 1.0);
+	[[UIColor redColor] setFill];
+	UIRectFill(CGRectMake(0.0, 0.0, 2.0, 2.0));
+	UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+	UIGraphicsEndImageContext();
+	XCTAssertTrue([UIImagePNGRepresentation(image) writeToURL:thumbnailURL atomically:YES]);
+	XCTAssertTrue([[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions: @0644 }
+												 ofItemAtPath:thumbnailURL.path error:NULL]);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	NSDictionary *attributes = [document fileAttributesToWriteToURL:documentURL
+												  forSaveOperation:UIDocumentSaveForOverwriting
+															 error:NULL];
+#pragma clang diagnostic pop
+	XCTAssertNil(attributes[NSURLThumbnailDictionaryKey],
+				 @"a world-readable thumbnail must not be published as a document attribute");
+	XCTAssertTrue([[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions: @0600 }
+												 ofItemAtPath:thumbnailURL.path error:NULL]);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	attributes = [document fileAttributesToWriteToURL:documentURL
+								   forSaveOperation:UIDocumentSaveForOverwriting
+											  error:NULL];
+#pragma clang diagnostic pop
+	XCTAssertNotNil(attributes[NSURLThumbnailDictionaryKey][NSThumbnail1024x1024SizeKey],
+					@"the private thumbnail should be published");
 	[[NSFileManager defaultManager] removeItemAtURL:thumbnailURL error:NULL];
 }
 #endif

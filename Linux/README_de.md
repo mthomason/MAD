@@ -644,7 +644,7 @@ Die Live-Fixtures nennen den Server `mac` (`CLI/Fixtures/README.md`). Ein Contai
 löst diesen Workstation-Namen nicht auf, daher überschreibt ein manueller Live-Lauf
 den Endpunkt mit `--host`, `--port` und `--database`; die Live-Prüfung unten erledigt
 das für Sie. Der Refresh-Cache wird im Container unter
-`/root/GNUstep/Library/Caches` geschrieben, überlebt `--rm` also nicht;
+`/root/.cache/mad` geschrieben, überlebt `--rm` also nicht;
 `export` aktualisiert das Dokument selbst, das ist also kein Problem. Fügen Sie
 ein Volume hinzu, wenn ein Cache zwischen Läufen bestehen bleiben soll. Das Image
 läuft als root; ein Lauf mit `--user` braucht die Beispieldatenbank (und jedes

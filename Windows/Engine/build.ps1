@@ -1324,9 +1324,12 @@ $fdFlags = {
 	param($f)
 	if ($f -eq "madlib.c") {
 		# madlib.c uses #import; compile it as Objective-C, manual-retain-release.
-		return @("-x", "objective-c", "-fno-objc-arc")
+		$flags = @("-x", "objective-c", "-fno-objc-arc")
+	} else {
+		$flags = @("-fobjc-arc")
 	}
-	return @("-fobjc-arc")
+	if ($VerifiedDeliveryHarness) { $flags += "-DMAD_TEST_HOOKS=1" }
+	return $flags
 }
 
 $arcFlags = { param($f) return @("-fobjc-arc") }
@@ -1520,7 +1523,7 @@ $testNames = @(
 	"MADDataStructuresTests", "MADMapStringsTests", "MADVectorBoolTests",
 	"MTGraphTests", "MTLinkedListTests", "MTQueueTests", "MTStackTests",
 	# MADFoundation
-	"madlogTests", "MADGNUstepCompatTests", "MADProgressTests", "MADStringUtilitiesTests",
+	"madlogTests", "MADGNUstepCompatTests", "MADTemporaryWorkspaceTests", "MADProgressTests", "MADStringUtilitiesTests",
 	"NSDataComparisonTests", "NSStringComparisonTests", "MADDataTypeTests",
 	"MADBlockOperationTests", "MADGroupOperationTests", "MADOperationQueueTests",
 	"MADNotificationProgressTests", "MADExclusivityControllerTests", "MADOperationTests",
@@ -1556,7 +1559,7 @@ $testNames = @(
 	# MADPostgres
 	"MADPostgresLiveTests", "MADPostgresTests",
 	# MAD.  The four suites that need the drivers are wired with them.
-	"MADArchiveManagerTests", "MADCoreLogicTests",
+	"MADArchiveManagerTests", "MADWorkingCopyTests", "MADCoreLogicTests",
 	"MADDatabaseDriverDispatchTests",
 	"MADHeadlessDocumentTests", "MADDataTableRegressionTests", "MADDocumentRecoveryStoreTests",
 	"MADDesignerQueryTests", "MADDesignerViewerTests",
@@ -1584,6 +1587,7 @@ $testNames = @(
 
 $testExes = New-Object System.Collections.Generic.List[string]
 $testCompileFlags = @("-fno-objc-arc", "-I$TestingInclude", "-I$TestsSupportDir", "-I$Sqlite3Dir", "-I$zlibDir")
+if ($VerifiedDeliveryHarness) { $testCompileFlags += "-DMAD_TEST_HOOKS=1" }
 foreach ($d in $driverIncludeDirs) { $testCompileFlags += "-I$d" }
 foreach ($name in $testNames) {
 	$src = Join-Path $EngineDir ("Tests\" + $name + ".m")
