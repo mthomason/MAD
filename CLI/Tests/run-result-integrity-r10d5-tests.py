@@ -70,6 +70,40 @@ def derived_files(cache: Path):
                   if p.is_file() and "_v2_" in p.name and p.name.endswith(".madac"))
 
 
+def copy_cache_directory_private(source: Path, destination: Path):
+    """Copy a cache namespace so its destination is owner-private on every OS.
+
+    On Windows a plain copytree creates inherited, unprotected ACEs; the
+    verified reader correctly refuses an unprotected cache directory. Create
+    each copied directory with an explicit protected current-user/SYSTEM/
+    Administrators DACL (the same principals the engine permits) and copy files
+    into it so they inherit only those explicit ACEs.
+    """
+    if os.name != "nt":
+        shutil.copytree(source, destination)
+        os.chmod(destination, 0o700)
+        return
+    user = subprocess.check_output(["whoami"], text=True).strip()
+
+    def copy_directory(src: Path, dst: Path):
+        os.makedirs(dst)
+        result = subprocess.run(
+            ["icacls", str(dst), "/inheritance:r", "/grant:r",
+             "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F",
+             f"{user}:(OI)(CI)F"],
+            capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"could not make copied cache directory private: {result.stdout} {result.stderr}")
+        for entry in os.scandir(src):
+            target = dst / entry.name
+            if entry.is_dir(follow_symlinks=False):
+                copy_directory(Path(entry.path), target)
+            else:
+                shutil.copy2(entry.path, target)
+
+    copy_directory(source, destination)
+
 def layout_file_state(cache: Path):
     out = []
     for p in derived_files(cache):
@@ -1095,8 +1129,7 @@ def section_identity_and_ownership(mad: d3b.Mad, harness: d4.Harness, work: Path
     if b6c.home in b6c.cache.parents:
         shared_cache = b6a.home / b6c.cache.relative_to(b6c.home)
         if not shared_cache.exists():
-            shutil.copytree(b6c.cache, shared_cache)
-            os.chmod(shared_cache, 0o700)
+            copy_cache_directory_private(b6c.cache, shared_cache)
     else:
         # GNUstep/Linux resolves its cache root independently of HOME, so both
         # fixture publications already share the process cache root.
