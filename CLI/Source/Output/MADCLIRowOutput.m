@@ -351,12 +351,19 @@ static wchar_t *MADCLICopyWideOutputPath(NSString *path) {
 }
 #endif
 
+static MADCLIStdoutSpoolURLProvider MADCLIStdoutSpoolProvider = nil;
+
+void MADCLISetStdoutSpoolURLProvider(MADCLIStdoutSpoolURLProvider provider) {
+	MADCLIStdoutSpoolProvider = [provider copy];
+}
+
 static FILE *MADCLIOpenOwnedStdoutSpool(NSString **outPath) {
-	NSString *directory = NSTemporaryDirectory();
-	if (directory.length == 0) return NULL;
-	NSString *name = [NSString stringWithFormat: @"mad-cli-stdout-%@.spool",
-		NSUUID.UUID.UUIDString.lowercaseString];
-	NSString *path = [directory stringByAppendingPathComponent: name];
+	MADCLIStdoutSpoolURLProvider provider = MADCLIStdoutSpoolProvider;
+	if (provider == nil) return NULL;
+	NSURL *spoolURL = provider(NSUUID.UUID.UUIDString.lowercaseString);
+	if (spoolURL == nil || !spoolURL.isFileURL) return NULL;
+	NSString *path = spoolURL.path;
+	if (path.length == 0) return NULL;
 	FILE *file = NULL;
 #if defined(_WIN32)
 	wchar_t *wide = MADCLICopyWideOutputPath(path);
@@ -458,11 +465,19 @@ NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
 	return MADCLIWriteContentAtomicallyToStdoutWithValidation(output, contentWriter, nil);
 }
 
+static MADCLIFileReplaceURLProvider MADCLIFileReplaceProvider = nil;
+
+void MADCLISetFileReplaceURLProvider(MADCLIFileReplaceURLProvider provider) {
+	MADCLIFileReplaceProvider = [provider copy];
+}
+
 BOOL MADCLIReplaceOutputFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error) {
 	if (stagedURL == nil || destinationURL == nil) {
 		if (error) *error = MADCLIOutputWriteFailure(@"The output staging path is missing.");
 		return NO;
 	}
+	MADCLIFileReplaceURLProvider provider = MADCLIFileReplaceProvider;
+	if (provider != nil) return provider(stagedURL, destinationURL, error);
 #if defined(_WIN32)
 	wchar_t *staged = MADCLICopyWideOutputPath(stagedURL.path);
 	wchar_t *destination = MADCLICopyWideOutputPath(destinationURL.path);

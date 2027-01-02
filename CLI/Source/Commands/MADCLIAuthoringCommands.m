@@ -26,6 +26,7 @@
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MAD/MADDocumentRenderProtocol.h>
 
 #import <MAD/MADQLError.h>
@@ -197,7 +198,7 @@ static NSString *MADCLIAuthoringReadPath(NSString *path, NSError **error) {
 		}
 		data = buffer;
 	} else {
-		data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: path] options: 0 error: NULL];
+		data = MADFileSystemReadDataAtPath(path, NULL);
 	}
 	if (data == nil) {
 		if (error) *error = MADCLIAuthoringInputError(
@@ -347,7 +348,7 @@ NSDictionary<NSString *, MADCLISourceSnapshot *> *MADCLIAuthoringSchemasForProgr
 		for (NSString *path in snapshotPaths) {
 			NSError *error = nil;
 			NSString *resolved = [context resolvePath: path];
-			NSData *data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: resolved] options: 0 error: NULL];
+			NSData *data = MADFileSystemReadDataAtPath(resolved, NULL);
 			MADCLISourceSnapshot *snapshot = data != nil ? MADCLISnapshotFromData(data, &error) : nil;
 			if (snapshot == nil) {
 				if (failure) *failure = MADCLIAuthoringFailure(error ?: MADCLIAuthoringInputError(
@@ -466,7 +467,7 @@ NSDictionary<NSString *, MADCLISourceSnapshot *> *MADCLIAuthoringSchemasForSourc
 		for (NSString *path in snapshotPaths) {
 			NSError *error = nil;
 			NSString *resolved = [context resolvePath: path];
-			NSData *data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: resolved] options: 0 error: NULL];
+			NSData *data = MADFileSystemReadDataAtPath(resolved, NULL);
 			MADCLISourceSnapshot *snapshot = data != nil ? MADCLISnapshotFromData(data, &error) : nil;
 			if (snapshot == nil) {
 				if (failure) *failure = MADCLIAuthoringFailure(error ?: MADCLIAuthoringInputError(
@@ -577,7 +578,7 @@ static MADCLIOutcome *MADCLICreateCommand(MADCLIContext *context, NSError **erro
 	if (context.operands.count != 1) return MADCLIAuthoringUsage(@"create needs NEW.");
 	NSString *out = [context resolvePath: context.operands.firstObject];
 	NSURL *outURL = [NSURL fileURLWithPath: out];
-	if ([[NSFileManager defaultManager] fileExistsAtPath: out]) {
+	if (MADFileSystemPathExists(out, NULL)) {
 		return MADCLIOutcomeForAuthoringError(MADCLIAuthoringError(@"E_CONFLICT",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", out], @"output"), @"E_CONFLICT", @"output");
 	}
@@ -588,13 +589,15 @@ static MADCLIOutcome *MADCLICreateCommand(MADCLIContext *context, NSError **erro
 	}
 	NSString *parent = outURL.URLByDeletingLastPathComponent.path;
 	BOOL directory = NO;
-	if (![[NSFileManager defaultManager] fileExistsAtPath: parent isDirectory: &directory] || !directory) {
+	if (!MADFileSystemPathExists(parent, &directory) || !directory) {
 		return MADCLIOutcomeForAuthoringError(MADCLIAuthoringError(@"E_OUTPUT",
 			[NSString stringWithFormat: @"The parent directory '%@' does not exist.", parent], @"output"),
 			@"E_OUTPUT", @"output");
 	}
 	NSString *temporary = [parent stringByAppendingPathComponent:
-		[NSString stringWithFormat: @".mad-create-%@.mad", [[NSUUID UUID] UUIDString]]];
+		[MADURLFactory newStagingSiblingURLBesideURL:[NSURL fileURLWithPath:out isDirectory:NO]
+											  purpose:MADStagingSiblingPurposeDocumentCreate
+										   identifier:[[NSUUID UUID] UUIDString]].lastPathComponent];
 	NSURL *temporaryURL = [NSURL fileURLWithPath: temporary];
 	NSError *createError = nil;
 	if (empty) {
@@ -664,8 +667,8 @@ static MADCLIOutcome *MADCLICreateCommand(MADCLIContext *context, NSError **erro
 																			  error: &createError];
 		if (document == nil) return MADCLIAuthoringFailure(createError, @"E_SOURCE", @"create");
 	}
-	NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL options: 0 error: NULL];
-	[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+	NSData *bytes = MADFileSystemReadDataAtPath(temporaryURL.path, NULL);
+	MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 	if (bytes == nil) {
 		return MADCLIOutcomeForAuthoringError(MADCLIAuthoringError(@"E_OUTPUT",
 			@"The created document could not be read back.", @"output"), @"E_OUTPUT", @"output");
@@ -847,7 +850,7 @@ static MADCLIOutcome *MADCLIMadQLSaveModernCommand(MADCLIContext *context, NSStr
 																		schemas: engineSchemas
 																		  error: &buildError];
 	if (document == nil) return MADCLIAuthoringFailure(buildError, @"E_UNREPRESENTABLE", @"save");
-	NSData *bytes = [NSData dataWithContentsOfURL: outURL options: 0 error: NULL];
+	NSData *bytes = MADFileSystemReadDataAtPath(outURL.path, NULL);
 	NSMutableArray<NSString *> *outputs = [NSMutableArray array];
 	MADQLBoundNode *rootNode = bound.nodesByID[bound.rootNodeID];
 	for (MADQLBoundOutput *output in rootNode.outputs) [outputs addObject: output.key];
@@ -881,7 +884,7 @@ static MADCLIOutcome *MADCLIMadQLSaveCommand(MADCLIContext *context, NSError **e
 	}
 	NSString *out = [context resolvePath: outOption];
 	NSURL *outURL = [NSURL fileURLWithPath: out];
-	if ([[NSFileManager defaultManager] fileExistsAtPath: out]) {
+	if (MADFileSystemPathExists(out, NULL)) {
 		return MADCLIOutcomeForAuthoringError(MADCLIAuthoringError(@"E_CONFLICT",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", out], @"output"), @"E_CONFLICT", @"output");
 	}
@@ -933,7 +936,7 @@ static MADCLIOutcome *MADCLIMadQLSaveCommand(MADCLIContext *context, NSError **e
 																	 schemas: schemas
 																	   error: &buildError];
 	if (document == nil) return MADCLIAuthoringFailure(buildError, @"E_UNREPRESENTABLE", @"save");
-	NSData *bytes = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: out] options: 0 error: NULL];
+	NSData *bytes = MADFileSystemReadDataAtPath(out, NULL);
 	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext: document.storeContext];
 	RptqQuery *root = model.rootQuery ?: model.defaultDatabase.defaultQuery;
 	NSMutableArray<NSString *> *outputs = [NSMutableArray array];
@@ -1021,7 +1024,7 @@ static MADCLIOutcome *MADCLIMadQLApplyCommand(MADCLIContext *context, NSError **
 				@"The program is modern MADQL, but the document has no revision-5 MADQL definition.", @"apply"),
 				@"E_UNSUPPORTED", @"apply");
 		}
-		if ([[NSFileManager defaultManager] fileExistsAtPath: out]) {
+		if (MADFileSystemPathExists(out, NULL)) {
 			return MADCLIOutcomeForAuthoringError(MADCLIAuthoringError(@"E_CONFLICT",
 				[NSString stringWithFormat: @"The destination '%@' already exists.", out], @"output"), @"E_CONFLICT", @"output");
 		}
@@ -1033,7 +1036,7 @@ static MADCLIOutcome *MADCLIMadQLApplyCommand(MADCLIContext *context, NSError **
 											error: &applyError]) {
 			return MADCLIAuthoringFailure(applyError, @"E_OUTPUT", @"apply");
 		}
-		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: out error: NULL];
+		NSDictionary *attributes = MADFileSystemAttributesAtPath(out);
 		NSNumber *bytes = attributes[NSFileSize] ?: @0;
 		NSUInteger queryCount = 0;
 		NSError *reopenError = nil;
@@ -1112,7 +1115,7 @@ static MADCLIOutcome *MADCLIMadQLApplyCommand(MADCLIContext *context, NSError **
 									 error: &applyError]) {
 		return MADCLIAuthoringFailure(applyError, @"E_OUTPUT", @"apply");
 	}
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: out error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(out);
 	NSNumber *bytes = attributes[NSFileSize] ?: @0;
 	if (!context.jsonRequested) {
 		[context writeLine: [NSString stringWithFormat: @"applied %@ (%@ bytes)", out, bytes]];
@@ -1246,14 +1249,14 @@ static MADCLIOutcome *MADCLILayoutApplyCommand(MADCLIContext *context, NSError *
 	if (![MADCLILayoutInterchange applyModel: object document: document query: query error: &readError]) {
 		return MADCLIAuthoringFailure(readError, @"E_LAYOUT", @"layout");
 	}
-	NSString *temporary = [out.stringByDeletingLastPathComponent stringByAppendingPathComponent:
-		[NSString stringWithFormat: @".mad-layout-%@.mad", [[NSUUID UUID] UUIDString]]];
-	NSURL *temporaryURL = [NSURL fileURLWithPath: temporary];
+	NSURL *temporaryURL = [MADURLFactory newStagingSiblingURLBesideURL:[NSURL fileURLWithPath:out isDirectory:NO]
+																  purpose:MADStagingSiblingPurposeDocumentLayout
+															   identifier:[NSUUID UUID].UUIDString];
 	if (![document writeToURL: temporaryURL reproducible: NO error: &readError]) {
 		return MADCLIAuthoringFailure(readError, @"E_OUTPUT", @"output");
 	}
-	NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL options: 0 error: NULL];
-	[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+	NSData *bytes = MADFileSystemReadDataAtPath(temporaryURL.path, NULL);
+	MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 	if (bytes == nil) return MADCLIAuthoringFailure(MADCLIAuthoringError(@"E_OUTPUT",
 		@"The written document could not be read back.", @"output"), @"E_OUTPUT", @"output");
 	if (!MADCLIWriteArtifact(bytes, [NSURL fileURLWithPath: out], YES, &readError)) {
@@ -1520,11 +1523,8 @@ static MADCLIOutcome *MADCLILayoutPreviewCommand(MADCLIContext *context, NSError
 		}
 	}
 
-	NSString *temporaryRoot = [MADURLFactory newURLLocalTemporaryDirectory].path;
-	NSString *directory = temporaryRoot.length > 0
-		? [temporaryRoot stringByAppendingPathComponent:
-			[NSString stringWithFormat: @"mad-preview-%@", [[NSUUID UUID] UUIDString]]]
-		: nil;
+	NSString *directory = [MADURLFactory newURLForTemporaryDirectoryWithPurpose:@"preview"
+																	 identifier:[[NSUUID UUID] UUIDString]].path;
 	NSError *previewDirectoryError = nil;
 	if (directory.length == 0 ||
 		![MADPrivateStorage prepareManagedDirectoryAtURL: [NSURL fileURLWithPath: directory isDirectory: YES]
@@ -1541,7 +1541,7 @@ static MADCLIOutcome *MADCLILayoutPreviewCommand(MADCLIContext *context, NSError
 	for (NSArray *row in rows) {
 		if (![row isKindOfClass: [NSArray class]] || row.count != dataColumns.count) {
 			[table closeConnections];
-			[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+			MADFileSystemRemoveItemAtPath(directory, NULL);
 			return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_INPUT",
 				[NSString stringWithFormat: @"Fixture row %lu does not match the column count.", (unsigned long)rowIndex],
 				@"preview"), @"E_INPUT", @"preview");
@@ -1554,7 +1554,7 @@ static MADCLIOutcome *MADCLILayoutPreviewCommand(MADCLIContext *context, NSError
 			else if ([value isKindOfClass: [NSNumber class]]) [values addObject: value];
 			else {
 				[table closeConnections];
-				[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+				MADFileSystemRemoveItemAtPath(directory, NULL);
 				return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_INPUT",
 					@"A fixture cell must be a string, number or null.", @"preview"), @"E_INPUT", @"preview");
 			}
@@ -1562,7 +1562,7 @@ static MADCLIOutcome *MADCLILayoutPreviewCommand(MADCLIContext *context, NSError
 		NSError *rowError = nil;
 		if (![table addRow: values error: &rowError]) {
 			[table closeConnections];
-			[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+			MADFileSystemRemoveItemAtPath(directory, NULL);
 			return MADCLIAuthoringFailureOutcome(rowError, @"E_INPUT", @"preview");
 		}
 		rowIndex++;
@@ -1574,7 +1574,7 @@ static MADCLIOutcome *MADCLILayoutPreviewCommand(MADCLIContext *context, NSError
 	BOOL isRoot = [query isLayoutRootInDocument: model];
 	if (![document installResult: result forQueryIdentifier: query.identifier isRoot: isRoot error: &failure]) {
 		[table closeConnections];
-		[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+		MADFileSystemRemoveItemAtPath(directory, NULL);
 		return failure ?: MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_LAYOUT",
 			@"The synthetic result could not be installed.", @"preview"), @"E_LAYOUT", @"preview");
 	}
@@ -1582,9 +1582,9 @@ static MADCLIOutcome *MADCLILayoutPreviewCommand(MADCLIContext *context, NSError
 		[(id)document setRenderQueryIdentifier: query.identifier];
 	}
 	NSString *out = [context resolvePath: outOption];
-	if ([[NSFileManager defaultManager] fileExistsAtPath: out]) {
+	if (MADFileSystemPathExists(out, NULL)) {
 		[table closeConnections];
-		[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+		MADFileSystemRemoveItemAtPath(directory, NULL);
 		return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_CONFLICT",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", out], @"output"),
 			@"E_CONFLICT", @"output");
@@ -1592,7 +1592,7 @@ static MADCLIOutcome *MADCLILayoutPreviewCommand(MADCLIContext *context, NSError
 	Class exporterClass = [MADReportExporterRegistry exporterClassForFormat: @"html"];
 	if (exporterClass == Nil || ![exporterClass isAvailable]) {
 		[table closeConnections];
-		[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+		MADFileSystemRemoveItemAtPath(directory, NULL);
 		return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_UNSUPPORTED",
 			@"This build has no HTML renderer for the preview.", @"preview"), @"E_UNSUPPORTED", @"preview");
 	}
@@ -1604,13 +1604,13 @@ static MADCLIOutcome *MADCLILayoutPreviewCommand(MADCLIContext *context, NSError
 		? [exporter exportDocument: document query: isRoot ? nil : query toURL: temporaryURL options: 0 error: &exportError]
 		: [exporter exportDocument: document toURL: temporaryURL options: 0 error: &exportError];
 	[table closeConnections];
-	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+	MADFileSystemRemoveItemAtPath(directory, NULL);
 	if (!exported) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 		return MADCLIAuthoringFailureOutcome(exportError, @"E_OUTPUT", @"preview");
 	}
 	NSString *html = [NSString stringWithContentsOfURL: temporaryURL encoding: NSUTF8StringEncoding error: NULL];
-	[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+	MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 	if (html == nil) {
 		return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_OUTPUT",
 			@"The preview HTML could not be read back.", @"output"), @"E_OUTPUT", @"output");

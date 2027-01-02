@@ -11,6 +11,8 @@
 
 #import <MADFoundation/MADCredentialIndex.h>
 
+#import <MADFoundation/MADURLFactory.h>
+
 #import <Foundation/NSException.h>
 #import <Foundation/NSJSONSerialization.h>
 #import <Foundation/NSValue.h>
@@ -235,7 +237,7 @@ static BOOL MADIndexRevisionIsValid(NSNumber *value) {
 	if (data.length > MADCredentialIndexMaximumBytes) {
 		if (error) {
 			*error = MADIndexError(MADCredentialIndexErrorLimitExceeded, @"",
-								   @"index.json",
+								   [MADURLFactory credentialIndexFileName],
 								   [NSString stringWithFormat:
 									@"The credential index is %lu bytes; the limit is %lu.",
 									(unsigned long)data.length,

@@ -17,10 +17,11 @@
 #import <Foundation/NSData.h>
 #import <Foundation/NSPropertyList.h>
 #import <Foundation/NSURL.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 NSDictionary<NSString *, id> *MADCLIColumnMapAtURL(NSURL *url) {
 	if (url == nil) return nil;
-	NSData *data = [NSData dataWithContentsOfURL: url options: 0 error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(url.path, NULL);
 	if (data == nil) return nil;
 	id plist = [NSPropertyListSerialization propertyListWithData: data
 														 options: NSPropertyListImmutable

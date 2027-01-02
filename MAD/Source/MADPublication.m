@@ -17,6 +17,7 @@
 
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADSHA256.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/madlog.h>
@@ -66,8 +67,6 @@
 
 NSString * const MADPublicationErrorDomain = @"com.everydayapps.mad.publication";
 
-static NSString * const MADPublicationPinPrefix = @".mad-serve-pin-";
-static NSString * const MADPublicationStagePrefix = @".mad-stage-";
 static NSString * const MADPublicationUnknownMarkerGraceEnv = @"MAD_PUBLICATION_UNKNOWN_MARKER_GRACE_SECONDS";
 static const double MADPublicationUnknownMarkerDefaultGrace = 86400.0;
 
@@ -155,13 +154,8 @@ static BOOL MADPublicationJSONIntegerValue(id value, long long *outValue) {
 static BOOL MADPublicationPathIsRegularFile(NSString *path) {
 	if (path.length == 0) return NO;
 #if defined(_WIN32)
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NO;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) return NO;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	wchar_t *wide = MADWinLongPathCopy(path);
 	if (wide == NULL) return NO;
-	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length);
 	DWORD attributes = GetFileAttributesW(wide);
 	free(wide);
 	if (attributes == INVALID_FILE_ATTRIBUTES) return NO;
@@ -214,7 +208,7 @@ BOOL MADPublicationSecureRandomBytes(uint8_t *buffer, size_t length) {
 #if defined(__linux__)
 static BOOL MADPublicationReadTrimmedFile(NSString *path, NSString **outText) {
 	if (outText != NULL) *outText = nil;
-	NSData *data = [NSData dataWithContentsOfFile: path];
+	NSData *data = MADFileSystemReadDataAtPath(path, NULL);
 	if (data == nil || data.length == 0) return NO;
 	NSString *text = [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding];
 	if (text == nil) return NO;
@@ -229,7 +223,7 @@ static BOOL MADPublicationReadLinuxStat(long long pid, char *outState, NSString 
 	if (outState != NULL) *outState = '\0';
 	if (outStartTicks != NULL) *outStartTicks = nil;
 	NSString *path = [NSString stringWithFormat: @"/proc/%lld/stat", pid];
-	NSData *data = [NSData dataWithContentsOfFile: path];
+	NSData *data = MADFileSystemReadDataAtPath(path, NULL);
 	if (data == nil || data.length == 0) return NO;
 	NSString *text = [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding];
 	if (text == nil) return NO;
@@ -431,7 +425,7 @@ BOOL MADPublicationRecordedProcessIsAlive(long long pid,
 #pragma mark - Lock
 
 static NSString *MADPublicationLockPath(NSURL *cacheDirectory) {
-	return [cacheDirectory.path stringByAppendingPathComponent: @".publication.lock"];
+	return [cacheDirectory.path stringByAppendingPathComponent: [MADURLFactory publicationLockFileName]];
 }
 
 static NSTimeInterval MADPublicationConfiguredLockTimeout(void) {
@@ -509,25 +503,12 @@ static void MADPublicationSleepMilliseconds(int milliseconds) {
 	}
 	int descriptor = -1;
 #if defined(_WIN32)
-	const char *utf8 = lockPath.UTF8String;
-	if (utf8 == NULL) {
-		if (error) *error = MADPublicationMakeError(MADPublicationErrorLockUnavailable, @"E_GENERATION",
-			@"publication_lock_unavailable", @"The document publication lock path cannot be represented.", nil);
-		return nil;
-	}
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) {
-		if (error) *error = MADPublicationMakeError(MADPublicationErrorLockUnavailable, @"E_GENERATION",
-			@"publication_lock_unavailable", @"The document publication lock path cannot be represented.", nil);
-		return nil;
-	}
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	wchar_t *wide = MADWinLongPathCopy(lockPath);
 	if (wide == NULL) {
 		if (error) *error = MADPublicationMakeError(MADPublicationErrorLockUnavailable, @"E_GENERATION",
-			@"publication_lock_unavailable", @"The document publication lock could not be allocated.", nil);
+			@"publication_lock_unavailable", @"The document publication lock path cannot be represented.", nil);
 		return nil;
 	}
-	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length);
 	descriptor = _wopen(wide, _O_RDWR | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
 	free(wide);
 #else
@@ -679,32 +660,23 @@ BOOL MADPublicationWithLock(NSURL *cacheDirectory,
 
 BOOL MADPublicationDirectoryIsUnpublished(NSURL *cacheDirectory) {
 	if (cacheDirectory == nil) return NO;
-	NSString *path = cacheDirectory.path;
-	if (path.length == 0) return NO;
-	NSString *name = path.lastPathComponent;
-	if (![name hasPrefix: @"mad-session-"] && ![name hasPrefix: @"mad-mac-designer-"]) return NO;
-	NSString *temporary = [MADURLFactory newURLLocalTemporaryDirectory].path;
-	if (temporary.length == 0) return NO;
-#if defined(_WIN32)
-	return [path.lowercaseString hasPrefix: temporary.lowercaseString];
-#else
-	return [path hasPrefix: temporary];
-#endif
+	return [MADURLFactory isTemporarySessionCacheDirectoryURL:cacheDirectory];
 }
 
 #pragma mark - Durable pins and staging leases
 
 static NSString *MADPublicationStageMarkerPath(NSURL *cacheDirectory, NSString *generation) {
 	return [cacheDirectory.path stringByAppendingPathComponent:
-		[MADPublicationStagePrefix stringByAppendingString: generation]];
+		[MADURLFactory publicationStageLeaseFileNameWithGeneration:generation]];
 }
 
 static NSString *MADPublicationPinMarkerPath(NSURL *cacheDirectory,
 											 NSString *generation,
 											 long long pid,
 											 NSString *owner) {
-	NSString *name = [NSString stringWithFormat: @"%@%@-%lld-%@",
-		MADPublicationPinPrefix, generation, pid, owner];
+	NSString *name = [MADURLFactory publicationPinFileNameWithGeneration:generation
+														processIdentifier:pid
+																	owner:owner];
 	return [cacheDirectory.path stringByAppendingPathComponent: name];
 }
 
@@ -860,7 +832,7 @@ static BOOL MADPublicationAcquirePinLocked(NSString *generation,
 		self.retainedInProcess = NO;
 	}
 	if (self.markerPath.length > 0 && MADPublicationPathIsRegularFile(self.markerPath)) {
-		[[NSFileManager defaultManager] removeItemAtPath: self.markerPath error: NULL];
+		MADFileSystemRemoveItemAtPath(self.markerPath, NULL);
 	}
 }
 
@@ -976,7 +948,7 @@ void MADPublicationEndStaging(NSURL *cacheDirectory, NSString *generation) {
 	if (!unpublished) {
 		NSString *path = MADPublicationStageMarkerPath(cacheDirectory, generation);
 		if (MADPublicationPathIsRegularFile(path)) {
-			[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+			MADFileSystemRemoveItemAtPath(path, NULL);
 		}
 	}
 	if (hadRegistration) MADRefreshReleaseProtectedGeneration(generation);
@@ -1005,7 +977,7 @@ typedef NS_ENUM(NSInteger, MADPublicationMarkerParse) {
 
 static BOOL MADPublicationReadJSONObject(NSString *path, NSDictionary **outObject) {
 	if (outObject != NULL) *outObject = nil;
-	NSData *data = [NSData dataWithContentsOfFile: path];
+	NSData *data = MADFileSystemReadDataAtPath(path, NULL);
 	if (data == nil || data.length == 0) return NO;
 	id object = nil;
 	@try {
@@ -1067,7 +1039,7 @@ static double MADPublicationUnknownMarkerGrace(void) {
 }
 
 static BOOL MADPublicationMarkerWithinUnknownGrace(NSString *path) {
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: path error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(path);
 	NSDate *modified = attributes[NSFileModificationDate];
 	if (modified == nil) return YES;
 	double age = -[modified timeIntervalSinceNow];
@@ -1077,7 +1049,7 @@ static BOOL MADPublicationMarkerWithinUnknownGrace(NSString *path) {
 
 static void MADPublicationRemoveMarkerIfFile(NSString *path) {
 	if (MADPublicationPathIsRegularFile(path)) {
-		[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+		MADFileSystemRemoveItemAtPath(path, NULL);
 	}
 }
 
@@ -1093,8 +1065,8 @@ static NSString * _Nullable MADPublicationParsePinName(NSString *name,
 	if (outOwner != NULL) *outOwner = nil;
 	if (outRecognized != NULL) *outRecognized = NO;
 	if (outHasToken != NULL) *outHasToken = NO;
-	if (![name hasPrefix: MADPublicationPinPrefix]) return nil;
-	NSString *rest = [name substringFromIndex: MADPublicationPinPrefix.length];
+	if (![name hasPrefix: [MADURLFactory publicationPinPrefix]]) return nil;
+	NSString *rest = [name substringFromIndex: [MADURLFactory publicationPinPrefix].length];
 	if (rest.length < 36) return nil;
 	NSString *token = [rest substringToIndex: 36];
 	if (!MADPublicationTokenIsUUIDString(token)) return nil;
@@ -1128,8 +1100,8 @@ static NSString * _Nullable MADPublicationParsePinName(NSString *name,
 
 static NSString * _Nullable MADPublicationParseStageName(NSString *name, BOOL *outHasToken) {
 	if (outHasToken != NULL) *outHasToken = NO;
-	if (![name hasPrefix: MADPublicationStagePrefix]) return nil;
-	NSString *token = [name substringFromIndex: MADPublicationStagePrefix.length];
+	if (![name hasPrefix: [MADURLFactory publicationStageLeasePrefix]]) return nil;
+	NSString *token = [name substringFromIndex: [MADURLFactory publicationStageLeasePrefix].length];
 	if (!MADPublicationTokenIsUUIDString(token)) return nil;
 	if (outHasToken != NULL) *outHasToken = YES;
 	return token;
@@ -1140,11 +1112,11 @@ static void MADPublicationProtectToken(NSString *token,
 									   NSMutableSet<NSString *> *protectedNames) {
 	if (token.length == 0) return;
 	[protectedTokens addObject: token];
-	[protectedNames addObject: [token stringByAppendingPathExtension: @"maddb"]];
-	[protectedNames addObject: [token stringByAppendingPathExtension: @"mdcache"]];
-	[protectedNames addObject: [token stringByAppendingString: @".telemetry.json"]];
-	for (NSString *suffix in @[@".maddb-journal", @".maddb-wal", @".maddb-shm"]) {
-		[protectedNames addObject: [token stringByAppendingString: suffix]];
+	[protectedNames addObject: [MADURLFactory resultRowFileNameWithGeneration:token]];
+	[protectedNames addObject: [MADURLFactory resultColumnMapFileNameWithGeneration:token]];
+	[protectedNames addObject: [MADURLFactory resultTelemetryFileNameWithGeneration:token]];
+	for (NSString *name in [MADURLFactory resultDatabaseSidecarFileNamesWithGeneration:token]) {
+		[protectedNames addObject: name];
 	}
 }
 
@@ -1197,20 +1169,34 @@ static BOOL MADPublicationTokenFromFileName(NSString *name,
 											BOOL *outAuxiliary) {
 	if (outToken != NULL) *outToken = nil;
 	if (outAuxiliary != NULL) *outAuxiliary = NO;
-	if ([name hasSuffix: @".telemetry.json"]) {
-		if (outToken != NULL) *outToken = [name substringToIndex: name.length - @".telemetry.json".length];
+	// A token is any non-empty stem; the result names are matched through the
+	// policy's suffixes so a renamed convention cannot silently orphan pruning.
+	NSString *telemetryExample = [MADURLFactory resultTelemetryFileNameWithGeneration:@"token"];
+	NSString *telemetrySuffix = [telemetryExample substringFromIndex:@"token".length];
+	if ([name hasSuffix: telemetrySuffix]) {
+		if (outToken != NULL) *outToken = [name substringToIndex: name.length - telemetrySuffix.length];
 		return YES;
 	}
-	for (NSString *suffix in @[@".maddb-journal", @".maddb-wal", @".maddb-shm"]) {
-		if ([name hasSuffix: suffix]) {
-			if (outToken != NULL) *outToken = [name substringToIndex: name.length - suffix.length];
+	NSString *sidecarRow = [MADURLFactory resultRowFileNameWithGeneration:@"token"];
+	NSString *sidecarSuffix = [sidecarRow substringFromIndex:@"token".length];
+	for (NSString *suffix in [MADURLFactory sqliteSidecarSuffixes]) {
+		NSString *full = [sidecarSuffix stringByAppendingString:suffix];
+		if ([name hasSuffix: full]) {
+			if (outToken != NULL) *outToken = [name substringToIndex: name.length - full.length];
 			if (outAuxiliary != NULL) *outAuxiliary = YES;
 			return YES;
 		}
 	}
-	NSString *extension = name.pathExtension;
-	if ([extension isEqualToString: @"maddb"] || [extension isEqualToString: @"mdcache"]) {
-		if (outToken != NULL) *outToken = name.stringByDeletingPathExtension;
+	NSString *rowFull = [MADURLFactory resultRowFileNameWithGeneration:@"token"];
+	NSString *mapFull = [MADURLFactory resultColumnMapFileNameWithGeneration:@"token"];
+	NSString *rowSuffix = [rowFull substringFromIndex:@"token".length];
+	NSString *mapSuffix = [mapFull substringFromIndex:@"token".length];
+	if (name.length > rowSuffix.length && [name hasSuffix: rowSuffix]) {
+		if (outToken != NULL) *outToken = [name substringToIndex: name.length - rowSuffix.length];
+		return YES;
+	}
+	if (name.length > mapSuffix.length && [name hasSuffix: mapSuffix]) {
+		if (outToken != NULL) *outToken = [name substringToIndex: name.length - mapSuffix.length];
 		return YES;
 	}
 	return NO;
@@ -1223,8 +1209,8 @@ static void MADPublicationProcessMarkerFile(NSString *name,
 											NSMutableSet<NSString *> *protectedTokens,
 											NSMutableSet<NSString *> *protectedNames) {
 	NSString *path = [cacheDirectoryPath stringByAppendingPathComponent: name];
-	BOOL isPin = [name hasPrefix: MADPublicationPinPrefix];
-	BOOL isStage = [name hasPrefix: MADPublicationStagePrefix];
+	BOOL isPin = [name hasPrefix: [MADURLFactory publicationPinPrefix]];
+	BOOL isStage = [name hasPrefix: [MADURLFactory publicationStageLeasePrefix]];
 	if (!isPin && !isStage) return;
 	NSString *token = nil;
 	BOOL hasToken = NO;
@@ -1244,13 +1230,13 @@ static void MADPublicationProcessMarkerFile(NSString *name,
 		return;
 	}
 	NSDictionary *object = nil;
-	BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath: path];
+	BOOL exists = MADFileSystemPathExists(path, NULL);
 	if (!exists) {
 		// The owner removed its own marker between directory enumeration and
 		// inspection; a missing file protects nothing.
 		return;
 	}
-	NSData *markerData = [NSData dataWithContentsOfFile: path];
+	NSData *markerData = MADFileSystemReadDataAtPath(path, NULL);
 	BOOL hasContent = markerData.length > 0;
 	if (!hasContent) {
 		if (recognized && isPin) {
@@ -1316,7 +1302,7 @@ void MADPublicationPruneCache(NSURL *cacheDirectory,
 		}
 		NSDictionary *stableMap = nil;
 		if (stableURL != nil) {
-			NSData *mapData = [NSData dataWithContentsOfURL: stableURL options: 0 error: NULL];
+			NSData *mapData = MADFileSystemReadDataAtPath(stableURL.path, NULL);
 			if (mapData.length > 0) {
 				id plist = [NSPropertyListSerialization propertyListWithData: mapData
 																	options: NSPropertyListImmutable
@@ -1359,21 +1345,20 @@ void MADPublicationPruneCache(NSURL *cacheDirectory,
 			if (identifier.length == 0 || [identifier rangeOfString: @"/"].location != NSNotFound) continue;
 			MADPublicationProtectToken(identifier, protectedTokens, protectedNames);
 		}
-		NSFileManager *fileManager = [NSFileManager defaultManager];
-		NSArray<NSString *> *names = [[fileManager contentsOfDirectoryAtPath: cacheDirectory.path error: NULL]
+		NSArray<NSString *> *names = [MADFileSystemContentsOfDirectoryAtPath(cacheDirectory.path, NULL)
 			sortedArrayUsingSelector: @selector(compare:)];
 		if (names == nil) return YES;
 		// Read every marker before deleting anything: directory order is
 		// unspecified, so a marker may follow the generation it protects.
 		for (NSString *name in names) {
-			if ([name hasPrefix: MADPublicationPinPrefix] || [name hasPrefix: MADPublicationStagePrefix]) {
+			if ([name hasPrefix: [MADURLFactory publicationPinPrefix]] || [name hasPrefix: [MADURLFactory publicationStageLeasePrefix]]) {
 				MADPublicationProcessMarkerFile(name, cacheDirectory.path, protectedTokens, protectedNames);
 			}
 		}
 		NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *filesByToken =
 			[NSMutableDictionary dictionary];
 		for (NSString *name in names) {
-			if ([name hasPrefix: MADPublicationPinPrefix] || [name hasPrefix: MADPublicationStagePrefix]) continue;
+			if ([name hasPrefix: [MADURLFactory publicationPinPrefix]] || [name hasPrefix: [MADURLFactory publicationStageLeasePrefix]]) continue;
 			if ([protectedNames containsObject: name]) continue;
 			NSString *token = nil;
 			BOOL auxiliary = NO;
@@ -1393,13 +1378,13 @@ void MADPublicationPruneCache(NSURL *cacheDirectory,
 		}
 		for (NSString *token in [filesByToken.allKeys sortedArrayUsingSelector: @selector(compare:)]) {
 			NSArray<NSString *> *files = filesByToken[token];
-			NSString *mapName = [token stringByAppendingPathExtension: @"mdcache"];
+			NSString *mapName = [MADURLFactory resultColumnMapFileNameWithGeneration:token];
 			BOOL mapFailed = NO;
 			if ([files containsObject: mapName]) {
 				NSString *mapPath = [cacheDirectory.path stringByAppendingPathComponent: mapName];
 				if (MADPublicationPathIsRegularFile(mapPath)) {
-					if (![fileManager removeItemAtPath: mapPath error: NULL] &&
-						[fileManager fileExistsAtPath: mapPath]) {
+					if (!MADFileSystemRemoveItemAtPath(mapPath, NULL) &&
+						MADFileSystemPathExists(mapPath, NULL)) {
 						mapFailed = YES;
 					}
 				}
@@ -1408,18 +1393,15 @@ void MADPublicationPruneCache(NSURL *cacheDirectory,
 				// Keep the row/map pair intact; retry the whole token next prune.
 				continue;
 			}
-			NSArray<NSString *> *ordered = @[
-				[token stringByAppendingString: @".maddb-journal"],
-				[token stringByAppendingString: @".maddb-wal"],
-				[token stringByAppendingString: @".maddb-shm"],
-				[token stringByAppendingPathExtension: @"maddb"],
-				[token stringByAppendingString: @".telemetry.json"],
-			];
+			NSMutableArray<NSString *> *ordered = [NSMutableArray arrayWithArray:
+				[MADURLFactory resultDatabaseSidecarFileNamesWithGeneration:token]];
+			[ordered addObject:[MADURLFactory resultRowFileNameWithGeneration:token]];
+			[ordered addObject:[MADURLFactory resultTelemetryFileNameWithGeneration:token]];
 			for (NSString *name in ordered) {
 				if (![files containsObject: name]) continue;
 				NSString *path = [cacheDirectory.path stringByAppendingPathComponent: name];
 				if (!MADPublicationPathIsRegularFile(path)) continue;
-				[fileManager removeItemAtPath: path error: NULL];
+				MADFileSystemRemoveItemAtPath(path, NULL);
 			}
 		}
 		return YES;
@@ -1459,57 +1441,76 @@ NSString *MADPublicationNewExportStagingFileName(void) {
 	NSString *start = MADPublicationCurrentProcessStartIdentity();
 	NSString *boot = MADPublicationCurrentBootIdentity();
 	NSString *token = MADPublicationProcessStartToken(start, boot);
-	return [NSString stringWithFormat: @".mad-export-%@-%lld-%@.part",
-		MADPublicationUUIDString(), MADPublicationCurrentProcessIdentifier(), token];
+	// Compact private sibling: 16 hex digits of random identity (retried by the
+	// caller's exclusive creation on collision) plus the pid and an 8-hex prefix
+	// of the boot/start token for stale-file reclamation.  The historical
+	// 36-character UUID name is still parsed by the cleanup with
+	// MADURLFactory +parseExportStagingFileName:.
+	NSString *random = [[[NSUUID UUID].UUIDString stringByReplacingOccurrencesOfString:@"-"
+																			withString:@""] lowercaseString];
+	NSString *identifier = random.length >= 16 ? [random substringToIndex:16] : random;
+	NSString *name = [MADURLFactory exportStagingFileNameWithIdentifier:identifier
+													  processIdentifier:MADPublicationCurrentProcessIdentifier()
+													   processStartToken:token];
+	return name ?: @"";
+}
+
+MADFileSystemOwnedFile * _Nullable MADPublicationReserveExportStagingFileInDirectory(NSURL *directory,
+																					  NSError * _Nullable __autoreleasing * _Nullable error) {
+	if (error != NULL) *error = nil;
+	if (directory == nil || directory.path.length == 0) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: NSCocoaErrorDomain code: 512
+									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export destination directory is missing.", @"Export staging error when no destination directory is available.") }];
+		}
+		return nil;
+	}
+	MADPublicationCleanupStaleExportStagingFiles(directory);
+	NSError *lastError = nil;
+	for (int attempt = 0; attempt < 32; attempt++) {
+		NSString *name = MADPublicationNewExportStagingFileName();
+		if (name.length == 0) break;
+		NSURL *candidate = [directory URLByAppendingPathComponent:name isDirectory:NO];
+		NSString *path = candidate.path;
+		if (path.length == 0) break;
+		NSError *createError = nil;
+		MADFileSystemOwnedFile *reserved = [MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:path
+																						privacy:MADFileSystemWritePrivacyOrdinary
+																						  error:&createError];
+		if (reserved != nil) return reserved;
+		lastError = createError;
+		if (createError.code != 516) break;
+	}
+	if (error != NULL) {
+		*error = lastError ?: [NSError errorWithDomain: NSCocoaErrorDomain code: 512
+												userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export staging file could not be created.", @"Export staging error when no staging sibling could be reserved.") }];
+	}
+	return nil;
+}
+
+NSURL * _Nullable MADPublicationReserveExportStagingURLInDirectory(NSURL *directory) {
+	MADFileSystemOwnedFile *reserved = MADPublicationReserveExportStagingFileInDirectory(directory, NULL);
+	NSString *path = reserved.path;
+	if (path.length == 0) return nil;
+	[reserved close];
+	return [NSURL fileURLWithPath:path isDirectory:NO];
 }
 
 static BOOL MADPublicationParseExportStagingName(NSString *name,
 												 long long *outPid,
 												 NSString **outStartToken) {
-	if (outPid != NULL) *outPid = 0;
-	if (outStartToken != NULL) *outStartToken = nil;
-	static NSString * const prefix = @".mad-export-";
-	static NSString * const suffix = @".part";
-	if (![name hasPrefix: prefix] || ![name hasSuffix: suffix] || name.length <= prefix.length + suffix.length) {
-		return NO;
-	}
-	NSString *middle = [name substringWithRange: NSMakeRange(prefix.length,
-		name.length - prefix.length - suffix.length)];
-	if (middle.length < 36 + 1 + 1 + 1 + 16) return NO;
-	NSString *uuid = [middle substringToIndex: 36];
-	if (!MADPublicationTokenIsUUIDString(uuid)) return NO;
-	if ([middle characterAtIndex: 36] != '-') return NO;
-	NSString *rest = [middle substringFromIndex: 37];
-	NSRange lastDash = [rest rangeOfString: @"-" options: NSBackwardsSearch];
-	if (lastDash.location == NSNotFound || lastDash.location == 0 ||
-		lastDash.location + 1 >= rest.length) return NO;
-	NSString *pidText = [rest substringToIndex: lastDash.location];
-	NSString *token = [rest substringFromIndex: lastDash.location + 1];
-	if (token.length != 16) return NO;
-	for (NSUInteger i = 0; i < token.length; i++) {
-		unichar c = [token characterAtIndex: i];
-		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return NO;
-	}
-	if (pidText.length == 0) return NO;
-	for (NSUInteger i = 0; i < pidText.length; i++) {
-		unichar c = [pidText characterAtIndex: i];
-		if (c < '0' || c > '9') return NO;
-	}
-	char *end = NULL;
-	long long pid = strtoll(pidText.UTF8String ?: "", &end, 10);
-	if (end == NULL || *end != '\0' || pid <= 0) return NO;
-	if (outPid != NULL) *outPid = pid;
-	if (outStartToken != NULL) *outStartToken = token.lowercaseString;
-	return YES;
+	return [MADURLFactory parseExportStagingFileName:name
+								   processIdentifier:outPid
+								   processStartToken:outStartToken];
 }
 
 void MADPublicationCleanupStaleExportStagingFiles(NSURL *directory) {
 	if (directory == nil || directory.path.length == 0) return;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	NSArray<NSString *> *names = [fileManager contentsOfDirectoryAtPath: directory.path error: NULL];
+	NSArray<NSString *> *names = MADFileSystemContentsOfDirectoryAtPath(directory.path, NULL);
 	if (names == nil) return;
 	for (NSString *name in names) {
-		if (![name hasPrefix: @".mad-export-"] || ![name hasSuffix: @".part"]) continue;
+		if (![name hasPrefix: [MADURLFactory exportStagingFileNamePrefix]] ||
+			![name hasSuffix: [MADURLFactory exportStagingFileNameSuffix]]) continue;
 		long long pid = 0;
 		NSString *storedToken = nil;
 		if (!MADPublicationParseExportStagingName(name, &pid, &storedToken)) continue;
@@ -1529,17 +1530,23 @@ void MADPublicationCleanupStaleExportStagingFiles(NSURL *directory) {
 			if (alive) {
 				if (start.length > 0) {
 					NSString *live = MADPublicationProcessStartToken(start, boot);
-					if ([live isEqualToString: storedToken]) continue; // same live owner
+					BOOL sameOwner = [live isEqualToString: storedToken] ||
+						(storedToken.length > 0 && storedToken.length < live.length &&
+						 [live hasPrefix: storedToken]);
+					if (sameOwner) continue; // same live owner
 				} else {
 					continue; // live but unreadable start: preserve
 				}
 			}
-			[fileManager removeItemAtPath: path error: NULL];
+			MADFileSystemRemoveItemAtPath(path, NULL);
 			continue;
 		}
-		if (liveToken != nil && ![liveToken isEqualToString: storedToken]) {
+		BOOL staleToken = liveToken != nil && ![liveToken isEqualToString: storedToken] &&
+			!(storedToken.length > 0 && storedToken.length < liveToken.length &&
+			  [liveToken hasPrefix: storedToken]);
+		if (staleToken) {
 			// The pid was reused by another process; the recorded owner is gone.
-			[fileManager removeItemAtPath: path error: NULL];
+			MADFileSystemRemoveItemAtPath(path, NULL);
 		}
 	}
 }
@@ -1549,11 +1556,8 @@ void MADPublicationCleanupStaleExportStagingFiles(NSURL *directory) {
 BOOL MADPublicationSyncPath(NSString *path, BOOL directory) {
 	if (path.length == 0) return NO;
 #if defined(_WIN32)
-	int length = MultiByteToWideChar(CP_UTF8, 0, path.UTF8String, -1, NULL, 0);
-	if (length <= 0) return NO;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	wchar_t *wide = MADWinLongPathCopy(path);
 	if (wide == NULL) return NO;
-	MultiByteToWideChar(CP_UTF8, 0, path.UTF8String, -1, wide, length);
 	HANDLE handle = CreateFileW(wide, GENERIC_READ | GENERIC_WRITE,
 								FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 								NULL, OPEN_EXISTING,

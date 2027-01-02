@@ -25,6 +25,8 @@
 #import "MADMetaData.h"
 
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 NSString * const MADNotificationCloudActivityStarted    = @"MADNotificationCloudActivityStarted";
 NSString * const MADNotificationCloudActivityCompleted  = @"MADNotificationCloudActivityCompleted";
@@ -363,7 +365,7 @@ NSString * const MADNotificationCloudActivityCompleted  = @"MADNotificationCloud
 	
 	NSURL *documentURL = [self documentURLForName:name extention:extention fileGroup:fileGroup];
 	NSString *path = documentURL.path;
-	return path ? ![[NSFileManager defaultManager] fileExistsAtPath:path] : NO;
+	return path ? !MADFileSystemPathExists(path, NULL) : NO;
 }
 
 - (NSURL *)documentURLForName:(NSString *)name extention:(NSString *)extention

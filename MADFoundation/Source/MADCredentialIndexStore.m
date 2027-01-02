@@ -10,6 +10,8 @@
 #endif
 
 #import <MADFoundation/MADCredentialIndexStore.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSData.h>
@@ -44,8 +46,6 @@ NSString * const MADCredentialIndexStoreErrorDomain = @"com.everydayapps.mad.cre
 NSString * const MADCredentialIndexStoreExpectedRevisionErrorKey = @"MADCredentialIndexStoreExpectedRevision";
 NSString * const MADCredentialIndexStoreActualRevisionErrorKey	= @"MADCredentialIndexStoreActualRevision";
 
-static NSString * const MADCredentialIndexDirectoryName = @"credentials-v2";
-static NSString * const MADCredentialIndexFileName = @"index.json";
 
 static NSError *MADStoreError(MADCredentialIndexStoreErrorCode code,
 							  NSString *message,
@@ -66,37 +66,12 @@ static NSError *MADStoreIOError(NSString *message, int errorNumber) {
 	return MADStoreError(MADCredentialIndexStoreErrorFileIO, description, nil);
 }
 
-static BOOL MADStorePathIsAbsolute(NSString *path) {
-#if defined(_WIN32)
-	if (path.length >= 3) {
-		unichar first = [path characterAtIndex:0];
-		BOOL drive = ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z'))
-				  && [path characterAtIndex:1] == ':';
-		if (drive && ([path characterAtIndex:2] == '\\' || [path characterAtIndex:2] == '/')) {
-			return YES;
-		}
-	}
-	return [path hasPrefix:@"\\\\"] || [path hasPrefix:@"//"];
-#else
-	return [path hasPrefix:@"/"];
-#endif
-}
-
-static NSString *MADStoreEnvironmentValue(const char *name) {
-	const char *value = getenv(name);
-	if (value == NULL || value[0] == '\0') {
-		return nil;
-	}
-	return [NSString stringWithUTF8String:value];
-}
-
 /// Creates the missing components of `directory` 0700.  Every directory this
 /// function creates is made private; an existing directory is made private
 /// only when `privateIfExisting` is YES (the credentials directory itself).
 static BOOL MADEnsureDirectory(NSString *directory, BOOL privateIfExisting, NSError **error) {
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	BOOL isDirectory = NO;
-	BOOL exists = [fileManager fileExistsAtPath:directory isDirectory:&isDirectory];
+	BOOL exists = MADFileSystemPathExists(directory, &isDirectory);
 	BOOL created = NO;
 	if (exists && !isDirectory) {
 		if (error) {
@@ -114,13 +89,12 @@ static BOOL MADEnsureDirectory(NSString *directory, BOOL privateIfExisting, NSEr
 			}
 		}
 		NSError *createError = nil;
-		if (![fileManager createDirectoryAtPath:directory
-					withIntermediateDirectories:NO
-									 attributes:@{ NSFilePosixPermissions : @(0700) }
-										  error:&createError]) {
+		if (!MADFileSystemCreateDirectoryAtPath(directory, NO,
+												@{ NSFilePosixPermissions : @(0700) },
+												&createError)) {
 			// A concurrent creator is not a failure; the directory exists.
 			BOOL nowDirectory = NO;
-			if (![fileManager fileExistsAtPath:directory isDirectory:&nowDirectory]
+			if (!MADFileSystemPathExists(directory, &nowDirectory)
 				|| !nowDirectory) {
 				if (error) {
 					*error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
@@ -155,23 +129,7 @@ static BOOL MADEnsureDirectory(NSString *directory, BOOL privateIfExisting, NSEr
 
 #if defined(_WIN32)
 static wchar_t *MADStoreCopyWidePath(NSString *path) {
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) {
-		return NULL;
-	}
-	int count = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (count <= 0) {
-		return NULL;
-	}
-	wchar_t *buffer = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)count);
-	if (buffer == NULL) {
-		return NULL;
-	}
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, buffer, count) <= 0) {
-		free(buffer);
-		return NULL;
-	}
-	return buffer;
+	return MADWinLongPathCopy(path);
 }
 
 static int MADStoreOpenExclusive(NSString *path) {
@@ -220,9 +178,15 @@ static BOOL MADWriteDataAtomically(NSString *path, NSData *data, NSError **error
 	if (!MADEnsureDirectory(directory, YES, error)) {
 		return NO;
 	}
-	NSString *temporaryPath = [directory stringByAppendingPathComponent:
-							   [NSString stringWithFormat:@".%@.%@.tmp",
-								path.lastPathComponent, NSUUID.UUID.UUIDString]];
+	NSURL *stagingURL = [MADURLFactory newURLForCredentialIndexStagingFileBesideIndexURL:
+						 [NSURL fileURLWithPath:path isDirectory:NO]
+																		identifier:NSUUID.UUID.UUIDString];
+	NSString *temporaryPath = stagingURL.path;
+	if (temporaryPath.length == 0) {
+		if (error) *error = MADStoreError(MADCredentialIndexStoreErrorFileIO,
+										   @"The temporary credentials index could not be named.", nil);
+		return NO;
+	}
 	int descriptor = MADStoreOpenExclusive(temporaryPath);
 	if (descriptor < 0) {
 		int errorNumber = errno;
@@ -312,7 +276,8 @@ static BOOL MADWriteDataAtomically(NSString *path, NSData *data, NSError **error
 }
 
 static int MADOpenIndexLock(NSString *indexPath) {
-	NSString *lockPath = [indexPath stringByAppendingString: @".lock"];
+	NSString *lockPath = [MADURLFactory newURLForCredentialIndexLockFileBesideIndexURL:
+						  [NSURL fileURLWithPath:indexPath isDirectory:NO]].path;
 #if defined(_WIN32)
 	wchar_t *wide = MADStoreCopyWidePath(lockPath);
 	if (wide == NULL) return -1;
@@ -373,36 +338,12 @@ static void MADUnlockIndex(int descriptor) {
 			clientName];
 	}
 
-	NSString *base = nil;
-	NSString *configHome = MADStoreEnvironmentValue("MAD_CONFIG_HOME");
-	if (configHome.length > 0 && MADStorePathIsAbsolute(configHome)) {
-		base = configHome;
-	} else {
-		NSString *xdgConfigHome = MADStoreEnvironmentValue("XDG_CONFIG_HOME");
-		if (xdgConfigHome.length > 0 && MADStorePathIsAbsolute(xdgConfigHome)) {
-			base = [xdgConfigHome stringByAppendingPathComponent:@"mad"];
-		}
+	NSURL *indexURL = [MADURLFactory newURLForCredentialIndexFileForClientName:clientName];
+	if (indexURL == nil) {
+		[NSException raise:NSInternalInconsistencyException
+					format:@"+[MADCredentialIndexStore defaultIndexURLForClientName:] could not derive a location for \"%@\".", clientName];
 	}
-#if __APPLE__
-	if (base == nil) {
-		NSString *applicationSupport =
-			[NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
-												 NSUserDomainMask, YES) firstObject];
-		if (applicationSupport.length == 0) {
-			applicationSupport = [NSHomeDirectory() stringByAppendingPathComponent:
-								  @"Library/Application Support"];
-		}
-		base = [applicationSupport stringByAppendingPathComponent:clientName];
-	}
-#else
-	if (base == nil) {
-		base = [NSHomeDirectory() stringByAppendingPathComponent:@".config/mad"];
-	}
-#endif
-
-	NSString *path = [base stringByAppendingPathComponent:MADCredentialIndexDirectoryName];
-	path = [path stringByAppendingPathComponent:MADCredentialIndexFileName];
-	return [NSURL fileURLWithPath:path isDirectory:NO];
+	return indexURL;
 }
 
 - (instancetype)initWithIndexURL:(NSURL *)indexURL {
@@ -595,9 +536,8 @@ static NSData *MADStoreReadIndexData(NSString *path, NSError **error) {
 		}
 		return nil;
 	}
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	BOOL isDirectory = NO;
-	if (![fileManager fileExistsAtPath:path isDirectory:&isDirectory]) {
+	if (!MADFileSystemPathExists(path, &isDirectory)) {
 		// Expected absence: a first run has no index yet.
 		return nil;
 	}
@@ -610,7 +550,7 @@ static NSData *MADStoreReadIndexData(NSString *path, NSError **error) {
 		return nil;
 	}
 	NSError *attributesError = nil;
-	NSDictionary *attributes = [fileManager attributesOfItemAtPath:path error:&attributesError];
+	NSDictionary *attributes = MADFileSystemAttributesAtPathWithError(path, &attributesError);
 	if (attributes == nil) {
 		if ([attributesError.domain isEqualToString:NSCocoaErrorDomain]
 			&& attributesError.code == NSFileReadNoSuchFileError) {
@@ -695,10 +635,7 @@ static NSData *MADStoreReadIndexData(NSString *path, NSError **error) {
 	}
 	NSURL *directoryURL = [self.indexURL URLByDeletingLastPathComponent];
 	NSDictionary *attributes = @{ NSFilePosixPermissions: @(0700) };
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: directoryURL
-								  withIntermediateDirectories: YES
-												   attributes: attributes
-														error: error]) {
+	if (!MADFileSystemCreateDirectoryAtPath(directoryURL.path, YES, attributes, error)) {
 		return NO;
 	}
 	int lockDescriptor = MADOpenIndexLock(indexPath);

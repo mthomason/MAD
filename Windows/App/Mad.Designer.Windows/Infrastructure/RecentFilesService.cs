@@ -14,9 +14,7 @@ public sealed class RecentFilesService
 
     public RecentFilesService(string? filePath = null)
     {
-        _path = filePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "MAD", "recent.json");
+        _path = filePath ?? MadStoragePaths.RecentFilesFile();
     }
 
     public IReadOnlyList<string> Get()
@@ -64,15 +62,16 @@ public sealed class RecentFilesService
 
     private void Write(List<string> list)
     {
-        string? temp = null;
+        MadStagingFile? staged = null;
         try
         {
             string directory = Path.GetDirectoryName(_path)!;
             Directory.CreateDirectory(directory);
-            temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(list));
-            File.Move(temp, _path, overwrite: true);
-            temp = null;
+            staged = MadStagingFile.CreateBeside(_path);
+            staged.WriteAllText(JsonSerializer.Serialize(list));
+            staged.PublishReplacing(_path);
+            staged.Dispose();
+            staged = null;
         }
         catch (Exception exception) when (exception is IOException
             or UnauthorizedAccessException
@@ -85,14 +84,18 @@ public sealed class RecentFilesService
         }
         finally
         {
-            if (temp != null)
+            if (staged != null)
             {
                 try
                 {
-                    if (File.Exists(temp)) File.Delete(temp);
+                    if (!staged.TryRemoveOwned(out string? cleanupError) && cleanupError != null)
+                    {
+                        System.Diagnostics.Trace.WriteLine(cleanupError);
+                    }
                 }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                finally
                 {
+                    staged.Dispose();
                 }
             }
         }

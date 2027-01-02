@@ -72,6 +72,8 @@
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADTemporaryWorkspace.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/madlog.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
@@ -253,7 +255,7 @@
 		// The workspace container stays the owned root; extraction replaces the
 		// guts child inside it, so the workspace identity remains valid for
 		// cleanup after archive replacement.
-		NSURL *gutsURL = [_workspace.URL URLByAppendingPathComponent:@"Document.mada" isDirectory:YES];
+		NSURL *gutsURL = [_workspace.URL URLByAppendingPathComponent:[MADURLFactory headlessDocumentDirectoryName] isDirectory:YES];
 		_documentStore = [MADDocumentStore storeForDocumentURL: url
 													   gutsURL: gutsURL];
 		_execution = [[MADDocumentExecution alloc] initWithHost:self];
@@ -393,7 +395,7 @@
 	BOOL checkpointed = YES;
 	NSString *storePath = self.documentStore.portableStoreURL.path;
 	if (storePath != nil &&
-		[[NSFileManager defaultManager] fileExistsAtPath: [storePath stringByAppendingString: @"-wal"]]) {
+		MADFileSystemPathExists([storePath stringByAppendingString: @"-wal"], NULL)) {
 		checkpointed = [MADDatabaseSqlite3 checkpointStoreAtURL: self.documentStore.portableStoreURL];
 	}
 

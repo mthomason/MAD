@@ -16,6 +16,7 @@
 #include <math.h>
 #include <limits.h>
 #import <MADFoundation/madlib.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADURLFactory.h>
 #import <MADFoundation/MADPrivateStorage.h>
@@ -857,7 +858,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 		// A cache root that does not exist yet is a clean cache miss, not a
 		// privacy failure: the document opens and offers explicit Refresh.
 		BOOL isDirectory = NO;
-		if (![[NSFileManager defaultManager] fileExistsAtPath:parentPath isDirectory:&isDirectory] && !isDirectory) {
+		if (!MADFileSystemPathExists(parentPath, &isDirectory) && !isDirectory) {
 			return YES;
 		}
 		if ([MADPrivateStorage managedDirectoryIsPrivateAtURL:parent]) return YES;
@@ -1426,7 +1427,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	if (identifier.length == 0) {
 		identifier = [[NSString alloc] initWithFormat:@"%lu", (unsigned long)self.tag];
 	}
-	return [identifier stringByAppendingPathExtension:@"maddb"];
+	return [MADURLFactory resultRowFileNameWithGeneration:identifier];
 }
 
 // Resolved once and then held: the app delegate is not cheap to ask on every read,
@@ -1467,7 +1468,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	if (url.scheme.length > 0) {
 		NSURL *directory = url.URLByDeletingLastPathComponent;
 		NSString *directoryPath = directory.path;
-		if (directoryPath != nil && [[NSFileManager defaultManager] fileExistsAtPath:directoryPath]) {
+		if (directoryPath != nil && MADFileSystemPathExists(directoryPath, NULL)) {
 			return url;
 		}
 		os_log_error(mlog, "[MADDataTableFast %p] the cache directory %@ is gone; recomputing this cache's url for the container in use.", self, directoryPath ?: stored);
@@ -1616,7 +1617,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 			if (outError != NULL) *outError = localError;
 			return NO;
 		}
-		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: urlFastCache.path error: NULL];
+		NSDictionary *attributes = MADFileSystemAttributesAtPath(urlFastCache.path);
 		BOOL missing = attributes == nil || ![attributes[NSFileType] isEqualToString: NSFileTypeRegular];
 		BOOL empty = !missing && [attributes[NSFileSize] unsignedLongLongValue] == 0;
 		if (missing || (empty && !self.allowEmptyZeroRowRowFile)) {

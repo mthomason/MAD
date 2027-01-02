@@ -885,6 +885,12 @@ static void MADCTestRowReadErrorPropagation(void) {
 
 int main(void) {
 	@autoreleasepool {
+		MADCLISetStdoutSpoolURLProvider(^NSURL * _Nullable(NSString *identifier) {
+			NSString *directory = NSTemporaryDirectory();
+			if (directory.length == 0) return nil;
+			NSString *name = [NSString stringWithFormat: @"mad-cli-stdout-%@.spool", identifier];
+			return [NSURL fileURLWithPath: [directory stringByAppendingPathComponent: name] isDirectory: NO];
+		});
 		MADCTestFormatTokens();
 		MADCTestDisplayWidths();
 		MADCTestHeaderAndAlignment();

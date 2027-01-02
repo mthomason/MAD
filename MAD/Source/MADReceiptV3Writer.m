@@ -28,6 +28,8 @@
 #import "MADQL/MADQLError.h"
 
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADStreamingSHA256.h>
 #import <MADFoundation/MADSHA256.h>
 #import <MADFoundation/MADDataType.h>
@@ -280,17 +282,7 @@ static BOOL MADV3IdentityEqual(const MADV3FileIdentity *a, const MADV3FileIdenti
 
 #if defined(_WIN32)
 static wchar_t * _Nullable MADV3WidePath(NSString *path) {
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int needed = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (needed <= 0) return NULL;
-	wchar_t *wide = (wchar_t *)calloc((size_t)needed, sizeof(wchar_t));
-	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, needed) <= 0) {
-		free(wide);
-		return NULL;
-	}
-	return wide;
+	return MADWinLongPathCopy(path);
 }
 #endif
 
@@ -624,7 +616,7 @@ static BOOL MADV3SyncDirectory(NSString *directoryPath, NSError **error) {
 static BOOL MADV3LeasePathOwned(NSURL *cacheDirectory, NSString *generation) {
 	if (cacheDirectory == nil || generation.length == 0) return NO;
 	NSString *path = [cacheDirectory.path stringByAppendingPathComponent:
-		[@".mad-stage-" stringByAppendingString:generation]];
+		[MADURLFactory publicationStageLeaseFileNameWithGeneration:generation]];
 	NSData *data = [NSData dataWithContentsOfFile:path];
 	if (data.length == 0) return NO;
 	id object = nil;
@@ -897,7 +889,7 @@ static MADV3ReceiptClassification MADV3ClassifyReceiptData(NSData * _Nullable da
 
 static MADV3BaseState *MADV3CaptureBaseState(NSURL *cacheDirectory) {
 	MADV3BaseState *state = [[MADV3BaseState alloc] init];
-	NSString *path = [cacheDirectory.path stringByAppendingPathComponent:@"generation.json"];
+	NSString *path = [cacheDirectory.path stringByAppendingPathComponent:[MADURLFactory publicationManifestFileName]];
 	BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:path];
 	if (!exists) {
 		state.classification = MADV3ReceiptClassificationAbsent;
@@ -2047,7 +2039,7 @@ static BOOL MADV3CommitLocked(MADV3Attempt *attempt, NSError **error) {
 	MADV3Interlock(config, @"lock_acquired_before_revalidate");
 	// Revalidate the expected base publication state.
 	if (MADV3Fault(config, @"revalidate_base", error)) return NO;
-	NSString *manifestPath = [attempt.cacheDirectory.path stringByAppendingPathComponent:@"generation.json"];
+	NSString *manifestPath = [attempt.cacheDirectory.path stringByAppendingPathComponent:[MADURLFactory publicationManifestFileName]];
 	NSData *currentData = [fileManager fileExistsAtPath:manifestPath]
 		? [NSData dataWithContentsOfFile:manifestPath] : nil;
 	if ([fileManager fileExistsAtPath:manifestPath] && currentData == nil) {
@@ -2249,7 +2241,8 @@ static BOOL MADV3CommitLocked(MADV3Attempt *attempt, NSError **error) {
 	if (MADV3Fault(config, @"finalize_after_metadata", error)) return NO;
 	// Prepare the receipt temporary file, flush it, then atomically replace the receipt.
 	NSString *tempPath = [attempt.cacheDirectory.path stringByAppendingPathComponent:
-		[NSString stringWithFormat:@".mad-receipt-%@-%lld.tmp", attempt.publicationId, (long long)MADPublicationCurrentProcessIdentifier()]];
+		[MADURLFactory publicationReceiptStagingFileNameWithPublicationIdentifier:attempt.publicationId
+																processIdentifier:(long long)MADPublicationCurrentProcessIdentifier()]];
 	NSURL *tempURL = [NSURL fileURLWithPath:tempPath];
 	[fileManager removeItemAtPath:tempPath error:NULL];
 	if (MADV3Fault(config, @"receipt_write_temp", error)) return NO;
@@ -2506,7 +2499,7 @@ static BOOL MADV3WriteFormatMarkerCommitted(NSURL *cacheDirectory, NSError **err
 			@"The publication-format marker could not be encoded.", nil);
 		return NO;
 	}
-	NSURL *url = [cacheDirectory URLByAppendingPathComponent:@"publication-format.json"];
+	NSURL *url = [cacheDirectory URLByAppendingPathComponent:[MADURLFactory publicationFormatFileName]];
 	NSError *privacyError = nil;
 	if (![MADPrivateStorage writePrivateData:data toURL:url error:&privacyError]) {
 		if (error) {
@@ -2532,7 +2525,8 @@ static void MADV3PerformMaintenance(MADV3Attempt *attempt) {
 	if (stableURL != nil && rootEntry != nil && rootEntry.mapPath != nil &&
 		![stableURL.path.stringByStandardizingPath isEqualToString:rootEntry.mapPath.stringByStandardizingPath]) {
 		stableTempPath = [attempt.cacheDirectory.path stringByAppendingPathComponent:
-			[NSString stringWithFormat:@".mad-stable-%@-%lld-%@.tmp", attempt.publicationId, (long long)MADPublicationCurrentProcessIdentifier(), MADV3NewLowercaseUUID()]];
+			[MADURLFactory publicationStableStagingFileNameWithGeneration:attempt.publicationId
+				identifier:[NSString stringWithFormat:@"%lld-%@", (long long)MADPublicationCurrentProcessIdentifier(), MADV3NewLowercaseUUID()]]];
 		NSError *copyError = nil;
 		if (![MADPrivateStorage copyPrivateFileAtURL:[NSURL fileURLWithPath:rootEntry.mapPath]
 												toURL:[NSURL fileURLWithPath:stableTempPath]
@@ -2565,7 +2559,7 @@ static void MADV3PerformMaintenance(MADV3Attempt *attempt) {
 	BOOL ran = MADPublicationWithLock(attempt.cacheDirectory, config.lockTimeout, &lockError, ^BOOL(NSError **blockError) {
 		(void)blockError;
 		NSData *currentData = [NSData dataWithContentsOfFile:
-			[(attempt.cacheDirectory.path ?: @"") stringByAppendingPathComponent:@"generation.json"]];
+			[(attempt.cacheDirectory.path ?: @"") stringByAppendingPathComponent:[MADURLFactory publicationManifestFileName]]];
 		MADReceiptV3Receipt *receipt = nil;
 		MADV3ReceiptClassification classification = MADV3ClassifyReceiptData(currentData, NULL, &receipt, NULL, NULL, NULL);
 		if (classification != MADV3ReceiptClassificationValidV3 || receipt == nil ||
@@ -3239,7 +3233,7 @@ static MADReceiptV3CacheInspection *MADV3InspectCacheInternal(NSURL *cacheDirect
 			@"The publication cache path is not a directory.", nil);
 		return nil;
 	}
-	NSString *manifestPath = [cacheDirectory.path stringByAppendingPathComponent:@"generation.json"];
+	NSString *manifestPath = [cacheDirectory.path stringByAppendingPathComponent:[MADURLFactory publicationManifestFileName]];
 	if ([fileManager fileExistsAtPath:manifestPath]) {
 		NSError *readError = nil;
 		NSData *data = [NSData dataWithContentsOfURL:[NSURL fileURLWithPath:manifestPath] options:0 error:&readError];
@@ -3280,7 +3274,7 @@ static MADReceiptV3CacheInspection *MADV3InspectCacheInternal(NSURL *cacheDirect
 	// No receipt.  Modern evidence without a receipt is incomplete/stripped and
 	// must fail closed; staged candidates with matching leases are orphan
 	// candidates, not a stripped publication.
-	NSString *formatPath = [cacheDirectory.path stringByAppendingPathComponent:@"publication-format.json"];
+	NSString *formatPath = [cacheDirectory.path stringByAppendingPathComponent:[MADURLFactory publicationFormatFileName]];
 	if ([fileManager fileExistsAtPath:formatPath]) {
 		inspection.state = MADReceiptV3CachePublicationStateInvalidModern;
 		inspection.failureReason = @"publication_not_committed";
@@ -3308,7 +3302,7 @@ static MADReceiptV3CacheInspection *MADV3InspectCacheInternal(NSURL *cacheDirect
 		}
 		NSString *token = name.stringByDeletingPathExtension;
 		BOOL leaseExists = [fileManager fileExistsAtPath:
-			[(cacheDirectory.path ?: @"") stringByAppendingPathComponent:[@".mad-stage-" stringByAppendingString:token]]];
+			[(cacheDirectory.path ?: @"") stringByAppendingPathComponent:[MADURLFactory publicationStageLeaseFileNameWithGeneration:token]]];
 		if (leaseExists) {
 			orphanEvidence = YES;
 		} else {
@@ -3355,8 +3349,8 @@ static BOOL MADV3ParseOwnedTemporaryPID(NSString *name, long long *outPID) {
 	if (outPID != NULL) *outPID = -1;
 	if (name.length < 10 || ![name hasSuffix:@".tmp"]) return NO;
 	NSString *stem = [name substringToIndex:name.length - 4];
-	if ([name hasPrefix:@".mad-receipt-"]) {
-		NSString *rest = [stem substringFromIndex:@".mad-receipt-".length];
+	if ([name hasPrefix:[MADURLFactory publicationReceiptStagingPrefix]]) {
+		NSString *rest = [stem substringFromIndex:[MADURLFactory publicationReceiptStagingPrefix].length];
 		if (rest.length < 36 + 1 + 1) return NO;
 		NSString *publicationID = [rest substringToIndex:36];
 		if (!MADReceiptV3IsCanonicalUUID(publicationID)) return NO;
@@ -3364,8 +3358,8 @@ static BOOL MADV3ParseOwnedTemporaryPID(NSString *name, long long *outPID) {
 		NSString *pidText = [rest substringFromIndex:37];
 		return MADV3ParseDecimalIdentifier(pidText, outPID);
 	}
-	if ([name hasPrefix:@".mad-stable-"]) {
-		NSString *rest = [stem substringFromIndex:@".mad-stable-".length];
+	if ([name hasPrefix:[MADURLFactory publicationStableStagingPrefix]]) {
+		NSString *rest = [stem substringFromIndex:[MADURLFactory publicationStableStagingPrefix].length];
 		if (rest.length < 36 + 1 + 1 + 1 + 36) return NO;
 		NSString *publicationID = [rest substringToIndex:36];
 		if (!MADReceiptV3IsCanonicalUUID(publicationID)) return NO;
@@ -3450,8 +3444,8 @@ static void MADV3RecoveryReleaseOwnedStageMarkers(NSURL *cacheDirectory,
 	NSArray<NSString *> *names = [[NSFileManager defaultManager]
 		contentsOfDirectoryAtPath:(cacheDirectory.path ?: @"") error:NULL];
 	for (NSString *name in names) {
-		if (![name hasPrefix:@".mad-stage-"]) continue;
-		NSString *generation = [name substringFromIndex:@".mad-stage-".length];
+		if (![name hasPrefix:[MADURLFactory publicationStageLeasePrefix]]) continue;
+		NSString *generation = [name substringFromIndex:[MADURLFactory publicationStageLeasePrefix].length];
 		if (onlyGenerations != nil && ![onlyGenerations containsObject:generation]) continue;
 		MADV3ReleaseOwnedOrphanLease(cacheDirectory, generation);
 	}
@@ -3500,7 +3494,7 @@ BOOL MADReceiptV3WriterRecoverCache(NSURL *cacheDirectory,
 	if (stableMapURL == nil && document != nil && [document respondsToSelector:@selector(urlDataTableCache)]) {
 		stableMapURL = document.urlDataTableCache;
 	}
-	NSString *manifestPath = [cacheDirectory.path stringByAppendingPathComponent:@"generation.json"];
+	NSString *manifestPath = [cacheDirectory.path stringByAppendingPathComponent:[MADURLFactory publicationManifestFileName]];
 	const NSUInteger maximumAttempts = 8;
 	for (NSUInteger attempt = 1; attempt <= maximumAttempts; attempt++) {
 		BOOL candidateOrphans = NO;
@@ -3616,8 +3610,8 @@ BOOL MADReceiptV3WriterRecoverCache(NSURL *cacheDirectory,
 		__block NSString *stableTempPath = nil;
 		if (preparedMapValid && preparedFilesOK && stableMapURL != nil) {
 			stableTempPath = [cacheDirectory.path stringByAppendingPathComponent:
-				[NSString stringWithFormat:@".mad-stable-%@-%lld-%@.tmp", preparedReceipt.publicationId,
-					(long long)MADPublicationCurrentProcessIdentifier(), MADV3NewLowercaseUUID()]];
+				[MADURLFactory publicationStableStagingFileNameWithGeneration:preparedReceipt.publicationId
+					identifier:[NSString stringWithFormat:@"%lld-%@", (long long)MADPublicationCurrentProcessIdentifier(), MADV3NewLowercaseUUID()]]];
 			NSError *privacyError = nil;
 			if (![MADPrivateStorage writePrivateData:rootMapData toURL:[NSURL fileURLWithPath:stableTempPath] error:&privacyError] ||
 				!MADPublicationSyncPath(stableTempPath, NO)) {

@@ -15,6 +15,8 @@
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADQueryCacheDeleteAllFromTable.h>
 #import <MADFoundation/MADCacheProtocol.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADDataStructures/MADIndex.h>
@@ -777,13 +779,10 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 
 - (NSURL *)url {
 	NSURL *cachedArrayDirectories = [self.cachedDelegate cachedFilesDirectory];
-	NSString *baseName = self.identifier;
-	if (_usesLayoutRecords) {
-		// Isolated versioned namespace: older readers construct `<identifier>.madac`
-		// and can never open or interpret these records as legacy archives.
-		baseName = [[NSString alloc] initWithFormat:@"%@_v2_%@", self.identifier, _layoutIdentityDigest];
-	}
-	NSString *fileName = [baseName stringByAppendingPathExtension:@"madac"];
+	NSString *fileName = _usesLayoutRecords
+		? [MADURLFactory layoutCacheVersionedFileNameWithBaseIdentifier:self.identifier
+														  identityDigest:_layoutIdentityDigest]
+		: [MADURLFactory layoutCacheLegacyFileNameWithBaseIdentifier:self.identifier];
 	if (fileName == nil) return nil;
 	_url = [cachedArrayDirectories URLByAppendingPathComponent:fileName isDirectory:NO];
 	return _url;
@@ -1399,7 +1398,7 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		return NO;
 	}
 	NSString *urlPath = url.path;
-	BOOL existed = urlPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:urlPath];
+	BOOL existed = urlPath.length > 0 && MADFileSystemPathExists(urlPath, NULL);
 	NSError *openError = nil;
 	if (![self layoutOpenDatabaseWithError:&openError]) {
 		[self layoutResetRuntimeState];

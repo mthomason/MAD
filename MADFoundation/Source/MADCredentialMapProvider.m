@@ -10,6 +10,8 @@
 #endif
 
 #import <MADFoundation/MADCredentialMapProvider.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <Foundation/FoundationErrors.h>
 #import <Foundation/NSData.h>
@@ -249,17 +251,7 @@ static MADMapFileState MADMapInspectFile(NSString *path, NSError **error) {
 #else
 
 static wchar_t *MADMapWindowsPath(NSString *path) {
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int count = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (count <= 0) return NULL;
-	wchar_t *wide = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)count);
-	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, count) <= 0) {
-		free(wide);
-		return NULL;
-	}
-	return wide;
+	return MADWinLongPathCopy(path);
 }
 
 static BOOL MADMapWindowsPrivateSecurity(HANDLE handle, NSError **error) {
@@ -473,11 +465,7 @@ static MADMapFileState MADMapReadFile(NSString *path, NSData **data, NSError **e
 }
 
 + (NSString *)systemdCredentialsDirectory {
-	const char *value = getenv("CREDENTIALS_DIRECTORY");
-	if (value == NULL || value[0] == '\0') {
-		return nil;
-	}
-	return [NSString stringWithUTF8String:value];
+	return [MADURLFactory systemCredentialDirectoryPath];
 }
 
 - (NSString *)providerName {

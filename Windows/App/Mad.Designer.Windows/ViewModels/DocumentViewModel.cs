@@ -1438,7 +1438,7 @@ public sealed class DocumentViewModel : ObservableObject
         string? outPath = _exportPath?.Invoke(format);
         if (string.IsNullOrEmpty(outPath))
         {
-            outPath = Path.Combine(Path.GetTempPath(), $"mad-export-{Guid.NewGuid():N}.{format}");
+            outPath = MadStoragePaths.NewTemporaryExportPath(format);
         }
         await ExportAsync(format, outPath);
     }
@@ -1449,14 +1449,33 @@ public sealed class DocumentViewModel : ObservableObject
 
         IsBusy = true;
         ErrorText = null;
+        MadStagingFile? staged = null;
         try
         {
             string data = await _engine.ExportAsync(_handle, format);
-            await File.WriteAllTextAsync(outPath, data);
+            staged = MadStagingFile.CreateBeside(outPath);
+            staged.WriteAllText(data);
+            staged.PublishReplacing(outPath);
+            staged.Dispose();
+            staged = null;
             StatusText = Localizer.Format("Document.Exported", format.ToUpperInvariant(), outPath);
         }
         catch (Exception exception)
         {
+            if (staged != null)
+            {
+                try
+                {
+                    if (!staged.TryRemoveOwned(out string? cleanupError) && cleanupError != null)
+                    {
+                        System.Diagnostics.Trace.WriteLine(cleanupError);
+                    }
+                }
+                finally
+                {
+                    staged.Dispose();
+                }
+            }
             ErrorText = exception.Message;
             StatusText = Localizer.Get("Document.ExportFailed");
         }

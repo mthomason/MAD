@@ -60,8 +60,119 @@ layout-verify paths. GNUstep reads `TEMP`/`TMP` (ignoring `TMPDIR`) and appends
 `GNUstepSecure<uid>` for a non-private base, so an isolated `TMPDIR`-only
 environment produced a path `MADPrivateStorage` refused (`BUG-115`); resolving
 every consumer through the one policy keeps validation and creation in step.
-The Foundation-only `MADCLIRowOutput` unlinked stdout spool and the Apple-only
-PDF preview retain direct `NSTemporaryDirectory()` use.
+The Foundation-only `MADCLIRowOutput` unlinked stdout spool resolves its
+location through an injected `MADCLIStdoutSpoolURLProvider` (the CLI main passes
+a URL from `MADURLFactory +newURLForTemporaryFileWithPurpose:...`, and the
+standalone output-writer test injects its own root), preserving compilation
+without MADFoundation. The Apple-only PDF preview uses
+`MADURLFactory +newURLForPDFPreviewFile`. No shipping path calls
+`NSTemporaryDirectory()` directly.
+
+## Policy modules, artifact names and enforcement
+
+The location policy is one small set of Foundation modules rather than a
+scattered convention:
+
+| Module | Responsibility |
+|---|---|
+| `MADFoundation/Source/MADURLFactory.{h,m}` | Pure location arithmetic and naming for every MAD-owned root, temporary item, session/snapshot/trust-bundle directory, staging sibling, archive/publication/result/cache leaf, recovery and credential leaf, format member name, and canonical identity path. Purpose-specific APIs take semantic inputs and caller identifiers; nothing here creates, tightens or deletes. |
+| `MADFoundation/Source/MADFileSystemPath.{h,m}` | The only logical/native Windows boundary: extended-length conversion (`\\?\`, `\\?\UNC\`), logical conversion for URLs/messages/cache keys/receipts, path equality and error sanitizing, SQLite UTF-8 spelling, wide-string helpers for Win32/libarchive/CRT, long-path-safe Foundation wrappers, privacy-aware atomic writes (`MADFileSystemWriteDataAtomicallyToPathWithPrivacy`), owned staging objects (`MADFileSystemOwnedFile` with retained handle/descriptor) and identity-checked single-file cleanup. POSIX conversions are identity. |
+| `MADPrivateStorage`, `MADTemporaryWorkspace` | Preparation, owner-private creation, DACL/owner/no-follow validation, retained directory identity and owned cleanup. They derive roots and names from the policy and fail closed. |
+| `MADFileReservation` (`MADURLFactory.m`) | Exclusive private sibling staging (`.mad-file-stage-<uuid>.tmp`) with retained handle/descriptor, content writes only through the retained handle, exclusive no-replace publication and owned cancellation cleanup. |
+| Operation owners | Validate before effects, create staging siblings exclusively (retrying collisions with a fresh token), preserve existing destinations unless the operation explicitly overwrites, publish atomically in the same directory, remove only owned staging objects on failure, and retry safely. |
+| `Windows/App/Mad.Designer.Windows/Infrastructure/MadStoragePaths.cs` | The one C# boundary for WPF app-owned storage and naming (preview/export staging, preferences, recent files, WebView profile data, Win32 extended spelling); Objective-C policy cannot be called directly from C#, so the C# side mirrors the purpose rules in a single file. `MadStagingFile.cs` owns the retained Windows handle used for exclusive staging, handle-based publication and identity-checked cleanup; staging siblings use `.mad-wpf-<pid>-<guid>.part`, independent of the user filename. |
+
+Purpose-specific naming implemented by the policy (all pure, logical paths):
+
+- Temporary workspace directories `mad-<purpose>-<id>`, temporary files
+  `mad-<purpose>-<id>[.<ext>]`, session caches `mad-session-<id>`, verified
+  result snapshots `mad-verified-<id>`, verified trust bundles
+  `mad-verified-ca-<id>/ca.pem`, the shared preview `<temp>/preview.pdf`, and
+  temporary SQLite workspaces holding `rows.sqlite3`.
+- Sibling staging names derived from the destination and a collision token:
+  `.mad-build-<id>.mad`, `.mad-apply-<id>.mad`, `.mad-create-<id>.mad`,
+  `.mad-layout-<id>.mad`, `.mad-sources-<id>.mad`, `.mad-compose-<id>.mad`,
+  `.mad-run-<id>.part`, `.mad-export-probe-<id>`, `.mad-pdf-<id>.part` and
+  `.mad-write-<id>.tmp` for atomic writes (independent of the
+  user filename so a valid long destination leaf still fits). The WPF app's
+  staging sibling is `.mad-wpf-<pid>-<guid>.part` in the destination directory.
+  Archive extraction, body,
+  output and backup staging are `.mex-<id>`, `.madb-<id>`, `.mads-<id>` and
+  `.mbk-<id>`; archive requirements remain `requirements.plist`.
+- Export staging is `.mad-export-<pid>-<token8>-<id16>.part` (about 50
+  characters instead of the historical UUID-bearing name). The parser accepts
+  the historical `.mad-export-<uuid>-<pid>-<token16>.part` form for stale
+  cleanup and rejects unrelated `.mad-export-*.part` sentinels. The staging
+  sibling is reserved exclusively with retry; HTML/CSV/JSON/PDF staging and
+  the CLI output spool all use policy names, and the PDF/HTML writers create
+  their private staging objects exclusively rather than truncating a
+  predictable name.
+- Private-storage staging is `.mad-private-<id>.tmp`; publication manifests,
+  locks, leases, pins and stable staging use the policy constants; result rows,
+  column maps, telemetry and SQLite sidecars are named
+  `<generation>.maddb`, `<generation>.mdcache`, `<generation>.telemetry.json`
+  and `<generation>.maddb-{journal,wal,shm}`; composer scratch rows are
+  `<id>-composer.maddb`. Layout caches remain
+  `<layoutId><side><size>[_<generation>]` with the existing `.madac` and
+  `_v2_<digest>.madac` versioned names.
+- Recovery session leaves (`session.json`, `owner.json`, `.owner.lock`,
+  `.discard`, `checkpoint-<n>.mad`, `.revision`, `.checkpoint-<id>.mad`) and
+  credential index leaves (`credentials-v2/index.json`, staging and lock
+  siblings, `mad-<sanitized>-v1` secret files) are policy methods. Serialized
+  format member names (`WorkingCopy`, `Document.mada`, `Contents`,
+  `StoreContent`, `store.sqlite`, `meta.plist`, `AdditionalContent`) stay
+  unchanged byte-for-byte.
+
+### Windows long paths
+
+The Windows boundary keeps ordinary short absolute paths unchanged (so existing
+relative resolution, drive/UNC semantics and error text are preserved) and
+converts a logical path to the native extended-length spelling once its
+resolved length reaches 248 UTF-16 units: `\\?\C:\...` for drive paths and
+`\\?\UNC\server\share\...` for UNC paths. Device paths (`\\.\`,
+`\??\`) and already-extended paths are never rewritten or double-prefixed;
+`MADFileSystemLogicalPath` maps native results back, including the UNC form, so
+URLs, error messages, metadata, cache keys and receipts never persist extended
+syntax. Conversions happen only at native boundaries: Foundation file
+operations through the wrappers (GNUstep's atomic `NSData` writer and
+`stringByStandardizingPath` do not work on extended spellings), SQLite through
+`MADFileSystemSQLitePath`, libarchive through wide file descriptors, Win32
+entry points through `MADWinLongPathCopy`/`MADWinLongPathCopyUTF8`, and CLI
+exclusive staging through the long-path-safe helpers. Error descriptions are
+sanitized back to the logical path. The policy never relies on the
+`LongPathsEnabled` registry setting, Group Policy, an application manifest or
+elevation; existing user profiles and permissions are never changed.
+
+Staging retains same-directory atomicity with compact collision-resistant
+names and exclusive creation/retry; user filenames are never shortened and
+output is never redirected. A single component that exceeds the native limit,
+an unencodable path or a conversion failure is refused with an actionable error
+that preserves the source and any destination sentinel byte-for-byte and leaves
+no owned staging object behind; cleanup remains discoverable by the operation
+owner. The long-path matrix, exact UTF-16 length measurements and platform
+outcomes are retained with the FS01 evidence and the `BUG-114` register entry.
+
+### Enforcing the policy
+
+`scripts/dev/check_filesystem_policy.py` scans the shipping source trees
+(Objective-C/C/C++ `.m/.mm/.c/.h/.cpp/.hpp` and C# app) for unauthorized root
+selection, MAD-owned naming outside the policy modules, and duplicate native
+path conversion; `scripts/dev/check_filesystem_policy_test.py` exercises its
+positive, negative and bypass fixtures. It fails when a monitored first-party
+source tree is missing or renamed and rejects an unmonitored code language
+suffix placed in a monitored tree instead of silently skipping it. Owned
+application names include `preferences.json`, `recent.json`, `preview-temp.html`
+and `preview-*.html`. Exemptions are rule-specific: policy modules and
+`MADWindowsSecurity` may use root selection; naming is exempt only in the
+policy modules and the designated C# `MadStoragePaths.cs` boundary. Both run in
+the `mad-verify` Tier 0 static-check list and are referenced by the
+`mad-filesystem` skill. The checker strips comments, allows documented protocol
+literals and legacy format names in the policy module, and skips tests, build
+scripts and vendor code. It is a static detector: it cannot prove runtime
+ownership, lifecycle, privacy or concurrency correctness, and it does not
+inspect every filesystem API form; behavioral tests remain authoritative. A
+misplaced path generation found in review is a bug to fix or record in the
+registers with an owning component, not something to exempt.
 
 ## Owned working copies and extraction privacy
 
@@ -98,8 +209,8 @@ child, so archive extraction replacement never replaces the workspace identity:
   versioned scratch path below Windows `MAX_PATH` for default Python 3.13
   temporary workspaces. This correction does not change packaging layout or
   manifests; broader Windows customer document/export paths near or beyond
-  `MAX_PATH` remain limited and are recorded separately as `BUG-114` (for
-  example export staging sibling names near the limit).
+  `MAX_PATH` remain limited and are recorded separately as `BUG-114`; the policy module and Windows boundary described below replace the
+  earlier MAX_PATH-limited staging and path handling.
 
 A document's portable-store notification handlers observe only its already-open
 store context and never lazy-open the store; `-readFromURL:error:` also closes
@@ -131,6 +242,26 @@ guts/StoreContent directories and `store.sqlite` through `MADPrivateStorage`
   `MADOperationUniqueUrlForFilename` use the visible `name`, `name 1`, ...
   numbering, and a concurrent creator may claim the suggested path before the
   creator runs.
+- Atomic writes have an explicit privacy contract and ownership-safe cleanup.
+  `MADFileSystemWriteDataAtomicallyToPathWithPrivacy(..., OwnerOnly, ...)`
+  creates its sibling staging file owner-only before any bytes are written
+  (POSIX `0600` at creation and an `fchmod(0600)` check; Windows
+  `CreateFileW` with the current-user protected private DACL), retains the
+  handle/descriptor through replacement, and removes only its own staging file
+  on failure by handle identity. Credential service maps and archive private
+  content use the owner-only policy; ordinary user-selected outputs honor the
+  process umask for new files and preserve an existing regular file's ordinary
+  POSIX access permissions through 0777 before content is written, while
+  deliberately not carrying or restoring set-user-ID, set-group-ID or sticky
+  bits onto newly generated content; a filesystem that will not retain the
+  requested access mode fails the write cleanly. `MADFileSystemOwnedFile` is the shared owned-staging object
+  for CLI/export/`serve`/Mac/WPF staging: exclusive creation, retained
+  handle/descriptor, no-replace exclusive publication (with identity-checked
+  hard-link/unlink rollback where the platform rename is unavailable) and
+  cleanup that preserves any intervening replacement at the pathname. Export
+  writers capture the staging identity from their exclusive descriptor and
+  clean up through `MADFileSystemRemoveSingleFileIfIdentityMatches` rather
+  than recursive path deletion.
 - Atomic destination acquisitions are owned staging reservations:
   - `MADFileReservation` is the writable reservation behind content creation.
     It creates a private hidden sibling `.mad-file-stage-<UUID>.tmp` in the

@@ -25,6 +25,8 @@
 #endif
 
 #import <MADFoundation/MADSHA256.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSJSONSerialization.h>
@@ -752,7 +754,7 @@ static NSString *MADImageResourceBackendName(MADImageResourceBackend backend) {
 	};
 	NSError *error = nil;
 	NSData *data = [NSJSONSerialization dataWithJSONObject:dictionary options:0 error:&error];
-	if (data != nil) [data writeToFile:path options:NSDataWritingAtomic error:NULL];
+	if (data != nil) MADFileSystemWriteDataAtomicallyToPath(path, data, NULL);
 }
 #endif
 

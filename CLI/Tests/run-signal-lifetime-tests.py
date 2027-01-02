@@ -50,7 +50,9 @@ def base_env(home: Path, tmp: Path) -> dict:
     env = dict(os.environ)
     for key in ("MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", "MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS",
                 "MAD_CLI_TEST_SIGNAL_HANDLER_MARKER", "MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS",
-                "MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS"):
+                "MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS",
+                "MAD_CLI_TEST_SIGNAL_MONITOR_START_DELAY_MS",
+                "MAD_CLI_TEST_SIGNAL_PIPE_FCNTL_FAIL"):
         env.pop(key, None)
     env.update({"CFFIXED_USER_HOME": str(home), "TMPDIR": str(tmp), "TMP": str(tmp),
                 "TEMP": str(tmp), "NO_COLOR": "1", "MAD_LOCALE": "en"})
@@ -422,6 +424,34 @@ def main() -> int:
                   f"committed={committed} sent={sent} rc={proc.returncode} err={se[-300:]}")
             transition_dest.unlink(missing_ok=True)
 
+        # Ordering: a signal delivered as soon as the operation's staging file
+        # is visible must be handled cooperatively.  The hooks build delays
+        # monitor start; the operation must not create its staging object until
+        # the handlers are installed, so this delay cannot expose a staged file
+        # to the default disposition (which would kill it without cleanup).
+        for sig, name in ((signal.SIGINT, "SIGINT"), (signal.SIGTERM, "SIGTERM")):
+            ordered_dest = out / f"ordered-{name}.pdf"
+            ordered_dest.write_bytes(sentinel)
+            ordered_env = dict(env, MAD_CLI_TEST_SIGNAL_MONITOR_START_DELAY_MS="1500")
+            proc = subprocess.Popen([str(mad), *export_args(long_doc, "pdf", ordered_dest)],
+                                    cwd=str(root), env=ordered_env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            observed = wait_for_staging(proc, out)
+            if observed and proc.poll() is None:
+                proc.send_signal(sig)
+            try:
+                so, se = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill(); so, se = proc.communicate()
+            check(f"staging visibility follows handler installation ({name})",
+                  observed and proc.returncode == -sig and ordered_dest.read_bytes() == sentinel and
+                  not staging_files(out) and unrelated.read_bytes() == b"keep",
+                  f"observed={observed} rc={proc.returncode} "
+                  f"dest_ok={ordered_dest.read_bytes() == sentinel} "
+                  f"staging={[p.name for p in staging_files(out)]} err={se[-300:]}")
+            for leftover in staging_files(out):
+                leftover.unlink()
+
         # Startup delivery: signal sent immediately when the process starts is
         # never swallowed (either default death or monitored cancellation).
         early_dest = out / "early.pdf"
@@ -463,6 +493,63 @@ def main() -> int:
                   f"observed={observed} rc={proc.returncode} dest_ok={fail_dest.read_bytes() == sentinel}")
             for leftover in staging_files(out):
                 leftover.unlink()
+        # A partial handler-installation failure restores the earlier signal
+        # disposition as well instead of leaving one signal handled.
+        rollback_dest = out / "rollback-install.pdf"
+        rollback_dest.write_bytes(sentinel)
+        rollback_env = dict(env, MAD_CLI_TEST_FAIL_SIGNAL_SOURCE="terminate")
+        proc = subprocess.Popen([str(mad), *export_args(long_doc, "pdf", rollback_dest)],
+                                cwd=str(root), env=rollback_env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        observed = wait_for_staging(proc, out)
+        if observed and proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        try:
+            so, se = proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill(); so, se = proc.communicate()
+        check("partial handler install failure restores the earlier disposition",
+              observed and proc.returncode == -signal.SIGINT and
+              rollback_dest.read_bytes() == sentinel and len(staging_files(out)) >= 1,
+              f"observed={observed} rc={proc.returncode} "
+              f"dest_ok={rollback_dest.read_bytes() == sentinel} "
+              f"staging={[p.name for p in staging_files(out)]} err={se[-300:]}")
+        for leftover in staging_files(out):
+            leftover.unlink()
+        rollback_dest.unlink(missing_ok=True)
+
+        # Pipe setup (fcntl) failure cleans up the partial monitor and leaves
+        # the default dispositions: ordinary export still succeeds, and a
+        # signal after staging terminates under the default disposition rather
+        # than hanging or leaving a half-installed handler.
+        pipe_normal = out / "pipe-setup-normal.pdf"
+        p = run(mad, export_args(small_doc, "pdf", pipe_normal), root,
+                dict(env, MAD_CLI_TEST_SIGNAL_PIPE_FCNTL_FAIL="nonblock"))
+        check("pipe fcntl setup failure leaves ordinary export working",
+              p.returncode == 0 and valid_pdf(pipe_normal), f"rc={p.returncode} {p.stderr[:200]}")
+        pipe_sig_dest = out / "pipe-setup-signal.pdf"
+        pipe_sig_dest.write_bytes(sentinel)
+        pipe_env = dict(env, MAD_CLI_TEST_SIGNAL_PIPE_FCNTL_FAIL="cloexec")
+        proc = subprocess.Popen([str(mad), *export_args(long_doc, "pdf", pipe_sig_dest)],
+                                cwd=str(root), env=pipe_env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        observed = wait_for_staging(proc, out)
+        if observed and proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        try:
+            so, se = proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill(); so, se = proc.communicate()
+        check("pipe fcntl setup failure leaves default signal disposition and cleans up",
+              observed and proc.returncode == -signal.SIGINT and
+              pipe_sig_dest.read_bytes() == sentinel and len(staging_files(out)) >= 1,
+              f"observed={observed} rc={proc.returncode} "
+              f"dest_ok={pipe_sig_dest.read_bytes() == sentinel} "
+              f"staging={[p.name for p in staging_files(out)]} err={se[-300:]}")
+        for leftover in staging_files(out):
+            leftover.unlink()
+        pipe_sig_dest.unlink(missing_ok=True)
+
         # With both sources unavailable, ordinary export still succeeds and
         # restores dispositions.
         fail_normal = out / "fail-normal.pdf"
@@ -478,7 +565,9 @@ def main() -> int:
               all(token in binary_bytes for token in (
                   b"MAD_CLI_TEST_SIGNAL_HANDLER_MARKER", b"MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS",
                   b"MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", b"MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS",
-                  b"MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS")),
+                  b"MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS",
+                  b"MAD_CLI_TEST_SIGNAL_MONITOR_START_DELAY_MS",
+                  b"MAD_CLI_TEST_SIGNAL_PIPE_FCNTL_FAIL")),
               "hook strings missing from opt-in build")
     finally:
         try:

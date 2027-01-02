@@ -161,6 +161,16 @@ MADCLIColumnsForResult(MADQueryResult *result,
 /// nil on success.  The caller owns `file`.
 FOUNDATION_EXPORT NSError * _Nullable MADCLIWriteStringToFile(NSString *string, FILE *file);
 
+/// Resolves the private stdout spool URL for an identifier.  The CLI injects a
+/// provider backed by MADURLFactory (with the platform-native path spelling)
+/// so this Foundation-only output layer keeps no location or naming policy of
+/// its own; standalone output-writer tests supply their own temporary location.
+typedef NSURL * _Nullable (^MADCLIStdoutSpoolURLProvider)(NSString *identifier);
+
+/// Installs the resolved stdout spool location provider (nil disables spooling
+/// and makes atomic stdout writes fail closed).  Set once before writing.
+FOUNDATION_EXPORT void MADCLISetStdoutSpoolURLProvider(MADCLIStdoutSpoolURLProvider _Nullable provider);
+
 /// Write content via `contentWriter` to a private temporary spool and copy it to
 /// `output` only after the writer and flush succeed, so a failed stream never
 /// leaves partial JSON mixed with an error envelope on standard output.
@@ -176,6 +186,11 @@ FOUNDATION_EXPORT NSError * _Nullable MADCLIWriteContentAtomicallyToStdoutWithVa
 
 /// Replace `destinationURL` with the completed sibling staging file without
 /// exposing a partial file.  On failure the previous destination is untouched.
+/// The CLI injects a platform-native replacement provider (MADFoundation)
+/// so long Windows paths replace correctly; the built-in fallback serves
+/// standalone Foundation-only tests.
+typedef BOOL (^MADCLIFileReplaceURLProvider)(NSURL *stagedURL, NSURL *destinationURL, NSError * _Nullable * _Nullable error);
+FOUNDATION_EXPORT void MADCLISetFileReplaceURLProvider(MADCLIFileReplaceURLProvider _Nullable provider);
 FOUNDATION_EXPORT BOOL MADCLIReplaceOutputFile(NSURL *stagedURL,
 											   NSURL *destinationURL,
 											   NSError * _Nullable * _Nullable error);

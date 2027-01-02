@@ -15,6 +15,7 @@
 #include <wchar.h>
 #include <sddl.h>
 #import "MADCompatPath.h"
+#import "MADFileSystemPath.h"
 
 void MADWinSidBufferFree(MADWinSidBuffer *buffer) {
 	if (buffer == NULL) return;
@@ -191,13 +192,10 @@ wchar_t *MADWinCopyLocalAppDataPath(void) {
 }
 
 wchar_t *MADWinWidePath(NSString *path) {
-	if (path.length == 0) return NULL;
-	wchar_t *wide = MADCompatPathCopyWideUTF8(path.UTF8String);
-	if (wide == NULL) return NULL;
-	for (wchar_t *p = wide; *p != L'\0'; p++) {
-		if (*p == L'/') *p = L'\\';
-	}
-	return wide;
+	// The one Windows native-boundary conversion: ordinary short paths keep
+	// their normal spelling, longer paths get the extended-length prefix (see
+	// MADFileSystemPath.h).  Separators are normalized to backslashes.
+	return MADWinLongPathCopy(path);
 }
 
 static NSError *MADWinSecurityError(NSString *message, DWORD code) {

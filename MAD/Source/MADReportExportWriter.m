@@ -28,6 +28,7 @@
 
 #import <MADFoundation/madlog.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -127,24 +128,18 @@ static NSString *MADReportExportWriterErrnoText(int code) {
 
 #if defined(_WIN32)
 static wchar_t *MADReportExportWriterCopyWidePath(NSString *path) {
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) return NULL;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
-	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
-		free(wide);
-		return NULL;
-	}
-	return wide;
+	return MADWinLongPathCopy(path);
 }
 
 static FILE *MADReportExportWriterOpenPath(NSString *path) {
 	wchar_t *wide = MADReportExportWriterCopyWidePath(path);
 	if (wide == NULL) return NULL;
-	FILE *file = _wfopen(wide, L"wb");
+	int fd = _wopen(wide, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+	int openError = fd < 0 ? errno : 0;
 	free(wide);
+	if (fd < 0) { errno = openError; return NULL; }
+	FILE *file = _fdopen(fd, "wb");
+	if (file == NULL) _close(fd);
 	return file;
 }
 
@@ -169,7 +164,11 @@ static BOOL MADReportExportWriterReplacePath(NSString *stagingPath, NSString *de
 static FILE *MADReportExportWriterOpenPath(NSString *path) {
 	const char *filesystemPath = path.fileSystemRepresentation;
 	if (filesystemPath == NULL) return NULL;
-	return fopen(filesystemPath, "wb");
+	int fd = open(filesystemPath, O_WRONLY | O_CREAT | O_EXCL, 0666);
+	if (fd < 0) return NULL;
+	FILE *file = fdopen(fd, "wb");
+	if (file == NULL) close(fd);
+	return file;
 }
 
 static BOOL MADReportExportWriterReplacePath(NSString *stagingPath, NSString *destinationPath, NSError **error) {
@@ -185,23 +184,28 @@ static BOOL MADReportExportWriterReplacePath(NSString *stagingPath, NSString *de
 }
 #endif
 
-static NSString *MADReportExportWriterStagingPath(NSString *destinationPath) {
-	NSFileManager *manager = [NSFileManager defaultManager];
+static FILE *MADReportExportWriterCreateStagingFile(NSString *destinationPath, NSString **outStagingPath) {
+	if (outStagingPath != NULL) *outStagingPath = nil;
 	NSString *parent = destinationPath.stringByDeletingLastPathComponent;
 	if (parent.length == 0) parent = @".";
 	MADPublicationCleanupStaleExportStagingFiles([NSURL fileURLWithPath: parent isDirectory: YES]);
 	for (int attempt = 0; attempt < 32; attempt++) {
 		NSString *candidate = [parent stringByAppendingPathComponent: MADPublicationNewExportStagingFileName()];
-		if (![manager fileExistsAtPath: candidate]) return candidate;
+		FILE *file = MADReportExportWriterOpenPath(candidate);
+		if (file != NULL) {
+			if (outStagingPath != NULL) *outStagingPath = candidate;
+			return file;
+		}
+		if (errno != EEXIST) return NULL;
 	}
-	return nil;
+	return NULL;
 }
 
 static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
-	NSString *directory = [MADURLFactory newURLLocalTemporaryDirectory].path;
-	if (directory.length == 0) return NULL;
-	NSString *name = [NSString stringWithFormat: @"mad-export-stdout-%@.spool", NSUUID.UUID.UUIDString.lowercaseString];
-	NSString *path = [directory stringByAppendingPathComponent: name];
+	NSString *path = [MADURLFactory newURLForTemporaryFileWithPurpose:@"export-stdout"
+															identifier:NSUUID.UUID.UUIDString.lowercaseString
+														 pathExtension:@"spool"].path;
+	if (path.length == 0) return NULL;
 	FILE *file = NULL;
 #if defined(_WIN32)
 	wchar_t *wide = MADReportExportWriterCopyWidePath(path);
@@ -236,6 +240,18 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 	NSString *_stagingPath;
 	NSString *_destinationPath;
 	NSError *_error;
+	MADFileSystemFileIdentity _stagingIdentity;
+	BOOL _hasStagingIdentity;
+}
+
+static BOOL MADReportExportWriterCaptureIdentity(FILE *file, MADFileSystemFileIdentity *identity) {
+	if (file == NULL || identity == NULL) return NO;
+#if defined(_WIN32)
+	int descriptor = _fileno(file);
+#else
+	int descriptor = fileno(file);
+#endif
+	return MADFileSystemCaptureFileIdentityForDescriptor(descriptor, identity);
 }
 
 + (BOOL)writeString:(NSString *)string toURL:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error {
@@ -275,6 +291,7 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 		writer->_ownsFile = YES;
 		writer->_stagingPath = [spoolPath copy];
 		writer->_destinationPath = nil;
+		writer->_hasStagingIdentity = MADReportExportWriterCaptureIdentity(spool, &writer->_stagingIdentity);
 		return writer;
 	}
 	NSString *destinationPath = url.path;
@@ -282,13 +299,9 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 		if (error) *error = MADReportExportWriterError(5, @"The export destination has no path.");
 		return nil;
 	}
-	NSString *stagingPath = MADReportExportWriterStagingPath(destinationPath);
-	if (stagingPath == nil) {
-		if (error) *error = MADReportExportWriterError(5, [NSString stringWithFormat: @"A staging file for '%@' could not be named.", destinationPath]);
-		return nil;
-	}
+	NSString *stagingPath = nil;
 	errno = 0;
-	FILE *file = MADReportExportWriterOpenPath(stagingPath);
+	FILE *file = MADReportExportWriterCreateStagingFile(destinationPath, &stagingPath);
 	if (file == NULL) {
 		int code = errno;
 #if defined(_WIN32)
@@ -305,13 +318,14 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 	writer->_ownsFile = YES;
 	writer->_stagingPath = [stagingPath copy];
 	writer->_destinationPath = [destinationPath copy];
+	writer->_hasStagingIdentity = MADReportExportWriterCaptureIdentity(file, &writer->_stagingIdentity);
 	return writer;
 }
 
 - (void)dealloc {
 	if (!_finished && _ownsFile) {
 		if (_file != NULL) fclose(_file);
-		if (_stagingPath.length > 0) [[NSFileManager defaultManager] removeItemAtPath: _stagingPath error: NULL];
+		[self removeStagingFile];
 	}
 }
 
@@ -373,7 +387,13 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 - (void)removeStagingFile {
 	NSString *stagingPath = _stagingPath;
 	_stagingPath = nil;
-	if (stagingPath.length > 0) [[NSFileManager defaultManager] removeItemAtPath: stagingPath error: NULL];
+	if (stagingPath.length > 0 && _hasStagingIdentity) {
+		// Remove only the single staging file this writer created.  A pathname
+		// replaced by another object is preserved and reported to the caller's
+		// failure path, never recursively deleted.
+		(void)MADFileSystemRemoveSingleFileIfIdentityMatches(stagingPath, _stagingIdentity, NULL);
+	}
+	_hasStagingIdentity = NO;
 }
 
 - (BOOL)finishWithError:(NSError * _Nullable __autoreleasing *)error {

@@ -44,6 +44,7 @@ FOUNDATION_EXPORT const unsigned char MADFoundationVersionString[];
 #import <MADFoundation/MADUnavailableCredentialProvider.h>
 #import <MADFoundation/MADKeychainCredentialProvider.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADProgress.h>
 #import <MADFoundation/MADProgressTracker.h>

@@ -17,9 +17,9 @@
 #import <Foundation/NSUUID.h>
 #import <MADFoundation/MADSHA256.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 static NSString * const MADDatabaseTrustErrorDomain = @"com.everydayapps.mad.database.transport";
-static NSString * const MADVerifiedTrustCAPrefix = @"mad-verified-ca-";
 
 static NSError *MADDatabaseTrustError(NSString *message) {
 	return [NSError errorWithDomain: MADDatabaseTrustErrorDomain
@@ -32,7 +32,7 @@ NSString * _Nullable MADDatabaseVerifiedTrustCAPath(NSString * _Nullable caPath,
 													NSError * _Nullable * _Nullable error) {
 	if (caPath.length == 0) return nil;
 	if (expectedSha256.length == 0) return caPath;
-	NSData *data = [NSData dataWithContentsOfFile: caPath];
+	NSData *data = MADFileSystemReadDataAtPath(caPath, NULL);
 	if (data == nil) {
 		if (error) *error = MADDatabaseTrustError(
 			@"The TLS certificate authority bundle could not be read for the connection.");
@@ -44,43 +44,40 @@ NSString * _Nullable MADDatabaseVerifiedTrustCAPath(NSString * _Nullable caPath,
 			@"The TLS certificate authority bundle changed after it was authorized; retry with the current file.");
 		return nil;
 	}
-	NSFileManager *manager = [NSFileManager defaultManager];
-	NSString *temporaryRoot = [MADURLFactory newURLLocalTemporaryDirectory].path;
-	NSString *directory = temporaryRoot.length > 0
-		? [temporaryRoot stringByAppendingPathComponent:
-		   [MADVerifiedTrustCAPrefix stringByAppendingString: NSUUID.UUID.UUIDString]]
-		: nil;
+	NSURL *directoryURL = [MADURLFactory newURLForVerifiedTrustBundleDirectoryWithIdentifier:NSUUID.UUID.UUIDString];
+	NSString *directory = directoryURL.path;
 	if (directory.length == 0) {
 		if (error) *error = MADDatabaseTrustError(
 			@"The verified TLS certificate bundle could not be staged.");
 		return nil;
 	}
 	NSError *directoryError = nil;
-	if (![manager createDirectoryAtPath: directory
-			withIntermediateDirectories: YES
-							 attributes: @{ NSFilePosixPermissions: @(0700) }
-								  error: &directoryError]) {
+	if (!MADFileSystemCreateDirectoryAtPath(directory, YES,
+											@{ NSFilePosixPermissions: @(0700) },
+											&directoryError)) {
 		if (error) *error = directoryError ?: MADDatabaseTrustError(
 			@"The verified TLS certificate bundle could not be staged.");
 		return nil;
 	}
-	NSString *file = [directory stringByAppendingPathComponent: @"ca.pem"];
+	NSString *file = [directory stringByAppendingPathComponent: [MADURLFactory verifiedTrustBundleFileName]];
 	NSError *writeError = nil;
-	if (![data writeToFile: file options: 0 error: &writeError]) {
-		[manager removeItemAtPath: directory error: NULL];
+	if (!MADFileSystemWriteDataToPath(file, data, &writeError)) {
+		MADFileSystemRemoveItemAtPath(directory, NULL);
 		if (error) *error = writeError ?: MADDatabaseTrustError(
 			@"The verified TLS certificate bundle could not be staged.");
 		return nil;
 	}
-	[manager setAttributes: @{ NSFilePosixPermissions: @(0600) } ofItemAtPath: file error: NULL];
+	MADFileSystemSetAttributesAtPath(file, @{ NSFilePosixPermissions: @(0600) }, NULL);
 	return file;
 }
 
 void MADDatabaseRemoveVerifiedTrustCA(NSString * _Nullable path) {
 	if (path.length == 0) return;
 	NSString *directory = path.stringByDeletingLastPathComponent;
-	if (![directory.lastPathComponent hasPrefix: MADVerifiedTrustCAPrefix]) return;
-	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+	if (directory.length == 0) return;
+	NSURL *directoryURL = [NSURL fileURLWithPath:directory isDirectory:YES];
+	if (![MADURLFactory isVerifiedTrustBundleDirectoryURL:directoryURL]) return;
+	MADFileSystemRemoveItemAtPath(directory, NULL);
 }
 
 @interface MADDatabaseConnection()

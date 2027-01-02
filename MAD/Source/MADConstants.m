@@ -9,6 +9,7 @@
 #import <Foundation/Foundation.h>
 #import <Foundation/NSData.h>
 #import <Foundation/NSURL.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <string.h>
 #import <errno.h>
 #include <fcntl.h>
@@ -76,17 +77,11 @@ NSData *MADFileFormatReadHeaderAtURL(NSURL *url, NSError * __autoreleasing *erro
 	}
 	int descriptor = -1;
 #if defined(_WIN32)
-	const char *utf8 = url.path.UTF8String;
-	wchar_t *wide = NULL;
-	int wideLength = utf8 != NULL ? MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0) : 0;
-	if (wideLength > 0) {
-		wide = calloc((size_t)wideLength, sizeof(wchar_t));
-		if (wide != NULL &&
-			MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, wideLength) > 0) {
-			descriptor = _wopen(wide, _O_RDONLY | _O_BINARY);
-		}
+	wchar_t *wide = MADWinLongPathCopy(url.path);
+	if (wide != NULL) {
+		descriptor = _wopen(wide, _O_RDONLY | _O_BINARY);
+		free(wide);
 	}
-	free(wide);
 #else
 	descriptor = open(url.path.fileSystemRepresentation, O_RDONLY);
 #endif

@@ -24,6 +24,8 @@
 
 #import "MADFileUtilities.h"
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 NSInteger finderSortWithLocale(id, id, void *);
 NSInteger finderSortWithLocale(id string1, id string2, void *locale) {
@@ -145,10 +147,7 @@ NSComparisonResult (^sortComparator)(MADMetaData *, MADMetaData *) = ^NSComparis
 		// application prepares both local directories before handing them to
 		// the file browser.
 		for (NSURL *directory in @[documents, data]) {
-			[[NSFileManager defaultManager] createDirectoryAtURL:directory
-									 withIntermediateDirectories:YES
-												  attributes:nil
-													   error:NULL];
+			MADFileSystemCreateDirectoryAtPath(directory.path, YES, nil, NULL);
 		}
 		if (handleCompletion != nil) handleCompletion(NO, documents, data);
 	

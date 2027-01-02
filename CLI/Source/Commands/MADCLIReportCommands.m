@@ -39,6 +39,8 @@
 #import <MAD/MADQLError.h>
 #import <MAD/MADPublication.h>
 #import <MAD/MADPublicationReceipt.h>
+#import <MADFoundation/MADFileSystemPath.h>
+#import <MADFoundation/MADURLFactory.h>
 #import <MAD/MADQLCheck.h>
 #import <MAD/MADQLSource.h>
 #import <MAD/MADQLStatement.h>
@@ -121,13 +123,7 @@ static void MADCLIExportSignalDelayMilliseconds(long milliseconds) {
 /// symlink nor a final symlink/existing path can escape or be replaced.
 static BOOL MADCLIExportSignalTestMarkerPathAllowed(NSString *path) {
 	if (path.length == 0) return NO;
-	NSString *root = nil;
-	const char *temporary = getenv("TMPDIR");
-	if (temporary != NULL && temporary[0] != '\0') {
-		root = [NSString stringWithUTF8String: temporary];
-	} else {
-		root = NSTemporaryDirectory();
-	}
+	NSString *root = [MADURLFactory newURLLocalTemporaryDirectory].path;
 	if (root.length == 0) return NO;
 	NSString *last = path.lastPathComponent;
 	if (last.length == 0 || [last isEqualToString: @"."] || [last isEqualToString: @".."]) return NO;
@@ -166,15 +162,70 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 	_exit(128 + signalNumber);
 }
 
-/// Operation-owned signal state shared by the two dispatch source handlers.
-/// The handlers retain this object (not a stack pointer), the monitor owns the
-/// state and both sources, and teardown restores the previous dispositions,
-/// drains already-submitted event handlers on the serial target queue, cancels
-/// both sources, and waits on a completion group whose cancel handlers leave
-/// after the serial target queue has drained any in-flight event handler.
+/// Async-signal-safe capture shared by the installed SIGINT/SIGTERM handlers:
+/// it only records the delivered signal and writes one byte to the monitor's
+/// self-pipe.  The serial-queue reader performs the Objective-C state update
+/// and cooperative cancellation, so a delivery is never lost between handler
+/// installation and the libdispatch event loop processing it.
 ///
-/// Only the event handler records a delivery.  `dispatch_source_get_data` is
-/// undefined outside the event handler and is never called here.
+/// Teardown restores the previous dispositions process-wide and atomically
+/// closes capture before closing the pipe.  A handler already running or
+/// already delivered on another thread (pthread_sigmask only affects the
+/// calling thread) completes its byte write before the closed flag waits for
+/// active handlers; a late invocation that observes the closed flag restores
+/// the default disposition and re-raises so original signal-death semantics
+/// are preserved without touching the closed pipe.
+static volatile int MADCLIExportSignalPipeWriteFD = -1;
+static volatile int MADCLIExportSignalDelivered = 0;
+static volatile int MADCLIExportSignalCaptureClosed = 0;
+static volatile int MADCLIExportSignalActiveHandlers = 0;
+
+static void MADCLIExportSignalLateDefaultDeath(int signalNumber) {
+	signal(signalNumber, SIG_DFL);
+	if (raise(signalNumber) != 0) {
+		_exit(128 + signalNumber);
+	}
+}
+
+static void MADCLIExportSignalCapture(int signalNumber) {
+	int savedErrno = errno;
+	if (__atomic_load_n(&MADCLIExportSignalCaptureClosed, __ATOMIC_ACQUIRE)) {
+		MADCLIExportSignalLateDefaultDeath(signalNumber);
+		errno = savedErrno;
+		return;
+	}
+	__atomic_fetch_add(&MADCLIExportSignalActiveHandlers, 1, __ATOMIC_ACQ_REL);
+	if (__atomic_load_n(&MADCLIExportSignalCaptureClosed, __ATOMIC_ACQUIRE)) {
+		__atomic_fetch_sub(&MADCLIExportSignalActiveHandlers, 1, __ATOMIC_ACQ_REL);
+		MADCLIExportSignalLateDefaultDeath(signalNumber);
+		errno = savedErrno;
+		return;
+	}
+	int expected = 0;
+	__atomic_compare_exchange_n(&MADCLIExportSignalDelivered, &expected, signalNumber, 0,
+								__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	int descriptor = __atomic_load_n(&MADCLIExportSignalPipeWriteFD, __ATOMIC_ACQUIRE);
+	if (descriptor >= 0) {
+		unsigned char byte = (unsigned char)signalNumber;
+		ssize_t written;
+		do {
+			written = write(descriptor, &byte, 1);
+		} while (written < 0 && errno == EINTR);
+	}
+	__atomic_fetch_sub(&MADCLIExportSignalActiveHandlers, 1, __ATOMIC_RELEASE);
+	errno = savedErrno;
+}
+
+/// Operation-owned signal state shared by the self-pipe reader.  The reader
+/// retains this object (not a stack pointer), the monitor owns the state and
+/// the reader source, and teardown restores the previous dispositions
+/// process-wide, closes capture, waits for active capture handlers, drains
+/// recorded signals plus in-flight reader work on the serial target queue,
+/// cancels the reader source, and captures any signal pending on the calling
+/// thread during the transition.
+///
+/// Objective-C delivery handling is recorded by the serial-queue reader (never
+/// in raw signal context), and `dispatch_source_get_data` is never called here.
 @interface MADCLIExportSignalState : NSObject
 @property (nonatomic, strong, readonly) MADReportExportCancellation *cancellation;
 - (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation;
@@ -235,12 +286,13 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 	MADCLIExportSignalState *_state;
 	dispatch_queue_t _queue;
 	dispatch_group_t _completionGroup;
-	dispatch_source_t _interruptSource;
-	dispatch_source_t _terminateSource;
-	sig_t _previousInterrupt;
-	sig_t _previousTerminate;
+	dispatch_source_t _readerSource;
+	struct sigaction _previousInterrupt;
+	struct sigaction _previousTerminate;
 	BOOL _hasPreviousInterrupt;
 	BOOL _hasPreviousTerminate;
+	int _pipeReadFD;
+	int _pipeWriteFD;
 	BOOL _finished;
 	int _finalSignal;
 }
@@ -248,10 +300,13 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 	if (self = [super init]) {
 		_cancellation = cancellation;
 		_state = [[MADCLIExportSignalState alloc] initWithCancellation: cancellation];
-		_previousInterrupt = SIG_DFL;
-		_previousTerminate = SIG_DFL;
+		_pipeReadFD = -1;
+		_pipeWriteFD = -1;
 	}
 	return self;
+}
+- (void)dealloc {
+	[self releasePipeDescriptors];
 }
 #if defined(MAD_TEST_HOOKS)
 static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
@@ -262,64 +317,187 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 	if (signalNumber == SIGTERM && strstr(hook, "terminate") != NULL) return YES;
 	return NO;
 }
+static BOOL MADCLISignalPipeFcntlFailureHooked(const char *kind) {
+	const char *hook = getenv("MAD_CLI_TEST_SIGNAL_PIPE_FCNTL_FAIL");
+	if (hook == NULL || hook[0] == '\0') return NO;
+	if (strstr(hook, "all") != NULL) return YES;
+	if (kind != NULL && strstr(hook, kind) != NULL) return YES;
+	return NO;
+}
 #endif
-- (dispatch_source_t)makeSourceForSignal:(int)signalNumber {
+- (BOOL)installSignal:(int)signalNumber {
 #if defined(MAD_TEST_HOOKS)
-	if (MADCLISignalSourceFailureHooked(signalNumber)) return NULL;
+	if (MADCLISignalSourceFailureHooked(signalNumber)) return NO;
 #endif
-	dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, signalNumber, 0, _queue);
-	if (source == NULL) return NULL;
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = MADCLIExportSignalCapture;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = SA_RESTART;
+	struct sigaction previous;
+	if (sigaction(signalNumber, &action, &previous) != 0) return NO;
+	if (signalNumber == SIGINT) {
+		_previousInterrupt = previous;
+		_hasPreviousInterrupt = YES;
+	} else if (signalNumber == SIGTERM) {
+		_previousTerminate = previous;
+		_hasPreviousTerminate = YES;
+	} else {
+		sigaction(signalNumber, &previous, NULL);
+		return NO;
+	}
+	return YES;
+}
+- (void)restoreInstalledDispositions {
+	if (_hasPreviousInterrupt) {
+		sigaction(SIGINT, &_previousInterrupt, NULL);
+		_hasPreviousInterrupt = NO;
+	}
+	if (_hasPreviousTerminate) {
+		sigaction(SIGTERM, &_previousTerminate, NULL);
+		_hasPreviousTerminate = NO;
+	}
+}
+- (void)closeCaptureAndWaitForHandlers {
+	__atomic_store_n(&MADCLIExportSignalCaptureClosed, 1, __ATOMIC_RELEASE);
+	while (__atomic_load_n(&MADCLIExportSignalActiveHandlers, __ATOMIC_ACQUIRE) != 0) {
+		struct timespec pause = { 0, 1000000L };
+		nanosleep(&pause, NULL);
+	}
+}
+- (void)resetCaptureGlobalsForStart {
+	__atomic_store_n(&MADCLIExportSignalDelivered, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&MADCLIExportSignalCaptureClosed, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&MADCLIExportSignalActiveHandlers, 0, __ATOMIC_RELAXED);
+}
+- (void)releasePipeDescriptors {
+	__atomic_store_n(&MADCLIExportSignalPipeWriteFD, -1, __ATOMIC_RELEASE);
+	if (_pipeReadFD >= 0) { close(_pipeReadFD); _pipeReadFD = -1; }
+	if (_pipeWriteFD >= 0) { close(_pipeWriteFD); _pipeWriteFD = -1; }
+}
+- (void)abortFailedStart {
+	[self restoreInstalledDispositions];
+	[self closeCaptureAndWaitForHandlers];
+	dispatch_source_t readerSource = _readerSource;
+	_readerSource = NULL;
+	if (readerSource != NULL) {
+		void (^cancelSource)(void) = ^{
+			dispatch_source_cancel(readerSource);
+		};
+		cancelSource();
+		if (_completionGroup != NULL) {
+			dispatch_group_wait(_completionGroup, DISPATCH_TIME_FOREVER);
+		}
+	}
+	[self releasePipeDescriptors];
+}
+- (void)drainPendingSignalsFromPipe {
+	if (_pipeReadFD < 0) return;
+	unsigned char bytes[64];
+	for (;;) {
+		ssize_t count = read(_pipeReadFD, bytes, sizeof(bytes));
+		if (count > 0) {
+			for (ssize_t index = 0; index < count; index++) {
+				[_state handleSignal: (int)bytes[index]];
+			}
+			continue;
+		}
+		if (count < 0 && errno == EINTR) continue;
+		break;
+	}
+}
+- (void)start {
+	if (_queue != NULL) return;
+#if defined(MAD_TEST_HOOKS)
+	// Test-build-only start delay: makes the ordering between handler
+	// installation and staging creation deterministic for the signal test.
+	const char *startDelay = getenv("MAD_CLI_TEST_SIGNAL_MONITOR_START_DELAY_MS");
+	if (startDelay != NULL && startDelay[0] != '\0') {
+		long milliseconds = strtol(startDelay, NULL, 10);
+		if (milliseconds > 0 && milliseconds <= 60000) {
+			MADCLIExportSignalDelayMilliseconds(milliseconds);
+		}
+	}
+#endif
+	[self resetCaptureGlobalsForStart];
+	_queue = dispatch_queue_create("com.everydayapps.mad.cli.export-signal", DISPATCH_QUEUE_SERIAL);
+	if (_queue != NULL) {
+		dispatch_queue_set_specific(_queue, MADCLIExportSignalQueueKey, (__bridge void *)self, NULL);
+	}
+	_completionGroup = dispatch_group_create();
+	if (_queue == NULL || _completionGroup == NULL) return;
+	int descriptors[2];
+	if (pipe(descriptors) != 0) return;
+	_pipeReadFD = descriptors[0];
+	_pipeWriteFD = descriptors[1];
+	BOOL pipeConfigured = YES;
+	if (fcntl(_pipeReadFD, F_SETFD, FD_CLOEXEC) < 0 ||
+		fcntl(_pipeWriteFD, F_SETFD, FD_CLOEXEC) < 0) {
+		pipeConfigured = NO;
+	}
+#if defined(MAD_TEST_HOOKS)
+	if (pipeConfigured && MADCLISignalPipeFcntlFailureHooked("cloexec")) pipeConfigured = NO;
+#endif
+	if (pipeConfigured) {
+		int readFlags = fcntl(_pipeReadFD, F_GETFL, 0);
+		int writeFlags = fcntl(_pipeWriteFD, F_GETFL, 0);
+		if (readFlags < 0 || writeFlags < 0 ||
+			fcntl(_pipeReadFD, F_SETFL, readFlags | O_NONBLOCK) < 0 ||
+			fcntl(_pipeWriteFD, F_SETFL, writeFlags | O_NONBLOCK) < 0) {
+			pipeConfigured = NO;
+		}
+	}
+#if defined(MAD_TEST_HOOKS)
+	if (pipeConfigured && MADCLISignalPipeFcntlFailureHooked("nonblock")) pipeConfigured = NO;
+#endif
+	if (!pipeConfigured) {
+		close(_pipeReadFD); close(_pipeWriteFD);
+		_pipeReadFD = -1; _pipeWriteFD = -1;
+		return;
+	}
+	__atomic_store_n(&MADCLIExportSignalPipeWriteFD, _pipeWriteFD, __ATOMIC_RELEASE);
+	int readFD = _pipeReadFD;
+	dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)readFD, 0, _queue);
+	if (source == NULL) {
+		[self releasePipeDescriptors];
+		return;
+	}
+	_readerSource = source;
 	MADCLIExportSignalState *state = _state;
 	dispatch_group_t completion = _completionGroup;
 	dispatch_source_set_event_handler(source, ^{
-		// A signal delivery while the source is active invokes this handler on
-		// the serial queue.  The handler retains the operation-owned state, so
-		// no handler work can reach expired storage.
-		[state handleSignal: signalNumber];
+		// Read one or more signals captured by the async-signal-safe handler on
+		// the serial queue.  The block retains the operation-owned state, so no
+		// handler work can reach expired storage.
+		unsigned char bytes[64];
+		for (;;) {
+			ssize_t count = read(readFD, bytes, sizeof(bytes));
+			if (count > 0) {
+				for (ssize_t index = 0; index < count; index++) {
+					[state handleSignal: (int)bytes[index]];
+				}
+				continue;
+			}
+			if (count < 0 && errno == EINTR) continue;
+			break;
+		}
 	});
 	dispatch_source_set_cancel_handler(source, ^{
 		dispatch_group_leave(completion);
 	});
 	dispatch_group_enter(completion);
 	dispatch_resume(source);
-	return source;
-}
-- (void)installSignal:(int)signalNumber {
-	sig_t previous = signal(signalNumber, SIG_IGN);
-	if (previous == SIG_ERR) return;
-	dispatch_source_t source = [self makeSourceForSignal: signalNumber];
-	if (source == NULL) {
-		// Never leave SIGINT/SIGTERM ignored when its source could not be created.
-		signal(signalNumber, previous);
-		return;
-	}
-	if (signalNumber == SIGINT) {
-		_previousInterrupt = previous;
-		_hasPreviousInterrupt = YES;
-		_interruptSource = source;
-	} else {
-		_previousTerminate = previous;
-		_hasPreviousTerminate = YES;
-		_terminateSource = source;
-	}
-}
-- (void)start {
-	if (_queue != NULL) return;
-	_queue = dispatch_queue_create("com.everydayapps.mad.cli.export-signal", DISPATCH_QUEUE_SERIAL);
-	if (_queue != NULL) {
-		dispatch_queue_set_specific(_queue, MADCLIExportSignalQueueKey, (__bridge void *)self, NULL);
-	}
-	_completionGroup = dispatch_group_create();
-	if (_queue != NULL && _completionGroup != NULL) {
-		[self installSignal: SIGINT];
-		[self installSignal: SIGTERM];
+	BOOL installed = [self installSignal: SIGINT];
+	if (installed) installed = [self installSignal: SIGTERM];
+	if (!installed) {
+		[self abortFailedStart];
 	}
 }
 - (int)finish {
 	if (_finished) return _finalSignal;
 	_finished = YES;
 #if defined(MAD_TEST_HOOKS)
-	// Test-build-only teardown hook: keeps sources live briefly so a test can
+	// Test-build-only teardown hook: keeps handlers live briefly so a test can
 	// deliver a signal after the export committed and before the disposition
 	// transition.
 	const char *teardownDelay = getenv("MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS");
@@ -332,40 +510,42 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 #endif
 	BOOL onSignalQueue = (_queue != NULL &&
 		dispatch_get_specific(MADCLIExportSignalQueueKey) != NULL);
-	// Drain event handlers already submitted for deliveries that happened while
-	// the sources owned the dispositions.  finish is normally called from the
-	// export thread; it must never synchronously wait on its own dispatch queue.
+	// Finish any reader handler already running for a delivery captured before
+	// teardown.  finish is normally called from the export thread; it must never
+	// synchronously wait on its own dispatch queue.
 	if (_queue != NULL && !onSignalQueue) {
 		dispatch_sync(_queue, ^{ });
 	}
-	// Ownership transition.  Block SIGINT/SIGTERM for the whole transition so a
-	// signal arriving while we restore dispositions and cancel the sources is
-	// pending rather than lost or acted on by the half-transitioned disposition.
+	// Ownership transition.  pthread_sigmask only masks the calling thread; the
+	// sigaction restoration is process-wide and the closed flag makes any
+	// already-delivered late handler terminate under the default disposition.
+	// Signals directed to this thread while it is masked become pending and are
+	// recorded below before unblocking.
 	sigset_t mask;
 	sigset_t previousMask;
 	sigemptyset(&mask);
 	if (_hasPreviousInterrupt) sigaddset(&mask, SIGINT);
 	if (_hasPreviousTerminate) sigaddset(&mask, SIGTERM);
 	BOOL masked = (pthread_sigmask(SIG_BLOCK, &mask, &previousMask) == 0);
-	// Restore the previous dispositions, so any signal delivered from this point
-	// on takes its normal disposition (the default death for the CLI, or a
-	// caller's handler) instead of the source's SIG_IGN.
-	if (_hasPreviousInterrupt) {
-		signal(SIGINT, _previousInterrupt);
-		_hasPreviousInterrupt = NO;
-	}
-	if (_hasPreviousTerminate) {
-		signal(SIGTERM, _previousTerminate);
-		_hasPreviousTerminate = NO;
-	}
+	// Restore the previous dispositions process-wide, so signals delivered from
+	// this point on take their normal disposition (default death for the CLI, or
+	// a caller's handler) instead of the capture handler.
+	[self restoreInstalledDispositions];
+	// Close capture after the process-wide disposition restoration, then wait for
+	// capture handlers that were invoked on any thread before the restoration to
+	// finish writing their pipe byte before the pipe is drained or closed.
+	[self closeCaptureAndWaitForHandlers];
 	if (_queue != NULL && !onSignalQueue) {
-		// Let handlers merged around the transition run and record before cancel.
-		dispatch_sync(_queue, ^{ });
+		// Drain bytes captured before signals were blocked and let any reader work
+		// merged around the transition finish before cancelling the source.
+		dispatch_sync(_queue, ^{ [self drainPendingSignalsFromPipe]; });
+	} else {
+		[self drainPendingSignalsFromPipe];
 	}
 #if defined(MAD_TEST_HOOKS)
-	// Test-build-only transition window: signals delivered here are blocked and
-	// become pending; the pending capture/allocation below must still preserve
-	// signal death.  Not compiled into production builds.
+	// Test-build-only transition window: signals delivered here are blocked on
+	// the calling thread and become pending; the pending capture/allocation below
+	// must still preserve signal death.  Not compiled into production builds.
 	const char *transitionDelay = getenv("MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS");
 	if (transitionDelay != NULL && transitionDelay[0] != '\0') {
 		long milliseconds = strtol(transitionDelay, NULL, 10);
@@ -374,29 +554,32 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		}
 	}
 #endif
-	dispatch_source_t interruptSource = _interruptSource;
-	dispatch_source_t terminateSource = _terminateSource;
-	void (^cancelSources)(void) = ^{
-		if (interruptSource != NULL) dispatch_source_cancel(interruptSource);
-		if (terminateSource != NULL) dispatch_source_cancel(terminateSource);
+	dispatch_source_t readerSource = _readerSource;
+	void (^cancelSource)(void) = ^{
+		if (readerSource != NULL) dispatch_source_cancel(readerSource);
 	};
 	if (onSignalQueue) {
-		// Cannot synchronously wait for our own queue's cancel handlers; queue
-		// the cancellation behind any pending event handlers and return the
-		// signal recorded so far.  The handler blocks retain the state and the
-		// completion group, so nothing is released out from under them.
-		dispatch_async(_queue, cancelSources);
+		// Cannot synchronously wait for our own queue's cancel handler; queue the
+		// cancellation behind any pending reader work and return the signal
+		// recorded so far.  The reader block retains the state and completion
+		// group, so nothing is released out from under them.
+		dispatch_async(_queue, cancelSource);
 	} else {
-		cancelSources();
+		cancelSource();
 		if (_completionGroup != NULL) {
 			dispatch_group_wait(_completionGroup, DISPATCH_TIME_FOREVER);
 		}
+		// Capture is closed and all active handlers finished; no handler can touch
+		// the pipe descriptors again.  Late handler invocations re-raise the
+		// default disposition without writing.
+		[self releasePipeDescriptors];
 	}
 	if (masked) {
-		// Consume any signal that arrived during the blocked transition: if one
-		// was pending, record it so it is re-raised after teardown; unblocking
-		// also delivers it under the restored disposition (default death for the
-		// CLI).  Either path preserves signal-death semantics.
+		// Consume any signal that arrived on the calling thread during the blocked
+		// transition: if one was pending, record it so it is re-raised after
+		// teardown; unblocking also delivers it under the restored disposition
+		// (default death for the CLI).  Either path preserves signal-death
+		// semantics.
 		sigset_t pending;
 		sigemptyset(&pending);
 		if (sigpending(&pending) == 0) {
@@ -408,9 +591,14 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		}
 		pthread_sigmask(SIG_SETMASK, &previousMask, NULL);
 	}
+	int delivered = __atomic_load_n(&MADCLIExportSignalDelivered, __ATOMIC_ACQUIRE);
+	if ([_state receivedSignal] == 0 && delivered != 0) {
+		// Safety net for a capture whose pipe byte could not be read; the
+		// signal was still delivered while the capture handler was installed.
+		[_state recordSignal: delivered];
+	}
 	_finalSignal = [_state receivedSignal];
-	_interruptSource = NULL;
-	_terminateSource = NULL;
+	_readerSource = NULL;
 	return _finalSignal;
 }
 @end
@@ -872,8 +1060,8 @@ static void MADCLILoadPublishedCacheIfNeeded(id <MADDocumentDataProtocol> docume
 static NSString * _Nullable MADCLIPublicationTime(MADDataResult *result) {
 	NSURL *mapURL = result.columnMapURL;
 	if (mapURL != nil && result.identifier.length > 0) {
-		NSURL *manifestURL = [[mapURL URLByDeletingLastPathComponent] URLByAppendingPathComponent: @"generation.json"];
-		NSData *data = [NSData dataWithContentsOfURL: manifestURL];
+		NSURL *manifestURL = [[mapURL URLByDeletingLastPathComponent] URLByAppendingPathComponent: [MADURLFactory publicationManifestFileName]];
+		NSData *data = MADFileSystemReadDataAtPath(manifestURL.path, NULL);
 		if (data != nil) {
 			id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL];
 			if ([object isKindOfClass: [NSDictionary class]]) {
@@ -903,7 +1091,7 @@ static NSString * _Nullable MADCLIPublicationTime(MADDataResult *result) {
 	}
 	NSURL *url = result.rowDatabaseURL ?: result.columnMapURL;
 	if (url == nil) return nil;
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: url.path error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(url.path);
 	NSDate *date = attributes[NSFileModificationDate];
 	return date != nil ? [MADReportExportSource stringForDate: date] : nil;
 }
@@ -1633,7 +1821,7 @@ static MADDatabaseConnection * _Nullable MADCLIConnectionForSource(MADQLSourceDe
 		}
 		if (requireExistingFile) {
 			BOOL directory = NO;
-			if (![[NSFileManager defaultManager] fileExistsAtPath: source.filePath isDirectory: &directory] ||
+			if (!MADFileSystemPathExists(source.filePath, &directory) ||
 				directory) {
 				if (error != NULL) *error = MADCLISourceError([NSString stringWithFormat:
 					@"The SQLite file '%@' does not exist.", source.filePath]);
@@ -1947,17 +2135,14 @@ static MADCLIOutcome * _Nullable MADCLIDeliverContent(MADCLIContext *context,
 		NSString *directory = resolvedOut.stringByDeletingLastPathComponent;
 		NSError *directoryError = nil;
 		if (directory.length > 0 &&
-			![[NSFileManager defaultManager] createDirectoryAtPath: directory
-									  withIntermediateDirectories: YES
-													   attributes: nil
-															error: &directoryError]) {
+			!MADFileSystemCreateDirectoryAtPath(directory, YES, nil, &directoryError)) {
 			if (error != NULL) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 				[NSString stringWithFormat: @"The destination directory '%@' could not be created.", directory],
 				@"output", nil, nil);
 			return nil;
 		}
 		if ([context.options hasOptionNamed: @"no-clobber"] &&
-			[[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
+			MADFileSystemPathExists(resolvedOut, NULL)) {
 			if (error != NULL) *error = MADQLErrorMake(MADQLErrorOutput, @"E_CONFLICT",
 				[NSString stringWithFormat: @"The destination '%@' already exists.", resolvedOut],
 				@"output", nil, nil);
@@ -1985,33 +2170,33 @@ static MADCLIOutcome * _Nullable MADCLIDeliverContent(MADCLIContext *context,
 	if (parent.length == 0) parent = @".";
 	MADPublicationCleanupStaleExportStagingFiles([NSURL fileURLWithPath: parent isDirectory: YES]);
 	NSString *stagedPath = nil;
+	FILE *file = NULL;
 	for (int attempt = 0; attempt < 32; attempt++) {
 		NSString *candidate = [parent stringByAppendingPathComponent: MADPublicationNewExportStagingFileName()];
-		if (![[NSFileManager defaultManager] fileExistsAtPath: candidate]) {
-			stagedPath = candidate;
-			break;
-		}
+		file = MADCLIOpenExclusiveBinaryFile(candidate);
+		if (file != NULL) { stagedPath = candidate; break; }
+		if (errno != EEXIST) break;
 	}
-	if (stagedPath == nil) {
-		if (error != NULL) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-			[NSString stringWithFormat: @"A staging file for '%@' could not be named.", resolvedOut],
-			@"output", nil, nil);
-		return nil;
-	}
-	FILE *file = MADCLIOpenBinaryFile(stagedPath);
-	if (file == NULL) {
+	if (file == NULL || stagedPath == nil) {
 		if (error != NULL) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 			[NSString stringWithFormat: @"The destination '%@' could not be written.", resolvedOut],
 			@"output", nil, nil);
 		return nil;
 	}
-	NSError *writeError = contentWriter(file);
+	NSError *writeError = nil;
+	@try {
+		writeError = contentWriter(file);
+	} @catch (__unused NSException *exception) {
+		fclose(file);
+		MADFileSystemRemoveItemAtPath(stagedPath, NULL);
+		@throw;
+	}
 	if (fclose(file) != 0 && writeError == nil) {
 		writeError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 			@"The destination could not be flushed.", @"output", nil, nil);
 	}
 	if (writeError != nil) {
-		[[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL];
+		MADFileSystemRemoveItemAtPath(stagedPath, NULL);
 		if (error != NULL) *error = writeError;
 		return nil;
 	}
@@ -2019,11 +2204,11 @@ static MADCLIOutcome * _Nullable MADCLIDeliverContent(MADCLIContext *context,
 	if (!MADCLIReplaceOutputFile([NSURL fileURLWithPath: stagedPath],
 								 [NSURL fileURLWithPath: resolvedOut],
 								 &replaceError)) {
-		[[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL];
+		MADFileSystemRemoveItemAtPath(stagedPath, NULL);
 		if (error != NULL) *error = replaceError;
 		return nil;
 	}
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: resolvedOut error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(resolvedOut);
 	return [MADCLIOutcome successWithBody: @{
 		@"path": resolvedOut,
 		@"format": format,
@@ -2056,7 +2241,7 @@ static NSDictionary *MADCLIContainerObject(MADCLIContainer *container) {
 	} else {
 		MADCLISQLiteHeader header = [container storeHeader];
 		NSMutableDictionary *store = [NSMutableDictionary dictionary];
-		store[@"member"] = [@"StoreContent" stringByAppendingPathComponent: container.storeURL.lastPathComponent];
+		store[@"member"] = [[MADURLFactory storeContentDirectoryName] stringByAppendingPathComponent: container.storeURL.lastPathComponent];
 		store[@"kind"] = container.storeKind == MADCLIContainerStoreKindPortable ? @"portable" : @"legacy";
 		store[@"present"] = (header.present ? @YES : @NO);
 		if (header.present) {
@@ -2067,13 +2252,12 @@ static NSDictionary *MADCLIContainerObject(MADCLIContainer *container) {
 		object[@"store"] = store;
 	}
 
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (NSString *name in @[ @"wal", @"shm" ]) {
 		NSURL *url = [name isEqualToString: @"wal"] ? container.walURL : container.shmURL;
 		NSMutableDictionary *file = [NSMutableDictionary dictionary];
 		file[@"present"] = (url != nil ? @YES : @NO);
 		if (url != nil) {
-			NSDictionary *attributes = [fileManager attributesOfItemAtPath: url.path error: NULL];
+			NSDictionary *attributes = MADFileSystemAttributesAtPath(url.path);
 			file[@"bytes"] = attributes[NSFileSize] ?: @0;
 		}
 		object[name] = file;
@@ -2083,7 +2267,7 @@ static NSDictionary *MADCLIContainerObject(MADCLIContainer *container) {
 	if (container.additionalContentURL != nil) {
 		thumbnail = [container.additionalContentURL URLByAppendingPathComponent: @"thumbnail@2x.png"];
 	}
-	object[@"thumbnail"] = ((thumbnail != nil && [fileManager fileExistsAtPath: thumbnail.path]) ? @YES : @NO);
+	object[@"thumbnail"] = ((thumbnail != nil && MADFileSystemPathExists(thumbnail.path, NULL)) ? @YES : @NO);
 	return object;
 }
 
@@ -2138,16 +2322,15 @@ static NSMutableString *MADCLIInspectContainerText(MADCLIContainer *container) {
 			container.storeKind == MADCLIContainerStoreKindPortable ? @"portable" : @"legacy Core Data"];
 	}
 
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	if (container.walURL != nil) {
-		NSDictionary *attributes = [fileManager attributesOfItemAtPath: container.walURL.path error: NULL];
+		NSDictionary *attributes = MADFileSystemAttributesAtPath(container.walURL.path);
 		[out appendFormat: @"  wal         present, %@ (not checkpointed)\n",
 			@([attributes[NSFileSize] unsignedLongLongValue])];
 	} else {
 		[out appendString: @"  wal         none\n"];
 	}
 	if (container.shmURL != nil) {
-		NSDictionary *attributes = [fileManager attributesOfItemAtPath: container.shmURL.path error: NULL];
+		NSDictionary *attributes = MADFileSystemAttributesAtPath(container.shmURL.path);
 		[out appendFormat: @"  shm         present, %@ bytes\n",
 			@([attributes[NSFileSize] unsignedLongLongValue])];
 	}
@@ -2157,7 +2340,7 @@ static NSMutableString *MADCLIInspectContainerText(MADCLIContainer *container) {
 		thumbnail = [container.additionalContentURL URLByAppendingPathComponent: @"thumbnail@2x.png"];
 	}
 	[out appendFormat: @"  thumbnail   %@\n",
-		thumbnail != nil && [fileManager fileExistsAtPath: thumbnail.path] ? @"present" : @"none"];
+		thumbnail != nil && MADFileSystemPathExists(thumbnail.path, NULL) ? @"present" : @"none"];
 	return out;
 }
 
@@ -2883,7 +3066,7 @@ static MADCLIOutcome *MADCLIValidateMADQLCommand(MADCLIContext *context,
 			}
 		}
 	}
-	if (![[NSFileManager defaultManager] fileExistsAtPath: document.urlDataTableCache.path]) {
+	if (!MADFileSystemPathExists(document.urlDataTableCache.path, NULL)) {
 		[warnings addObject: @"The document has no published result; run 'mad refresh' to create one."];
 	}
 	BOOL valid = diagnostics.count == 0;
@@ -2993,7 +3176,7 @@ static MADCLIOutcome *MADCLIValidateCommand(MADCLIContext *context, NSError **er
 		MADCLIValidateLeavesLive(sources.leaves, sources, credentials, diagnostics);
 	}
 
-	if (![[NSFileManager defaultManager] fileExistsAtPath: document.urlDataTableCache.path]) {
+	if (!MADFileSystemPathExists(document.urlDataTableCache.path, NULL)) {
 		[warnings addObject: @"The document has no published result; run 'mad refresh' to create one."];
 	}
 
@@ -3361,6 +3544,15 @@ static BOOL MADCLICheckResultAge(MADCLIContext *context,
 	return MADCLICheckPublicationAge(context, published, error);
 }
 
+static void MADCLIDiscardOwnedStagingFile(MADFileSystemOwnedFile *file) {
+	if (file == nil) return;
+	NSError *cleanupError = nil;
+	if (![file removeOwnedFileWithError:&cleanupError] && cleanupError != nil) {
+		fprintf(stderr, "mad: warning: %s\n", cleanupError.localizedDescription.UTF8String ?: "the staging file was preserved");
+	}
+	[file close];
+}
+
 static MADCLIOutcome *MADCLIResultDeliverPrepared(MADCLIContext *context,
 												   RptqQuery *node,
 												   MADReportExportSource *source,
@@ -3426,7 +3618,7 @@ static MADCLIOutcome *MADCLIResultDeliverPrepared(MADCLIContext *context,
 				return MADCLIOutcomeForFailure(preflightError, @"E_OUTPUT", @"output");
 			}
 			if ([context.options hasOptionNamed: @"no-clobber"] &&
-				[[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
+				MADFileSystemPathExists(resolvedOut, NULL)) {
 				return [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_CONFLICT"
 																   reason: @"exists"
 																  message: [NSString stringWithFormat:
@@ -3438,15 +3630,12 @@ static MADCLIOutcome *MADCLIResultDeliverPrepared(MADCLIContext *context,
 				return MADCLIOutcomeForFailure(MADCLIVerifiedDeliveryError(revalidateError, @"read"), @"E_GENERATION", @"read");
 			}
 			NSError *directoryError = nil;
-			if (![[NSFileManager defaultManager] createDirectoryAtURL: [NSURL fileURLWithPath: resolvedOut].URLByDeletingLastPathComponent
-										 withIntermediateDirectories: YES
-														  attributes: nil
-															   error: &directoryError]) {
+			if (!MADFileSystemCreateDirectoryAtPath([resolvedOut stringByDeletingLastPathComponent], YES, nil, &directoryError)) {
 				return MADCLIOutcomeForFailure(directoryError, @"E_OUTPUT", @"output");
 			}
 			NSData *data = MADCLIJSONData(summaryObject, error);
 			if (data == nil) return MADCLIOutcomeForFailure(error ? *error : nil, @"E_OUTPUT", @"output");
-			if (![data writeToFile: resolvedOut options: NSDataWritingAtomic error: error]) {
+			if (!MADFileSystemWriteDataAtomicallyToPath(resolvedOut, data, error)) {
 				return MADCLIOutcomeForFailure(error ? *error : nil, @"E_OUTPUT", @"output");
 			}
 			if (!context.jsonRequested) {
@@ -3904,7 +4093,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		return MADCLIUsageFailure(@"--json needs --out PATH; the artifact cannot share stdout with the envelope.");
 	}
 	if (outURL != nil && [context.options hasOptionNamed: @"no-clobber"] &&
-		[[NSFileManager defaultManager] fileExistsAtPath: outURL.path]) {
+		MADFileSystemPathExists(outURL.path, NULL)) {
 		return [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_CONFLICT"
 														   reason: @"exists"
 														  message: [NSString stringWithFormat:
@@ -4166,10 +4355,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 
 	if (outURL != nil) {
 		NSError *directoryError = nil;
-		if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
-									 withIntermediateDirectories: YES
-													  attributes: nil
-														   error: &directoryError]) {
+		if (!MADFileSystemCreateDirectoryAtPath([outURL URLByDeletingLastPathComponent].path, YES, nil, &directoryError)) {
 			if (verifiedPath) {
 				MADCLICleanupVerifiedExport(verifiedSource, verifiedRenderBinding, verifiedDelivery);
 			}
@@ -4177,28 +4363,14 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		}
 	}
 
-	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
-	MADReportExportOptions options = [context.options hasOptionNamed: @"deterministic"]
-		? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
-	if (exactValues) options |= MADReportExportOptionsExactValues;
-	NSURL *stagedURL = nil;
-	NSURL *deliveryURL = outURL;
-	if (outURL != nil) {
-		NSURL *destinationDirectory = [outURL URLByDeletingLastPathComponent];
-		MADPublicationCleanupStaleExportStagingFiles(destinationDirectory);
-		stagedURL = [destinationDirectory URLByAppendingPathComponent: MADPublicationNewExportStagingFileName()];
-		deliveryURL = stagedURL;
-	}
-	NSString *publishedGeneration = verifiedPath ? (verifiedGeneration ?: @"")
-		: (exportQuery != nil
-			? document.nodeResults[@(node.identifier)].identifier
-			: document.currentResult.identifier);
-	NSError *exportError = nil;
-	BOOL exported = NO;
 	// A SIGINT/SIGTERM during the export requests cooperative cancellation: the
 	// exporter unwinds through its normal failure path and removes its own
 	// staging file, the CLI removes its own outer staging file, and the process
 	// then re-raises the signal to preserve the base termination semantics.
+	// Install the handlers before any staging object becomes visible: a signal
+	// delivered after the operation's staging file appears must never reach the
+	// default disposition or be lost while the source is being installed, or it
+	// would leave the staging object behind or silently let the export commit.
 	MADReportExportCancellation *exportCancellation = [[MADReportExportCancellation alloc] init];
 #if !defined(_WIN32)
 	MADCLIExportSignalMonitor *signalMonitor =
@@ -4206,6 +4378,42 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	[signalMonitor start];
 	int receivedSignalValue = 0;
 #endif
+	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+	MADReportExportOptions options = [context.options hasOptionNamed: @"deterministic"]
+		? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
+	if (exactValues) options |= MADReportExportOptionsExactValues;
+	NSURL *stagedURL = nil;
+	MADFileSystemOwnedFile *stagedFile = nil;
+	NSURL *deliveryURL = outURL;
+	if (outURL != nil) {
+		NSURL *destinationDirectory = [outURL URLByDeletingLastPathComponent];
+		stagedFile = MADPublicationReserveExportStagingFileInDirectory(destinationDirectory, NULL);
+		if (stagedFile == nil) {
+			if (verifiedPath) {
+				MADCLICleanupVerifiedExport(verifiedSource, verifiedRenderBinding, verifiedDelivery);
+			}
+#if !defined(_WIN32)
+			receivedSignalValue = [signalMonitor finish];
+			if (receivedSignalValue != 0) {
+				MADCLIReraiseExportInterrupt(receivedSignalValue);
+			}
+#endif
+			return MADCLIOutcomeForFailure(MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				@"The export staging file could not be created.", @"output", nil, nil), @"E_OUTPUT", @"output");
+		}
+		stagedURL = [NSURL fileURLWithPath: stagedFile.path isDirectory: NO];
+		deliveryURL = stagedURL;
+		// Exporters replace this reserved pathname through their own staging
+		// rename; close the reservation handle now and retain its identity so
+		// failure cleanup removes only this empty reservation object.
+		[stagedFile releaseHandlePreservingOwnership];
+	}
+	NSString *publishedGeneration = verifiedPath ? (verifiedGeneration ?: @"")
+		: (exportQuery != nil
+			? document.nodeResults[@(node.identifier)].identifier
+			: document.currentResult.identifier);
+	NSError *exportError = nil;
+	BOOL exported = NO;
 	[MADReportExportCancellation pushCurrentCancellation: exportCancellation];
 	BOOL verifiedCleanedUp = NO;
 	NSString *verifiedPublishedAt = nil;
@@ -4250,32 +4458,60 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 			exported = [exporter exportDocument: document toURL: deliveryURL options: options error: &exportError];
 		}
 		if (exported && stagedURL != nil) {
-			if ([exportCancellation isCancelled]) {
-				[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+			// The exporter replaced our reserved empty staging object with the
+			// completed output.  Release the reservation handle without
+			// deleting, then adopt the produced regular file with its own
+			// retained handle before cancellation/revalidation/publication.
+			[stagedFile close];
+			stagedFile = nil;
+			NSError *adoptError = nil;
+			MADFileSystemOwnedFile *produced = [MADFileSystemOwnedFile openExistingRegularFileAtPath:stagedURL.path
+																							 error:&adoptError];
+			if (produced == nil) {
+				stagedURL = nil;
 				exported = NO;
-				exportError = [exportCancellation cancelledError];
+				exportError = adoptError ?: MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+					@"The exported staging file could not be verified.", @"output", nil, nil);
 			} else {
-				NSError *verifiedRevalidateError = nil;
-				BOOL viewValid = verifiedConsumeView == nil ||
-					[verifiedDelivery revalidateView: verifiedConsumeView error: &verifiedRevalidateError];
-				if (viewValid && verifiedRenderBinding != nil) {
-					viewValid = [verifiedRenderBinding revalidateWithError: &verifiedRevalidateError];
-				}
-				if (!viewValid) {
-					[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+				stagedFile = produced;
+				if ([exportCancellation isCancelled]) {
+					MADCLIDiscardOwnedStagingFile(stagedFile);
+					stagedFile = nil;
+					stagedURL = nil;
 					exported = NO;
-					exportError = MADCLIVerifiedDeliveryError(verifiedRevalidateError, @"output");
+					exportError = [exportCancellation cancelledError];
 				} else {
-					NSError *publishError = nil;
-					if (!MADCLIReplaceOutputFile(stagedURL, outURL, &publishError)) {
-						[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+					NSError *verifiedRevalidateError = nil;
+					BOOL viewValid = verifiedConsumeView == nil ||
+						[verifiedDelivery revalidateView: verifiedConsumeView error: &verifiedRevalidateError];
+					if (viewValid && verifiedRenderBinding != nil) {
+						viewValid = [verifiedRenderBinding revalidateWithError: &verifiedRevalidateError];
+					}
+					if (!viewValid) {
+						MADCLIDiscardOwnedStagingFile(stagedFile);
+						stagedFile = nil;
+						stagedURL = nil;
 						exported = NO;
-						exportError = publishError;
+						exportError = MADCLIVerifiedDeliveryError(verifiedRevalidateError, @"output");
+					} else {
+						NSError *publishError = nil;
+						if (![stagedFile publishReplacingPath:outURL.path error:&publishError]) {
+							MADCLIDiscardOwnedStagingFile(stagedFile);
+							stagedFile = nil;
+							exported = NO;
+							exportError = publishError;
+						} else {
+							[stagedFile close];
+							stagedFile = nil;
+						}
+						stagedURL = nil;
 					}
 				}
 			}
 		} else if (!exported && stagedURL != nil) {
-			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+			MADCLIDiscardOwnedStagingFile(stagedFile);
+			stagedFile = nil;
+			stagedURL = nil;
 		} else if (exported && stagedURL == nil && verifiedConsumeView != nil) {
 			NSError *verifiedRevalidateError = nil;
 			BOOL viewValid = [verifiedDelivery revalidateView: verifiedConsumeView error: &verifiedRevalidateError];
@@ -4304,6 +4540,13 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 			verifiedCleanedUp = YES;
 		}
 	} @finally {
+		if (stagedFile != nil) {
+			MADCLIDiscardOwnedStagingFile(stagedFile);
+			stagedFile = nil;
+		}
+		if (stagedURL != nil) {
+			stagedURL = nil;
+		}
 		if (!verifiedCleanedUp) {
 			MADCLICleanupVerifiedExport(verifiedSource, verifiedRenderBinding, verifiedDelivery);
 		}
@@ -4363,7 +4606,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 
 	if (outURL == nil) return [MADCLIOutcome success];
 
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(outURL.path);
 	NSNumber *bytes = attributes[NSFileSize] ?: @0;
 	if (!context.jsonRequested) {
 		if (!context.quiet) {
@@ -4385,7 +4628,7 @@ static MADCLIOutcome *MADCLIWriteCommand(MADCLIContext *context, NSError **error
 		return MADCLIUsageFailure(@"write needs a file path for --out.");
 	}
 	if ([context.options hasOptionNamed: @"no-clobber"] &&
-		[[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
+		MADFileSystemPathExists(resolvedOut, NULL)) {
 		return [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_CONFLICT"
 														   reason: @"exists"
 														  message: [NSString stringWithFormat:
@@ -4400,29 +4643,103 @@ static MADCLIOutcome *MADCLIWriteCommand(MADCLIContext *context, NSError **error
 
 	NSURL *outURL = [NSURL fileURLWithPath: resolvedOut];
 	NSError *directoryError = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
-								 withIntermediateDirectories: YES
-												  attributes: nil
-													   error: &directoryError]) {
+	if (!MADFileSystemCreateDirectoryAtPath([outURL URLByDeletingLastPathComponent].path, YES, nil, &directoryError)) {
 		return MADCLIOutcomeForFailure(directoryError, @"E_OUTPUT", @"output");
 	}
 
 	BOOL reproducible = [context.options hasOptionNamed: @"reproducible"];
+	BOOL noClobber = [context.options hasOptionNamed: @"no-clobber"];
+	NSURL *writeURL = outURL;
+	MADFileSystemOwnedFile *stagingFile = nil;
+	if (noClobber) {
+		NSError *stagingError = nil;
+		for (int attempt = 0; attempt < 32; attempt++) {
+			NSURL *candidate = [MADURLFactory newStagingSiblingURLBesideURL:outURL
+																	purpose:MADStagingSiblingPurposeDocumentCreate
+																 identifier:NSUUID.UUID.UUIDString];
+			if (candidate == nil || candidate.path.length == 0) break;
+			NSError *createError = nil;
+			MADFileSystemOwnedFile *reserved = [MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:candidate.path
+																							  privacy:MADFileSystemWritePrivacyOrdinary
+																								error:&createError];
+			if (reserved != nil) {
+				stagingFile = reserved;
+				writeURL = candidate;
+				break;
+			}
+			stagingError = createError;
+			if (createError.code != 516) break;
+		}
+		if (stagingFile == nil) {
+			return [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_OUTPUT"
+																	  reason: @"output"
+																	 message: stagingError.localizedDescription ?:
+																		 @"The output staging file could not be created."
+																	   phase: @"output"]];
+		}
+		// The archive writer replaces the reserved staging pathname with its
+		// completed document; retain identity, not an open handle, while it runs.
+		[stagingFile releaseHandlePreservingOwnership];
+	}
 	id <MADDocumentDataProtocol> document = cliDocument.document;
 	NSError *writeError = nil;
 	BOOL written = NO;
-	if ([document respondsToSelector: @selector(writeToURL:reproducible:error:)]) {
-		written = [(id <MADCLIReproducibleWriting>)document writeToURL: outURL
-														 reproducible: reproducible
-																error: &writeError];
-	} else {
-		MADHeadlessDocument *headless = [MADHeadlessDocument documentWithContentsOfURL: url error: error];
-		if (headless == nil) return MADCLIOutcomeForFailure(error ? *error : nil, @"E_INPUT", @"open");
-		written = [headless writeToURL: outURL reproducible: reproducible error: &writeError];
+	@try {
+		if ([document respondsToSelector: @selector(writeToURL:reproducible:error:)]) {
+			written = [(id <MADCLIReproducibleWriting>)document writeToURL: writeURL
+															 reproducible: reproducible
+																	error: &writeError];
+		} else {
+			MADHeadlessDocument *headless = [MADHeadlessDocument documentWithContentsOfURL: url error: error];
+			if (headless == nil) {
+				MADCLIDiscardOwnedStagingFile(stagingFile);
+				stagingFile = nil;
+				return MADCLIOutcomeForFailure(error ? *error : nil, @"E_INPUT", @"open");
+			}
+			written = [headless writeToURL: writeURL reproducible: reproducible error: &writeError];
+		}
+	} @catch (__unused NSException *exception) {
+		MADCLIDiscardOwnedStagingFile(stagingFile);
+		stagingFile = nil;
+		@throw;
 	}
-	if (!written) return MADCLIOutcomeForFailure(writeError, @"E_OUTPUT", @"write");
+	if (!written) {
+		MADCLIDiscardOwnedStagingFile(stagingFile);
+		stagingFile = nil;
+		return MADCLIOutcomeForFailure(writeError, @"E_OUTPUT", @"write");
+	}
+	if (stagingFile != nil) {
+		// The archive writer replaced our reserved staging object with the
+		// completed document; adopt the produced regular file by its retained
+		// handle and publish it without replacing a concurrent destination.
+		[stagingFile close];
+		stagingFile = nil;
+		NSError *adoptError = nil;
+		MADFileSystemOwnedFile *produced = [MADFileSystemOwnedFile openExistingRegularFileAtPath:writeURL.path
+																						 error:&adoptError];
+		if (produced == nil) {
+			return MADCLIOutcomeForFailure(adoptError ?: MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				@"The output staging file could not be verified.", @"output", nil, nil), @"E_OUTPUT", @"write");
+		}
+		stagingFile = produced;
+		NSError *publishError = nil;
+		if (![stagingFile publishExclusivelyToPath:outURL.path error:&publishError]) {
+			MADCLIDiscardOwnedStagingFile(stagingFile);
+			stagingFile = nil;
+			if (publishError.code == 516) {
+				return [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_CONFLICT"
+																		  reason: @"exists"
+																		 message: [NSString stringWithFormat:
+					@"The destination '%@' already exists.", resolvedOut]
+																		   phase: @"output"]];
+			}
+			return MADCLIOutcomeForFailure(publishError, @"E_OUTPUT", @"write");
+		}
+		[stagingFile close];
+		stagingFile = nil;
+	}
 
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(outURL.path);
 	NSNumber *bytes = attributes[NSFileSize] ?: @0;
 	if (!context.jsonRequested && !context.quiet) {
 		[context writeErrorLine: [NSString stringWithFormat: @"wrote %@ (%@ bytes%@)", outURL.path, bytes,

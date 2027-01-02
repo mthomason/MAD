@@ -19,6 +19,8 @@
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 #import <MADAPI/MADDatabaseType.h>
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <Foundation/NSArray.h>
 #import <Foundation/NSData.h>
@@ -38,6 +40,11 @@
 
 #import <dispatch/dispatch.h>
 #include <math.h>
+
+static NSString *MADRefreshTelemetryFileSuffix(void) {
+	NSString *example = [MADURLFactory resultTelemetryFileNameWithGeneration:@"x"];
+	return [example substringFromIndex:1];
+}
 
 static NSString *MADRefreshTelemetryDriverToken(MADDatabaseType type) {
 	switch (type) {
@@ -311,7 +318,7 @@ MADRefreshDatabaseIdentity * _Nullable MADRefreshDatabaseIdentityForConnection(M
 
 static NSURL *MADRefreshTelemetrySidecarURL(NSString *generationIdentifier, NSURL *cacheDirectory) {
 	if (!MADRefreshTelemetryStringIsSafeToken(generationIdentifier) || cacheDirectory == nil) return nil;
-	NSString *name = [generationIdentifier stringByAppendingString: @".telemetry.json"];
+	NSString *name = [MADURLFactory resultTelemetryFileNameWithGeneration:generationIdentifier];
 	return [cacheDirectory URLByAppendingPathComponent: name isDirectory: NO];
 }
 
@@ -380,7 +387,7 @@ MADRefreshTelemetry * _Nullable MADRefreshTelemetryReadSidecar(NSString *generat
 	NSURL *url = MADRefreshTelemetrySidecarURL(generationIdentifier, cacheDirectory);
 	if (url == nil) return nil;
 	if (![MADPrivateStorage prepareManagedFileAtURL: url createIfMissing: NO error: NULL]) return nil;
-	NSData *data = [NSData dataWithContentsOfURL: url options: 0 error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(url.path, NULL);
 	if (data == nil) return nil;
 	id parsed = nil;
 	@try {
@@ -472,15 +479,15 @@ MADRefreshTelemetry * _Nullable MADRefreshTelemetryReadSidecar(NSString *generat
 MADRefreshTelemetry * _Nullable MADRefreshTelemetryReadSidecarForResult(NSString *resultIdentifier, NSURL *cacheDirectory) {
 	if (!MADRefreshTelemetryStringIsSafeToken(resultIdentifier) || cacheDirectory == nil) return nil;
 	NSURL *ownURL = MADRefreshTelemetrySidecarURL(resultIdentifier, cacheDirectory);
-	if (ownURL != nil && [[NSFileManager defaultManager] fileExistsAtPath: ownURL.path]) {
+	if (ownURL != nil && MADFileSystemPathExists(ownURL.path, NULL)) {
 		return MADRefreshTelemetryReadSidecar(resultIdentifier, cacheDirectory);
 	}
-	NSArray<NSString *> *names = [[NSFileManager defaultManager]
-		contentsOfDirectoryAtPath: cacheDirectory.path error: NULL];
+	NSArray<NSString *> *names = MADFileSystemContentsOfDirectoryAtPath(cacheDirectory.path, NULL);
 	NSArray<NSString *> *sorted = [names sortedArrayUsingSelector: @selector(compare:)];
 	for (NSString *name in sorted) {
-		if (![name hasSuffix: @".telemetry.json"]) continue;
-		NSString *token = [name substringToIndex: name.length - @".telemetry.json".length];
+		NSString *telemetrySuffix = MADRefreshTelemetryFileSuffix();
+		if (![name hasSuffix: telemetrySuffix]) continue;
+		NSString *token = [name substringToIndex: name.length - telemetrySuffix.length];
 		if (!MADRefreshTelemetryStringIsSafeToken(token)) continue;
 		if ([token isEqualToString: resultIdentifier]) continue;
 		MADRefreshTelemetry *telemetry = MADRefreshTelemetryReadSidecar(token, cacheDirectory);
@@ -495,8 +502,8 @@ MADRefreshTelemetry * _Nullable MADRefreshTelemetryReadSidecarForResult(NSString
 BOOL MADRefreshTelemetryRemoveSidecar(NSString *generationIdentifier, NSURL *cacheDirectory) {
 	NSURL *url = MADRefreshTelemetrySidecarURL(generationIdentifier, cacheDirectory);
 	if (url == nil) return NO;
-	return [[NSFileManager defaultManager] removeItemAtURL: url error: NULL] ||
-		![[NSFileManager defaultManager] fileExistsAtPath: url.path];
+	return MADFileSystemRemoveItemAtPath(url.path, NULL) ||
+		!MADFileSystemPathExists(url.path, NULL);
 }
 
 static BOOL MADRefreshGenerationTokenIsUUID(NSString *token) {
@@ -518,19 +525,28 @@ static BOOL MADRefreshGenerationTokenIsUUID(NSString *token) {
 }
 
 static NSString *MADRefreshGenerationTokenForFileName(NSString *name) {
-	if ([name hasSuffix: @".telemetry.json"]) {
-		return [name substringToIndex: name.length - @".telemetry.json".length];
+	NSString *telemetrySuffix = MADRefreshTelemetryFileSuffix();
+	if ([name hasSuffix: telemetrySuffix]) {
+		return [name substringToIndex: name.length - telemetrySuffix.length];
 	}
 	// SQLite leaves -journal, -wal and -shm companions behind when a staged row
 	// database is interrupted.  They belong to the same generation token and are
 	// pruned with it once the generation is unreferenced.
-	for (NSString *suffix in @[@".maddb-journal", @".maddb-wal", @".maddb-shm"]) {
-		if ([name hasSuffix: suffix]) {
-			return [name substringToIndex: name.length - suffix.length];
+	NSString *sidecarExample = [MADURLFactory resultDatabaseSidecarFileNamesWithGeneration:@"x"][0];
+	NSString *sidecarSuffix = [sidecarExample substringFromIndex:1];
+	NSString *sidecarRowExample = [MADURLFactory resultRowFileNameWithGeneration:@"x"];
+	NSString *sidecarRowSuffix = [sidecarRowExample substringFromIndex:1];
+	for (NSString *suffix in [MADURLFactory sqliteSidecarSuffixes]) {
+		NSString *full = [sidecarRowSuffix stringByAppendingString:suffix];
+		if ([name hasSuffix: full]) {
+			return [name substringToIndex: name.length - full.length];
 		}
 	}
-	NSString *extension = name.pathExtension;
-	if ([extension isEqualToString: @"maddb"] || [extension isEqualToString: @"mdcache"]) {
+	(void)sidecarSuffix;
+	NSString *rowSuffix = [[MADURLFactory resultRowFileNameWithGeneration:@"x"] substringFromIndex:1];
+	NSString *mapSuffix = [[MADURLFactory resultColumnMapFileNameWithGeneration:@"x"] substringFromIndex:1];
+	if ((name.length > rowSuffix.length && [name hasSuffix: rowSuffix]) ||
+		(name.length > mapSuffix.length && [name hasSuffix: mapSuffix])) {
 		return name.stringByDeletingPathExtension;
 	}
 	return nil;
@@ -580,8 +596,8 @@ NSSet<NSString *> *MADRefreshProtectedGenerationIdentifiers(void) {
 void MADRefreshPruneSupersededGenerationFiles(NSURL *cacheDirectory, NSSet<NSString *> *protectedIdentifiers) {
 	if (cacheDirectory == nil || protectedIdentifiers == nil) return;
 	NSDictionary *currentManifest = nil;
-	NSString *manifestPath = [cacheDirectory.path stringByAppendingPathComponent: @"generation.json"];
-	NSData *manifestData = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: manifestPath] options: 0 error: NULL];
+	NSString *manifestPath = [cacheDirectory.path stringByAppendingPathComponent: [MADURLFactory publicationManifestFileName]];
+	NSData *manifestData = MADFileSystemReadDataAtPath(manifestPath, NULL);
 	if (manifestData.length > 0) {
 		id parsed = nil;
 		@try {

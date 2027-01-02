@@ -53,6 +53,8 @@
 
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADSHA256.h>
@@ -95,9 +97,6 @@
 NSString * const MADPublicationParameterFingerprintScheme = @"MAD-PARAM-VALUES-V1";
 NSString * const MADPublicationParameterFingerprintAlgorithm = @"hmac-sha256";
 
-static NSString * const MADReceiptJanitorFileName = @"generation.json";
-static NSString * const MADReceiptFormatFileName = @"publication-format.json";
-static NSString * const MADReceiptParameterKeyFileName = @".publication-param.key";
 
 #pragma mark - Errors and formatting
 
@@ -316,12 +315,12 @@ static BOOL MADReceiptPrepareManagedFileURL(NSURL *fileURL, BOOL createIfMissing
 
 static NSURL *MADReceiptManifestURL(id<MADDocumentDataProtocol> document) {
 	NSURL *directory = MADReceiptCacheDirectory(document);
-	return directory != nil ? [directory URLByAppendingPathComponent: MADReceiptJanitorFileName] : nil;
+	return directory != nil ? [directory URLByAppendingPathComponent: [MADURLFactory publicationManifestFileName]] : nil;
 }
 
 static NSURL *MADReceiptFormatURL(id<MADDocumentDataProtocol> document) {
 	NSURL *directory = MADReceiptCacheDirectory(document);
-	return directory != nil ? [directory URLByAppendingPathComponent: MADReceiptFormatFileName] : nil;
+	return directory != nil ? [directory URLByAppendingPathComponent: [MADURLFactory publicationFormatFileName]] : nil;
 }
 
 static NSURL *MADReceiptDocumentURL(id<MADDocumentDataProtocol> document) {
@@ -332,7 +331,7 @@ static NSURL *MADReceiptDocumentURL(id<MADDocumentDataProtocol> document) {
 NSString *MADPublicationDocumentFingerprint(NSURL *documentURL, NSError **error) {
 	NSError *readError = nil;
 	NSData *data = documentURL != nil
-		? [NSData dataWithContentsOfURL: documentURL options: 0 error: &readError] : nil;
+		? MADFileSystemReadDataAtPath(documentURL.path, &readError) : nil;
 	if (data == nil) {
 		if (error) {
 			*error = readError ?: MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
@@ -345,7 +344,7 @@ NSString *MADPublicationDocumentFingerprint(NSURL *documentURL, NSError **error)
 
 NSString *MADPublicationFileSHA256(NSURL *fileURL) {
 	if (fileURL == nil) return nil;
-	NSData *data = [NSData dataWithContentsOfURL: fileURL options: 0 error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(fileURL.path, NULL);
 	return data != nil ? [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]] : nil;
 }
 
@@ -488,7 +487,7 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 		if (error) *error = MADReceiptError(@"The parameter identity key has no cache directory.");
 		return NO;
 	}
-	NSString *path = [cacheDirectory.path stringByAppendingPathComponent: MADReceiptParameterKeyFileName];
+	NSString *path = [cacheDirectory.path stringByAppendingPathComponent: [MADURLFactory publicationParameterKeyFileName]];
 	NSURL *keyURL = [NSURL fileURLWithPath: path];
 	// Check the existing key's original protection BEFORE any generic directory
 	// repair can run: an inadequately protected key is untrusted and is never
@@ -511,7 +510,7 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 			if (error) *error = MADReceiptError(@"The parameter identity key for this cache is unavailable; cannot verify the publication's parameter identity.");
 			return NO;
 		}
-		NSData *data = [NSData dataWithContentsOfFile: path];
+		NSData *data = MADFileSystemReadDataAtPath(path, NULL);
 		if (data.length != 32) {
 			if (error) *error = MADReceiptError(@"The parameter identity key for this cache is malformed; refresh the document under this build.");
 			return NO;
@@ -531,18 +530,11 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 	}
 	NSData *key = [NSData dataWithBytes: bytes length: sizeof(bytes)];
 #if defined(_WIN32)
-	const char *utf8 = path.UTF8String;
-	int length = utf8 != NULL ? MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0) : 0;
-	if (length <= 0) {
+	wchar_t *wide = MADWinLongPathCopy(path);
+	if (wide == NULL) {
 		if (error) *error = MADReceiptError(@"The parameter identity key path cannot be represented.");
 		return NO;
 	}
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
-	if (wide == NULL) {
-		if (error) *error = MADReceiptError(@"The parameter identity key path could not be allocated.");
-		return NO;
-	}
-	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length);
 	int descriptor = _wopen(wide, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY | _O_NOINHERIT,
 							_S_IREAD | _S_IWRITE);
 	free(wide);
@@ -564,7 +556,7 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 				if (error) *error = validateError ?: MADReceiptError(@"The parameter identity key for this cache is unavailable; cannot verify the publication's parameter identity.");
 				return NO;
 			}
-			NSData *existing = [NSData dataWithContentsOfFile: path];
+			NSData *existing = MADFileSystemReadDataAtPath(path, NULL);
 			if (existing.length == 32) {
 				if (outKey != NULL) *outKey = existing;
 				return YES;
@@ -1010,7 +1002,7 @@ static BOOL MADReceiptValidateEntry(NSDictionary *manifest,
 	NSURL *mapURL = [cacheDirectory URLByAppendingPathComponent: mapFile];
 	NSURL *rowURL = [cacheDirectory URLByAppendingPathComponent: rowFile];
 	NSDictionary *map = nil;
-	NSData *mapData = [NSData dataWithContentsOfURL: mapURL options: 0 error: NULL];
+	NSData *mapData = MADFileSystemReadDataAtPath(mapURL.path, NULL);
 	id mapPlist = mapData != nil ? [NSPropertyListSerialization propertyListWithData: mapData
 																			options: NSPropertyListImmutable
 																			 format: NULL
@@ -1064,7 +1056,7 @@ static BOOL MADReceiptValidateEntry(NSDictionary *manifest,
 			@"The generation receipt's row count does not match its column map '%@'.", mapFile]);
 		return NO;
 	}
-	NSDictionary *rowAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath: rowURL.path error: NULL];
+	NSDictionary *rowAttributes = MADFileSystemAttributesAtPath(rowURL.path);
 	if (rowAttributes == nil) {
 		if (error) *error = MADReceiptError([NSString stringWithFormat:
 			@"The generation receipt's row database '%@' is missing.", rowFile]);
@@ -1349,11 +1341,10 @@ static BOOL MADReceiptCopyRetainedMap(MADDataResult *result,
 		if (error) *error = MADReceiptError(@"Injected retained-map failure.");
 		return NO;
 	}
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *stable = result.columnMapURL;
 	NSURL *retained = [cacheDirectory URLByAppendingPathComponent:
 					   [generation stringByAppendingPathExtension: @"mdcache"]];
-	if ([fileManager fileExistsAtPath: retained.path]) {
+	if (MADFileSystemPathExists(retained.path, NULL)) {
 		if (!MADReceiptPrepareManagedFileURL(retained, NO, error)) return NO;
 		if (!MADPublicationSyncPath(retained.path, NO) ||
 			!MADPublicationSyncParentDirectory(retained.path)) {
@@ -1363,7 +1354,7 @@ static BOOL MADReceiptCopyRetainedMap(MADDataResult *result,
 		return YES;
 	}
 	if (stable != nil && !MADReceiptPrepareManagedFileURL(stable, NO, error)) return NO;
-	NSData *mapData = stable != nil ? [NSData dataWithContentsOfURL: stable options: 0 error: NULL] : nil;
+	NSData *mapData = stable != nil ? MADFileSystemReadDataAtPath(stable.path, NULL) : nil;
 	id plist = mapData != nil
 		? [NSPropertyListSerialization propertyListWithData: mapData options: NSPropertyListImmutable
 													 format: NULL error: NULL] : nil;
@@ -1541,11 +1532,11 @@ BOOL MADPublicationWriteReceipt(id<MADDocumentDataProtocol> document,
 static BOOL MADReceiptSnapshotFile(NSString *path, BOOL *outExisted, NSData **outData, NSError **error) {
 	if (outExisted != NULL) *outExisted = NO;
 	if (outData != NULL) *outData = nil;
-	BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath: path];
+	BOOL exists = MADFileSystemPathExists(path, NULL);
 	if (outExisted != NULL) *outExisted = exists;
 	if (!exists) return YES;
 	if (!MADReceiptPrepareManagedFileURL([NSURL fileURLWithPath: path], NO, error)) return NO;
-	NSData *data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: path] options: 0 error: error];
+	NSData *data = MADFileSystemReadDataAtPath(path, error);
 	if (data == nil) {
 		if (error && *error == nil) {
 			*error = MADReceiptError(@"The previous publication could not be snapshotted.");
@@ -1569,8 +1560,8 @@ static BOOL MADReceiptRestoreFile(NSString *path, BOOL existed, NSData *data, NS
 		}
 		return YES;
 	}
-	if ([[NSFileManager defaultManager] fileExistsAtPath: path]) {
-		if (![[NSFileManager defaultManager] removeItemAtPath: path error: error]) {
+	if (MADFileSystemPathExists(path, NULL)) {
+		if (!MADFileSystemRemoveItemAtPath(path, error)) {
 			return NO;
 		}
 	}
@@ -1584,11 +1575,11 @@ static void MADReceiptCollectManifestNames(NSDictionary *manifest, NSMutableSet<
 		if (![entry isKindOfClass: [NSDictionary class]]) return;
 		NSString *generation = [entry[@"generation"] isKindOfClass: [NSString class]] ? entry[@"generation"] : nil;
 		if (generation.length > 0 && [generation rangeOfString: @"/"].location == NSNotFound) {
-			[names addObject: [generation stringByAppendingPathExtension: @"maddb"]];
-			[names addObject: [generation stringByAppendingPathExtension: @"mdcache"]];
-			[names addObject: [generation stringByAppendingString: @".telemetry.json"]];
-			for (NSString *suffix in @[@".maddb-journal", @".maddb-wal", @".maddb-shm"]) {
-				[names addObject: [generation stringByAppendingString: suffix]];
+			[names addObject: [MADURLFactory resultRowFileNameWithGeneration:generation]];
+			[names addObject: [MADURLFactory resultColumnMapFileNameWithGeneration:generation]];
+			[names addObject: [MADURLFactory resultTelemetryFileNameWithGeneration:generation]];
+			for (NSString *name in [MADURLFactory resultDatabaseSidecarFileNamesWithGeneration:generation]) {
+				[names addObject: name];
 			}
 		}
 		for (NSString *key in @[@"rowFile", @"columnMapFile"]) {
@@ -1637,38 +1628,34 @@ static NSSet<NSString *> *MADReceiptProtectedRollbackNames(NSURL *stableURL,
 }
 
 static BOOL MADReceiptPathIsRegularFile(NSString *path) {
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: path error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(path);
 	return attributes != nil && [attributes[NSFileType] isEqualToString: NSFileTypeRegular];
 }
 
 static void MADReceiptRemoveAttemptedGenerations(NSURL *cacheDirectory,
 												 NSArray<NSString *> *generations,
 												 NSSet<NSString *> *protectedNames) {
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (NSString *generation in generations) {
 		if (![generation isKindOfClass: [NSString class]] || generation.length == 0 ||
 			[generation rangeOfString: @"/"].location != NSNotFound) continue;
-		NSString *mapName = [generation stringByAppendingPathExtension: @"mdcache"];
+		NSString *mapName = [MADURLFactory resultColumnMapFileNameWithGeneration:generation];
 		if (![protectedNames containsObject: mapName]) {
 			NSString *mapPath = [cacheDirectory.path stringByAppendingPathComponent: mapName];
 			if (MADReceiptPathIsRegularFile(mapPath)) {
-				if (![fileManager removeItemAtPath: mapPath error: NULL] &&
-					[fileManager fileExistsAtPath: mapPath]) {
+				if (!MADFileSystemRemoveItemAtPath(mapPath, NULL) &&
+					MADFileSystemPathExists(mapPath, NULL)) {
 					continue;
 				}
 			}
 		}
-		NSArray<NSString *> *otherNames = @[
-			[generation stringByAppendingString: @".maddb-journal"],
-			[generation stringByAppendingString: @".maddb-wal"],
-			[generation stringByAppendingString: @".maddb-shm"],
-			[generation stringByAppendingPathExtension: @"maddb"],
-			[generation stringByAppendingString: @".telemetry.json"],
-		];
+		NSMutableArray<NSString *> *otherNames = [NSMutableArray arrayWithArray:
+			[MADURLFactory resultDatabaseSidecarFileNamesWithGeneration:generation]];
+		[otherNames addObject:[MADURLFactory resultRowFileNameWithGeneration:generation]];
+		[otherNames addObject:[MADURLFactory resultTelemetryFileNameWithGeneration:generation]];
 		for (NSString *name in otherNames) {
 			if ([protectedNames containsObject: name]) continue;
 			NSString *path = [cacheDirectory.path stringByAppendingPathComponent: name];
-			if (MADReceiptPathIsRegularFile(path)) [fileManager removeItemAtPath: path error: NULL];
+			if (MADReceiptPathIsRegularFile(path)) MADFileSystemRemoveItemAtPath(path, NULL);
 		}
 	}
 }
@@ -1698,18 +1685,13 @@ static BOOL MADReceiptInstallPreparedFile(NSString *preparedPath,
 										  NSError **error) {
 	if (preparedPath.length == 0 || destinationPath.length == 0) return NO;
 #if defined(_WIN32)
-	int sourceLength = MultiByteToWideChar(CP_UTF8, 0, preparedPath.UTF8String, -1, NULL, 0);
-	int destinationLength = MultiByteToWideChar(CP_UTF8, 0, destinationPath.UTF8String, -1, NULL, 0);
-	if (sourceLength <= 0 || destinationLength <= 0) return NO;
-	wchar_t *source = calloc((size_t)sourceLength, sizeof(wchar_t));
-	wchar_t *destination = calloc((size_t)destinationLength, sizeof(wchar_t));
+	wchar_t *source = MADWinLongPathCopy(preparedPath);
+	wchar_t *destination = MADWinLongPathCopy(destinationPath);
 	if (source == NULL || destination == NULL) {
 		free(source);
 		free(destination);
 		return NO;
 	}
-	MultiByteToWideChar(CP_UTF8, 0, preparedPath.UTF8String, -1, source, sourceLength);
-	MultiByteToWideChar(CP_UTF8, 0, destinationPath.UTF8String, -1, destination, destinationLength);
 	BOOL moved = MoveFileExW(source, destination,
 		MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 	DWORD moveError = moved ? 0 : GetLastError();
@@ -1748,7 +1730,6 @@ BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> docu
 		return NO;
 	}
 	if (error) *error = nil;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *stableURL = document.urlDataTableCache;
 	if (stableURL == nil) {
 		if (error) *error = MADReceiptError(@"The document has no cache location.");
@@ -1786,7 +1767,7 @@ BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> docu
 		}
 		return NO;
 	}
-	NSData *columnMapData = [NSData dataWithContentsOfURL: pendingMapURL options: 0 error: &writeError];
+	NSData *columnMapData = MADFileSystemReadDataAtPath(pendingMapURL.path, &writeError);
 	if (columnMapData == nil) {
 		if (error) *error = writeError ?: [NSError errorWithDomain: NSStringFromClass([document class]) code: 3 userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The refreshed column map could not be read.", @"Staged map read failure.") }];
@@ -1794,7 +1775,7 @@ BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> docu
 	}
 	NSURL *rowDatabaseURL = pendingResult.rowDatabaseURL;
 	NSDictionary *rowAttributes = rowDatabaseURL != nil
-		? [fileManager attributesOfItemAtPath: rowDatabaseURL.path error: NULL] : nil;
+		? MADFileSystemAttributesAtPath(rowDatabaseURL.path) : nil;
 	if (rowDatabaseURL == nil || rowAttributes == nil ||
 		![rowAttributes[NSFileType] isEqualToString: NSFileTypeRegular]) {
 		if (error) *error = [NSError errorWithDomain: NSStringFromClass([document class])
@@ -1841,15 +1822,15 @@ BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> docu
 	// destination for an atomic same-volume rename and is removed on every
 	// failure path here; a process crash can leave only this unreferenced
 	// hidden temporary, which no reader or prune treats as a generation.
-	NSString *preparedMapName = [NSString stringWithFormat: @".mad-stable-%@-%@.tmp",
-		generation, NSUUID.UUID.UUIDString];
+	NSString *preparedMapName = [MADURLFactory publicationStableStagingFileNameWithGeneration:generation
+																				  identifier:NSUUID.UUID.UUIDString];
 	NSURL *preparedMapURL = [cacheDirectory URLByAppendingPathComponent: preparedMapName];
 	NSError *prepareError = nil;
 	BOOL prepared = writeStableMap(columnMapData, preparedMapURL, &prepareError);
 	if (prepared) prepared = MADPublicationSyncPath(preparedMapURL.path, NO);
 	if (!prepared) {
-		if ([[NSFileManager defaultManager] fileExistsAtPath: preparedMapURL.path]) {
-			[[NSFileManager defaultManager] removeItemAtPath: preparedMapURL.path error: NULL];
+		if (MADFileSystemPathExists(preparedMapURL.path, NULL)) {
+			MADFileSystemRemoveItemAtPath(preparedMapURL.path, NULL);
 		}
 		if (publishedTelemetry != nil) MADRefreshTelemetryRemoveSidecar(generation, telemetryDirectory);
 		if (error) *error = prepareError ?: MADReceiptPublicationError(
@@ -1884,8 +1865,8 @@ BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> docu
 				return NO;
 			}
 		}
-		NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent: @"generation.json"];
-		NSURL *markerURL = [cacheDirectory URLByAppendingPathComponent: @"publication-format.json"];
+		NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent: [MADURLFactory publicationManifestFileName]];
+		NSURL *markerURL = [cacheDirectory URLByAppendingPathComponent: [MADURLFactory publicationFormatFileName]];
 		BOOL hadStable = NO, hadManifest = NO, hadMarker = NO;
 		NSData *stableSnapshot = nil, *manifestSnapshot = nil, *markerSnapshot = nil;
 		NSError *snapshotError = nil;
@@ -2023,7 +2004,7 @@ BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> docu
 		if (updateState != nil) updateState(publishedResult, publishedTelemetry);
 		if (!writeReceipt && ![pendingMapURL.path isEqualToString: stableURL.path] &&
 			MADReceiptPathIsRegularFile(pendingMapURL.path)) {
-			[fileManager removeItemAtPath: pendingMapURL.path error: NULL];
+			MADFileSystemRemoveItemAtPath(pendingMapURL.path, NULL);
 		}
 		NSMutableSet<NSString *> *protected = [NSMutableSet setWithSet: protectedIdentifiers ?: [NSSet set]];
 		[protected addObject: generation];
@@ -2033,7 +2014,7 @@ BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> docu
 		}
 		NSDictionary *currentManifest = nil;
 		if (writeReceipt) {
-			NSData *manifestData = [NSData dataWithContentsOfURL: manifestURL options: 0 error: NULL];
+			NSData *manifestData = MADFileSystemReadDataAtPath(manifestURL.path, NULL);
 			if (manifestData.length > 0) {
 				id parsed = nil;
 				@try {
@@ -2056,8 +2037,8 @@ BOOL MADPublicationCommitPendingResultWithHooks(id<MADDocumentDataProtocol> docu
 		if (error != NULL) *error = nil;
 		return YES;
 	});
-	if ([[NSFileManager defaultManager] fileExistsAtPath: preparedMapURL.path]) {
-		[[NSFileManager defaultManager] removeItemAtPath: preparedMapURL.path error: NULL];
+	if (MADFileSystemPathExists(preparedMapURL.path, NULL)) {
+		MADFileSystemRemoveItemAtPath(preparedMapURL.path, NULL);
 	}
 	if (!ok) {
 		if (publishedTelemetry != nil) MADRefreshTelemetryRemoveSidecar(generation, telemetryDirectory);
@@ -2379,9 +2360,9 @@ NSDictionary<NSString *, id> *MADPublicationReadFormatMarker(id<MADDocumentDataP
 		if (exists != NULL) *exists = YES;
 		return nil;
 	}
-	NSData *data = [NSData dataWithContentsOfURL: url options: 0 error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(url.path, NULL);
 	if (data == nil) {
-		if ([[NSFileManager defaultManager] fileExistsAtPath: url.path]) {
+		if (MADFileSystemPathExists(url.path, NULL)) {
 			if (exists != NULL) *exists = YES;
 			if (error) *error = MADReceiptError(@"The publication-format marker cannot be read; check its permissions.");
 		}
@@ -2513,7 +2494,7 @@ BOOL MADPublicationCacheHasRetainedModernGenerationIgnoring(id<MADDocumentDataPr
 																							  NSSet<NSString *> *ignoredFileNames) {
 	NSURL *directory = MADReceiptCacheDirectory(document);
 	NSString *stableName = document.urlDataTableCache.lastPathComponent;
-	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory.path error: NULL];
+	NSArray<NSString *> *names = MADFileSystemContentsOfDirectoryAtPath(directory.path, NULL);
 	for (NSString *name in names) {
 		if ([name.pathExtension isEqualToString: @"mdcache"] &&
 			(stableName.length == 0 || ![name isEqualToString: stableName]) &&
@@ -2558,7 +2539,7 @@ MADPublicationReceiptState MADPublicationReadReceiptWithParameters(
 	if (manifestURL != nil && !MADReceiptPrepareManagedFileURL(manifestURL, NO, error)) {
 		return MADPublicationReceiptStateInvalid;
 	}
-	BOOL exists = manifestURL != nil && [[NSFileManager defaultManager] fileExistsAtPath: manifestURL.path];
+	BOOL exists = manifestURL != nil && MADFileSystemPathExists(manifestURL.path, NULL);
 	if (!exists) {
 		BOOL markerExists = NO;
 		NSDictionary *marker = MADPublicationReadFormatMarker(document, &markerExists, error);
@@ -2598,7 +2579,7 @@ MADPublicationReceiptState MADPublicationReadReceiptWithParameters(
 		}
 		return MADReceiptLegacyCacheState(document, error);
 	}
-	NSData *data = [NSData dataWithContentsOfURL: manifestURL options: 0 error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(manifestURL.path, NULL);
 	if (data == nil) {
 		if (error) *error = MADReceiptError(@"The generation receipt cannot be read; check its permissions.");
 		return MADPublicationReceiptStateInvalid;
@@ -2695,7 +2676,7 @@ MADPublicationReceiptState MADPublicationReadReceipt(id<MADDocumentDataProtocol>
 	if (manifestURL != nil && !MADReceiptPrepareManagedFileURL(manifestURL, NO, error)) {
 		return MADPublicationReceiptStateInvalid;
 	}
-	BOOL exists = manifestURL != nil && [[NSFileManager defaultManager] fileExistsAtPath: manifestURL.path];
+	BOOL exists = manifestURL != nil && MADFileSystemPathExists(manifestURL.path, NULL);
 	if (!exists) {
 		BOOL markerExists = NO;
 		NSDictionary *marker = MADPublicationReadFormatMarker(document, &markerExists, error);
@@ -2735,7 +2716,7 @@ MADPublicationReceiptState MADPublicationReadReceipt(id<MADDocumentDataProtocol>
 		}
 		return MADReceiptLegacyCacheState(document, error);
 	}
-	NSData *data = [NSData dataWithContentsOfURL: manifestURL options: 0 error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(manifestURL.path, NULL);
 	if (data == nil) {
 		if (error) *error = MADReceiptError(@"The generation receipt cannot be read; check its permissions.");
 		return MADPublicationReceiptStateInvalid;
@@ -2835,7 +2816,7 @@ static BOOL MADReceiptVerifyRetainedRows(NSDictionary *manifest,
 	if (rowCount.integerValue <= 0 || rowFile.length == 0) return YES;
 	NSURL *url = [MADReceiptCacheDirectory(document) URLByAppendingPathComponent: rowFile];
 	if (!MADReceiptPrepareManagedFileURL(url, NO, error)) return NO;
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: url.path error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(url.path);
 	if (attributes != nil && [attributes[NSFileSize] unsignedLongLongValue] > 0) return YES;
 	if (error) *error = MADReceiptError([NSString stringWithFormat:
 		@"The retained generation '%@' is missing its row database.", generation]);
@@ -2870,7 +2851,7 @@ BOOL MADPublicationVerifyGeneration(NSDictionary *manifest,
 		return NO;
 	}
 	NSURL *mapURL = MADPublicationColumnMapURLForGeneration(manifest, document, generation);
-	if (mapURL == nil || ![[NSFileManager defaultManager] fileExistsAtPath: mapURL.path]) {
+	if (mapURL == nil || !MADFileSystemPathExists(mapURL.path, NULL)) {
 		if (error) *error = MADReceiptError([NSString stringWithFormat:
 			@"The retained generation '%@' is missing.", generation]);
 		return NO;

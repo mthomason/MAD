@@ -20,6 +20,7 @@ Use the relevant skills before starting the work they govern. Prefer native invo
 - `.claude/skills/mad-engineering-review/SKILL.md`: recording material findings while already investigating assigned work, triaging `BUGS.md`, `TECHNICAL_DEBT.md` and `DESIGN_ISSUES.md`, and reporting register changes in handoffs.
 - `.claude/skills/mad-continuity/SKILL.md`: `mad-continuity` — substantive PRs update the authoritative `STATUS.md`, `ROADMAP.md` and orientation docs when facts, priorities or decisions change.
 - `.claude/skills/mad-ui-coverage/SKILL.md`: user-facing capability coverage across engine, CLI, `serve` and native surfaces; keep `docs/project/registers/UI_COVERAGE.md` accurate when capabilities are added, extended, retired or claimed as platform parity.
+- `.claude/skills/mad-filesystem/SKILL.md`: MAD-owned storage roots, path and artifact naming, staging/publication lifecycle and Windows long-path conversion; use for any change that adds, moves, reviews or debugs filesystem locations or native path handling.
 
 Prefer one lead for routine discovery and integration. When delegation is authorized, give specialists distinct questions or file ownership. Require a concrete reason before recursive delegation. Preserve independent review and all applicable checks.
 
@@ -32,6 +33,7 @@ Choose additional guides by task. Start with the narrowest match and follow cros
 - Provider integration → `mad-driver`. Exact values and conversions → `mad-types`. Payroll fixtures and mixed-source races → `mad-test-lab`.
 - Source authorization, templates and trust → `mad-credentials`. Format implementations → `mad-exporter`. Individual visual objects → `mad-report-element`.
 - Objective-C pointer contracts, NSError and analyzer triage → `mad-nullability`. Operation diagnostics and logging → `mad-logging`.
+- Owned storage locations, staged/published artifact names, cleanup ownership or Windows long paths → `mad-filesystem`.
 
 Treat guides as navigation. Check the current implementation and relevant tests before relying on a claim. Report discrepancies and follow the approval policy below for instruction changes.
 

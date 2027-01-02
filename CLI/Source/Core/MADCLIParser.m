@@ -243,6 +243,7 @@ static void MADCLIWriteHumanFailure(MADCLIContext *context, MADCLICommandError *
 
 static int MADCLIMainWithProvider(NSArray<NSString *> *arguments,
 								  id<MADCLIVerifiedDeliveryProviding> _Nullable provider) {
+	MADCLIInstallOutputPathProviders();
 	MADCLIInstallRegistry();
 	MADCLICommandRegistry *registry = [MADCLICommandRegistry sharedRegistry];
 	MADCLISelectLocaleFromArguments(arguments);

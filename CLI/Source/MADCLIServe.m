@@ -74,6 +74,7 @@
 
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #include <errno.h>
 #include <math.h>
@@ -496,12 +497,11 @@ static void MADCLIServeSyncProtectedGenerationsLocked(MADCLIServeDocument *entry
 	}
 	NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
 	NSString *directory = cacheDirectory.path;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (NSString *identifier in [pinned.allKeys copy]) {
 		MADPublicationPin *pin = pinned[identifier];
 		BOOL inCurrentDirectory = directory.length > 0 &&
 			[pin.cacheDirectoryPath isEqualToString: directory];
-		BOOL markerExists = pin.markerPath == nil || [fileManager fileExistsAtPath: pin.markerPath];
+		BOOL markerExists = pin.markerPath == nil || MADFileSystemPathExists(pin.markerPath, NULL);
 		if ([current containsObject: identifier] && inCurrentDirectory && markerExists) continue;
 		// Drop the generation, or move its marker when the session's cache
 		// directory changed (preview promotion or Save As rebind) or the
@@ -951,7 +951,7 @@ static NSDictionary<NSString *, id> *MADCLIServeTransportFromParams(NSDictionary
 	if (serverName.length > 0) configuration[@"serverName"] = serverName;
 	if (caPath.length > 0) {
 		NSString *resolved = MADCLIResolveArgumentPath(caPath);
-		if (![[NSFileManager defaultManager] fileExistsAtPath: resolved]) {
+		if (!MADFileSystemPathExists(resolved, NULL)) {
 			if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_USAGE",
 											   @"ca needs the path to an existing certificate file.",
 											   @"bind", nil, nil);
@@ -1275,10 +1275,7 @@ static void MADCLIServeCreate(NSDictionary *params, NSMutableDictionary <NSNumbe
 
 	NSURL *url = [NSURL fileURLWithPath: MADCLIResolveArgumentPath(path)];
 	NSError *directoryError = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: [url URLByDeletingLastPathComponent]
-									  withIntermediateDirectories: YES
-														attributes: nil
-															 error: &directoryError]) {
+	if (!MADFileSystemCreateDirectoryAtPath([url URLByDeletingLastPathComponent].path, YES, nil, &directoryError)) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage,
 			[NSString stringWithFormat: @"create: cannot create %@: %@",
 				[url URLByDeletingLastPathComponent].path, directoryError.localizedDescription]);
@@ -1821,8 +1818,8 @@ static BOOL MADCLIServeParametersOverridePublication(MADCLIServeDocument *entry,
 	if (declarations.count == 0) return NO;
 	NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
 	if (cacheDirectory == nil) return NO;
-	NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent: @"generation.json"];
-	NSData *data = [NSData dataWithContentsOfURL: manifestURL options: 0 error: NULL];
+	NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent: [MADURLFactory publicationManifestFileName]];
+	NSData *data = MADFileSystemReadDataAtPath(manifestURL.path, NULL);
 	if (data.length == 0) return NO;
 	id object = nil;
 	@try { object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL]; }
@@ -2545,6 +2542,7 @@ static BOOL MADCLIServeExportTestFailOnce(NSString *stage) {
 @property (nonatomic, strong, nullable) MADVerifiedRenderBinding *verifiedBinding;
 @property (nonatomic, copy, nullable) NSURL *temporaryURL;
 @property (nonatomic, copy, nullable) NSURL *stagedURL;
+@property (nonatomic, strong, nullable) MADFileSystemOwnedFile *stagedFile;
 @property (nonatomic, strong, nullable) id <MADDocumentRenderProtocol> renderDocument;
 @property (nonatomic, weak, nullable) MADCLIServeDocument *ownerEntry;
 @property (nonatomic, assign) BOOL discardFormatterScratch;
@@ -2573,13 +2571,22 @@ static void MADCLIServeRunActiveExportCleanup(void) {
 	MADCLIServeDocument *owner = self.ownerEntry;
 	self.ownerEntry = nil;
 	if (owner != nil) owner.activeExportCleanup = nil;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *temporary = self.temporaryURL;
 	self.temporaryURL = nil;
-	if (temporary != nil) [fileManager removeItemAtURL: temporary error: NULL];
+	if (temporary != nil) MADFileSystemRemoveItemAtPath(temporary.path, NULL);
 	NSURL *staged = self.stagedURL;
 	self.stagedURL = nil;
-	if (staged != nil) [fileManager removeItemAtURL: staged error: NULL];
+	MADFileSystemOwnedFile *ownedStaged = self.stagedFile;
+	self.stagedFile = nil;
+	if (ownedStaged != nil) {
+		NSError *cleanupError = nil;
+		if (![ownedStaged removeOwnedFileWithError:&cleanupError] && cleanupError != nil) {
+			fprintf(stderr, "mad serve: warning: %s\n",
+					cleanupError.localizedDescription.UTF8String ?: "the staging file was preserved");
+		}
+		[ownedStaged close];
+		(void)staged;
+	}
 	MADReportExportSource *source = self.verifiedSource;
 	MADVerifiedRenderBinding *binding = self.verifiedBinding;
 	self.verifiedSource = nil;
@@ -2614,9 +2621,9 @@ static void MADCLIServeTestObserveResponse(NSDictionary *response) {
 	BOOL binding = (cleanup != nil && cleanup.verifiedBinding != nil && cleanup.verifiedBinding.isActive);
 	BOOL source = (cleanup != nil && cleanup.verifiedSource != nil);
 	BOOL temporary = (cleanup != nil && cleanup.temporaryURL != nil &&
-					  [fileManager fileExistsAtPath: cleanup.temporaryURL.path]);
+					  MADFileSystemPathExists(cleanup.temporaryURL.path, NULL));
 	BOOL staged = (cleanup != nil && cleanup.stagedURL != nil &&
-				   [fileManager fileExistsAtPath: cleanup.stagedURL.path]);
+				   MADFileSystemPathExists(cleanup.stagedURL.path, NULL));
 	id rawID = response[@"id"];
 	long long identifier = [rawID isKindOfClass: [NSNumber class]] ? [rawID longLongValue] : -1;
 	BOOL ok = [response[@"ok"] isKindOfClass: [NSNumber class]] && [response[@"ok"] boolValue];
@@ -2988,35 +2995,17 @@ static BOOL MADCLIServeReviewedGeneration(NSDictionary *params, NSString **out, 
 
 /// Publishes a fully written export beside its destination.  The exporter never
 /// writes the destination directly, so a failure leaves an existing file intact.
-static BOOL MADCLIServePublishExportFile(NSURL *staged, NSURL *destination, NSError **error) {
+static BOOL MADCLIServePublishExportFile(MADFileSystemOwnedFile *staged, NSURL *destination, NSError **error) {
 #if defined(MAD_TEST_HOOKS)
 	if (MADCLIServeExportTestFailOnce(@"publish")) {
 		if (error) *error = MADCLIServeUsageError(@"export: injected finalization failure.");
 		return NO;
 	}
 #endif
-#if defined(_WIN32)
-	wchar_t wideStaged[32768], wideDestination[32768];
-	if (MultiByteToWideChar(CP_UTF8, 0, staged.path.UTF8String, -1, wideStaged, 32768) <= 0 ||
-		MultiByteToWideChar(CP_UTF8, 0, destination.path.UTF8String, -1, wideDestination, 32768) <= 0) {
-		if (error) *error = MADCLIServeUsageError(@"export: the destination path cannot be represented on Windows.");
-		return NO;
-	}
-	if (MoveFileExW(wideStaged, wideDestination,
-					MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-		return YES;
-	}
+	if ([staged publishReplacingPath:destination.path error:NULL]) return YES;
 	if (error) *error = MADCLIServeUsageError(
 		[NSString stringWithFormat: @"export: cannot replace %@.", destination.path]);
 	return NO;
-#else
-	if (rename(staged.path.fileSystemRepresentation, destination.path.fileSystemRepresentation) == 0) {
-		return YES;
-	}
-	if (error) *error = MADCLIServeUsageError(
-		[NSString stringWithFormat: @"export: cannot replace %@: %s.", destination.path, strerror(errno)]);
-	return NO;
-#endif
 }
 
 static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
@@ -3092,6 +3081,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	NSURL *outURL = nil;
 	NSURL *temporaryURL = nil;
 	NSURL *stagedURL = nil;
+	MADFileSystemOwnedFile *stagedFile = nil;
 	NSURL *destinationURL = nil;
 	BOOL capture = path.length == 0;
 	if (capture && [exporterClass requiresOutputPath]) {
@@ -3110,19 +3100,28 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 				[NSString stringWithFormat: @"export: %@", MADCLIDescriptionForError(preflightError)]);
 			return;
 		}
-		NSURL *destinationDirectory = [destinationURL URLByDeletingLastPathComponent];
-		MADPublicationCleanupStaleExportStagingFiles(destinationDirectory);
-		stagedURL = [destinationDirectory URLByAppendingPathComponent: MADPublicationNewExportStagingFileName()];
-		outURL = stagedURL;
 	}
 
-	// A stale working definition is refused before any publication or reviewed
-	// generation is loaded into the session; checking after installation would
-	// mutate session result state for a request that cannot succeed.
+	// A stale working definition is refused before any publication, reviewed
+	// generation or staging object is created; checking after installation would
+	// mutate session result state or leave owned staging for a request that
+	// cannot succeed.
 	NSError *currentError = nil;
 	if (!MADCLIServeResultIsCurrent(entry, &currentError)) {
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(currentError));
 		return;
+	}
+	if (!capture) {
+		NSURL *destinationDirectory = [destinationURL URLByDeletingLastPathComponent];
+		stagedFile = MADPublicationReserveExportStagingFileInDirectory(destinationDirectory, NULL);
+		if (stagedFile == nil) {
+			MADCLIServeWriteError(requestID, MADCLIExitUsage,
+				[NSString stringWithFormat: @"export: the staging file for %@ could not be created.",
+					destinationURL.path]);
+			return;
+		}
+		stagedURL = [NSURL fileURLWithPath:stagedFile.path isDirectory:NO];
+		outURL = stagedURL;
 	}
 
 	NSDictionary *exportManifest = nil;
@@ -3137,6 +3136,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	exportCleanup.ownerEntry = entry;
 	entry.activeExportCleanup = exportCleanup;
 	exportCleanup.stagedURL = stagedURL;
+	exportCleanup.stagedFile = stagedFile;
 	exportCleanup.temporaryURL = temporaryURL;
 	if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
 		exportCleanup.renderDocument = (id <MADDocumentRenderProtocol>)document;
@@ -3247,7 +3247,6 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 					return entry.pinnedGenerations[requestedGeneration] != nil;
 				});
 			}
-			NSFileManager *fileManager = [NSFileManager defaultManager];
 			NSArray<NSURL *> *files = @[
 				inMemoryReviewed.rowDatabaseURL ?: [NSNull null],
 				inMemoryReviewed.columnMapURL ?: [NSNull null],
@@ -3256,7 +3255,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 			for (NSURL *fileURL in files) {
 				if (![fileURL isKindOfClass: [NSURL class]]) continue;
 				BOOL isDirectory = NO;
-				if (![fileManager fileExistsAtPath: fileURL.path isDirectory: &isDirectory] || isDirectory) {
+				if (!MADFileSystemPathExists(fileURL.path, &isDirectory) || isDirectory) {
 					filesPresent = NO;
 					break;
 				}
@@ -3453,17 +3452,14 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		return;
 	}
 	if (capture) {
-		temporaryURL = [[MADURLFactory newURLLocalTemporaryDirectory]
-			URLByAppendingPathComponent:
-				[@"mad-serve-" stringByAppendingString: NSUUID.UUID.UUIDString]];
+		temporaryURL = [MADURLFactory newURLForTemporaryFileWithPurpose:@"serve"
+															  identifier:NSUUID.UUID.UUIDString
+														   pathExtension:nil];
 		exportCleanup.temporaryURL = temporaryURL;
 		outURL = temporaryURL;
 	} else if (destinationURL != nil) {
 		NSError *directoryError = nil;
-		if (![[NSFileManager defaultManager] createDirectoryAtURL: destinationURL.URLByDeletingLastPathComponent
-									  withIntermediateDirectories: YES
-														attributes: nil
-															 error: &directoryError]) {
+		if (!MADFileSystemCreateDirectoryAtPath([(destinationURL) URLByDeletingLastPathComponent].path, YES, nil, &directoryError)) {
 			MADCLIServeWriteError(requestID, MADCLIExitUsage,
 				[NSString stringWithFormat: @"export: cannot create %@: %@",
 					destinationURL.URLByDeletingLastPathComponent.path, directoryError.localizedDescription]);
@@ -3471,6 +3467,11 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		}
 	}
 
+	if (exportCleanup.stagedFile != nil) {
+		// Exporters replace the reserved staging pathname through their own
+		// rename; retain identity for failure cleanup, not an open handle.
+		[exportCleanup.stagedFile releaseHandlePreservingOwnership];
+	}
 	BOOL deterministic = [params[@"deterministic"] isKindOfClass: [NSNumber class]] && [params[@"deterministic"] boolValue];
 	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 	MADReportExportOptions exportOptions = deterministic ? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
@@ -3513,6 +3514,24 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		return;
 	} else {
 		ok = [exporter exportDocument: document toURL: outURL options: exportOptions error: &error];
+	}
+	if (ok && stagedURL != nil) {
+		// The exporter replaced the reserved staging object with the complete
+		// output.  Release the reservation handle and adopt the produced regular
+		// file immediately, so cancellation, stale-generation and revalidation
+		// failures below clean up the produced staging object by ownership.
+		[exportCleanup.stagedFile close];
+		exportCleanup.stagedFile = nil;
+		NSError *adoptError = nil;
+		MADFileSystemOwnedFile *produced = [MADFileSystemOwnedFile openExistingRegularFileAtPath:stagedURL.path
+																						 error:&adoptError];
+		if (produced == nil) {
+			exportCleanup.stagedURL = nil;
+			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
+				adoptError.localizedDescription ?: @"export: the staged output could not be verified.");
+			return;
+		}
+		exportCleanup.stagedFile = produced;
 	}
 #if defined(MAD_TEST_HOOKS)
 	MADCLIServeExportTestInjectException(@"during_output");
@@ -3570,12 +3589,15 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		}
 	}
 	if (stagedURL != nil) {
+		MADFileSystemOwnedFile *produced = exportCleanup.stagedFile;
 		NSError *publishError = nil;
-		if (!MADCLIServePublishExportFile(stagedURL, destinationURL, &publishError)) {
+		if (produced == nil || !MADCLIServePublishExportFile(produced, destinationURL, &publishError)) {
 			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
 				MADCLIDescriptionForError(publishError));
 			return;
 		}
+		[produced close];
+		exportCleanup.stagedFile = nil;
 		stagedURL = nil;
 		exportCleanup.stagedURL = nil;
 	}
@@ -3593,10 +3615,10 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		NSData *bytes = nil;
 #if defined(MAD_TEST_HOOKS)
 		if (!MADCLIServeExportTestFailOnce(@"capture")) {
-			bytes = [NSData dataWithContentsOfURL: temporaryURL];
+			bytes = MADFileSystemReadDataAtPath(temporaryURL.path, NULL);
 		}
 #else
-		bytes = [NSData dataWithContentsOfURL: temporaryURL];
+		bytes = MADFileSystemReadDataAtPath(temporaryURL.path, NULL);
 #endif
 		NSString *data = bytes.length > 0
 			? [[NSString alloc] initWithData: bytes encoding: NSUTF8StringEncoding] : @"";
@@ -3609,7 +3631,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 						   @"generation": exportedGeneration,
 						   @"publishedAt": publishedAt };
 	} else {
-		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: destinationURL.path error: NULL];
+		NSDictionary *attributes = MADFileSystemAttributesAtPath(destinationURL.path);
 		resultPayload = @{
 			@"format": format,
 			@"path": path,
@@ -3802,7 +3824,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 	// this session opened it: that would silently discard their work, and a
 	// no-op answer for a missing file would claim a save that did not happen.
 	if (writingSource) {
-		BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath: entry.sourceURL.path];
+		BOOL exists = MADFileSystemPathExists(entry.sourceURL.path, NULL);
 		NSString *current = exists ? MADCLIDocumentFingerprint(entry.sourceURL, NULL) : nil;
 		if (!exists || (entry.sourceDigest.length > 0 && current != nil &&
 						![current isEqualToString: entry.sourceDigest])) {
@@ -3817,7 +3839,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 	// definition, and the caller asked for persistence, not a new publication.
 	// This holds for every document class, not only the headless one.
 	if (writingSource && !protocolDocument.storeContext.hasChanges) {
-		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL];
+		NSDictionary *attributes = MADFileSystemAttributesAtPath(outURL.path);
 		MADCLIServeRestartRecovery(entry);
 		MADCLIServeWriteResult(requestID, @{
 			@"path": outPath,
@@ -3828,10 +3850,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 	}
 
 	NSError *directoryError = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: [outURL URLByDeletingLastPathComponent]
-								  withIntermediateDirectories: YES
-													attributes: nil
-														 error: &directoryError]) {
+	if (!MADFileSystemCreateDirectoryAtPath([outURL URLByDeletingLastPathComponent].path, YES, nil, &directoryError)) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage,
 			[NSString stringWithFormat: @"write: cannot create %@: %@",
 				[outURL URLByDeletingLastPathComponent].path, directoryError.localizedDescription]);
@@ -4036,7 +4055,7 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 	// The save is the explicit persistence: the recovery session that covered
 	// the unsaved work is retired, and a clean session follows the new file.
 	MADCLIServeRestartRecovery(entry);
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: outURL.path error: NULL] ?: @{};
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(outURL.path) ?: @{};
 	NSMutableDictionary *response = [@{ @"path": outPath,
 										@"bytes": attributes[NSFileSize] ?: @0,
 										@"promoted": @(promoted) } mutableCopy];
@@ -4711,7 +4730,7 @@ static void MADCLIServeDocumentInfo(NSDictionary *params, NSMutableDictionary <N
 	BOOL hasResult = document.currentResult != nil || document.nodeResults.count > 0;
 	NSURL *stableMap = [document urlDataTableCache];
 	BOOL hasPublishedCache = (stableMap.path.length > 0 &&
-		[[NSFileManager defaultManager] fileExistsAtPath: stableMap.path]) ||
+		MADFileSystemPathExists(stableMap.path, NULL)) ||
 		MADCLICacheHasRetainedModernGeneration(document);
 	info[@"dirty"] = document.storeContext.hasChanges ? @YES : @NO;
 	info[@"sessionResult"] = entry.sessionCacheURL != nil ? @YES : @NO;
@@ -5043,10 +5062,7 @@ static void MADCLIServeCreateEmpty(NSDictionary *params, NSMutableDictionary <NS
 	}
 	NSURL *url = [NSURL fileURLWithPath: MADCLIResolveArgumentPath(path)];
 	NSError *directoryError = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: [url URLByDeletingLastPathComponent]
-									  withIntermediateDirectories: YES
-														attributes: nil
-															 error: &directoryError]) {
+	if (!MADFileSystemCreateDirectoryAtPath([url URLByDeletingLastPathComponent].path, YES, nil, &directoryError)) {
 		MADCLIServeWriteError(requestID, MADCLIExitUsage,
 			[NSString stringWithFormat: @"create: cannot create %@: %@",
 				[url URLByDeletingLastPathComponent].path, directoryError.localizedDescription]);

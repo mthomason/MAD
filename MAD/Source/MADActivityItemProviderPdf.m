@@ -25,6 +25,8 @@
 #import <MADCocoaExtensions/CGGeometry+Extras.h>
 #import <MADCocoaExtensions/UIApplication+Helpers.h>
 
+#import <MADFoundation/MADFileSystemPath.h>
+#import <MADFoundation/MADURLFactory.h>
 #import "MADocument.h"
 #import "MADocumentResult.h"
 #import "MADReportFormatter.h"
@@ -100,12 +102,12 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 			// Refuse before replacing preview.pdf or starting a PDF context.
 			return nil;
 		}
-		NSString *temporaryDirectoryPath = NSTemporaryDirectory();
-		NSURL *temporaryDirectory = [NSURL fileURLWithPath: temporaryDirectoryPath];
-		item = [temporaryDirectory URLByAppendingPathComponent:@"preview.pdf"];
+		NSURL *previewItem = [MADURLFactory newURLForPDFPreviewFile];
+		if (previewItem == nil) return nil;
+		item = previewItem;
 		
-		if (![self writeToPdf:item withViewController:activityViewController]) {
-			[[NSFileManager defaultManager] removeItemAtURL:item error:NULL];
+		if (![self writeToPdf:previewItem withViewController:activityViewController]) {
+			MADFileSystemRemoveItemAtPath(previewItem.path, NULL);
 			item = nil;
 		}
 	}
@@ -223,7 +225,7 @@ static inline CGRect PdfTrimBox(CGRect rect) { return UIEdgeInsetsInsetRect(rect
 	});
 	dispatch_semaphore_wait(s1, DISPATCH_TIME_FOREVER);
 	if (!wrote) {
-		[[NSFileManager defaultManager] removeItemAtURL:fileURL error:NULL];
+		MADFileSystemRemoveItemAtPath(fileURL.path, NULL);
 	}
 	[[NSOperationQueue mainQueue] addOperationWithBlock:^{
 		if (!wrote) {

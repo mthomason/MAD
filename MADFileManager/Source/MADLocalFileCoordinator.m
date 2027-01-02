@@ -13,6 +13,8 @@
 #import "MADFileUtilities.h"
 #import "MADDirectoryMonitorProtocol.h"
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <MADFoundation/MADURLFactory.h>
 
@@ -171,10 +173,7 @@
 	// The factory only locates the document; a new file still needs its
 	// local directory created before the coordinated write.
 	NSError *directoryError = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL:documentURL.URLByDeletingLastPathComponent
-								  withIntermediateDirectories:YES
-												   attributes:nil
-													error:&directoryError]) {
+	if (!MADFileSystemCreateDirectoryAtPath(documentURL.URLByDeletingLastPathComponent.path, YES, nil, &directoryError)) {
 		id <MADFileCoordinatorDelegate> delegate = _delegate;
 		[delegate fileCoordinatorDidFailCreatingFileAtURL:documentURL withError:directoryError];
 		return;
@@ -210,13 +209,12 @@
 	NSString *path = documentURL.path;
 	if (path == nil) return NO;
 
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSString *directoryPath = [path stringByDeletingLastPathComponent];
 	BOOL isDirectory = NO;
-	if (![fileManager fileExistsAtPath:directoryPath isDirectory:&isDirectory] || !isDirectory) {
+	if (!MADFileSystemPathExists(directoryPath, &isDirectory) || !isDirectory) {
 		return NO;
 	}
-	return ![fileManager fileExistsAtPath:path];
+	return !MADFileSystemPathExists(path, NULL);
 
 }
 

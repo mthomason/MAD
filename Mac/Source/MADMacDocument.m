@@ -29,6 +29,8 @@
 #import <MAD/RptqDatabaseCredentals.h>
 #import <MADFoundation/MADSHA256.h>
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/madlog.h>
 #import "MADMacWindowController.h"
 #import "MADMacDocumentController.h"
@@ -808,7 +810,7 @@ static NSURL *MADMacDocumentIsolatedCacheDirectory(MADHeadlessDocument *document
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The document cache directory is unavailable; cannot isolate the AppKit cache from a CLI publication.", @"Error when the AppKit cache namespace cannot be resolved.") }];
 		return nil;
 	}
-	NSURL *directory = [shared URLByAppendingPathComponent:@"mac-designer" isDirectory:YES];
+	NSURL *directory = [shared URLByAppendingPathComponent:[MADURLFactory macDesignerCacheSubdirectoryName] isDirectory:YES];
 	NSError *createError = nil;
 	if ([MADPrivateStorage prepareManagedDirectoryAtURL:directory createIfMissing:YES error:&createError]) {
 		return directory;
@@ -816,9 +818,8 @@ static NSURL *MADMacDocumentIsolatedCacheDirectory(MADHeadlessDocument *document
 	// A failed cache subdirectory must never fall back to the shared CLI cache.
 	// Use a private directory in the temporary area when the cache root cannot be
 	// written; a refresh still fails closed if that cannot be created either.
-	NSString *fallbackName = [NSString stringWithFormat:@"mad-mac-designer-%@", NSUUID.UUID.UUIDString];
-	NSURL *fallback = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
-					   URLByAppendingPathComponent:fallbackName isDirectory:YES];
+	NSURL *fallback = [MADURLFactory newURLForTemporaryDirectoryWithPurpose:[MADURLFactory macDesignerCacheSubdirectoryName]
+																  identifier:NSUUID.UUID.UUIDString];
 	NSError *fallbackError = nil;
 	if ([MADPrivateStorage prepareManagedDirectoryAtURL:fallback createIfMissing:YES error:&fallbackError]) {
 		os_log_error(OS_LOG_DEFAULT, "Could not create the Mac document cache directory %@ (%@); using private temporary cache %@.",
@@ -857,7 +858,7 @@ static BOOL MADMacDocumentSharedCacheHasCLIPublication(MADHeadlessDocument *docu
 	// composed refresh also writes generation-named `.mdcache` node maps into the
 	// shared cache, so a bare `.mdcache` file is not evidence of a CLI publisher.
 	NSSet<NSString *> *nameSet = [NSSet setWithArray:names];
-	for (NSString *marker in @[@"generation.json", @"publication-format.json"]) {
+	for (NSString *marker in @[[MADURLFactory publicationManifestFileName], [MADURLFactory publicationFormatFileName]]) {
 		if ([nameSet containsObject:marker]) return YES;
 	}
 	return NO;
@@ -874,7 +875,7 @@ static NSURL *MADMacAppKitOwnerRecordURL(MADHeadlessDocument *document) {
 	if (document == nil) return nil;
 	NSURL *shared = document.documentStore.cacheDirectory;
 	if (shared == nil) return nil;
-	return [[shared URLByAppendingPathComponent:@"mac-designer" isDirectory:YES]
+	return [[shared URLByAppendingPathComponent:[MADURLFactory macDesignerCacheSubdirectoryName] isDirectory:YES]
 			URLByAppendingPathComponent: MADMacAppKitOwnerFileName isDirectory:NO];
 }
 
@@ -913,7 +914,7 @@ static void MADMacWriteAppKitOwnerRecord(MADHeadlessDocument *document, NSString
 
 static NSString *MADMacManifestGenerationAtDirectory(NSURL *directory) {
 	if (directory == nil) return nil;
-	NSURL *manifestURL = [directory URLByAppendingPathComponent:@"generation.json" isDirectory:NO];
+	NSURL *manifestURL = [directory URLByAppendingPathComponent:[MADURLFactory publicationManifestFileName] isDirectory:NO];
 	NSData *data = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
 	if (data == nil) return nil;
 	id object = nil;
@@ -945,7 +946,7 @@ static BOOL MADMacDirectoryHasPublicationMarkers(NSURL *directory) {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	BOOL isDirectory = NO;
 	if (![fileManager fileExistsAtPath:directory.path isDirectory:&isDirectory] || !isDirectory) return NO;
-	for (NSString *marker in @[@"generation.json", @"publication-format.json"]) {
+	for (NSString *marker in @[[MADURLFactory publicationManifestFileName], [MADURLFactory publicationFormatFileName]]) {
 		if ([fileManager fileExistsAtPath:[directory.path stringByAppendingPathComponent:marker]]) return YES;
 	}
 	return NO;
@@ -993,11 +994,11 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 	if (sharedDirectory != nil &&
 		[cacheDirectory.path.stringByStandardizingPath isEqualToString:sharedDirectory.path.stringByStandardizingPath]) {
 		token = @"shared";
-	} else if ([cacheDirectory.lastPathComponent isEqualToString:@"mac-designer"] &&
+	} else if ([cacheDirectory.lastPathComponent isEqualToString:[MADURLFactory macDesignerCacheSubdirectoryName]] &&
 			   sharedDirectory != nil &&
 			   [cacheDirectory.URLByDeletingLastPathComponent.path.stringByStandardizingPath
 				isEqualToString:sharedDirectory.path.stringByStandardizingPath]) {
-		token = @"mac-designer";
+		token = [MADURLFactory macDesignerCacheSubdirectoryName];
 	}
 	if (token == nil && !MADPublicationDirectoryIsUnpublished(cacheDirectory)) {
 		if (error) *error = [NSError errorWithDomain:@"MADMacDocument" code:32 userInfo:@{
@@ -1006,10 +1007,10 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 		return NO;
 	}
 	if ([token isEqualToString:@"shared"]) {
-		NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json" isDirectory:NO];
+		NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:[MADURLFactory publicationManifestFileName] isDirectory:NO];
 		NSDictionary *manifest = MADMacReadManifestDictionary(manifestURL);
 		BOOL hasMarker = [[NSFileManager defaultManager] fileExistsAtPath:
-			[cacheDirectory.path stringByAppendingPathComponent:@"publication-format.json"]];
+			[cacheDirectory.path stringByAppendingPathComponent:[MADURLFactory publicationFormatFileName]]];
 		if (manifest != nil) {
 			id generation = manifest[@"generation"];
 			NSDictionary *owner = MADMacReadAppKitOwnerRecord(document);
@@ -1057,16 +1058,16 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 		NSString *token = nil;
 		if ([cacheDirectory.path.stringByStandardizingPath isEqualToString:sharedDirectory.path.stringByStandardizingPath]) {
 			token = @"shared";
-		} else if ([cacheDirectory.lastPathComponent isEqualToString:@"mac-designer"] &&
+		} else if ([cacheDirectory.lastPathComponent isEqualToString:[MADURLFactory macDesignerCacheSubdirectoryName]] &&
 				   [cacheDirectory.URLByDeletingLastPathComponent.path.stringByStandardizingPath
 					isEqualToString:sharedDirectory.path.stringByStandardizingPath]) {
-			token = @"mac-designer";
+			token = [MADURLFactory macDesignerCacheSubdirectoryName];
 		}
 		if (token == nil) return;
 		// Record only the exact generation this transaction just committed:
 		// verify the manifest while the publication lock is still held.
 		NSDictionary *manifest = MADMacReadManifestDictionary(
-			[cacheDirectory URLByAppendingPathComponent:@"generation.json" isDirectory:NO]);
+			[cacheDirectory URLByAppendingPathComponent:[MADURLFactory publicationManifestFileName] isDirectory:NO]);
 		if (![manifest[@"generation"] isEqualToString:rootGeneration]) return;
 		MADMacWriteAppKitOwnerRecord(strongDocument, token, rootGeneration);
 	};
@@ -1093,10 +1094,10 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 	if (document.refreshed || document.currentResult != nil || document.nodeResults.count > 0) return YES;
 	NSURL *shared = document.documentStore.cacheDirectory;
 	if (shared == nil) return YES;
-	NSURL *isolated = [shared URLByAppendingPathComponent:@"mac-designer" isDirectory:YES];
+	NSURL *isolated = [shared URLByAppendingPathComponent:[MADURLFactory macDesignerCacheSubdirectoryName] isDirectory:YES];
 	// Prefer the app's own namespace when it holds the app's verified publication.
 	if (MADMacDirectoryHasPublicationMarkers(isolated) &&
-		MADMacAppKitOwnsDirectoryOrDamagedPublication(document, @"mac-designer", isolated)) {
+		MADMacAppKitOwnsDirectoryOrDamagedPublication(document, [MADURLFactory macDesignerCacheSubdirectoryName], isolated)) {
 		NSURL *directory = MADMacDocumentIsolatedCacheDirectory(document, error);
 		if (directory == nil) return NO;
 		document.sessionCacheDirectory = directory;
@@ -1171,8 +1172,8 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 	if (!cleanSaved) {
 		NSURL *owned = self.ownedSessionCacheDirectory;
 		if (owned == nil) {
-			NSString *name = [NSString stringWithFormat:@"mad-mac-designer-%@", NSUUID.UUID.UUIDString];
-			owned = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name] isDirectory:YES];
+			owned = [MADURLFactory newURLForTemporaryDirectoryWithPurpose:[MADURLFactory macDesignerCacheSubdirectoryName]
+																identifier:NSUUID.UUID.UUIDString];
 			NSError *createError = nil;
 			if (![MADPrivateStorage prepareManagedDirectoryAtURL:owned
 												   createIfMissing:YES
@@ -1204,9 +1205,9 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 		NSURL *shared = document.documentStore.cacheDirectory;
 		BOOL useIsolated = NO;
 		if (shared != nil) {
-			NSURL *isolated = [shared URLByAppendingPathComponent:@"mac-designer" isDirectory:YES];
+			NSURL *isolated = [shared URLByAppendingPathComponent:[MADURLFactory macDesignerCacheSubdirectoryName] isDirectory:YES];
 			if (MADMacDirectoryHasPublicationMarkers(isolated) &&
-				MADMacAppKitOwnsDirectory(document, @"mac-designer", isolated)) {
+				MADMacAppKitOwnsDirectory(document, [MADURLFactory macDesignerCacheSubdirectoryName], isolated)) {
 				useIsolated = YES;
 			} else {
 				NSError *detectError = nil;
@@ -1895,7 +1896,7 @@ completionHandler:(void (^)(NSError * _Nullable))completionHandler {
 		NSString *token = nil;
 		if (cacheDirectory != nil && sharedDirectory != nil) {
 			if ([cacheDirectory.path isEqualToString: sharedDirectory.path]) token = @"shared";
-			else if ([cacheDirectory.lastPathComponent isEqualToString:@"mac-designer"]) token = @"mac-designer";
+			else if ([cacheDirectory.lastPathComponent isEqualToString:[MADURLFactory macDesignerCacheSubdirectoryName]]) token = [MADURLFactory macDesignerCacheSubdirectoryName];
 		}
 		NSError *restampError = nil;
 		BOOL restamped = NO;
@@ -1915,7 +1916,7 @@ completionHandler:(void (^)(NSError * _Nullable))completionHandler {
 					if (blockError) *blockError = [NSError errorWithDomain:@"MADMacDocument" code:26 userInfo:nil];
 					return NO;
 				}
-				NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json" isDirectory:NO];
+				NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:[MADURLFactory publicationManifestFileName] isDirectory:NO];
 				NSData *manifestData = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
 				id manifestObject = nil;
 				if (manifestData != nil) {
@@ -4403,20 +4404,29 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	return YES;
 }
 
-static BOOL MADMacReplaceStagedExportFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error) {
-	if (stagedURL.path.length == 0 || destinationURL.path.length == 0) {
+static void MADMacDiscardOwnedStagingFile(MADFileSystemOwnedFile *file) {
+	if (file == nil) return;
+	NSError *cleanupError = nil;
+	if (![file removeOwnedFileWithError:&cleanupError] && cleanupError != nil) {
+		os_log_error(OS_LOG_DEFAULT, "The verified export staging file was preserved: %@", cleanupError.localizedDescription);
+	}
+	[file close];
+}
+
+static BOOL MADMacReplaceStagedExportFile(MADFileSystemOwnedFile *stagedFile, NSURL *destinationURL, NSError **error) {
+	if (stagedFile == nil || destinationURL.path.length == 0) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"The exported file could not replace the destination.", @"Export error when the staged verified output could not be moved into place.") }];
 		}
 		return NO;
 	}
-	if (rename(stagedURL.path.fileSystemRepresentation, destinationURL.path.fileSystemRepresentation) != 0) {
-		int code = errno;
+	NSError *publishError = nil;
+	if (![stagedFile publishReplacingPath:destinationURL.path error:&publishError]) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"The exported file could not replace the destination.", @"Export error when the staged verified output could not be moved into place."),
-				NSLocalizedFailureReasonErrorKey: [NSString stringWithUTF8String:strerror(code)] ?: @"unknown error" }];
+				NSLocalizedFailureReasonErrorKey: publishError.localizedDescription ?: @"unknown error" }];
 		}
 		return NO;
 	}
@@ -4677,17 +4687,9 @@ static BOOL MADMacReplaceStagedExportFile(NSURL *stagedURL, NSURL *destinationUR
 		if (error != NULL) *error = directoryError;
 		return NO;
 	}
-	MADPublicationCleanupStaleExportStagingFiles(destinationDirectory);
-	NSString *stagedName = nil;
-	for (int attempt = 0; attempt < 32; attempt++) {
-		NSString *candidate = MADPublicationNewExportStagingFileName();
-		NSString *candidatePath = [destinationDirectory.path stringByAppendingPathComponent:candidate];
-		if (![[NSFileManager defaultManager] fileExistsAtPath:candidatePath]) {
-			stagedName = candidate;
-			break;
-		}
-	}
-	if (stagedName == nil) {
+	MADFileSystemOwnedFile *stagedFile = MADPublicationReserveExportStagingFileInDirectory(destinationDirectory, NULL);
+	NSURL *stagedURL = stagedFile != nil ? [NSURL fileURLWithPath:stagedFile.path isDirectory:NO] : nil;
+	if (stagedFile == nil || stagedURL == nil) {
 		[source.fallbackTable closeConnections];
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
@@ -4695,8 +4697,10 @@ static BOOL MADMacReplaceStagedExportFile(NSURL *stagedURL, NSURL *destinationUR
 		}
 		return NO;
 	}
-	NSURL *stagedURL = [destinationDirectory URLByAppendingPathComponent:stagedName];
 	BOOL exported = NO;
+	// The exporter replaces this reserved staging pathname through its own
+	// rename; retain the reservation identity instead of an open handle.
+	[stagedFile releaseHandlePreservingOwnership];
 	if (cancellation != nil) [MADReportExportCancellation pushCurrentCancellation:cancellation];
 	@try {
 		id<MADReportExporting> exporter = [[exporterClassObj alloc] init];
@@ -4710,6 +4714,21 @@ static BOOL MADMacReplaceStagedExportFile(NSURL *stagedURL, NSURL *destinationUR
 		NSError *failure = nil;
 		if (!wrote) {
 			failure = [self verifiedExportErrorWithCode:24 underlying:exportError];
+		} else {
+			// The exporter replaced the reserved empty staging object with the
+			// completed output.  Release the reservation handle without
+			// deleting, then adopt the produced regular file before any
+			// cancellation, validation or publication decision.
+			[stagedFile close];
+			stagedFile = nil;
+			NSError *adoptError = nil;
+			stagedFile = [MADFileSystemOwnedFile openExistingRegularFileAtPath:stagedURL.path error:&adoptError];
+			if (stagedFile == nil) {
+				failure = [self verifiedExportErrorWithCode:24 underlying:adoptError];
+			}
+		}
+		if (failure != nil) {
+			// handled below
 		} else if ([MADReportExportCancellation isCurrentCancelled]) {
 			failure = [MADReportExportCancellation currentCancellationError] ?:
 				(cancellation != nil ? [cancellation cancelledError] : nil);
@@ -4761,18 +4780,27 @@ static BOOL MADMacReplaceStagedExportFile(NSURL *stagedURL, NSURL *destinationUR
 						(cancellation != nil ? [cancellation cancelledError] : nil);
 					if (failure == nil) failure = [self verifiedExportErrorWithCode:24 underlying:nil];
 				}
-				if (failure == nil && !MADMacReplaceStagedExportFile(stagedURL, url, &finalError)) {
+				if (failure == nil && !MADMacReplaceStagedExportFile(stagedFile, url, &finalError)) {
 					failure = finalError;
 				}
 			}
 		}
 		if (failure != nil) {
-			[[NSFileManager defaultManager] removeItemAtURL:stagedURL error:NULL];
+			MADMacDiscardOwnedStagingFile(stagedFile);
+			stagedFile = nil;
+			stagedURL = nil;
 			if (error != NULL) *error = failure;
 		} else {
+			[stagedFile close];
+			stagedFile = nil;
+			stagedURL = nil;
 			exported = YES;
 		}
 	} @finally {
+		if (stagedFile != nil) {
+			MADMacDiscardOwnedStagingFile(stagedFile);
+			stagedFile = nil;
+		}
 		if (cancellation != nil) [MADReportExportCancellation popCurrentCancellation];
 		[source.fallbackTable closeConnections];
 	}

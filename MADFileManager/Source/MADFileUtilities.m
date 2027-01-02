@@ -9,6 +9,8 @@
 #import "MADFileUtilities.h"
 #import <MADFoundation/madlog.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
+#import <MADFoundation/MADURLFactory.h>
 
 #import <Foundation/NSException.h>
 #import <Foundation/NSError.h>
@@ -62,7 +64,7 @@ static BOOL MADFileErrorIndicatesExistingDestination(NSError *error, NSURL *dest
 	if (error == nil) return NO;
 	if ([error.domain isEqualToString:NSCocoaErrorDomain] && error.code == NSFileWriteFileExistsError) return YES;
 	if ([error.domain isEqualToString:NSPOSIXErrorDomain] && error.code == EEXIST) return YES;
-	return destination.path.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:destination.path];
+	return destination.path.length > 0 && MADFileSystemPathExists(destination.path, NULL);
 }
 
 /// Moves a regular file, package or directory without replacing an existing
@@ -75,17 +77,11 @@ static BOOL MADFileExclusiveMoveItemAtURL(NSURL *source, NSURL *destination, NSE
 		return NO;
 	}
 #if defined(_WIN32)
-	const char *fromUTF8 = source.path.UTF8String;
-	const char *toUTF8 = destination.path.UTF8String;
-	int fromLength = fromUTF8 != NULL ? MultiByteToWideChar(CP_UTF8, 0, fromUTF8, -1, NULL, 0) : 0;
-	int toLength = toUTF8 != NULL ? MultiByteToWideChar(CP_UTF8, 0, toUTF8, -1, NULL, 0) : 0;
-	wchar_t *from = fromLength > 0 ? calloc((size_t)fromLength, sizeof(wchar_t)) : NULL;
-	wchar_t *to = toLength > 0 ? calloc((size_t)toLength, sizeof(wchar_t)) : NULL;
+	wchar_t *from = MADWinLongPathCopy(source.path);
+	wchar_t *to = MADWinLongPathCopy(destination.path);
 	BOOL moved = NO;
 	DWORD code = ERROR_INVALID_PARAMETER;
-	if (from != NULL && to != NULL &&
-		MultiByteToWideChar(CP_UTF8, 0, fromUTF8, -1, from, fromLength) > 0 &&
-		MultiByteToWideChar(CP_UTF8, 0, toUTF8, -1, to, toLength) > 0) {
+	if (from != NULL && to != NULL) {
 		moved = MoveFileExW(from, to, 0) != 0;
 		code = moved ? 0 : GetLastError();
 	}
@@ -94,7 +90,7 @@ static BOOL MADFileExclusiveMoveItemAtURL(NSURL *source, NSURL *destination, NSE
 	if (moved) return YES;
 	if (error) {
 		BOOL exists = (code == ERROR_FILE_EXISTS || code == ERROR_ALREADY_EXISTS ||
-					   (destination.path.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:destination.path]));
+					   (destination.path.length > 0 && MADFileSystemPathExists(destination.path, NULL)));
 		*error = exists ? MADFileDestinationExistsError(destination.path)
 			: [NSError errorWithDomain:NSPOSIXErrorDomain code:(NSInteger)code
 							userInfo:@{ NSLocalizedDescriptionKey:
@@ -193,7 +189,7 @@ static BOOL MADFileMoveExclusivelyCoordinated(NSURL *source, NSURL *destination,
 + (void)coordinateCreateDirectoryIfDoesNotExist:(NSURL *)url {
 	
 	NSString *path = url.path;
-	if ([[NSFileManager defaultManager] fileExistsAtPath: path] == NO) {
+	if (MADFileSystemPathExists(path, NULL) == NO) {
 		
 		NSError *error = nil;
 		NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
@@ -204,9 +200,7 @@ static BOOL MADFileMoveExclusivelyCoordinated(NSURL *source, NSURL *destination,
 			NSError *errorCreateNew = nil;
 			NSString *directoryPath = newURL.path;
 
-			[[NSFileManager defaultManager] createDirectoryAtPath: directoryPath
-									  withIntermediateDirectories: YES attributes: nil
-															error: &errorCreateNew];
+			MADFileSystemCreateDirectoryAtPath(directoryPath, YES, nil, &errorCreateNew);
 			
 			NSAssert(errorCreateNew == nil, @"%s %@", __PRETTY_FUNCTION__, errorCreateNew);
 		}];
@@ -253,7 +247,7 @@ static BOOL MADFileMoveExclusivelyCoordinated(NSURL *source, NSURL *destination,
 	
 	NSString *path = destinationURL.path;
 	if ([fileManager isUbiquitousItemAtURL:destinationURL] ||
-		(path != nil && [fileManager fileExistsAtPath:path])) {
+		(path != nil && MADFileSystemPathExists(path, NULL))) {
 
 		destinationURL = [MADURLFactory newURLWithUniqueFilenameForURL:destinationURL];
 		
@@ -451,8 +445,7 @@ static BOOL MADFileMoveExclusivelyCoordinated(NSURL *source, NSURL *destination,
 	// would never fire and a caller waiting on it (MADOperationDeleteFile) would
 	// hang.  Answer the error directly; the same guard covers the nil URL.
 	BOOL successfulSecurityScopedResourceAccess = [url startAccessingSecurityScopedResource];
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	if (url == nil || ![fileManager fileExistsAtPath:(url.path ?: @"")]) {
+	if (url == nil || !MADFileSystemPathExists((url.path ?: @""), NULL)) {
 		if (successfulSecurityScopedResourceAccess) [url stopAccessingSecurityScopedResource];
 		NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
 		userInfo[NSLocalizedDescriptionKey] = NSLocalizedString(@"The file does not exist.", @"Error when a file to remove is missing.");
@@ -478,7 +471,7 @@ static BOOL MADFileMoveExclusivelyCoordinated(NSURL *source, NSURL *destination,
 			return;
 		}
 		NSError *error = nil;
-		BOOL successfulDelete = [fileManager removeItemAtURL:writing.URL error:&error];
+		BOOL successfulDelete = MADFileSystemRemoveItemAtPath((writing.URL).path, &error);
 		if (error != nil) {
 			os_log_debug(GetFileManagerLog(), "Error: %@", error);
 		}

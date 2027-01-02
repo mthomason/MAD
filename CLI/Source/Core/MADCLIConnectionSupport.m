@@ -14,6 +14,7 @@
 #import <MADMySQL/MADDatabaseConnectionMySql.h>
 #import <MADPostgres/MADDatabaseConnectionPostgres.h>
 #import <MADTdsClient/MADDatabaseConnectionSQLServer.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 MADDatabaseConnection *MADCLIConfigureTransport(MADDatabaseConnection *connection,
 												MADQLSourceDescriptor *source) {
@@ -31,9 +32,8 @@ MADDatabaseConnection *MADCLIConfigureTransport(MADDatabaseConnection *connectio
 MADDatabaseConnection *MADCLIConnectionForSource(MADQLSourceDescriptor *source, NSError **error) {
 	MADCLITestTraceEvent(@"source-open", source.logicalName);
 	if (source.isSQLite) {
-		NSFileManager *fileManager = [NSFileManager defaultManager];
 		BOOL directory = NO;
-		if (![fileManager fileExistsAtPath: source.filePath isDirectory: &directory] || directory) {
+		if (source.filePath.length == 0 || !MADFileSystemPathExists(source.filePath, &directory) || directory) {
 			if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
 											   [NSString stringWithFormat: @"The SQLite file '%@' does not exist.", source.filePath],
 											   @"connect", source.logicalName, nil);

@@ -8,6 +8,8 @@
 #import "MADCLIAuthoringSupport.h"
 
 #import <MADFoundation/MADSHA256.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <Foundation/NSDecimalNumber.h>
 #import <MADFoundation/MADDataType.h>
 
@@ -412,7 +414,7 @@ id MADCLIStrictJSONObjectFromData(NSData *data, NSError **error) {
 }
 
 id MADCLIStrictJSONObjectFromFile(NSString *path, NSError **error) {
-	NSData *data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: path] options: 0 error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(path, NULL);
 	if (data == nil) {
 		if (error) *error = MADCLIAuthoringError(@"E_INPUT",
 			[NSString stringWithFormat: @"The file '%@' could not be read.", path], @"read");
@@ -424,7 +426,7 @@ id MADCLIStrictJSONObjectFromFile(NSString *path, NSError **error) {
 #pragma mark - Files
 
 NSString *MADCLIFileDigest(NSURL *url) {
-	NSData *data = [NSData dataWithContentsOfURL: url options: 0 error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(url.path, NULL);
 	return data != nil ? [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: data]] : nil;
 }
 
@@ -454,19 +456,7 @@ NSData *MADCLIJSONLine(id object, NSError **error) {
 
 #if defined(_WIN32)
 static wchar_t *MADCLIWidePath(NSString *path) {
-	// NSString -fileSystemRepresentation is UTF-16 on GNUstep/Windows; the
-	// UTF-8 contract here is explicit, as it is for NSURL in the compat shim.
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 1) return NULL;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
-	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) == 0) {
-		free(wide);
-		return NULL;
-	}
-	return wide;
+	return MADWinLongPathCopy(path);
 }
 #endif
 
@@ -477,17 +467,25 @@ BOOL MADCLIWriteArtifact(NSData *data, NSURL *url, BOOL noClobber, NSError **err
 	}
 	NSString *parent = url.URLByDeletingLastPathComponent.path;
 	BOOL directory = NO;
-	if (![[NSFileManager defaultManager] fileExistsAtPath: parent isDirectory: &directory] || !directory) {
+	if (!MADFileSystemPathExists(parent, &directory) || !directory) {
 		if (error) *error = MADCLIAuthoringError(@"E_OUTPUT",
 			[NSString stringWithFormat: @"The parent directory '%@' does not exist.", parent], @"output");
 		return NO;
 	}
-	if (noClobber && [[NSFileManager defaultManager] fileExistsAtPath: url.path]) {
+	if (noClobber && MADFileSystemPathExists(url.path, NULL)) {
 		if (error) *error = MADCLIAuthoringError(@"E_CONFLICT",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", url.path], @"output");
 		return NO;
 	}
-	NSString *temporary = [url.path stringByAppendingFormat: @".tmp-%@", [[NSUUID UUID] UUIDString]];
+	NSURL *stagingURL = [MADURLFactory newStagingSiblingURLBesideURL:url
+															   purpose:MADStagingSiblingPurposeAtomicWrite
+															identifier:[NSUUID UUID].UUIDString];
+	NSString *temporary = stagingURL.path;
+	if (temporary.length == 0) {
+		if (error) *error = MADCLIAuthoringError(@"E_OUTPUT",
+			[NSString stringWithFormat: @"The temporary file beside '%@' could not be named.", url.path], @"output");
+		return NO;
+	}
 #if defined(_WIN32)
 	wchar_t *wideTemporary = MADCLIWidePath(temporary);
 	wchar_t *wideDestination = MADCLIWidePath(url.path);

@@ -1225,9 +1225,10 @@ record.
    full pixels before admission.
 2. **Why is the boundary where it is?** Cancellation is a process/operation
    concern implemented by a scoped token checked by exporters and the shared
-   writer immediately before atomic replacement; the CLI dispatch-source event
-   handler records the delivered signal and cancels that token, and teardown
-   re-raises the original signal. Barcode conversion is a
+   writer immediately before atomic replacement; the CLI captures SIGINT/SIGTERM
+   in an async-signal-safe self-pipe handler whose serial-queue reader records
+   the delivered signal and cancels that token, and teardown re-raises the
+   original signal. Barcode conversion is a
    presentation policy of the barcode element, not a provider or exporter
    concern. BLOB interpretation is opt-in on an image element's explicit
    `presentation = FieldPNG` and `referencesField` binding; drivers, query
@@ -1235,8 +1236,10 @@ record.
    the operation-scoped `MADImageResourceStore`, before decode, using the same
    resource owner all image presentations share.
 3. **What changes?** Shared export writer/exporters gain cooperative
-   cancellation; the CLI handles SIGINT/SIGTERM with dispatch sources whose
-   handlers do no file I/O and never poll `dispatch_source_get_data`;
+   cancellation; the CLI handles SIGINT/SIGTERM with an async-signal-safe
+   self-pipe capture handler whose serial-queue reader does no signal-context
+   work and never polls `dispatch_source_get_data`; the handlers are installed
+   before the operation creates any staging object;
    `MADImageResourceStore` gains pre-decode field admission and a
    byte-accounted small-object allowance; `RptqDocumentElementBarcode` gains
    `payloadMode`; `RptqDocumentElementImage` gains `presentation` and
@@ -1334,7 +1337,7 @@ flowchart TD
 
 | State / resource | Owner | Lifetime | Cleanup / failure behaviour |
 |---|---|---|---|
-| Cancellation token (`MADReportExportCancellation`) | Export/publish operation, scoped on the calling thread via `NSThread.threadDictionary` stack | Push at export start, pop on all return paths | CLI SIGINT/SIGTERM dispatch-source event handler on a serial queue records the first signal and calls `-cancel` (no raw-signal-context work); writer/exporters poll; errors return `MADReportExportErrorCancelled` before rename. |
+| Cancellation token (`MADReportExportCancellation`) | Export/publish operation, scoped on the calling thread via `NSThread.threadDictionary` stack | Push at export start, pop on all return paths | CLI SIGINT/SIGTERM capture handler writes one byte to a self-pipe (async-signal-safe); a serial-queue reader records the first signal and calls `-cancel` (no Objective-C work in raw-signal context); writer/exporters poll; errors return `MADReportExportErrorCancelled` before rename. |
 | Outer export staging path | `MADCLIReportCommands` / exporter writing to operation staging | Created for the operation, renamed into destination at commit | Cancellation/failure unlinks only the operation's owned path; no wildcard deletion; unrelated similarly named files untouched. |
 | PDF exporter inner staging `.mad-pdf-<uuid>.part` | Backend exporter (`MADReportExporterPDFCairo` / Apple PDF) | Staging write until atomic replace | Unwound through normal failure path on cancellation; destination untouched before rename boundary; `SIGKILL`/power loss outside guarantee. |
 | Field image bytes (`NSData`) | Datasource row read / resolved row dictionary | Autoreleased per row/column read; snapshotted by resource store on admission | No per-placement blob history; unselected BLOBs are not selected into cache/exports; no network on paging/export. |
@@ -1342,7 +1345,7 @@ flowchart TD
 | Page elements / line representations | Page builder and page pool | One render operation | Holds resources per placement only for that operation; does not persist decoded pixels into document or cache. |
 | Store revision-6 feature columns | Document store transaction | Written when a canonical barcode/field image is saved; legacy-only writes stay revision ≤5 and skip absent columns | Failed transaction rolls back schema migration and row writes; legacy-only documents remain readable by older readers. |
 | Capability prerequisites (`requirements.plist`) | 1.1 archive container (`MADArchiveManager`) | Persisted with document | Independent strings `field-image-png` and `barcode-canonical-payload`; absent/legacy documents carry no new requirement; old reader refuses required unsupported capability before extraction/output. |
-| Signal disposition | CLI process | Saved when installing dispatch sources, restored before re-raise | Re-raises original `SIGINT`/`SIGTERM` with default disposition; Python/server observes signal death (`-signal`), not a fake success. |
+| Signal disposition | CLI process | Saved when installing the capture handlers, restored before re-raise | Re-raises original `SIGINT`/`SIGTERM` with default disposition; Python/server observes signal death (`-signal`), not a fake success. |
 
 ### Adding another presenter without changing pagination
 
@@ -1377,38 +1380,51 @@ preview) follows the existing extension seam:
 shared writer checks before each write/finish; Cairo and Apple PDF exporters
 check before staging creation, per page, and immediately before the atomic
 replace; HTML, HTML-flow, JSON, JSON-report, CSV and text exporters poll in their
-row/page/finish loops. The CLI installs `SIGINT`/`SIGTERM` GCD dispatch sources
-on a serial queue through operation-owned `MADCLIExportSignalMonitor` and
-`MADCLIExportSignalState` (not a stack pointer). Signal delivery runs on the
-dispatch queue, never in async-signal context; only the event handler records
-a delivery into the operation-owned state and cancels the scoped token. The
-production handler does no file I/O and never calls `dispatch_source_get_data`
-(its result is defined only inside the event handler). Each source enters a
-`dispatch_group` before `dispatch_resume`; failed source creation restores its
-previous disposition so `SIGINT`/`SIGTERM` are never left ignored. Teardown
-(`finish`) has a single, explicit ownership transition: it drains event
-handlers already submitted on the serial target queue, restores the previous
-`SIGINT`/`SIGTERM` dispositions (so signals arriving from then on take their
-normal disposition — default signal death for the CLI, or a caller handler —
-instead of the source's `SIG_IGN`), drains again for handlers merged around the
-transition, cancels both sources, and waits on the completion group off the
-signal queue (guarded so `finish` never synchronously waits on its own queue);
-handlers retain the operation state, so no handler work can touch expired
-storage. A signal delivered while the sources are active is recorded by the
-handler and re-raised after teardown; a signal delivered after the disposition
-restoration terminates directly under the restored disposition; either way the
-process observes signal death and never reports a fake success. Test-build-only
-hooks (`-DMAD_TEST_HOOKS`; never compiled into Debug/Release production builds)
-can delay handlers/teardown, inject source-creation failure, or write an
-exclusive-create marker inside the test-owned temporary directory; the standard
-verification lane runs hook-free production tests (including teardown stress
-and hook-inertness/strings checks) and the opt-in instrumented build runs the
-injection suite through `CLI/Tests/run-instrumented-hook-tests.sh` (lifecycle
-and scratch-failure injections). During the ownership transition `finish`
-blocks `SIGINT`/`SIGTERM` across disposition restoration and cancellation, so
-a signal arriving in that window stays pending and is recorded and delivered
-under the restored disposition rather than dropped. The CLI removes only the operation-owned outer staging path
-and re-raises the observed signal (`MADCLIReraiseExportInterrupt`, preserving
+row/page/finish loops. Operation-owned `MADCLIExportSignalMonitor` and
+`MADCLIExportSignalState` (not a stack pointer) install `SIGINT`/`SIGTERM`
+handlers with `sigaction`: the async-signal-safe capture handler only records
+the delivered signal number and writes one byte to a non-blocking CLOEXEC
+self-pipe; a `DISPATCH_SOURCE_TYPE_READ` serial-queue reader drains the pipe
+and invokes the Objective-C state handler, which writes any test marker/delay
+and records the first signal and cancels the scoped token. Installation uses
+a real handler rather than `SIG_IGN` and completes synchronously before the
+export reserves or creates any staging object, so a signal delivered once the
+operation's staging file is visible is never discarded by an ignored
+disposition or lost in a libdispatch signal-source registration window; the
+reader never calls `dispatch_source_get_data`. Pipe setup checks every
+CLOEXEC/non-blocking `fcntl` result; a failure closes the pipe descriptors and
+leaves the monitor inactive, and a failed `sigaction` installation (or the
+opt-in failure hook) restores any already-installed dispositions, cancels the
+reader source, closes the pipe and leaves the original dispositions so
+`SIGINT`/`SIGTERM` are never swallowed or half-installed. Teardown (`finish`)
+has a single, explicit ownership transition: it waits for an in-flight reader
+handler on the serial queue, masks `SIGINT`/`SIGTERM` on the calling thread
+(`pthread_sigmask` is not process-wide), restores the previous dispositions
+process-wide so signals arriving from then on take their normal disposition
+(default signal death for the CLI, or a caller handler), atomically closes
+capture and waits for capture handlers invoked on any thread to finish writing
+their pipe byte before draining captured bytes (and any reader work merged
+around the transition) on the serial queue, cancels the reader source and
+waits on its completion group off the signal queue (guarded so `finish` never
+synchronously waits on its own queue), releases the pipe descriptors only after
+active handlers are quiescent, and records any signal left pending on the
+calling thread across the masked transition before unblocking. A late handler
+invocation that observes the closed capture state re-raises under the default
+disposition without touching the pipe. The reader block retains the operation
+state, so no handler work can touch expired storage. A signal delivered while
+the capture handlers are active is recorded and re-raised after teardown; a
+signal delivered after the disposition restoration terminates directly under
+the restored disposition; either way the process observes signal death and
+never reports a fake success.
+Test-build-only hooks (`-DMAD_TEST_HOOKS`; never compiled into Debug/Release
+production builds) can delay monitor start, handlers or teardown, inject
+handler-installation or pipe `fcntl` setup failure, or write an
+exclusive-create marker inside the test-owned temporary directory; the standard verification lane runs hook-free
+production tests (including teardown stress and hook-inertness/strings checks)
+and the opt-in instrumented build runs the injection suite through
+`CLI/Tests/run-instrumented-hook-tests.sh` (lifecycle and scratch-failure
+injections). The CLI removes only the operation-owned outer staging path and
+re-raises the observed signal (`MADCLIReraiseExportInterrupt`, preserving
 signal death status). If the publish rename already committed, the complete
 destination remains and the signal is still re-raised; a post-commit signal is
 never treated as a rollback; before the rename, staging is removed and the

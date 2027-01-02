@@ -94,6 +94,7 @@
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADStringUtilities.h>
 
@@ -284,7 +285,7 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 - (void)dealloc {
 	[_execution clearInstalledResult];
 	if (_ownedSessionCacheDirectory != nil) {
-		[[NSFileManager defaultManager] removeItemAtURL:_ownedSessionCacheDirectory error:NULL];
+		MADFileSystemRemoveItemAtPath(_ownedSessionCacheDirectory.path, NULL);
 	}
 	[RptqDataHelper cleanup];
 	_thumbnail = nil;
@@ -503,12 +504,10 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 
 - (nullable NSURL *)ensureOwnedSessionCacheDirectoryWithError:(NSError * _Nullable * _Nullable)error {
 	if (self.ownedSessionCacheDirectory != nil &&
-		[[NSFileManager defaultManager] fileExistsAtPath:self.ownedSessionCacheDirectory.path]) {
+		MADFileSystemPathExists(self.ownedSessionCacheDirectory.path, NULL)) {
 		return self.ownedSessionCacheDirectory;
 	}
-	NSURL *directory = [[MADURLFactory newURLLocalTemporaryDirectory]
-		URLByAppendingPathComponent:
-			[NSString stringWithFormat:@"mad-session-%@", NSUUID.UUID.UUIDString] isDirectory:YES];
+	NSURL *directory = [MADURLFactory newURLForSessionCacheDirectoryWithIdentifier:NSUUID.UUID.UUIDString];
 	NSError *createError = nil;
 	if (![MADPrivateStorage prepareManagedDirectoryAtURL:directory
 										 createIfMissing:YES
@@ -524,16 +523,15 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	NSURL *owned = self.ownedSessionCacheDirectory;
 	self.ownedSessionCacheDirectory = nil;
 	if (owned != nil) {
-		[[NSFileManager defaultManager] removeItemAtURL:owned error:NULL];
+		MADFileSystemRemoveItemAtPath(owned.path, NULL);
 	}
 }
 
 - (BOOL)prepareForRefreshWithError:(NSError * _Nullable * _Nullable)error {
 	@synchronized (self) {
-		NSFileManager *fileManager = [NSFileManager defaultManager];
 		NSURL *target = self.saveTargetURL ?: self.fileURL;
 		RptqStoreContext *context = self.storeContext;
-		BOOL fileExists = target != nil && [fileManager fileExistsAtPath:target.path];
+		BOOL fileExists = target != nil && MADFileSystemPathExists(target.path, NULL);
 		BOOL cleanSaved = target != nil && fileExists && !self.hasUnsavedChanges &&
 			(context == nil || !context.hasChanges);
 		if (cleanSaved) {
@@ -1101,16 +1099,14 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	if (thumbnailPath != nil &&
 		[MADPrivateStorage managedDirectoryIsPrivateAtURL:thumbnailURL.URLByDeletingLastPathComponent] &&
 		[MADPrivateStorage managedFileIsPrivateAtURL:thumbnailURL] &&
-		[[NSFileManager defaultManager] fileExistsAtPath:thumbnailPath]) {
-		imageData = [NSData dataWithContentsOfURL:thumbnailURL
-										  options:NSDataReadingUncached
-											error:NULL];
+		MADFileSystemPathExists(thumbnailPath, NULL)) {
+		imageData = MADFileSystemReadDataAtPath(thumbnailPath, NULL);
 	}
 	if (imageData != nil) {
 		self.extraInformation[@"thumbnail@2x.png"] = [UIImage imageWithData:imageData];
 	}
 
-	NSDictionary *metadata = [[NSDictionary alloc] initWithContentsOfURL:self.urlMetaPlaylist];
+	NSDictionary *metadata = MADFileSystemDictionaryWithContentsOfFile(self.urlMetaPlaylist.path);
 	NSString *generator = metadata[MADDocumentInfoKeyGenerator];
 	NSNumber *version = metadata[MADDocumentInfoKeyVersion];
 	self.extraInformation[MADDocumentInfoKeyGenerator] = generator ?: @"MAD Designer";
@@ -1149,7 +1145,7 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 // below is the save.
 static BOOL MADocumentURLsReferToSamePath(NSURL *left, NSURL *right) {
 	if (left == nil || right == nil) return NO;
-	return [left.path.stringByStandardizingPath isEqualToString: right.path.stringByStandardizingPath];
+	return MADFileSystemPathsEqual(left.path, right.path);
 }
 
 // UIDocument's fileURL is readonly and stays on the URL the document was opened
@@ -1301,7 +1297,6 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 - (BOOL)writeStoreAndArchiveToURL:(NSURL *)destinationURL
 				exclusiveCreation:(BOOL)exclusiveCreation
 							error:(NSError * __autoreleasing *)outError {
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *target = destinationURL ?: (self.saveTargetURL ?: self.fileURL);
 	if (target == nil) {
 		if (outError != nil) {
@@ -1312,7 +1307,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		}
 		return NO;
 	}
-	if (exclusiveCreation && [fileManager fileExistsAtPath:target.path]) {
+	if (exclusiveCreation && MADFileSystemPathExists(target.path, NULL)) {
 		if (outError != NULL) {
 			*outError = [NSError errorWithDomain:NSCocoaErrorDomain
 											code:NSFileWriteFileExistsError
@@ -1335,7 +1330,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		}
 		return NO;
 	}
-	NSString *previousDigest = (previousTarget != nil && [fileManager fileExistsAtPath:previousTarget.path])
+	NSString *previousDigest = (previousTarget != nil && MADFileSystemPathExists(previousTarget.path, NULL))
 		? MADPublicationFileSHA256(previousTarget) : nil;
 	// A composed document has an explicit root query.  Check the document row
 	// directly rather than through -activeDocumentModel, which asserts when the
@@ -1361,8 +1356,9 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	NSURL *archiveDestination = target;
 	NSURL *temporaryArchiveURL = nil;
 	if (exclusiveCreation) {
-		temporaryArchiveURL = [target.URLByDeletingLastPathComponent URLByAppendingPathComponent:
-			[NSString stringWithFormat:@".mad-create-%@.mad", NSUUID.UUID.UUIDString]];
+		temporaryArchiveURL = [MADURLFactory newStagingSiblingURLBesideURL:target
+																   purpose:MADStagingSiblingPurposeDocumentCreate
+																identifier:NSUUID.UUID.UUIDString];
 		archiveDestination = temporaryArchiveURL;
 	}
 	MADArchiveManager *archiveManager = [[MADArchiveManager alloc] initWithFileWrapperURL:self.urlGuts
@@ -1375,7 +1371,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	archiveManager.canonicalBarcode = [self.storeContext hasCanonicalBarcodeElements];
 	NSError *archiveError = nil;
 	if (![archiveManager archive:YES error:&archiveError]) {
-		if (temporaryArchiveURL != nil) [fileManager removeItemAtURL:temporaryArchiveURL error:NULL];
+		if (temporaryArchiveURL != nil) MADFileSystemRemoveItemAtPath(temporaryArchiveURL.path, NULL);
 		if (outError != nil) {
 			*outError = archiveError ?: [NSError errorWithDomain: NSStringFromClass([self class])
 															code: 21
@@ -1387,7 +1383,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 	if (exclusiveCreation) {
 		NSError *publishError = nil;
 		if (!MADocumentPublishArchiveExclusively(temporaryArchiveURL, target, &publishError)) {
-			[fileManager removeItemAtURL:temporaryArchiveURL error:NULL];
+			MADFileSystemRemoveItemAtPath(temporaryArchiveURL.path, NULL);
 			if (outError != NULL) *outError = publishError;
 			return NO;
 		}
@@ -1476,7 +1472,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 
 	NSDictionary<NSString *, id> *metadata = @{ MADDocumentInfoKeyVersion: version,
 												MADDocumentInfoKeyGenerator: generator };
-	if (![metadata writeToURL: self.urlMetaPlaylist atomically:NO]) {
+	if (!MADFileSystemWriteDictionaryToFile(metadata, self.urlMetaPlaylist.path)) {
 		os_log_error(GetMadLog(), "Write to %@ failed", self.urlMetaPlaylist);
 	}
 }
@@ -1495,9 +1491,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		if (thumbnailURL != nil &&
 			[MADPrivateStorage managedDirectoryIsPrivateAtURL:thumbnailURL.URLByDeletingLastPathComponent] &&
 			[MADPrivateStorage managedFileIsPrivateAtURL:thumbnailURL]) {
-			NSData *imageData = [NSData dataWithContentsOfURL:thumbnailURL
-													  options:NSDataReadingUncached
-														error:NULL];
+			NSData *imageData = MADFileSystemReadDataAtPath(thumbnailURL.path, NULL);
 			if (imageData != nil) thumbnail = [UIImage imageWithData:imageData];
 		}
 	}

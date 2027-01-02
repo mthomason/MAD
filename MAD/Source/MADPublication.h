@@ -30,6 +30,8 @@
 
 #import <Foundation/Foundation.h>
 
+@class MADFileSystemOwnedFile;
+
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const MADPublicationErrorDomain;
@@ -169,6 +171,21 @@ FOUNDATION_EXPORT BOOL MADPublicationSyncParentDirectory(NSString *path);
 /// `.mad-export-<uuid>-<pid>-<startToken>.part` (legacy `.mad-export-<uuid>.part`
 /// names are left untouched).
 FOUNDATION_EXPORT NSString *MADPublicationNewExportStagingFileName(void);
+
+/// Reserves an empty, uniquely named export staging sibling in `directory`
+/// with exclusive creation and retry on collision, after reclaiming stale
+/// staging files owned by dead processes.  Returns nil when no staging file
+/// can be created.
+FOUNDATION_EXPORT NSURL * _Nullable MADPublicationReserveExportStagingURLInDirectory(NSURL * _Nullable directory);
+
+/// Like +ReserveExportStagingURLInDirectory: but returns an owned single-file
+/// reservation with a retained handle/descriptor so failure cleanup removes
+/// only this reservation's staging object and never an intervening
+/// replacement at the pathname.  The caller writes through the export
+/// pipeline to `file.path`, then either republishes it (closing/reopening the
+/// produced output as an owned file) or removes this reservation on failure.
+FOUNDATION_EXPORT MADFileSystemOwnedFile * _Nullable MADPublicationReserveExportStagingFileInDirectory(NSURL * _Nullable directory,
+																									   NSError * _Nullable __autoreleasing * _Nullable error);
 
 /// Removes stale `.mad-export-*-<pid>-<startToken>.part` files in `directory`
 /// owned by a dead or reused process.  Foreign files and legacy untagged

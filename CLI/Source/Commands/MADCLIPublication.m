@@ -10,6 +10,7 @@
 #endif
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <MAD/MADQLError.h>
 #import <MAD/MADRefreshTelemetry.h>
@@ -44,17 +45,13 @@
 BOOL MADCLIPathIsSameFile(NSString *left, NSString *right) {
 	if (left.length == 0 || right.length == 0) return NO;
 #if defined(_WIN32)
-	const char *leftUTF8 = left.UTF8String;
-	const char *rightUTF8 = right.UTF8String;
-	if (leftUTF8 == NULL || rightUTF8 == NULL) return NO;
-	int leftLength = MultiByteToWideChar(CP_UTF8, 0, leftUTF8, -1, NULL, 0);
-	int rightLength = MultiByteToWideChar(CP_UTF8, 0, rightUTF8, -1, NULL, 0);
-	if (leftLength <= 0 || rightLength <= 0) return NO;
-	wchar_t *leftWide = calloc((size_t)leftLength, sizeof(wchar_t));
-	wchar_t *rightWide = calloc((size_t)rightLength, sizeof(wchar_t));
-	if (leftWide == NULL || rightWide == NULL) { free(leftWide); free(rightWide); return NO; }
-	MultiByteToWideChar(CP_UTF8, 0, leftUTF8, -1, leftWide, leftLength);
-	MultiByteToWideChar(CP_UTF8, 0, rightUTF8, -1, rightWide, rightLength);
+	wchar_t *leftWide = MADWinLongPathCopy(left);
+	wchar_t *rightWide = MADWinLongPathCopy(right);
+	if (leftWide == NULL || rightWide == NULL) {
+		free(leftWide);
+		free(rightWide);
+		return NO;
+	}
 	// Open the target of a symbolic link: FILE_FLAG_OPEN_REPARSE_POINT would
 	// identify the link itself, so a link to the document would look unrelated.
 	HANDLE leftHandle = CreateFileW(leftWide, FILE_READ_ATTRIBUTES,
@@ -170,7 +167,7 @@ BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError
 	// A directory is a knowable failure, and on Windows the underlying atomic
 	// write would replace an empty one with a regular file instead of failing.
 	BOOL isDirectory = NO;
-	if ([[NSFileManager defaultManager] fileExistsAtPath: outPath isDirectory: &isDirectory] && isDirectory) {
+	if (MADFileSystemPathExists(outPath, &isDirectory) && isDirectory) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 										   @"export needs a file path; the destination is a directory.",
 										   @"output", nil, nil);
@@ -188,12 +185,11 @@ BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError
 		return NO;
 	}
 	if (!MADCLIDestinationPathComponentsAreValid(outPath, error)) return NO;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	NSDictionary *destinationAttributes = [fileManager attributesOfItemAtPath: outPath error: NULL];
+	NSDictionary *destinationAttributes = MADFileSystemAttributesAtPath(outPath);
 	if (destinationAttributes != nil) {
 		if ([destinationAttributes[NSFileImmutable] boolValue]
 #if defined(_WIN32)
-			|| ![fileManager isWritableFileAtPath: outPath]
+			|| !MADFileSystemPathIsWritable(outPath)
 #endif
 			) {
 			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
@@ -210,27 +206,29 @@ BOOL MADCLIPreflightExportDestination(NSURL *outURL, NSURL *documentURL, NSError
 	if (directory.length == 0) directory = @"/";
 	NSString *ancestor = directory;
 	BOOL ancestorIsDirectory = NO;
-	while (ancestor.length > 0 && ![fileManager fileExistsAtPath: ancestor]) {
+	while (ancestor.length > 0 && !MADFileSystemPathExists(ancestor, NULL)) {
 		NSString *parent = ancestor.stringByDeletingLastPathComponent;
 		if (parent.length == 0 || [parent isEqualToString: ancestor]) break;
 		ancestor = parent;
 	}
 	if (ancestor.length == 0 ||
-		![fileManager fileExistsAtPath: ancestor isDirectory: &ancestorIsDirectory] ||
+		!MADFileSystemPathExists(ancestor, &ancestorIsDirectory) ||
 		!ancestorIsDirectory) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 										   [NSString stringWithFormat: @"The destination directory '%@' cannot be created.",
 											directory], @"output", nil, nil);
 		return NO;
 	}
-	NSURL *probe = [[NSURL fileURLWithPath: ancestor isDirectory: YES] URLByAppendingPathComponent:
-					 [NSString stringWithFormat: @".mad-export-probe-%@", NSUUID.UUID.UUIDString]];
+	NSURL *probe = [MADURLFactory newStagingSiblingURLBesideURL:
+					[[NSURL fileURLWithPath: ancestor isDirectory: YES] URLByAppendingPathComponent:@"probe" isDirectory:NO]
+																   purpose:MADStagingSiblingPurposeExportProbe
+																identifier:NSUUID.UUID.UUIDString];
 	NSError *probeError = nil;
-	if (![[NSData data] writeToURL: probe options: NSDataWritingAtomic error: &probeError]) {
+	if (probe == nil || !MADFileSystemCreateEmptyFileAtPath(probe.path)) {
 		if (error) *error = probeError;
 		return NO;
 	}
-	[fileManager removeItemAtURL: probe error: NULL];
+	MADFileSystemRemoveItemAtPath(probe.path, NULL);
 	return YES;
 }
 
@@ -268,9 +266,8 @@ static BOOL MADCLIRestoreData(NSURL *url, NSData *data, BOOL existed, NSError **
 		}
 		return [MADPrivateStorage writePrivateData: data toURL: url error: error];
 	}
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	if ([fileManager fileExistsAtPath: url.path]) {
-		if (![fileManager removeItemAtURL: url error: error]) return NO;
+	if (MADFileSystemPathExists(url.path, NULL)) {
+		if (!MADFileSystemRemoveItemAtPath(url.path, error)) return NO;
 	}
 	if (error) *error = nil;
 	return YES;
@@ -279,7 +276,7 @@ static BOOL MADCLIRestoreData(NSURL *url, NSData *data, BOOL existed, NSError **
 static BOOL MADCLISnapshotFile(NSString *path, BOOL *existed, NSData **data, NSError **error) {
 	if (existed) *existed = NO;
 	if (data) *data = nil;
-	BOOL present = [[NSFileManager defaultManager] fileExistsAtPath: path];
+	BOOL present = MADFileSystemPathExists(path, NULL);
 	if (existed) *existed = present;
 	if (!present) return YES;
 	if (![MADPrivateStorage prepareManagedFileAtURL: [NSURL fileURLWithPath: path]
@@ -287,7 +284,7 @@ static BOOL MADCLISnapshotFile(NSString *path, BOOL *existed, NSData **data, NSE
 											   error: error]) {
 		return NO;
 	}
-	NSData *loaded = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: path] options: 0 error: error];
+	NSData *loaded = MADFileSystemReadDataAtPath(path, error);
 	if (loaded == nil) return NO;
 	if (data) *data = loaded;
 	return YES;
@@ -299,11 +296,11 @@ static void MADCLIProtectManifestFiles(NSDictionary *manifest, NSMutableSet<NSSt
 		if (![entry isKindOfClass: [NSDictionary class]]) return;
 		NSString *generation = [entry[@"generation"] isKindOfClass: [NSString class]] ? entry[@"generation"] : nil;
 		if (generation.length > 0 && [generation rangeOfString: @"/"].location == NSNotFound) {
-			[protected addObject: [generation stringByAppendingPathExtension: @"maddb"]];
-			[protected addObject: [generation stringByAppendingPathExtension: @"mdcache"]];
-			[protected addObject: [generation stringByAppendingString: @".telemetry.json"]];
-			for (NSString *suffix in @[@".maddb-journal", @".maddb-wal", @".maddb-shm"]) {
-				[protected addObject: [generation stringByAppendingString: suffix]];
+			[protected addObject: [MADURLFactory resultRowFileNameWithGeneration:generation]];
+			[protected addObject: [MADURLFactory resultColumnMapFileNameWithGeneration:generation]];
+			[protected addObject: [MADURLFactory resultTelemetryFileNameWithGeneration:generation]];
+			for (NSString *name in [MADURLFactory resultDatabaseSidecarFileNamesWithGeneration:generation]) {
+				[protected addObject: name];
 			}
 		}
 		for (NSString *key in @[@"rowFile", @"columnMapFile"]) {
@@ -350,37 +347,33 @@ static NSSet<NSString *> *MADCLIProtectedPublicationNames(NSURL *stableURL,
 }
 
 static BOOL MADCLIPathIsRegularFile(NSString *path) {
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: path error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(path);
 	return attributes != nil && [attributes[NSFileType] isEqualToString: NSFileTypeRegular];
 }
 
 static void MADCLIRemoveAttemptedGenerationFiles(NSURL *cacheDirectory,
 												  NSArray<NSString *> *generations,
 												  NSSet<NSString *> *protectedNames) {
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (NSString *generation in generations) {
 		if (generation.length == 0 || [generation rangeOfString: @"/"].location != NSNotFound) continue;
-		NSString *mapName = [generation stringByAppendingPathExtension: @"mdcache"];
+		NSString *mapName = [MADURLFactory resultColumnMapFileNameWithGeneration:generation];
 		if (![protectedNames containsObject: mapName]) {
 			NSString *mapPath = [cacheDirectory.path stringByAppendingPathComponent: mapName];
 			if (MADCLIPathIsRegularFile(mapPath)) {
-				if (![fileManager removeItemAtPath: mapPath error: NULL] &&
-					[fileManager fileExistsAtPath: mapPath]) {
+				if (!MADFileSystemRemoveItemAtPath(mapPath, NULL) &&
+					MADFileSystemPathExists(mapPath, NULL)) {
 					continue;
 				}
 			}
 		}
-		NSArray<NSString *> *names = @[
-			[generation stringByAppendingString: @".maddb-journal"],
-			[generation stringByAppendingString: @".maddb-wal"],
-			[generation stringByAppendingString: @".maddb-shm"],
-			[generation stringByAppendingPathExtension: @"maddb"],
-			[generation stringByAppendingString: @".telemetry.json"],
-		];
+		NSMutableArray<NSString *> *names = [NSMutableArray arrayWithArray:
+			[MADURLFactory resultDatabaseSidecarFileNamesWithGeneration:generation]];
+		[names addObject:[MADURLFactory resultRowFileNameWithGeneration:generation]];
+		[names addObject:[MADURLFactory resultTelemetryFileNameWithGeneration:generation]];
 		for (NSString *name in names) {
 			if ([protectedNames containsObject: name]) continue;
 			NSString *path = [cacheDirectory.path stringByAppendingPathComponent: name];
-			if (MADCLIPathIsRegularFile(path)) [fileManager removeItemAtPath: path error: NULL];
+			if (MADCLIPathIsRegularFile(path)) MADFileSystemRemoveItemAtPath(path, NULL);
 		}
 	}
 }
@@ -411,7 +404,7 @@ static NSObject *MADCLISessionLock;
 static void MADCLICleanupSessionCaches(void) {
 	@synchronized (MADCLISessionLock) {
 		for (NSString *path in MADCLISessionCleanupPaths) {
-			[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+			MADFileSystemRemoveItemAtPath(path, NULL);
 		}
 		[MADCLISessionCleanupPaths removeAllObjects];
 	}
@@ -436,9 +429,7 @@ NSURL *MADCLICreateSessionCache(id<MADDocumentDataProtocol> document, NSError **
 			MADQLDiagnosticCodeErrorKey: @"E_UNSUPPORTED" }];
 		return nil;
 	}
-	NSString *name = [NSString stringWithFormat: @"mad-session-%@", NSUUID.UUID.UUIDString];
-	NSURL *directory = [[MADURLFactory newURLLocalTemporaryDirectory] URLByAppendingPathComponent: name
-																				isDirectory: YES];
+	NSURL *directory = [MADURLFactory newURLForSessionCacheDirectoryWithIdentifier:NSUUID.UUID.UUIDString];
 	if (![MADPrivateStorage prepareManagedDirectoryAtURL: directory
 										 createIfMissing: YES
 												   error: error]) {
@@ -451,9 +442,8 @@ NSURL *MADCLICreateSessionCache(id<MADDocumentDataProtocol> document, NSError **
 
 BOOL MADCLIRemoveSessionCache(NSURL *directory) {
 	if (directory == nil) return YES;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	[fileManager removeItemAtURL: directory error: NULL];
-	BOOL removed = ![[NSFileManager defaultManager] fileExistsAtPath: directory.path];
+	MADFileSystemRemoveItemAtPath(directory.path, NULL);
+	BOOL removed = !MADFileSystemPathExists(directory.path, NULL);
 	if (removed) {
 		@synchronized (MADCLISessionLock) {
 			[MADCLISessionCleanupPaths removeObject: directory.path];
@@ -533,21 +523,20 @@ static BOOL MADCLIStageExistingResultFiles(MADDataResult *result,
 		return NO;
 	}
 	[MADDatabaseSqlite3 checkpointStoreAtURL: sourceRow];
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *destinationRow = [cacheDirectory URLByAppendingPathComponent:
-		[result.identifier stringByAppendingPathExtension: @"maddb"]];
+		[MADURLFactory resultRowFileNameWithGeneration:result.identifier]];
 	NSURL *destinationMap = [cacheDirectory URLByAppendingPathComponent:
-		[result.identifier stringByAppendingPathExtension: @"mdcache"]];
+		[MADURLFactory resultColumnMapFileNameWithGeneration:result.identifier]];
 	if (!MADCLICopyPublicationDatabaseAtomically(sourceRow, destinationRow, error)) return NO;
 	if (!MADCLICopyPublicationFileAtomically(sourceMap, destinationMap, error)) return NO;
-	NSString *sidecarName = [result.identifier stringByAppendingString: @".telemetry.json"];
+	NSString *sidecarName = [MADURLFactory resultTelemetryFileNameWithGeneration:result.identifier];
 	NSURL *sourceSidecar = [sourceMap.URLByDeletingLastPathComponent URLByAppendingPathComponent: sidecarName];
 	NSURL *destinationSidecar = [cacheDirectory URLByAppendingPathComponent: sidecarName];
-	if ([fileManager fileExistsAtPath: sourceSidecar.path]) {
+	if (MADFileSystemPathExists(sourceSidecar.path, NULL)) {
 		if (!MADCLICopyPublicationFileAtomically(sourceSidecar, destinationSidecar, error)) return NO;
 	}
-	if (![fileManager fileExistsAtPath: destinationRow.path] ||
-		![fileManager fileExistsAtPath: destinationMap.path]) {
+	if (!MADFileSystemPathExists(destinationRow.path, NULL) ||
+		!MADFileSystemPathExists(destinationMap.path, NULL)) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
 										   @"The staged publication files are missing.",
 										   @"refresh", nil, nil);
@@ -560,7 +549,7 @@ static BOOL MADCLIStageExistingResultFiles(MADDataResult *result,
 										   @"refresh", nil, nil);
 		return NO;
 	}
-	if ([fileManager fileExistsAtPath: destinationSidecar.path] &&
+	if (MADFileSystemPathExists(destinationSidecar.path, NULL) &&
 		!MADCLISyncPublicationPath(destinationSidecar.path, NO)) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
 										   @"The staged publication telemetry could not be flushed.",
@@ -602,7 +591,7 @@ static BOOL MADCLIWriteStableMapForPromotedGeneration(MADDataResult *root,
 										   @"refresh", nil, nil);
 		return NO;
 	}
-	NSData *data = [NSData dataWithContentsOfURL: stagedMap options: 0 error: error];
+	NSData *data = MADFileSystemReadDataAtPath(stagedMap.path, error);
 	if (data == nil) return NO;
 	if (![MADPrivateStorage writePrivateData: data toURL: stableURL error: error]) return NO;
 	if (!MADCLISyncPublicationPath(stableURL.path, NO)) {
@@ -651,8 +640,8 @@ BOOL MADCLIPublishExistingResultWithReceiptWithParameters(id<MADDocumentDataProt
 		return NO;
 	}
 	NSURL *cacheDirectory = [stableURL URLByDeletingLastPathComponent];
-	NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent: @"generation.json"];
-	NSURL *markerURL = [cacheDirectory URLByAppendingPathComponent: @"publication-format.json"];
+	NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent: [MADURLFactory publicationManifestFileName]];
+	NSURL *markerURL = [cacheDirectory URLByAppendingPathComponent: [MADURLFactory publicationFormatFileName]];
 	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
 										 createIfMissing: YES
 												   error: error]) {
@@ -816,7 +805,7 @@ BOOL MADCLIPublishExistingResultWithReceiptWithParameters(id<MADDocumentDataProt
 			return NO;
 		}
 		NSDictionary *currentManifest = nil;
-		NSData *manifestData = [NSData dataWithContentsOfURL: manifestURL options: 0 error: NULL];
+		NSData *manifestData = MADFileSystemReadDataAtPath(manifestURL.path, NULL);
 		if (manifestData.length > 0) {
 			id parsed = nil;
 			@try {

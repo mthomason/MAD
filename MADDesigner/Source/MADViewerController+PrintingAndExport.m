@@ -11,6 +11,8 @@
 #endif
 
 #import "MADViewerController+PrintingAndExport.h"
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 @interface MADViewerController (PrintingAndExportPrivate)
 - (void)reportPrintFailureWithError:(nullable NSError *)error renderer:(nullable MADPrintPageRenderer *)renderer;
@@ -54,10 +56,10 @@
 }
 
 - (void)documentInteractionControllerDidEndPreview:(UIDocumentInteractionController * __unused)controller {
-	NSURL *temporaryFile = [[NSURL fileURLWithPath: NSTemporaryDirectory()] URLByAppendingPathComponent:@"preview.pdf"];
+	NSURL *temporaryFile = [MADURLFactory newURLForPDFPreviewFile];
+	if (temporaryFile == nil) return;
 	NSError *error = nil;
-	BOOL success = [[NSFileManager defaultManager] removeItemAtURL:temporaryFile
-															 error:&error];
+	BOOL success = MADFileSystemRemoveItemAtPath(temporaryFile.path, &error);
 	if (!success && error != nil) {
 		os_log_error(GetDesignerLog(), "Error: %@", error);
 	}
@@ -165,9 +167,7 @@
 }
 
 - (MADActivityItemProviderPdf *)activityItemProviderPdf {
-	NSString *temporaryDirectoryPath = NSTemporaryDirectory();
-	NSURL *temporaryDirectory = [NSURL fileURLWithPath: temporaryDirectoryPath];
-	NSURL *urlEmpty = [temporaryDirectory URLByAppendingPathComponent:@"preview.pdf"];
+	NSURL *urlEmpty = [MADURLFactory newURLForPDFPreviewFile];
 	MADActivityItemProviderPdf *activityItemProviderPdf = [[MADActivityItemProviderPdf alloc] initWithPlaceholderItem:urlEmpty];
 	activityItemProviderPdf.document = self.document;
 	return activityItemProviderPdf;

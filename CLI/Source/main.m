@@ -7,6 +7,7 @@
 
 #import <Foundation/Foundation.h>
 #import "MADCLIParser.h"
+#import "Output/MADCLIRowOutput.h"
 #if defined(MAD_AGGREGATE_DIAGNOSTICS) && MAD_AGGREGATE_DIAGNOSTICS
 #import <MADFoundation/MADAggregateDiagnostics.h>
 #endif

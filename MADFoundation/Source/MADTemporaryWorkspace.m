@@ -7,6 +7,7 @@
 
 #import "MADTemporaryWorkspace.h"
 #import "MADURLFactory.h"
+#import "MADFileSystemPath.h"
 
 #import <Foundation/NSFileManager.h>
 #import <Foundation/NSURL.h>
@@ -70,23 +71,7 @@ typedef struct {
 }
 
 + (NSString *)sanitizedPurpose:(NSString *)purpose {
-	NSString *lower = purpose.lowercaseString ?: @"";
-	NSMutableString *clean = [NSMutableString stringWithCapacity:MIN(lower.length, (NSUInteger)24)];
-	NSCharacterSet *digits = [NSCharacterSet decimalDigitCharacterSet];
-	for (NSUInteger i = 0; i < lower.length && clean.length < 24; i++) {
-		unichar c = [lower characterAtIndex:i];
-		if ((c >= 'a' && c <= 'z') || [digits characterIsMember:c]) {
-			[clean appendFormat:@"%C", c];
-		} else if (c == '-' || c == '_' || c == ' ') {
-			if (clean.length > 0 && [clean characterAtIndex:clean.length - 1] != '-') {
-				[clean appendString:@"-"];
-			}
-		}
-	}
-	while (clean.length > 0 && [clean characterAtIndex:clean.length - 1] == '-') {
-		[clean deleteCharactersInRange:NSMakeRange(clean.length - 1, 1)];
-	}
-	return clean.length > 0 ? clean : @"workspace";
+	return [MADURLFactory sanitizedTemporaryPurpose:purpose];
 }
 
 + (nullable instancetype)workspaceWithPurpose:(NSString *)purpose
@@ -102,15 +87,14 @@ typedef struct {
 			@"The platform temporary directory is unavailable.", nil);
 		return nil;
 	}
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	BOOL rootIsDirectory = NO;
-	if (![fileManager fileExistsAtPath:root.path isDirectory:&rootIsDirectory]) {
+	if (!MADFileSystemPathExists(root.path, &rootIsDirectory)) {
 		NSError *createError = nil;
 #if defined(_WIN32)
-		BOOL created = [fileManager createDirectoryAtPath:root.path withIntermediateDirectories:YES attributes:nil error:&createError];
+		BOOL created = MADFileSystemCreateDirectoryAtPath(root.path, YES, nil, &createError);
 #else
-		BOOL created = [fileManager createDirectoryAtPath:root.path withIntermediateDirectories:YES
-											  attributes:@{ NSFilePosixPermissions: @0700 } error:&createError];
+		BOOL created = MADFileSystemCreateDirectoryAtPath(root.path, YES,
+														  @{ NSFilePosixPermissions: @0700 }, &createError);
 #endif
 		if (!created) {
 			if (error) *error = MADWorkspaceError(MADTemporaryWorkspaceErrorTemporaryRootUnavailable,
@@ -126,8 +110,9 @@ typedef struct {
 	}
 	NSString *cleanPurpose = [self sanitizedPurpose:purpose];
 	for (int attempt = 0; attempt < 32; attempt++) {
-		NSString *name = [NSString stringWithFormat:@"mad-%@-%@", cleanPurpose, NSUUID.UUID.UUIDString.lowercaseString];
-		NSURL *url = [root URLByAppendingPathComponent:name isDirectory:YES];
+		NSURL *url = [MADURLFactory newURLForTemporaryDirectoryWithPurpose:cleanPurpose
+																identifier:NSUUID.UUID.UUIDString.lowercaseString];
+		if (url == nil) break;
 		MADWorkspaceIdentity identity;
 		memset(&identity, 0, sizeof(identity));
 		if ([self createPrivateDirectoryAtURL:url identity:&identity error:NULL]) {
@@ -377,7 +362,7 @@ typedef struct {
 		return NO;
 	}
 #if defined(_WIN32)
-	if ([[NSFileManager defaultManager] fileExistsAtPath:_URL.path]) {
+	if (MADFileSystemPathExists(_URL.path, NULL)) {
 		if (error) *error = MADWorkspaceError(MADTemporaryWorkspaceErrorNotOwned,
 			@"The workspace path now names a different object; it was not adopted.", nil);
 		return NO;
@@ -403,12 +388,8 @@ typedef struct {
 			@"The workspace is not the directory this owner acquired.", nil);
 		return NO;
 	}
-	NSFileManager *manager = [NSFileManager defaultManager];
 	NSError *listError = nil;
-	NSArray<NSURL *> *children = [manager contentsOfDirectoryAtURL:_URL
-										   includingPropertiesForKeys:nil
-															  options:0
-																error:&listError];
+	NSArray<NSURL *> *children = MADFileSystemContentsOfDirectoryAtURL(_URL, &listError);
 	if (children == nil) {
 		if (error) *error = MADWorkspaceError(MADTemporaryWorkspaceErrorIO,
 			@"The workspace contents could not be listed.", listError);
@@ -416,7 +397,7 @@ typedef struct {
 	}
 	for (NSURL *child in children) {
 		NSError *removeError = nil;
-		if (![manager removeItemAtURL:child error:&removeError]) {
+		if (!MADFileSystemRemoveItemAtPath(child.path, &removeError)) {
 			if (error) *error = MADWorkspaceError(MADTemporaryWorkspaceErrorIO,
 				@"A workspace item could not be removed.", removeError);
 			return NO;
@@ -513,7 +494,7 @@ typedef struct {
 		return NO;
 	}
 	NSError *removeError = nil;
-	if (![[NSFileManager defaultManager] removeItemAtURL:_URL error:&removeError]) {
+	if (!MADFileSystemRemoveItemAtPath(_URL.path, &removeError)) {
 		if (error) *error = MADWorkspaceError(MADTemporaryWorkspaceErrorIO,
 			@"The workspace could not be removed.", removeError);
 		return NO;

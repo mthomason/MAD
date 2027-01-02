@@ -18,6 +18,7 @@
 #import <MAD/MADDocumentRenderProtocol.h>
 #import <MAD/RptqQuery.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MAD/RptqQuery+Extras.h>
 
 #import "MADReportExportSource.h"
@@ -72,16 +73,8 @@ static const NSUInteger MADReportExporterHTMLFlowSinkFlushThreshold = 262144;
 // data behind in the temporary directory.
 static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 #if defined(_WIN32)
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) return NULL;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	wchar_t *wide = MADWinLongPathCopy(path);
 	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
-		free(wide);
-		return NULL;
-	}
 	int fd = _wopen(wide, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY | _O_TEMPORARY,
 					_S_IREAD | _S_IWRITE);
 	FILE *file = fd >= 0 ? _fdopen(fd, "w+b") : NULL;
@@ -135,9 +128,10 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 	FILE *file = self.spool;
 	self.spool = NULL;
 	if (file != NULL) fclose(file);
-	NSString *path = self.spoolPath;
+	// POSIX unlinked the private spool at creation and Windows uses
+	// O_TEMPORARY (delete on close); never pathname-delete a possibly
+	// replaced object at the spool's old pathname.
 	self.spoolPath = nil;
-	if (path.length > 0) [[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
 }
 
 - (void)flushChunk {
@@ -320,11 +314,9 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 	self.styleClassNames = [[NSMutableDictionary alloc] init];
 	self.styleRules = [[NSMutableArray alloc] init];
 
-	NSString *temporaryDirectory = [MADURLFactory newURLLocalTemporaryDirectory].path;
-	NSString *spoolPath = temporaryDirectory.length > 0
-		? [temporaryDirectory stringByAppendingPathComponent:
-			[NSString stringWithFormat: @"mad-html-flow-%@.spool", NSUUID.UUID.UUIDString.lowercaseString]]
-		: nil;
+	NSString *spoolPath = [MADURLFactory newURLForTemporaryFileWithPurpose:@"html-flow"
+																 identifier:NSUUID.UUID.UUIDString.lowercaseString
+															  pathExtension:@"spool"].path;
 	FILE *spoolFile = spoolPath.length > 0 ? MADReportExporterHTMLFlowOpenSpool(spoolPath) : NULL;
 	if (spoolFile == NULL) {
 		[builder restoreDocumentRenderState];
@@ -449,7 +441,7 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 			[body closeSpool];
 		} else if (spoolFile != NULL) {
 			fclose(spoolFile);
-			if (spoolPath.length > 0) [[NSFileManager defaultManager] removeItemAtPath: spoolPath error: NULL];
+			spoolPath = nil;
 		}
 		[builder restoreDocumentRenderState];
 		@throw;

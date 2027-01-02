@@ -20,6 +20,8 @@
 
 #import <MADAPI/MADQuery.h>
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADAggregateDiagnostics.h>
 #import <MADFoundation/NSString+Comparison.h>
 #import <MADFoundation/madlog.h>
@@ -741,11 +743,10 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 		self.resultPinnedExplicitly = YES;
 		return;
 	}
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (NSURL *url in @[ rowURL ?: [NSNull null], mapURL ?: [NSNull null] ]) {
 		if (![url isKindOfClass: [NSURL class]]) continue;
 		BOOL isDirectory = NO;
-		if (![fileManager fileExistsAtPath: ((NSURL *)url).path isDirectory: &isDirectory] || isDirectory) {
+		if (!MADFileSystemPathExists(((NSURL *)url).path, &isDirectory) || isDirectory) {
 			[pin releasePin];
 			self.resultPinnedExplicitly = YES;
 			return;
@@ -1701,7 +1702,7 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 - (BOOL)cacheExist {
 	if (_verifiedRenderBinding != nil) return YES;
 	NSString *path = self.document.urlDataTableCache.path;
-	return [[NSFileManager defaultManager] fileExistsAtPath: path];
+	return MADFileSystemPathExists(path, NULL);
 }
 
 - (NSDictionary *)dataForRow:(NSUInteger)rowID {

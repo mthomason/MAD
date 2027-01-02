@@ -28,6 +28,7 @@
 #import <MADAPI/MADDatabaseSQLProtocol.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataTableVirtual.h>
@@ -53,8 +54,8 @@ static BOOL MADQLSQLiteResultIsInterrupt(int result) {
 static void MADQLRemoveWorkspacePath(NSString *path) {
 	if (path.length == 0) return;
 	NSError *removeError = nil;
-	if (![[NSFileManager defaultManager] removeItemAtPath: path error: &removeError] &&
-		[[NSFileManager defaultManager] fileExistsAtPath: path]) {
+	if (!MADFileSystemRemoveItemAtPath(path, &removeError) &&
+		MADFileSystemPathExists(path, NULL)) {
 		NSLog(@"MADQL workspace cleanup could not remove a temporary item: %@",
 			  removeError.localizedDescription ?: @"unknown error");
 	}
@@ -4301,11 +4302,8 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 #pragma mark - Local workspace
 
 - (BOOL)openLocalDatabaseWithError:(NSError **)error {
-	NSString *temporaryRoot = [MADURLFactory newURLLocalTemporaryDirectory].path;
-	_temporaryDirectory = temporaryRoot.length > 0
-		? [temporaryRoot stringByAppendingPathComponent:
-		   [NSString stringWithFormat: @"mad-run-%@", NSUUID.UUID.UUIDString]]
-		: nil;
+	_temporaryDirectory = [MADURLFactory newURLForTemporaryDirectoryWithPurpose:@"run"
+																	   identifier:NSUUID.UUID.UUIDString].path;
 	if (_temporaryDirectory.length == 0) {
 		if (error) {
 			*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
@@ -4327,7 +4325,7 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 		}
 		return NO;
 	}
-	_temporaryDatabasePath = [_temporaryDirectory stringByAppendingPathComponent: @"rows.sqlite3"];
+	_temporaryDatabasePath = [_temporaryDirectory stringByAppendingPathComponent: [MADURLFactory temporaryWorkspaceDatabaseFileName]];
 	if (![MADPrivateStorage prepareManagedFileAtURL: [NSURL fileURLWithPath: _temporaryDatabasePath]
 									 createIfMissing: YES
 											   error: &createError]) {
@@ -4340,7 +4338,7 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 		return NO;
 	}
 	int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
-	if (sqlite3_open_v2(_temporaryDatabasePath.UTF8String, &_sqlite, flags, NULL) != SQLITE_OK) {
+	if (sqlite3_open_v2(MADFileSystemSQLitePath(_temporaryDatabasePath), &_sqlite, flags, NULL) != SQLITE_OK) {
 		if (error) {
 			*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
 									@"Could not open the local workspace.", @"execute", nil, nil, nil);

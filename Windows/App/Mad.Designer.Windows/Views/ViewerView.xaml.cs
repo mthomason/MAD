@@ -18,7 +18,6 @@ namespace Mad.Designer.Windows.Views;
 /// is created on Load rather than in XAML so the control materialises headlessly for tests.</summary>
 public partial class ViewerView : UserControl
 {
-    private static readonly string PreviewFolder = Path.Combine(Path.GetTempPath(), "mad-viewer");
 
     private WebView2? _browser;
     private ViewerViewModel? _viewer;
@@ -84,9 +83,7 @@ public partial class ViewerView : UserControl
     {
         if (_browser != null || _viewer is not { HasDocument: true }) return;
 
-        string dataFolder = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "MADDesigner", "WebView2");
+        string dataFolder = MadStoragePaths.WebViewDataDirectory();
         Directory.CreateDirectory(dataFolder);
 
         CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(userDataFolder: dataFolder);
@@ -189,8 +186,8 @@ public partial class ViewerView : UserControl
             return;
         }
 
-        Directory.CreateDirectory(PreviewFolder);
-        string file = Path.Combine(PreviewFolder, $"preview-{Guid.NewGuid():N}.html");
+        Directory.CreateDirectory(MadStoragePaths.PreviewDirectory);
+        string file = MadStoragePaths.NewPreviewHtmlFile();
         File.WriteAllText(file, html);
 
         string? previous = _previewFile;

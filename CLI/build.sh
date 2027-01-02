@@ -111,6 +111,7 @@ compile_tool() {
 		-I "${SCRIPT_DIR}/Source" \
 		-I "${SCRIPT_DIR}/Source/Core" \
 		-I "${SCRIPT_DIR}/Source/Commands" \
+		-I "${SCRIPT_DIR}/Source/Authoring" \
 		-I "${SCRIPT_DIR}/Source/Output" \
 		-I "${SCRIPT_DIR}/Source/Credentials" \
 		-I "${REPO_ROOT}/MAD/Source" \
@@ -174,6 +175,7 @@ compile_fixture_maker() {
 		-I "${SCRIPT_DIR}/Source" \
 		-I "${SCRIPT_DIR}/Source/Core" \
 		-I "${SCRIPT_DIR}/Source/Commands" \
+		-I "${SCRIPT_DIR}/Source/Authoring" \
 		-I "${SCRIPT_DIR}/Source/Output" \
 		-I "${SCRIPT_DIR}/Source/Credentials" \
 		-I "${REPO_ROOT}/MAD/Source" \

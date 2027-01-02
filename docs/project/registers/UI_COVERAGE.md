@@ -1099,6 +1099,9 @@ in the pinned Docker toolchain; it has **no native Designer or Viewer**.
 | UI-129 | Headless PDF export (Cairo + FreeType) vs Apple Core Graphics | I | V | V | V | `MADReportExporterPDFCairo`; `docs/developers/build/pdf.md`; Linux/Windows HTML/JSON-report run headless |
 | UI-130 | CLI live cancellation (`SIGINT`) for `run` and interrupted export | I | V | — | V | Cooperative cancellation; late cancellation after commit ignored; signal tests |
 | UI-131 | Localized CLI messages (six languages) and machine-invariant contracts | I | V | — | V | `CLI/Resources/Messages.json`; `docs/developers/cli.md` §3.8; `run-localization-tests.sh` |
+| UI-132 | Windows long Unicode document/export paths (open, refresh, save/reopen, data/rendered/PDF exports, `serve`, deep private roots) | V | V | V | — | Isolated Windows branch and packaged matrices 261/261 each; Windows engine 141/141; .NET client deep paths; `mad-filesystem`; `BUG-114`; interactive WPF UI not headlessly exercised; no real UNC share contacted |
+
+UI-132 FS01 filesystem note: the shared engine, `mad` CLI, `serve`, packaged engine and .NET client were exercised under isolated Windows environments with deep Unicode documents (up to 400 UTF-16 units), destinations and private roots, including failure preservation, concurrency, Save As and PDF with embedded fonts; Linux/Apple suites cover the same shared policy. `MadStoragePaths.cs` centralizes WPF app-owned storage and the packaged app was inspected, but interactive WPF UI controls, WebView2 data paths and a real UNC/network share were not exercised headlessly; those remain unverified rather than claimed parity. No new UI workflow or capability was added beyond the existing open/refresh/save/export/serve operations on deep paths.
 
 Notes: UI-124 serve lacks a cancel method (UI-103), report presentation
 localization parameters (UI-077), MADQL-text methods (UI-028/029), a node-removal

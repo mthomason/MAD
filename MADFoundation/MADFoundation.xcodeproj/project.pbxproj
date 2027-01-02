@@ -15,6 +15,8 @@
 		4CF0B0000000000000000C1 /* MADTemporaryWorkspace.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CF0B0000000000000000B1 /* MADTemporaryWorkspace.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CF0B0000000000000000C2 /* MADTemporaryWorkspace.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CF0B0000000000000000B2 /* MADTemporaryWorkspace.m */; };
 		4CF0B0000000000000000C3 /* MADWindowsSecurity.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CF0B0000000000000000B4 /* MADWindowsSecurity.m */; };
+		4CF0C0000000000000000D3 /* MADFileSystemPath.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CF0C0000000000000000D2 /* MADFileSystemPath.m */; };
+		4CF0C0000000000000000D4 /* MADFileSystemPath.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CF0C0000000000000000D1 /* MADFileSystemPath.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CE20000000000000000001A /* MADPrivateStorage.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE10000000000000000001A /* MADPrivateStorage.m */; };
 		4CE200000000000000000003 /* MADEndpointDescriptor.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000003 /* MADEndpointDescriptor.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CE200000000000000000004 /* MADEndpointDescriptor.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000004 /* MADEndpointDescriptor.m */; };
@@ -167,6 +169,8 @@
 		4CF0B0000000000000000B2 /* MADTemporaryWorkspace.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADTemporaryWorkspace.m; sourceTree = "<group>"; };
 		4CF0B0000000000000000B3 /* MADWindowsSecurity.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADWindowsSecurity.h; sourceTree = "<group>"; };
 		4CF0B0000000000000000B4 /* MADWindowsSecurity.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADWindowsSecurity.m; sourceTree = "<group>"; };
+		4CF0C0000000000000000D1 /* MADFileSystemPath.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADFileSystemPath.h; sourceTree = "<group>"; };
+		4CF0C0000000000000000D2 /* MADFileSystemPath.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADFileSystemPath.m; sourceTree = "<group>"; };
 		4CE100000000000000000003 /* MADEndpointDescriptor.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADEndpointDescriptor.h; sourceTree = "<group>"; };
 		4CE100000000000000000004 /* MADEndpointDescriptor.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADEndpointDescriptor.m; sourceTree = "<group>"; };
 		4CE100000000000000000005 /* MADCredentialProfile.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADCredentialProfile.h; sourceTree = "<group>"; };
@@ -469,6 +473,8 @@
 				4CF0B0000000000000000B2 /* MADTemporaryWorkspace.m */,
 				4CF0B0000000000000000B3 /* MADWindowsSecurity.h */,
 				4CF0B0000000000000000B4 /* MADWindowsSecurity.m */,
+				4CF0C0000000000000000D1 /* MADFileSystemPath.h */,
+				4CF0C0000000000000000D2 /* MADFileSystemPath.m */,
 				4CE100000000000000000003 /* MADEndpointDescriptor.h */,
 				4CE100000000000000000004 /* MADEndpointDescriptor.m */,
 				4CE100000000000000000005 /* MADCredentialProfile.h */,
@@ -563,6 +569,7 @@
 				4CE200000000000000000017 /* MADStreamingSHA256.h in Headers */,
 				4CE200000000000000000019 /* MADPrivateStorage.h in Headers */,
 				4CF0B0000000000000000C1 /* MADTemporaryWorkspace.h in Headers */,
+				4CF0C0000000000000000D4 /* MADFileSystemPath.h in Headers */,
 				4CE200000000000000000003 /* MADEndpointDescriptor.h in Headers */,
 				4CE200000000000000000005 /* MADCredentialProfile.h in Headers */,
 				4CE200000000000000000007 /* MADCredentialBinding.h in Headers */,
@@ -708,6 +715,7 @@
 				4CE20000000000000000001A /* MADPrivateStorage.m in Sources */,
 				4CF0B0000000000000000C2 /* MADTemporaryWorkspace.m in Sources */,
 				4CF0B0000000000000000C3 /* MADWindowsSecurity.m in Sources */,
+				4CF0C0000000000000000D3 /* MADFileSystemPath.m in Sources */,
 				4CE200000000000000000004 /* MADEndpointDescriptor.m in Sources */,
 				4CE200000000000000000006 /* MADCredentialProfile.m in Sources */,
 				4CE200000000000000000008 /* MADCredentialBinding.m in Sources */,

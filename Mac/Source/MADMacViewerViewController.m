@@ -14,6 +14,8 @@
 
 #import <MAD/MAD.h>
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADAPI/MADDatabase.h>
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADAPI/MADDatabaseConnectionsPropertiesURLProtocol.h>
@@ -1700,9 +1702,9 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 	}
 
 	// Render the selected node's PDF into a temporary file using the locked paper type.
-	NSString *tmpPDF = [NSTemporaryDirectory() stringByAppendingPathComponent:
-						[NSString stringWithFormat:@"mad-preview-%@.pdf", NSUUID.UUID.UUIDString]];
-	NSURL *tmpPDFURL = [NSURL fileURLWithPath:tmpPDF];
+	NSURL *tmpPDFURL = [MADURLFactory newURLForTemporaryFileWithPurpose:@"preview"
+															 identifier:NSUUID.UUID.UUIDString
+														  pathExtension:@"pdf"];
 	NSError *pdfErr = nil;
 	BOOL exported = [self exportCurrentNodeInFormat:@"pdf" toURL:tmpPDFURL error:&pdfErr];
 	if (exported) {
@@ -1723,7 +1725,7 @@ static NSString *MADViewerErrorMessage(NSError * _Nullable error, NSString *fall
 			_printButton.enabled = pdfDoc.pageCount > 0;
 		}
 	}
-	[[NSFileManager defaultManager] removeItemAtURL:tmpPDFURL error:NULL];
+	if (tmpPDFURL != nil) MADFileSystemRemoveItemAtPath(tmpPDFURL.path, NULL);
 
 	if (!exported) {
 		self.displayedPagesKnown = NO;

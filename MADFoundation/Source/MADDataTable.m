@@ -28,6 +28,7 @@
 #import <Foundation/NSStream.h>
 #import <Foundation/NSURL.h>
 #import <Foundation/NSEnumerator.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
 #if __APPLE__
@@ -296,9 +297,7 @@ static BOOL MADDataTableValidateColumnMap(NSArray *columnKeysArray,
 	}
 		
 	NSString *path = url.path.copy;
-	BOOL isFileDirectory = NO;
-	BOOL fileExistAtPath = [[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isFileDirectory];
-	if (!path || !fileExistAtPath) {
+	if (!path || !MADFileSystemPathExists(path, NULL)) {
 		if (outError) {
 			NSDictionary *userInfo = @{NSLocalizedDescriptionKey: NSLocalizedString(@"File does not exist.", @"Error when a data-table file is missing."),
 									   NSURLErrorKey: url ?: [NSNull null]};
@@ -309,22 +308,23 @@ static BOOL MADDataTableValidateColumnMap(NSArray *columnKeysArray,
 		return NO;
 	}
 	
-	NSInputStream *inputStream = [[NSInputStream alloc] initWithFileAtPath: path];
-	[inputStream open];
-	if (inputStream.streamStatus == NSStreamStatusError) {
+	NSError *readError = nil;
+	NSData *cacheData = MADFileSystemReadDataAtPath(path, &readError);
+	if (cacheData == nil) {
 		if (outError) {
-			*outError = [inputStream.streamError copy];
+			*outError = readError ?: [NSError errorWithDomain:MADDataTableErrorDomain
+														 code:-2
+													 userInfo:@{NSLocalizedDescriptionKey: NSLocalizedString(@"Failed to deserialize property list.", @"Error when a data-table property list cannot be read.")}];
 		}
-		MADLogError("Stream error while opening file at path: %@", path);
+		MADLogError("Failed to read plist from cache at path: %@, error: %@", path, readError);
 		return NO;
 	}
 	
 	NSError *plistError = nil;
-	NSDictionary *plist = [NSPropertyListSerialization propertyListWithStream: inputStream
-																	  options: NSPropertyListImmutable
-																	   format: nil
-																		error: &plistError];
-	[inputStream close];
+	NSDictionary *plist = [NSPropertyListSerialization propertyListWithData: cacheData
+																	 options: NSPropertyListImmutable
+																	  format: nil
+																	   error: &plistError];
 	if (plistError || ![plist isKindOfClass:[NSDictionary class]]) {
 		if (outError) {
 			*outError = [plistError copy] ?: [NSError errorWithDomain:MADDataTableErrorDomain

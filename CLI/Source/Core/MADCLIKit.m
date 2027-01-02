@@ -15,10 +15,12 @@
 #import <MADFoundation/MADCredentialProvider.h>
 #import <MADFoundation/MADURLFactory.h>
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #include <stdlib.h>
 #if defined(_WIN32)
 #include <windows.h>
+#include <io.h>
 #endif
 
 // 2: every invocation is parsed by the registry.  The seven shipped report
@@ -26,22 +28,52 @@
 // same argv, and `serve` is an ordinary registry command.
 NSInteger MADCLICommandContractVersion = 2;
 
+void MADCLIInstallOutputPathProviders(void) {
+	MADCLISetFileReplaceURLProvider(^BOOL(NSURL *stagedURL, NSURL *destinationURL, NSError * _Nullable * _Nullable error) {
+		return MADFileSystemReplaceFileAtomicallyFromPath(stagedURL.path, destinationURL.path, error);
+	});
+	MADCLISetStdoutSpoolURLProvider(^NSURL * _Nullable(NSString *identifier) {
+		NSURL *url = [MADURLFactory newURLForTemporaryFileWithPurpose:@"cli-stdout"
+															identifier:identifier
+														 pathExtension:@"spool"];
+		if (url == nil) return nil;
+		NSString *nativePath = MADFileSystemNativePath(url.path);
+		return nativePath.length > 0 ? [NSURL fileURLWithPath:nativePath isDirectory:NO] : nil;
+	});
+}
+
 FILE *MADCLIOpenBinaryFile(NSString *path) {
 	if (path.length == 0) return NULL;
 #if defined(_WIN32)
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) return NULL;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	wchar_t *wide = MADWinLongPathCopy(path);
 	if (wide == NULL) return NULL;
-	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length);
 	FILE *file = _wfopen(wide, L"wb");
 	free(wide);
 	return file;
 #else
 	return fopen(path.fileSystemRepresentation, "wb");
 #endif
+}
+
+FILE *MADCLIOpenExclusiveBinaryFile(NSString *path) {
+	if (path.length == 0) { errno = EINVAL; return NULL; }
+	FILE *file = NULL;
+#if defined(_WIN32)
+	wchar_t *wide = MADWinLongPathCopy(path);
+	if (wide == NULL) { errno = EINVAL; return NULL; }
+	int fd = _wopen(wide, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+	int openError = fd < 0 ? errno : 0;
+	free(wide);
+	if (fd < 0) { errno = openError; return NULL; }
+	file = _fdopen(fd, "wb");
+	if (file == NULL) _close(fd);
+#else
+	int fd = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+	if (fd < 0) return NULL;
+	file = fdopen(fd, "wb");
+	if (file == NULL) close(fd);
+#endif
+	return file;
 }
 
 #pragma mark - Errors
@@ -606,9 +638,8 @@ void MADCLITestTraceEvent(NSString *event, NSString *sourceName) {
 	if (path.length == 0) return;
 	NSString *line = [NSString stringWithFormat: @"%@\t%@\n", event ?: @"", sourceName ?: @""];
 	NSData *data = [line dataUsingEncoding: NSUTF8StringEncoding];
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	if (![fileManager fileExistsAtPath: path]) {
-		[fileManager createFileAtPath: path contents: nil attributes: nil];
+	if (!MADFileSystemPathExists(path, NULL)) {
+		MADFileSystemCreateEmptyFileAtPath(path);
 	}
 	NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath: path];
 	if (handle == nil) return;
