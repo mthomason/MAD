@@ -946,7 +946,10 @@ static int MADArchiveWriteArchiveFile(const char *archiveC, const char *bodyC,
 			MADArchiveCloseFd(bodyFd);
 			return ARCHIVE_FAILED;
 		}
-		mode = existing.st_mode & 07777;
+		// Ordinary replacement keeps the existing access permissions through
+		// 0777; set-user-ID, set-group-ID and sticky bits are not carried onto
+		// newly generated archive content.
+		mode = existing.st_mode & 0777;
 		preserveExistingMode = YES;
 	} else if (errno != ENOENT) {
 		MADArchiveSetReasonErrno(outReason, @"The archive destination could not be inspected", errno);
@@ -960,12 +963,18 @@ static int MADArchiveWriteArchiveFile(const char *archiveC, const char *bodyC,
 		MADArchiveCloseFd(bodyFd);
 		return ARCHIVE_FAILED;
 	}
+	BOOL ok = YES;
 #if !defined(_WIN32)
 	// A new file keeps the mode open(2) produced under the process umask; an
-	// existing file keeps its permissions even across the rename.
-	if (preserveExistingMode) (void)fchmod(stageFd, mode);
+	// existing file keeps its ordinary access permissions even across the
+	// rename.  Establish that access before content is written; fail cleanly if
+	// the filesystem does not retain it.
+	if (preserveExistingMode && fchmod(stageFd, mode) != 0) {
+		MADArchiveSetReasonErrno(outReason, @"The archive staging file permissions could not be preserved", errno);
+		ok = NO;
+	}
 #endif
-	BOOL ok = MADArchiveWriteAll(stageFd, header, headerLength, NULL);
+	if (ok) ok = MADArchiveWriteAll(stageFd, header, headerLength, NULL);
 	uint8_t buffer[65536];
 	while (ok) {
 		ssize_t count = MADArchiveReadFd(bodyFd, buffer, sizeof(buffer));

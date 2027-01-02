@@ -1341,8 +1341,7 @@ BOOL MADFileSystemRemoveSingleFileIfIdentityMatches(NSString *path,
 		return NO;
 	}
 	if (privacy == MADFileSystemWritePrivacyOwnerOnly) {
-		// The staging file was already created and checked owner-only before
-		// any bytes were written; confirm the mode still holds after the write.
+		// Establish owner-only access before any bytes are written.
 		if (fchmod(_descriptor, S_IRUSR | S_IWUSR) != 0) {
 			int code = errno;
 			if (error != NULL) {
@@ -1356,12 +1355,13 @@ BOOL MADFileSystemRemoveSingleFileIfIdentityMatches(NSString *path,
 	struct stat existing;
 	if (lstat(destinationPath.fileSystemRepresentation, &existing) == 0 &&
 		S_ISREG(existing.st_mode)) {
-		// Called before and after the content write: the pre-write call keeps
-		// restrictive/private modes on the staging file while bytes are written;
-		// the post-write call restores set-user-ID/set-group-ID mode bits that
-		// an unprivileged write clears.  The result is verified because the
-		// filesystem may silently drop a special bit the caller cannot set.
-		mode_t existingMode = existing.st_mode & 07777;
+		// Ordinary replacement preserves the existing file's ordinary access
+		// permissions (through 0777) and deliberately does not carry or restore
+		// set-user-ID, set-group-ID or sticky bits onto newly generated content.
+		// Established before the content write so restrictive destination access
+		// also protects the staging bytes; the result is verified because the
+		// filesystem may silently alter the requested mode.
+		mode_t existingMode = existing.st_mode & 0777;
 		if (fchmod(_descriptor, existingMode) != 0) {
 			int code = errno;
 			if (error != NULL) {
@@ -1704,13 +1704,12 @@ BOOL MADFileSystemWriteDataAtomicallyToPathWithPrivacy(NSString *path,
 			return NO;
 		}
 		NSError *failure = nil;
-		// Establish the destination's restrictive/private mode before any bytes
-		// reach the staging file, then apply it again after the content write:
-		// an unprivileged write clears set-user-ID/set-group-ID bits, so only
-		// the post-write application can retain them on the published file.
+		// Establish the destination's restrictive/private access and ordinary
+		// access permissions on the staging file before any bytes reach it.
+		// Newly generated content never carries set-user-ID, set-group-ID or
+		// sticky bits; ordinary replacement preserves access bits through 0777.
 		BOOL ok = [staging mad_applyPermissionPolicyForDestination:path privacy:privacy error:&failure] &&
 			[staging mad_writeData:data errorPath:path error:&failure] &&
-			[staging mad_applyPermissionPolicyForDestination:path privacy:privacy error:&failure] &&
 			[staging mad_synchronizeWithErrorPath:path error:&failure];
 #if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
 		if (ok) {

@@ -250,10 +250,11 @@ guts/StoreContent directories and `store.sqlite` through `MADPrivateStorage`
   handle/descriptor through replacement, and removes only its own staging file
   on failure by handle identity. Credential service maps and archive private
   content use the owner-only policy; ordinary user-selected outputs honor the
-  process umask for new files and preserve an existing regular file's POSIX
-  mode bits through 07777 (including set-user-ID, set-group-ID and sticky)
-  after the content write, failing cleanly if the filesystem will not retain
-  them. `MADFileSystemOwnedFile` is the shared owned-staging object
+  process umask for new files and preserve an existing regular file's ordinary
+  POSIX access permissions through 0777 before content is written, while
+  deliberately not carrying or restoring set-user-ID, set-group-ID or sticky
+  bits onto newly generated content; a filesystem that will not retain the
+  requested access mode fails the write cleanly. `MADFileSystemOwnedFile` is the shared owned-staging object
   for CLI/export/`serve`/Mac/WPF staging: exclusive creation, retained
   handle/descriptor, no-replace exclusive publication (with identity-checked
   hard-link/unlink rollback where the platform rename is unavailable) and

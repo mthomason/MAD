@@ -785,8 +785,15 @@ static void testAtomicWritePrivacyCleanupAndReplacement(void) {
 	MAD_PASS(MADFileSystemWriteDataAtomicallyToPath(ordinaryExisting, replacement, &error),
 			 "ordinary replace existing special mode succeeds");
 	MAD_PASS(lstat(ordinaryExisting.fileSystemRepresentation, &st) == 0 &&
-			 (st.st_mode & 07777) == 07777,
-			 "ordinary replacement preserves all existing mode bits through 07777 (got %04o)",
+			 (st.st_mode & 07777) == 0777,
+			 "ordinary replacement preserves access permissions through 0777 and discards special bits (got %04o)",
+			 (unsigned)(st.st_mode & 07777));
+	MAD_PASS(chmod(ordinaryExisting.fileSystemRepresentation, 04700) == 0, "set existing ordinary restrictive special mode 04700");
+	MAD_PASS(MADFileSystemWriteDataAtomicallyToPath(ordinaryExisting, sentinel, &error),
+			 "ordinary replace existing restrictive special mode succeeds");
+	MAD_PASS(lstat(ordinaryExisting.fileSystemRepresentation, &st) == 0 &&
+			 (st.st_mode & 07777) == 0700,
+			 "ordinary replacement keeps restrictive access permissions and discards special bits (got %04o)",
 			 (unsigned)(st.st_mode & 07777));
 	MAD_PASS(chmod(ordinaryExisting.fileSystemRepresentation, 0666) == 0, "restore existing ordinary mode 0666");
 	umask(0000);

@@ -1070,7 +1070,23 @@ static void testSavePreservesModeAndRefusesSymlinkDestination(void) {
 			 [[error description] UTF8String]);
 	NSDictionary *attributes = [fileManager attributesOfItemAtPath: archiveURL.path error: NULL];
 	MAD_PASS((([attributes[NSFilePosixPermissions] unsignedShortValue] & 0777) == 0600),
-			 "an existing archive keeps its permission bits");
+			 "an existing archive keeps its access permissions");
+	MAD_PASS(chmod(archiveURL.path.fileSystemRepresentation, 07777) == 0,
+			 "the archive mode can carry special bits for the test");
+	MAD_PASS([writer archive: YES error: &error], "the archive writes over mode 07777: %s",
+			 [[error description] UTF8String]);
+	attributes = [fileManager attributesOfItemAtPath: archiveURL.path error: NULL];
+	MAD_PASS((([attributes[NSFilePosixPermissions] unsignedShortValue] & 07777) == 0777),
+			 "ordinary archive replacement preserves access permissions through 0777 and discards special bits (got %04o)",
+			 (unsigned)([attributes[NSFilePosixPermissions] unsignedShortValue] & 07777));
+	MAD_PASS(chmod(archiveURL.path.fileSystemRepresentation, 04700) == 0,
+			 "the archive mode can carry restrictive access plus set-user-ID for the test");
+	MAD_PASS([writer archive: YES error: &error], "the archive writes over mode 04700: %s",
+			 [[error description] UTF8String]);
+	attributes = [fileManager attributesOfItemAtPath: archiveURL.path error: NULL];
+	MAD_PASS((([attributes[NSFilePosixPermissions] unsignedShortValue] & 07777) == 0700),
+			 "ordinary archive replacement keeps restrictive access permissions and discards special bits (got %04o)",
+			 (unsigned)([attributes[NSFilePosixPermissions] unsignedShortValue] & 07777));
 
 	NSData *realBytes = [NSData dataWithContentsOfURL: archiveURL];
 	NSURL *linkURL = [container URLByAppendingPathComponent: @"link.mad"];

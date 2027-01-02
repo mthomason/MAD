@@ -125,10 +125,9 @@ FOUNDATION_EXPORT BOOL MADFileSystemWriteDataToPath(NSString *path,
 typedef NS_ENUM(NSInteger, MADFileSystemWritePrivacy) {
 	/// Ordinary user-selected output: a new file honors the process umask
 	/// (0666 on POSIX); replacing an existing regular file preserves its
-	/// POSIX mode bits through 07777 (including set-user-ID, set-group-ID and
-	/// sticky), applied after the content write so an unprivileged write
-	/// cannot silently clear set-ID bits; Windows uses the destination
-	/// directory's inherited security.
+	/// ordinary access permissions through 0777 and does not carry or restore
+	/// set-user-ID, set-group-ID or sticky bits onto newly generated content;
+	/// Windows uses the destination directory's inherited security.
 	MADFileSystemWritePrivacyOrdinary = 0,
 	/// Private output such as a credential map: created owner-only (0600 on
 	/// POSIX from creation, enforced with fchmod; Windows current-user
@@ -144,8 +143,9 @@ FOUNDATION_EXPORT BOOL MADFileSystemWriteDataAtomicallyToPath(NSString *path,
 /// failure only the owned staging file is removed (by its retained handle /
 /// descriptor identity), the original destination is preserved byte-for-byte
 /// and an error is filled.  Ordinary output preserves the existing file's
-/// POSIX mode bits through 07777 after writing and otherwise honors umask; a
-/// retained mode that differs from the requested one fails the write cleanly.
+/// ordinary access permissions through 0777 and discards special bits, otherwise
+/// honors umask, and fails cleanly if the filesystem does not retain the
+/// requested access mode.  Restrictive access is established before content is written.
 FOUNDATION_EXPORT BOOL MADFileSystemWriteDataAtomicallyToPathWithPrivacy(NSString *path,
 																		 NSData *data,
 																		 MADFileSystemWritePrivacy privacy,

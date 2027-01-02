@@ -457,12 +457,16 @@
 	XCTAssertEqual(stat(existing.fileSystemRepresentation, &st) == 0 ? (st.st_mode & 0777) : 0, 0600);
 	XCTAssertEqual(chmod(existing.fileSystemRepresentation, 0666), 0);
 	umask(0000);
-	// Special mode bits are preserved too: they must be applied after the
-	// content write because an unprivileged write clears set-ID bits.
+	// Ordinary replacement preserves access permissions through 0777 under a
+	// restrictive umask while deliberately discarding special bits from the
+	// newly generated content.
 	XCTAssertEqual(chmod(existing.fileSystemRepresentation, 07777), 0);
 	umask(0077);
 	XCTAssertTrue(MADFileSystemWriteDataAtomicallyToPath(existing, replacement, &error));
-	XCTAssertEqual(stat(existing.fileSystemRepresentation, &st) == 0 ? (st.st_mode & 07777) : 0, 07777);
+	XCTAssertEqual(stat(existing.fileSystemRepresentation, &st) == 0 ? (st.st_mode & 07777) : 0, 0777);
+	XCTAssertEqual(chmod(existing.fileSystemRepresentation, 04700), 0);
+	XCTAssertTrue(MADFileSystemWriteDataAtomicallyToPath(existing, sentinel, &error));
+	XCTAssertEqual(stat(existing.fileSystemRepresentation, &st) == 0 ? (st.st_mode & 07777) : 0, 0700);
 	XCTAssertEqual(chmod(existing.fileSystemRepresentation, 0666), 0);
 	umask(0000);
 	XCTAssertTrue(MADFileSystemWriteDataAtomicallyToPathWithPrivacy(existing, sentinel,
