@@ -2542,6 +2542,7 @@ static BOOL MADCLIServeExportTestFailOnce(NSString *stage) {
 @property (nonatomic, strong, nullable) MADVerifiedRenderBinding *verifiedBinding;
 @property (nonatomic, copy, nullable) NSURL *temporaryURL;
 @property (nonatomic, copy, nullable) NSURL *stagedURL;
+@property (nonatomic, strong, nullable) MADFileSystemOwnedFile *stagedFile;
 @property (nonatomic, strong, nullable) id <MADDocumentRenderProtocol> renderDocument;
 @property (nonatomic, weak, nullable) MADCLIServeDocument *ownerEntry;
 @property (nonatomic, assign) BOOL discardFormatterScratch;
@@ -2575,7 +2576,17 @@ static void MADCLIServeRunActiveExportCleanup(void) {
 	if (temporary != nil) MADFileSystemRemoveItemAtPath(temporary.path, NULL);
 	NSURL *staged = self.stagedURL;
 	self.stagedURL = nil;
-	if (staged != nil) MADFileSystemRemoveItemAtPath(staged.path, NULL);
+	MADFileSystemOwnedFile *ownedStaged = self.stagedFile;
+	self.stagedFile = nil;
+	if (ownedStaged != nil) {
+		NSError *cleanupError = nil;
+		if (![ownedStaged removeOwnedFileWithError:&cleanupError] && cleanupError != nil) {
+			fprintf(stderr, "mad serve: warning: %s\n",
+					cleanupError.localizedDescription.UTF8String ?: "the staging file was preserved");
+		}
+		[ownedStaged close];
+		(void)staged;
+	}
 	MADReportExportSource *source = self.verifiedSource;
 	MADVerifiedRenderBinding *binding = self.verifiedBinding;
 	self.verifiedSource = nil;
@@ -2984,14 +2995,14 @@ static BOOL MADCLIServeReviewedGeneration(NSDictionary *params, NSString **out, 
 
 /// Publishes a fully written export beside its destination.  The exporter never
 /// writes the destination directly, so a failure leaves an existing file intact.
-static BOOL MADCLIServePublishExportFile(NSURL *staged, NSURL *destination, NSError **error) {
+static BOOL MADCLIServePublishExportFile(MADFileSystemOwnedFile *staged, NSURL *destination, NSError **error) {
 #if defined(MAD_TEST_HOOKS)
 	if (MADCLIServeExportTestFailOnce(@"publish")) {
 		if (error) *error = MADCLIServeUsageError(@"export: injected finalization failure.");
 		return NO;
 	}
 #endif
-	if (MADFileSystemReplaceFileAtomicallyFromPath(staged.path, destination.path, NULL)) return YES;
+	if ([staged publishReplacingPath:destination.path error:NULL]) return YES;
 	if (error) *error = MADCLIServeUsageError(
 		[NSString stringWithFormat: @"export: cannot replace %@.", destination.path]);
 	return NO;
@@ -3070,6 +3081,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	NSURL *outURL = nil;
 	NSURL *temporaryURL = nil;
 	NSURL *stagedURL = nil;
+	MADFileSystemOwnedFile *stagedFile = nil;
 	NSURL *destinationURL = nil;
 	BOOL capture = path.length == 0;
 	if (capture && [exporterClass requiresOutputPath]) {
@@ -3101,13 +3113,14 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	}
 	if (!capture) {
 		NSURL *destinationDirectory = [destinationURL URLByDeletingLastPathComponent];
-		stagedURL = MADPublicationReserveExportStagingURLInDirectory(destinationDirectory);
-		if (stagedURL == nil) {
+		stagedFile = MADPublicationReserveExportStagingFileInDirectory(destinationDirectory, NULL);
+		if (stagedFile == nil) {
 			MADCLIServeWriteError(requestID, MADCLIExitUsage,
 				[NSString stringWithFormat: @"export: the staging file for %@ could not be created.",
 					destinationURL.path]);
 			return;
 		}
+		stagedURL = [NSURL fileURLWithPath:stagedFile.path isDirectory:NO];
 		outURL = stagedURL;
 	}
 
@@ -3123,6 +3136,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 	exportCleanup.ownerEntry = entry;
 	entry.activeExportCleanup = exportCleanup;
 	exportCleanup.stagedURL = stagedURL;
+	exportCleanup.stagedFile = stagedFile;
 	exportCleanup.temporaryURL = temporaryURL;
 	if ([document conformsToProtocol: @protocol(MADDocumentRenderProtocol)]) {
 		exportCleanup.renderDocument = (id <MADDocumentRenderProtocol>)document;
@@ -3453,6 +3467,11 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		}
 	}
 
+	if (exportCleanup.stagedFile != nil) {
+		// Exporters replace the reserved staging pathname through their own
+		// rename; retain identity for failure cleanup, not an open handle.
+		[exportCleanup.stagedFile releaseHandlePreservingOwnership];
+	}
 	BOOL deterministic = [params[@"deterministic"] isKindOfClass: [NSNumber class]] && [params[@"deterministic"] boolValue];
 	id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
 	MADReportExportOptions exportOptions = deterministic ? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
@@ -3495,6 +3514,24 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		return;
 	} else {
 		ok = [exporter exportDocument: document toURL: outURL options: exportOptions error: &error];
+	}
+	if (ok && stagedURL != nil) {
+		// The exporter replaced the reserved staging object with the complete
+		// output.  Release the reservation handle and adopt the produced regular
+		// file immediately, so cancellation, stale-generation and revalidation
+		// failures below clean up the produced staging object by ownership.
+		[exportCleanup.stagedFile close];
+		exportCleanup.stagedFile = nil;
+		NSError *adoptError = nil;
+		MADFileSystemOwnedFile *produced = [MADFileSystemOwnedFile openExistingRegularFileAtPath:stagedURL.path
+																						 error:&adoptError];
+		if (produced == nil) {
+			exportCleanup.stagedURL = nil;
+			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
+				adoptError.localizedDescription ?: @"export: the staged output could not be verified.");
+			return;
+		}
+		exportCleanup.stagedFile = produced;
 	}
 #if defined(MAD_TEST_HOOKS)
 	MADCLIServeExportTestInjectException(@"during_output");
@@ -3552,12 +3589,15 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 		}
 	}
 	if (stagedURL != nil) {
+		MADFileSystemOwnedFile *produced = exportCleanup.stagedFile;
 		NSError *publishError = nil;
-		if (!MADCLIServePublishExportFile(stagedURL, destinationURL, &publishError)) {
+		if (produced == nil || !MADCLIServePublishExportFile(produced, destinationURL, &publishError)) {
 			MADCLIServeWriteError(requestID, MADCLIExitExportFailed,
 				MADCLIDescriptionForError(publishError));
 			return;
 		}
+		[produced close];
+		exportCleanup.stagedFile = nil;
 		stagedURL = nil;
 		exportCleanup.stagedURL = nil;
 	}

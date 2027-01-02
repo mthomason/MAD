@@ -396,17 +396,15 @@ static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPat
 				return NO;
 			}
 			NSError *writeError = nil;
-			if (!MADFileSystemWriteDataToPath(targetPath, contents, &writeError)) {
+			// Legacy extraction writes report content; establish owner privacy
+			// before the bytes are written (0600 / private Windows DACL).
+			if (!MADFileSystemWriteDataAtomicallyToPathWithPrivacy(targetPath, contents,
+																   MADFileSystemWritePrivacyOwnerOnly, &writeError)) {
 				MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 					[NSString stringWithFormat: @"Could not write '%@': %@", targetPath,
 						writeError.localizedDescription ?: @"unknown error"], writeError);
 				return NO;
 			}
-#if !defined(_WIN32)
-			// Legacy extraction writes report content; keep it owner-private
-			// independent of the process umask.
-			MADFileSystemSetAttributesAtPath(targetPath, @{ NSFilePosixPermissions: @0600 }, NULL);
-#endif
 		}
 	}
 	return YES;
@@ -847,7 +845,7 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 															   format: NSPropertyListXMLFormat_v1_0
 															  options: 0
 																error: &serializationError];
-	if (plist == nil || !MADFileSystemWriteDataAtomicallyToPath(path, plist, &serializationError)) {
+	if (plist == nil || !MADFileSystemWriteDataAtomicallyToPathWithPrivacy(path, plist, MADFileSystemWritePrivacyOwnerOnly, &serializationError)) {
 		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 			@"The document's requirements record could not be written.", serializationError);
 		return NO;

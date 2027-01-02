@@ -24,6 +24,8 @@
 #import <MADFoundation/MADURLFactory.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADFileSystemPath.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 @interface MADURLFactoryTests : XCTestCase
 
@@ -420,5 +422,113 @@
 	XCTAssertEqualObjects(MADFileSystemLogicalPath(@"relative/x"), @"relative/x");
 }
 
-@end
 
+- (void)testAtomicWritePrivacyPermissionsFailureAndStagingCleanup {
+	NSURL *dir = [self scratchDirectory];
+	NSString *dirPath = dir.path;
+	NSString *destDir = [dirPath stringByAppendingPathComponent:@"destination-dir"];
+	NSError *error = nil;
+	XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtPath:destDir withIntermediateDirectories:YES attributes:nil error:NULL]);
+	NSString *inside = [destDir stringByAppendingPathComponent:@"sentinel.txt"];
+	NSData *sentinel = [@"sentinel-bytes" dataUsingEncoding:NSUTF8StringEncoding];
+	NSData *replacement = [@"replacement-bytes" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue(MADFileSystemWriteDataToPath(inside, sentinel, &error));
+	XCTAssertFalse(MADFileSystemWriteDataAtomicallyToPath(destDir, replacement, &error));
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(MADFileSystemReadDataAtPath(inside, NULL), sentinel);
+	for (NSString *name in MADFileSystemContentsOfDirectoryAtPath(dirPath, NULL) ?: @[]) {
+		XCTAssertFalse([name hasPrefix:@".mad-write-"], @"failed atomic write left staging %@", name);
+	}
+
+	mode_t savedMask = umask(0000);
+	struct stat st;
+	NSString *ordinaryNew = [dirPath stringByAppendingPathComponent:@"ordinary-new.bin"];
+	NSString *privateNew = [dirPath stringByAppendingPathComponent:@"private-new.bin"];
+	XCTAssertTrue(MADFileSystemWriteDataAtomicallyToPath(ordinaryNew, replacement, &error));
+	XCTAssertEqual(stat(ordinaryNew.fileSystemRepresentation, &st) == 0 ? (st.st_mode & 0777) : 0, 0666);
+	XCTAssertTrue(MADFileSystemWriteDataAtomicallyToPathWithPrivacy(privateNew, replacement,
+																 MADFileSystemWritePrivacyOwnerOnly, &error));
+	XCTAssertEqual(stat(privateNew.fileSystemRepresentation, &st) == 0 ? (st.st_mode & 0777) : 0, 0600);
+	NSString *existing = [dirPath stringByAppendingPathComponent:@"existing.bin"];
+	XCTAssertTrue(MADFileSystemWriteDataToPath(existing, sentinel, &error));
+	XCTAssertEqual(chmod(existing.fileSystemRepresentation, 0600), 0);
+	umask(0022);
+	XCTAssertTrue(MADFileSystemWriteDataAtomicallyToPath(existing, replacement, &error));
+	XCTAssertEqual(stat(existing.fileSystemRepresentation, &st) == 0 ? (st.st_mode & 0777) : 0, 0600);
+	XCTAssertEqual(chmod(existing.fileSystemRepresentation, 0666), 0);
+	umask(0000);
+	XCTAssertTrue(MADFileSystemWriteDataAtomicallyToPathWithPrivacy(existing, sentinel,
+																 MADFileSystemWritePrivacyOwnerOnly, &error));
+	XCTAssertEqual(stat(existing.fileSystemRepresentation, &st) == 0 ? (st.st_mode & 0777) : 0, 0600);
+	umask(savedMask);
+	for (NSString *name in MADFileSystemContentsOfDirectoryAtPath(dirPath, NULL) ?: @[]) {
+		XCTAssertFalse([name hasPrefix:@".mad-write-"], @"successful atomic write left staging %@", name);
+	}
+}
+
+- (void)testExclusivePublishConcurrencyAndOwnedStagingReplacement {
+	NSURL *dir = [self scratchDirectory];
+	NSString *dirPath = dir.path;
+	NSString *dest = [dirPath stringByAppendingPathComponent:@"exclusive-shared.bin"];
+	const size_t workers = 8;
+	__block NSInteger wins = 0;
+	__block NSInteger conflicts = 0;
+	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+	dispatch_group_t group = dispatch_group_create();
+	for (size_t i = 0; i < workers; i++) {
+		dispatch_group_async(group, queue, ^{
+			NSString *source = [dirPath stringByAppendingPathComponent:
+				[NSString stringWithFormat:@"exclusive-worker-%zu.bin", i]];
+			NSData *payload = [[NSString stringWithFormat:@"payload-%zu", i] dataUsingEncoding:NSUTF8StringEncoding];
+			NSError *workerError = nil;
+			BOOL published = MADFileSystemWriteDataToPath(source, payload, &workerError) &&
+				MADFileSystemPublishFileExclusivelyFromPath(source, dest, &workerError);
+			@synchronized (dir) {
+				if (published) wins++;
+				else if (workerError != nil && workerError.code == 516) conflicts++;
+			}
+		});
+	}
+	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+#if !OS_OBJECT_USE_OBJC
+	dispatch_release(group);
+#endif
+	XCTAssertEqual(wins, (NSInteger)1);
+	XCTAssertEqual(conflicts, (NSInteger)(workers - 1));
+	XCTAssertNotNil(MADFileSystemReadDataAtPath(dest, NULL));
+
+	NSString *ownedPath = [dirPath stringByAppendingPathComponent:@"owned-staging.tmp"];
+	NSError *error = nil;
+	MADFileSystemOwnedFile *owned = [MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:ownedPath
+																				 privacy:MADFileSystemWritePrivacyOrdinary
+																				   error:&error];
+	XCTAssertNotNil(owned);
+	NSString *replacementPath = [dirPath stringByAppendingPathComponent:@"replacement.bin"];
+	NSData *replacementData = [@"intervening replacement" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue(MADFileSystemWriteDataToPath(replacementPath, replacementData, &error));
+	XCTAssertEqual(rename(replacementPath.fileSystemRepresentation, ownedPath.fileSystemRepresentation), 0);
+	XCTAssertFalse([owned removeOwnedFileWithError:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(MADFileSystemReadDataAtPath(ownedPath, NULL), replacementData);
+	[owned close];
+}
+
+- (void)testOwnedStagingFileCleanupAndExclusiveCreation {
+	NSURL *dir = [self scratchDirectory];
+	NSString *path = [dir.path stringByAppendingPathComponent:@"owned.tmp"];
+	NSError *error = nil;
+	MADFileSystemOwnedFile *owned = [MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:path
+																				 privacy:MADFileSystemWritePrivacyOwnerOnly
+																				   error:&error];
+	XCTAssertNotNil(owned);
+	NSError *duplicateError = nil;
+	XCTAssertNil([MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:path
+															 privacy:MADFileSystemWritePrivacyOwnerOnly
+															   error:&duplicateError]);
+	XCTAssertEqual(duplicateError.code, (NSInteger)516);
+	XCTAssertTrue([owned removeOwnedFileWithError:&error]);
+	XCTAssertFalse(MADFileSystemPathExists(path, NULL));
+	XCTAssertTrue([owned removeOwnedFileWithError:&error]);
+}
+
+@end

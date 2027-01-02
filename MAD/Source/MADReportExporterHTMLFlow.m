@@ -128,9 +128,10 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 	FILE *file = self.spool;
 	self.spool = NULL;
 	if (file != NULL) fclose(file);
-	NSString *path = self.spoolPath;
+	// POSIX unlinked the private spool at creation and Windows uses
+	// O_TEMPORARY (delete on close); never pathname-delete a possibly
+	// replaced object at the spool's old pathname.
 	self.spoolPath = nil;
-	if (path.length > 0) MADFileSystemRemoveItemAtPath(path, NULL);
 }
 
 - (void)flushChunk {
@@ -440,7 +441,7 @@ static FILE *MADReportExporterHTMLFlowOpenSpool(NSString *path) {
 			[body closeSpool];
 		} else if (spoolFile != NULL) {
 			fclose(spoolFile);
-			if (spoolPath.length > 0) MADFileSystemRemoveItemAtPath(spoolPath, NULL);
+			spoolPath = nil;
 		}
 		[builder restoreDocumentRenderState];
 		@throw;

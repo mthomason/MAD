@@ -951,7 +951,16 @@ static int MADReportPDFOpenStaging(NSString *destinationPath, NSString **outStag
 	return -1;
 }
 
+static void MADReportPDFDiscardStaging(NSString *stagingPath,
+										 MADFileSystemFileIdentity identity,
+										 BOOL haveIdentity) {
+	if (stagingPath.length == 0 || !haveIdentity) return;
+	(void)MADFileSystemRemoveSingleFileIfIdentityMatches(stagingPath, identity, NULL);
+}
+
 static BOOL MADReportPDFReplaceFile(NSString *stagingPath, NSString *destinationPath,
+									MADFileSystemFileIdentity identity,
+									BOOL haveIdentity,
 									NSError * _Nullable __autoreleasing *error) {
 #if defined(_WIN32)
 	wchar_t *staged = MADReportPDFCopyWidePath(stagingPath);
@@ -962,7 +971,7 @@ static BOOL MADReportPDFReplaceFile(NSString *stagingPath, NSString *destination
 	free(staged);
 	free(destination);
 	if (!replaced) {
-		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
+		MADReportPDFDiscardStaging(stagingPath, identity, haveIdentity);
 		if (error) {
 			*error = MADReportPDFFileError(9,
 				[NSString stringWithFormat: @"The PDF could not replace %@ (Windows error %lu).",
@@ -976,7 +985,7 @@ static BOOL MADReportPDFReplaceFile(NSString *stagingPath, NSString *destination
 		return YES;
 	}
 	int code = errno;
-	MADFileSystemRemoveItemAtPath(stagingPath, NULL);
+	MADReportPDFDiscardStaging(stagingPath, identity, haveIdentity);
 	if (error) {
 		*error = MADReportPDFFileError(9,
 			[NSString stringWithFormat: @"The PDF could not replace %@: %s.",
@@ -1128,6 +1137,9 @@ static BOOL MADReportPDFCloseFD(int fd) {
 		return NO;
 	}
 
+	MADFileSystemFileIdentity stagingIdentity;
+	BOOL haveStagingIdentity = MADFileSystemCaptureFileIdentityForDescriptor(fd, &stagingIdentity);
+
 	MADReportPDFFileTarget target;
 	target.fd = fd;
 	target.failed = NO;
@@ -1142,7 +1154,7 @@ static BOOL MADReportPDFCloseFD(int fd) {
 	if (surfaceStatus != CAIRO_STATUS_SUCCESS) {
 		cairo_surface_destroy(surface);
 		MADReportPDFCloseFD(fd);
-		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
+		MADReportPDFDiscardStaging(stagingPath, stagingIdentity, haveStagingIdentity);
 		if (error) {
 			*error = [MADReportExporterPDFCairo errorWithCode: 10 description:
 					  [NSString stringWithFormat:
@@ -1209,7 +1221,7 @@ static BOOL MADReportPDFCloseFD(int fd) {
 		cairo_surface_finish(surface);
 		cairo_surface_destroy(surface);
 		MADReportPDFCloseFD(fd);
-		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
+		MADReportPDFDiscardStaging(stagingPath, stagingIdentity, haveStagingIdentity);
 		if (error) {
 			*error = pageError ?: [NSError errorWithDomain:@"MADReportExport" code:9 userInfo:@{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"The report page could not be rendered.", @"Error when the PDF exporter cannot render a page.") }];
@@ -1226,7 +1238,7 @@ static BOOL MADReportPDFCloseFD(int fd) {
 
 	if (contextStatus != CAIRO_STATUS_SUCCESS || finishedStatus != CAIRO_STATUS_SUCCESS ||
 		target.failed || !closed) {
-		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
+		MADReportPDFDiscardStaging(stagingPath, stagingIdentity, haveStagingIdentity);
 		if (error) {
 			cairo_status_t status = contextStatus != CAIRO_STATUS_SUCCESS ? contextStatus
 				: (finishedStatus != CAIRO_STATUS_SUCCESS ? finishedStatus : CAIRO_STATUS_WRITE_ERROR);
@@ -1239,7 +1251,7 @@ static BOOL MADReportPDFCloseFD(int fd) {
 	}
 
 	if (!MADReportPDFIsCompleteFile(stagingPath)) {
-		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
+		MADReportPDFDiscardStaging(stagingPath, stagingIdentity, haveStagingIdentity);
 		if (error) {
 			*error = [MADReportExporterPDFCairo errorWithCode: 5 description:
 					  NSLocalizedString(@"No PDF was written.", @"Error when the PDF export produced no file.")];
@@ -1251,12 +1263,12 @@ static BOOL MADReportPDFCloseFD(int fd) {
 	// discards this operation's staging file and leaves the destination untouched;
 	// once the rename succeeds the export is committed.
 	if ([MADReportExportCancellation isCurrentCancelled]) {
-		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
+		MADReportPDFDiscardStaging(stagingPath, stagingIdentity, haveStagingIdentity);
 		if (error) *error = [MADReportExportCancellation currentCancellationError];
 		return NO;
 	}
 
-	return MADReportPDFReplaceFile(stagingPath, path, error);
+	return MADReportPDFReplaceFile(stagingPath, path, stagingIdentity, haveStagingIdentity, error);
 }
 
 @end

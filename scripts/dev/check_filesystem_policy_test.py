@@ -25,6 +25,8 @@ class CheckFilesystemPolicyTest(unittest.TestCase):
 		self.write("MADFoundation/Source/MADURLFactory.m", "// policy\n")
 		self.write("MADFoundation/Source/MADFileSystemPath.m", "// policy\n")
 		self.write("Windows/App/Mad.Designer.Windows/Infrastructure/MadStoragePaths.cs", "// policy\n")
+		for tree in check_filesystem_policy.REQUIRED_TREES:
+			(self.root / tree).mkdir(parents=True, exist_ok=True)
 
 	def tearDown(self):
 		self._tmp.cleanup()
@@ -142,6 +144,56 @@ static void f(NSURL *userURL, NSString *name) {
 		self.write("MADFoundation/Source/MADFileSystemPath.m", "MultiByteToWideChar(...);\n")
 		self.write("CLI/Source/Output/MADCLIRowOutput.m", "MultiByteToWideChar(...);\n")
 		self.assertEqual(check_filesystem_policy.scan(self.root), [])
+
+	def test_application_owned_filenames_are_detected_outside_policy_modules(self):
+		cases = [
+			("MAD/Source/Bad.m", 'NSString *a = @"preferences.json";\n', "application preference filename"),
+			("MAD/Source/Bad.m", 'NSString *a = @"recent.json";\n', "application preference filename"),
+			("MAD/Source/Bad.m", 'NSString *a = @"preview-temp.html";\n', "application preview filename"),
+			("Windows/App/Mad.Designer.Windows/Views/Bad.cs",
+			 'string p = $"preview-{Guid.NewGuid():N}.html";\n', "application preview filename"),
+			("Windows/App/Mad.Designer.Windows/Views/Bad.cs",
+			 'string p = Path.Combine(temp, "preferences.json");\n', "application preference filename"),
+			("MAD/Source/Bad.m", 'NSString *n = @"preferences" @".json";\n', "application preference filename"),
+			("Windows/App/Mad.Designer.Windows/Views/Bad.cs",
+			 'string p = "preview-" + "temp.html";\n', "application preview filename"),
+		]
+		for relpath, source, label in cases:
+			with self.subTest(source=source):
+				self.write("MAD/Source/Bad.m", "// no violation\n")
+				self.write("Windows/App/Mad.Designer.Windows/Views/Bad.cs", "string p = userPath;\n")
+				self.write(relpath, source)
+				violations = check_filesystem_policy.scan(self.root)
+				self.assertEqual(len(violations), 1, violations)
+				self.assertEqual(violations[0]["rule"], "owned-naming")
+				self.assertIn(label, violations[0]["detail"])
+		# The designated WPF policy module may construct its own names.
+		self.write("MAD/Source/Bad.m", "// no violation\n")
+		self.write("Windows/App/Mad.Designer.Windows/Views/Bad.cs", "string p = userPath;\n")
+		self.write("Windows/App/Mad.Designer.Windows/Infrastructure/MadStoragePaths.cs",
+				   'const string p = $"preview-{Guid.NewGuid():N}.html";\n')
+		self.assertEqual(check_filesystem_policy.scan(self.root), [])
+
+	def test_missing_or_renamed_source_tree_is_reported(self):
+		import shutil
+		shutil.rmtree(self.root / "CLI/Source")
+		with self.assertRaises(RuntimeError) as context:
+			check_filesystem_policy.scan(self.root)
+		self.assertIn("missing monitored source tree", str(context.exception))
+		self.assertIn("CLI/Source", str(context.exception))
+		with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+			self.assertEqual(check_filesystem_policy.main(["--root", str(self.root)]), 2)
+		self.assertIn("CLI/Source", err.getvalue())
+
+	def test_unmonitored_source_language_is_reported(self):
+		self.write("MAD/Source/NewWorker.swift", "let path = \"/tmp/x\"\n")
+		with self.assertRaises(RuntimeError) as context:
+			check_filesystem_policy.scan(self.root)
+		self.assertIn("unmonitored source language .swift", str(context.exception))
+
+	def test_cpp_and_hpp_files_are_scanned(self):
+		self.write("MADDataStructures/Source/Extra.cpp", 'const char *p = "preferences.json";\n')
+		self.assertEqual(self.rules(), [("owned-naming", 1)])
 
 	def test_json_output_and_usage_errors(self):
 		self.write("MAD/Source/Bad.m", "NSString *p = NSTemporaryDirectory();\n")

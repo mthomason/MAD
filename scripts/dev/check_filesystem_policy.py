@@ -63,8 +63,17 @@ OBJC_TREES = (
 CSHARP_TREES = (
 	"Windows/App/Mad.Designer.Windows",
 )
-OBJC_SUFFIXES = {".m", ".mm", ".c", ".h"}
+OBJC_SUFFIXES = {".m", ".mm", ".c", ".h", ".cpp", ".hpp"}
 CSHARP_SUFFIXES = {".cs"}
+# First-party monitored trees must all exist: a renamed or absent directory would
+# otherwise silently shrink the checked surface.  Known code-language suffixes
+# that are not scanned are rejected explicitly so a new implementation language
+# cannot be added unnoticed.
+REQUIRED_TREES = OBJC_TREES + CSHARP_TREES
+UNMONITORED_CODE_SUFFIXES = {
+	".swift", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".rb", ".go",
+	".rs", ".java", ".kt", ".kts", ".scala", ".csx", ".fs",
+}
 EXCLUDED_PATH_PARTS = {"Tests", "MADTests", "MADBarcodesTests", "MADExplorerTests"}
 
 # The authoritative policy modules.  Root selection, MAD-owned naming and wide
@@ -84,7 +93,15 @@ POLICY_ADJACENT_FILES = {
 	"MADFoundation/Source/MADWindowsSecurity.m",
 	"Windows/App/Mad.Designer.Windows/Infrastructure/MadStoragePaths.cs",
 }
-POLICY_EXEMPT = POLICY_FILES | POLICY_ADJACENT_FILES
+# Narrow, rule-specific exemptions.  MADWindowsSecurity owns the Known Folder
+# lookup mechanics used by the Windows root policy but may not construct
+# MAD-owned names.  MadStoragePaths is the WPF app's designated naming/root
+# policy module (the desktop app cannot call Objective-C); generic app code is
+# scanned.  Every other adjacent file is checked for both rules.
+ROOT_POLICY_EXEMPT = POLICY_FILES | POLICY_ADJACENT_FILES
+NAMING_POLICY_EXEMPT = POLICY_FILES | {
+	"Windows/App/Mad.Designer.Windows/Infrastructure/MadStoragePaths.cs",
+}
 
 # ---------------------------------------------------------------------------
 # Rules
@@ -128,6 +145,8 @@ NAMING_PATTERNS = [
 	("recovery filename", re.compile(
 		r"^(session\.json|owner\.json|\.owner\.lock|\.discard|"
 		r"checkpoint-.*\.(mad|revision))$")),
+	("application preference filename", re.compile(r"^(preferences\.json|recent\.json)$")),
+	("application preview filename", re.compile(r"^(preview-temp\.html|preview-[^/\\]*\.html)$")),
 	("document/working-copy format name", re.compile(
 		r"^(StoreContent|analyitics|AdditionalContent|WorkingCopy|Document\.mada|"
 		r"store\.sqlite|meta\.plist|requirements\.plist|rows\.sqlite3|preview\.pdf|"
@@ -242,7 +261,7 @@ def scan_file(relpath, text, csharp=False):
 	stripped_lines = strip_comments(text, csharp=csharp).splitlines()
 	raw_lines = text.splitlines()
 	for index, line in enumerate(stripped_lines, 1):
-		if relpath not in POLICY_EXEMPT:
+		if relpath not in ROOT_POLICY_EXEMPT:
 			for label, pattern in ROOT_PATTERNS:
 				if pattern.search(line):
 					violations.append({
@@ -264,9 +283,30 @@ def scan_file(relpath, text, csharp=False):
 				"detail": "MultiByteToWideChar outside MADFileSystemPath",
 				"source": raw_lines[index - 1].strip()[:160],
 			})
-		if relpath in POLICY_EXEMPT:
+		if relpath in NAMING_POLICY_EXEMPT:
 			continue
-		for column, literal in iter_literals(line):
+		matches = list(STRING_RE.finditer(line))
+		values = [match.group(1).replace('\\"', '"').replace("\\\\", "\\")
+				  for match in matches]
+		candidates = list(values)
+		# Catch a simple split construction such as @"preferences." @"json"
+		# or "preview-" + "temp.html" on one line: only literals joined by an
+		# empty gap (Objective-C adjacency) or '+' are combined, never separate
+		# literals in a literal array or call argument list.
+		match_index = 0
+		while match_index < len(matches):
+			combined = values[match_index]
+			cursor = match_index
+			while cursor + 1 < len(matches):
+				gap = line[matches[cursor].end():matches[cursor + 1].start()].strip()
+				if gap not in ("", "+"):
+					break
+				cursor += 1
+				combined += values[cursor]
+			if cursor > match_index and len(combined) <= 100 and combined not in candidates:
+				candidates.append(combined)
+			match_index = cursor + 1
+		for literal in candidates:
 			if len(literal) > 100:
 				continue
 			if literal in PROTOCOL_LITERALS:
@@ -287,27 +327,36 @@ def scan_file(relpath, text, csharp=False):
 def collect_files(root):
 	root = Path(root)
 	files = []
+	missing = [tree for tree in REQUIRED_TREES if not (root / tree).is_dir()]
+	if missing:
+		raise RuntimeError("missing monitored source tree(s): %s" % ", ".join(missing))
 	for tree in OBJC_TREES:
 		base = root / tree
-		if not base.is_dir():
-			continue
 		for path in sorted(base.rglob("*")):
-			if not path.is_file() or path.suffix not in OBJC_SUFFIXES:
+			if not path.is_file():
 				continue
-			if any(part in EXCLUDED_PATH_PARTS for part in path.relative_to(root).parts):
+			parts = path.relative_to(root).parts
+			if any(part in EXCLUDED_PATH_PARTS for part in parts):
 				continue
 			rel = path.relative_to(root).as_posix()
+			if path.suffix.lower() in UNMONITORED_CODE_SUFFIXES:
+				raise RuntimeError("unmonitored source language %s in %s; add a policy rule and tests before shipping it" % (path.suffix, rel))
+			if path.suffix not in OBJC_SUFFIXES:
+				continue
 			files.append((rel, path, False))
 	for tree in CSHARP_TREES:
 		base = root / tree
-		if not base.is_dir():
-			continue
-		for path in sorted(base.rglob("*.cs")):
+		for path in sorted(base.rglob("*")):
 			if not path.is_file():
 				continue
-			if any(part in EXCLUDED_PATH_PARTS for part in path.relative_to(root).parts):
+			parts = path.relative_to(root).parts
+			if any(part in EXCLUDED_PATH_PARTS for part in parts):
 				continue
 			rel = path.relative_to(root).as_posix()
+			if path.suffix.lower() in UNMONITORED_CODE_SUFFIXES:
+				raise RuntimeError("unmonitored source language %s in %s; add a policy rule and tests before shipping it" % (path.suffix, rel))
+			if path.suffix not in CSHARP_SUFFIXES:
+				continue
 			files.append((rel, path, True))
 	return files
 

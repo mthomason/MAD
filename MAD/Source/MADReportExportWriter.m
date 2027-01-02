@@ -240,6 +240,18 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 	NSString *_stagingPath;
 	NSString *_destinationPath;
 	NSError *_error;
+	MADFileSystemFileIdentity _stagingIdentity;
+	BOOL _hasStagingIdentity;
+}
+
+static BOOL MADReportExportWriterCaptureIdentity(FILE *file, MADFileSystemFileIdentity *identity) {
+	if (file == NULL || identity == NULL) return NO;
+#if defined(_WIN32)
+	int descriptor = _fileno(file);
+#else
+	int descriptor = fileno(file);
+#endif
+	return MADFileSystemCaptureFileIdentityForDescriptor(descriptor, identity);
 }
 
 + (BOOL)writeString:(NSString *)string toURL:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error {
@@ -279,6 +291,7 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 		writer->_ownsFile = YES;
 		writer->_stagingPath = [spoolPath copy];
 		writer->_destinationPath = nil;
+		writer->_hasStagingIdentity = MADReportExportWriterCaptureIdentity(spool, &writer->_stagingIdentity);
 		return writer;
 	}
 	NSString *destinationPath = url.path;
@@ -305,13 +318,14 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 	writer->_ownsFile = YES;
 	writer->_stagingPath = [stagingPath copy];
 	writer->_destinationPath = [destinationPath copy];
+	writer->_hasStagingIdentity = MADReportExportWriterCaptureIdentity(file, &writer->_stagingIdentity);
 	return writer;
 }
 
 - (void)dealloc {
 	if (!_finished && _ownsFile) {
 		if (_file != NULL) fclose(_file);
-		if (_stagingPath.length > 0) MADFileSystemRemoveItemAtPath(_stagingPath, NULL);
+		[self removeStagingFile];
 	}
 }
 
@@ -373,7 +387,13 @@ static FILE *MADReportExportWriterOpenStdoutSpool(NSString **outPath) {
 - (void)removeStagingFile {
 	NSString *stagingPath = _stagingPath;
 	_stagingPath = nil;
-	if (stagingPath.length > 0) MADFileSystemRemoveItemAtPath(stagingPath, NULL);
+	if (stagingPath.length > 0 && _hasStagingIdentity) {
+		// Remove only the single staging file this writer created.  A pathname
+		// replaced by another object is preserved and reported to the caller's
+		// failure path, never recursively deleted.
+		(void)MADFileSystemRemoveSingleFileIfIdentityMatches(stagingPath, _stagingIdentity, NULL);
+	}
+	_hasStagingIdentity = NO;
 }
 
 - (BOOL)finishWithError:(NSError * _Nullable __autoreleasing *)error {

@@ -9,6 +9,7 @@
 #import "MADURLFactory.h"
 
 #import <Foundation/NSArray.h>
+#import <MADFoundation/madlog.h>
 #import <Foundation/NSData.h>
 #import <Foundation/NSDictionary.h>
 #import <Foundation/NSError.h>
@@ -22,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32)
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #if defined(__linux__)
@@ -29,6 +31,7 @@
 #endif
 
 #if defined(_WIN32)
+#include "MADWindowsSecurity.h"
 #include <windows.h>
 #include <io.h>
 #include <sys/stat.h>
@@ -605,8 +608,1052 @@ static NSError *MADFileSystemAtomicWriteError(NSString *path, int code, unsigned
 										NSFilePathErrorKey: path ?: @"" }];
 }
 
-BOOL MADFileSystemWriteDataAtomicallyToPath(NSString *path, NSData *data, NSError * _Nullable __autoreleasing *error) {
-	if (path.length == 0 || data == nil) {
+@interface MADFileSystemOwnedFile ()
+- (BOOL)mad_writeData:(NSData *)data errorPath:(NSString *)errorPath error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (BOOL)mad_synchronizeWithErrorPath:(NSString *)errorPath error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (BOOL)mad_applyPermissionPolicyForDestination:(NSString *)destinationPath
+										privacy:(MADFileSystemWritePrivacy)privacy
+										  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+@end
+
+#if defined(_WIN32)
+typedef struct {
+	BOOLEAN ReplaceIfExists;
+	BYTE reserved[3];
+	HANDLE RootDirectory;
+	DWORD FileNameLength;
+	WCHAR FileName[1];
+} MADFileSystemRenameInfo;
+
+typedef struct {
+	BOOLEAN DeleteFile;
+} MADFileSystemDispositionInfo;
+
+static BOOL MADFileSystemWindowsIdentityOfHandle(HANDLE handle,
+												 DWORD *volumeSerial,
+												 DWORD *fileIndexHigh,
+												 DWORD *fileIndexLow) {
+	BY_HANDLE_FILE_INFORMATION info;
+	if (handle == INVALID_HANDLE_VALUE || handle == NULL) return NO;
+	if (!GetFileInformationByHandle(handle, &info)) return NO;
+	if (volumeSerial != NULL) *volumeSerial = info.dwVolumeSerialNumber;
+	if (fileIndexHigh != NULL) *fileIndexHigh = info.nFileIndexHigh;
+	if (fileIndexLow != NULL) *fileIndexLow = info.nFileIndexLow;
+	return YES;
+}
+
+static BOOL MADFileSystemWindowsMarkDeleted(HANDLE handle) {
+	if (handle == INVALID_HANDLE_VALUE || handle == NULL) return NO;
+	MADFileSystemDispositionInfo disposition;
+	disposition.DeleteFile = TRUE;
+	return SetFileInformationByHandle(handle, FileDispositionInfo,
+									   &disposition, sizeof(disposition)) != 0;
+}
+
+static BOOL MADFileSystemWindowsRenameHandle(HANDLE handle,
+											 NSString *destinationPath,
+											 BOOL replaceExisting,
+											 DWORD *outCode) {
+	if (outCode != NULL) *outCode = 0;
+	if (handle == INVALID_HANDLE_VALUE || handle == NULL || destinationPath.length == 0) {
+		if (outCode != NULL) *outCode = ERROR_INVALID_PARAMETER;
+		return NO;
+	}
+	wchar_t *wide = MADWinLongPathCopy(destinationPath);
+	if (wide == NULL) {
+		if (outCode != NULL) *outCode = ERROR_INVALID_PARAMETER;
+		return NO;
+	}
+	size_t nameLength = wcslen(wide);
+	size_t nameBytes = nameLength * sizeof(WCHAR);
+	size_t bufferSize = offsetof(MADFileSystemRenameInfo, FileName) + nameBytes + sizeof(WCHAR) + 8;
+	MADFileSystemRenameInfo *info = calloc(1, bufferSize);
+	if (info == NULL) {
+		free(wide);
+		if (outCode != NULL) *outCode = ERROR_NOT_ENOUGH_MEMORY;
+		return NO;
+	}
+	info->ReplaceIfExists = replaceExisting ? TRUE : FALSE;
+	info->RootDirectory = NULL;
+	info->FileNameLength = (DWORD)nameBytes;
+	memcpy(info->FileName, wide, nameBytes);
+	BOOL renamed = SetFileInformationByHandle(handle, FileRenameInfo, info, (DWORD)bufferSize) != 0;
+	DWORD code = renamed ? 0 : GetLastError();
+	free(info);
+	free(wide);
+	if (outCode != NULL) *outCode = code;
+	return renamed;
+}
+
+/// 0 = path absent, 1 = path is this owned object, 2 = path is a different
+/// object, -1 = the path could not be inspected (outError has the code).
+static int MADFileSystemWindowsPathRelation(HANDLE handle,
+											 DWORD volumeSerial,
+											 DWORD fileIndexHigh,
+											 DWORD fileIndexLow,
+											 NSString *path,
+											 DWORD *outError) {
+	if (outError != NULL) *outError = 0;
+	wchar_t *wide = MADWinLongPathCopy(path);
+	if (wide == NULL) {
+		if (outError != NULL) *outError = ERROR_INVALID_PARAMETER;
+		return -1;
+	}
+	HANDLE probe = CreateFileW(wide, FILE_READ_ATTRIBUTES,
+							   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+							   NULL, OPEN_EXISTING,
+							   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	DWORD code = probe == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+	free(wide);
+	if (probe == INVALID_HANDLE_VALUE) {
+		if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND || code == ERROR_INVALID_NAME) {
+			return 0;
+		}
+		if (outError != NULL) *outError = code;
+		return -1;
+	}
+	DWORD probeVolume = 0, probeHigh = 0, probeLow = 0;
+	BOOL identified = MADFileSystemWindowsIdentityOfHandle(probe, &probeVolume, &probeHigh, &probeLow);
+	DWORD identifyError = identified ? 0 : GetLastError();
+	CloseHandle(probe);
+	if (!identified) {
+		if (outError != NULL) *outError = identifyError;
+		return -1;
+	}
+	if (probeVolume == volumeSerial && probeHigh == fileIndexHigh && probeLow == fileIndexLow) {
+		return 1;
+	}
+	return 2;
+}
+#else
+static BOOL MADFileSystemPOSIXPathMatchesDescriptor(int descriptor, NSString *path) {
+	struct stat descriptorStat;
+	struct stat pathStat;
+	if (descriptor < 0 || path.length == 0) return NO;
+	if (fstat(descriptor, &descriptorStat) != 0 || !S_ISREG(descriptorStat.st_mode)) return NO;
+	const char *filesystemPath = path.fileSystemRepresentation;
+	if (filesystemPath == NULL || lstat(filesystemPath, &pathStat) != 0) return NO;
+	return S_ISREG(pathStat.st_mode) &&
+		pathStat.st_dev == descriptorStat.st_dev &&
+		pathStat.st_ino == descriptorStat.st_ino;
+}
+
+static BOOL MADFileSystemPOSIXRemoveIfMatchesDescriptor(int descriptor, const char *filesystemPath) {
+	struct stat descriptorStat;
+	struct stat pathStat;
+	if (descriptor < 0 || filesystemPath == NULL) return NO;
+	if (fstat(descriptor, &descriptorStat) != 0 || !S_ISREG(descriptorStat.st_mode)) return NO;
+	if (lstat(filesystemPath, &pathStat) != 0) return NO;
+	if (!S_ISREG(pathStat.st_mode) ||
+		pathStat.st_dev != descriptorStat.st_dev || pathStat.st_ino != descriptorStat.st_ino) {
+		return NO;
+	}
+	return unlink(filesystemPath) == 0;
+}
+
+#if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
+static BOOL MADFileSystemTestHookEnabled(const char *name) {
+	const char *value = getenv(name);
+	return value != NULL && value[0] != '\0' && strcmp(value, "0") != 0;
+}
+#endif
+
+/// Publishes the retained descriptor as an exclusive no-replace destination.
+/// The link/unlink fallback rolls back the destination only while it still is
+/// the hard link to our retained inode; an intervening replacement is
+/// preserved.  Returns 0 on success or -1 with errno set.
+static int MADFileSystemPOSIXPublishExclusive(int descriptor,
+											  NSString *sourcePath,
+											  NSString *destinationPath) {
+	const char *from = sourcePath.fileSystemRepresentation;
+	const char *to = destinationPath.fileSystemRepresentation;
+	if (from == NULL || to == NULL) { errno = EINVAL; return -1; }
+	struct stat sourceStat;
+	if (fstat(descriptor, &sourceStat) != 0) return -1;
+#if defined(__APPLE__)
+	BOOL forceFallback = NO;
+#if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
+	forceFallback = MADFileSystemTestHookEnabled("MAD_TEST_EXCLUSIVE_FALLBACK");
+#endif
+	if (!forceFallback) {
+		if (renamex_np(from, to, RENAME_EXCL) == 0) return 0;
+		int code = errno;
+		if (code == EEXIST) { errno = EEXIST; return -1; }
+		if (code != ENOSYS && code != EINVAL && code != ENOTSUP && code != EOPNOTSUPP) {
+			errno = code;
+			return -1;
+		}
+	}
+#elif defined(__linux__) && defined(SYS_renameat2) && defined(AT_FDCWD)
+	BOOL forceFallback = NO;
+#if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
+	forceFallback = MADFileSystemTestHookEnabled("MAD_TEST_EXCLUSIVE_FALLBACK");
+#endif
+	if (!forceFallback) {
+		if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1) == 0) return 0;
+		int code = errno;
+		if (code == EEXIST) { errno = EEXIST; return -1; }
+		if (code != ENOSYS && code != EINVAL && code != ENOTSUP && code != EOPNOTSUPP) {
+			errno = code;
+			return -1;
+		}
+	}
+#endif
+	if (link(from, to) != 0) return -1;
+#if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
+	const char *replacement = getenv("MAD_TEST_EXCLUSIVE_FALLBACK_REPLACEMENT");
+	if (replacement != NULL && replacement[0] != '\0' &&
+		MADFileSystemTestHookEnabled("MAD_TEST_EXCLUSIVE_FALLBACK_REPLACE_DEST")) {
+		// Deterministic test intervention: replace the destination hard link
+		// with a distinct object after link() and before source unlink().
+		(void)rename(replacement, to);
+	}
+#endif
+	BOOL failSourceUnlink = NO;
+#if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
+	failSourceUnlink = MADFileSystemTestHookEnabled("MAD_TEST_EXCLUSIVE_FALLBACK_FAIL_SOURCE_UNLINK");
+#endif
+	int sourceUnlinkError = 0;
+	if (failSourceUnlink) {
+		sourceUnlinkError = EACCES;
+	} else if (unlink(from) != 0) {
+		sourceUnlinkError = errno;
+	}
+	if (sourceUnlinkError != 0) {
+		// Roll back only the exact inode link this call created.  If the
+		// destination was replaced, leave the replacement untouched.
+		struct stat destinationStat;
+		if (lstat(to, &destinationStat) == 0 &&
+			S_ISREG(destinationStat.st_mode) &&
+			destinationStat.st_dev == sourceStat.st_dev &&
+			destinationStat.st_ino == sourceStat.st_ino) {
+			(void)unlink(to);
+		}
+		errno = sourceUnlinkError;
+		return -1;
+	}
+	return 0;
+}
+#endif
+
+static NSError *MADFileSystemOwnedFileError(NSString *path, NSInteger code, NSString *message) {
+	return [NSError errorWithDomain: NSCocoaErrorDomain
+							   code: code
+						   userInfo: @{ NSLocalizedDescriptionKey: message ?: @"The file operation failed.",
+										NSFilePathErrorKey: path ?: @"" }];
+}
+
+BOOL MADFileSystemCaptureFileIdentityForDescriptor(int descriptor,
+														 MADFileSystemFileIdentity *identity) {
+	if (identity == NULL || descriptor < 0) return NO;
+	memset(identity, 0, sizeof(*identity));
+#if defined(_WIN32)
+	intptr_t raw = _get_osfhandle(descriptor);
+	if (raw == -1) return NO;
+	HANDLE handle = (HANDLE)raw;
+	BY_HANDLE_FILE_INFORMATION info;
+	if (!GetFileInformationByHandle(handle, &info)) return NO;
+	if ((info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) return NO;
+	identity->volume = (uint64_t)info.dwVolumeSerialNumber;
+	identity->fileIndex = ((uint64_t)info.nFileIndexHigh << 32) | (uint64_t)info.nFileIndexLow;
+	return YES;
+#else
+	struct stat info;
+	if (fstat(descriptor, &info) != 0 || !S_ISREG(info.st_mode)) return NO;
+	identity->volume = (uint64_t)info.st_dev;
+	identity->fileIndex = (uint64_t)info.st_ino;
+	return YES;
+#endif
+}
+
+BOOL MADFileSystemRemoveSingleFileIfIdentityMatches(NSString *path,
+													  MADFileSystemFileIdentity identity,
+													  NSError * _Nullable __autoreleasing * _Nullable error) {
+	if (error != NULL) *error = nil;
+	if (path.length == 0) return YES;
+#if defined(_WIN32)
+	wchar_t *wide = MADWinLongPathCopy(path);
+	if (wide == NULL) {
+		if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512,
+			@"The staging path could not be encoded.");
+		return NO;
+	}
+	HANDLE handle = CreateFileW(wide, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+								FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+								NULL, OPEN_EXISTING,
+								FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	DWORD code = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+	free(wide);
+	if (handle == INVALID_HANDLE_VALUE) {
+		if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return YES;
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file could not be inspected; it was preserved (Windows error %lu).",
+					(unsigned long)code]);
+		}
+		return NO;
+	}
+	BY_HANDLE_FILE_INFORMATION info;
+	BOOL identified = GetFileInformationByHandle(handle, &info);
+	DWORD identityError = identified ? 0 : GetLastError();
+	if (!identified ||
+		(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+		(uint64_t)info.dwVolumeSerialNumber != identity.volume ||
+		(((uint64_t)info.nFileIndexHigh << 32) | (uint64_t)info.nFileIndexLow) != identity.fileIndex) {
+		CloseHandle(handle);
+		if (error != NULL) {
+			NSString *message = identified
+				? @"The staging file was replaced; it was preserved."
+				: [NSString stringWithFormat: @"The staging file could not be identified; it was preserved (Windows error %lu).",
+					(unsigned long)identityError];
+			*error = MADFileSystemOwnedFileError(path, 512, message);
+		}
+		return NO;
+	}
+	MADFileSystemDispositionInfo disposition;
+	disposition.DeleteFile = TRUE;
+	BOOL deleted = SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition)) != 0;
+	DWORD deleteError = deleted ? 0 : GetLastError();
+	CloseHandle(handle);
+	if (!deleted) {
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file could not be removed (Windows error %lu).",
+					(unsigned long)deleteError]);
+		}
+		return NO;
+	}
+	return YES;
+#else
+	const char *filesystemPath = path.fileSystemRepresentation;
+	if (filesystemPath == NULL) {
+		if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512,
+			@"The staging path could not be encoded.");
+		return NO;
+	}
+	struct stat info;
+	if (lstat(filesystemPath, &info) != 0) {
+		int code = errno;
+		if (code == ENOENT || code == ENOTDIR) return YES;
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file could not be inspected: %s.", strerror(code)]);
+		}
+		return NO;
+	}
+	if (!S_ISREG(info.st_mode) ||
+		(uint64_t)info.st_dev != identity.volume ||
+		(uint64_t)info.st_ino != identity.fileIndex) {
+		if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512,
+			@"The staging file was replaced; it was preserved.");
+		return NO;
+	}
+	if (unlink(filesystemPath) != 0) {
+		int code = errno;
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file could not be removed: %s.", strerror(code)]);
+		}
+		return NO;
+	}
+	return YES;
+#endif
+}
+
+@implementation MADFileSystemOwnedFile {
+	NSString *_path;
+	BOOL _finished;
+#if defined(_WIN32)
+	HANDLE _handle;
+	DWORD _volumeSerial;
+	DWORD _fileIndexHigh;
+	DWORD _fileIndexLow;
+#else
+	int _descriptor;
+	dev_t _device;
+	ino_t _inode;
+#endif
+}
+
+- (instancetype)init {
+	if ((self = [super init])) {
+#if defined(_WIN32)
+		_handle = INVALID_HANDLE_VALUE;
+#else
+		_descriptor = -1;
+#endif
+	}
+	return self;
+}
+
+- (void)dealloc {
+	[self close];
+}
+
+- (NSString *)path {
+	return _path ?: @"";
+}
+
++ (nullable instancetype)createExclusiveEmptyFileAtPath:(NSString *)path
+												privacy:(MADFileSystemWritePrivacy)privacy
+												  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (path.length == 0) {
+		if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512, @"The staging path is missing.");
+		return nil;
+	}
+	if (privacy != MADFileSystemWritePrivacyOrdinary &&
+		privacy != MADFileSystemWritePrivacyOwnerOnly) {
+		if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512, @"The file privacy policy is invalid.");
+		return nil;
+	}
+#if defined(_WIN32)
+	MADWinIdentity identity;
+	PSECURITY_DESCRIPTOR securityDescriptor = NULL;
+	SECURITY_ATTRIBUTES securityAttributes;
+	LPSECURITY_ATTRIBUTES attributesPointer = NULL;
+	BOOL haveIdentity = NO;
+	if (privacy == MADFileSystemWritePrivacyOwnerOnly) {
+		if (!MADWinIdentityInit(&identity)) {
+			if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512,
+				@"The current Windows user identity could not be read.");
+			return nil;
+		}
+		haveIdentity = YES;
+		if (!MADWinMakePrivateSecurityDescriptor(&identity, NO, &securityDescriptor, NULL)) {
+			MADWinIdentityFree(&identity);
+			if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512,
+				@"The private file security could not be prepared.");
+			return nil;
+		}
+		securityAttributes.nLength = sizeof(SECURITY_ATTRIBUTES);
+		securityAttributes.lpSecurityDescriptor = securityDescriptor;
+		securityAttributes.bInheritHandle = FALSE;
+		attributesPointer = &securityAttributes;
+	}
+	wchar_t *wide = MADWinLongPathCopy(path);
+	HANDLE handle = INVALID_HANDLE_VALUE;
+	DWORD code = 0;
+	if (wide != NULL) {
+		handle = CreateFileW(wide, GENERIC_READ | GENERIC_WRITE | DELETE | SYNCHRONIZE,
+							 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+							 attributesPointer, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+		code = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+	} else {
+		code = ERROR_INVALID_PARAMETER;
+	}
+	free(wide);
+	if (securityDescriptor != NULL) LocalFree(securityDescriptor);
+	if (haveIdentity) MADWinIdentityFree(&identity);
+	if (handle == INVALID_HANDLE_VALUE) {
+		if (error != NULL) {
+			BOOL exists = (code == ERROR_FILE_EXISTS || code == ERROR_ALREADY_EXISTS);
+			NSString *message = exists
+				? [NSString stringWithFormat: @"The destination '%@' already exists.", path]
+				: [NSString stringWithFormat: @"The staging file could not be created (Windows error %lu).", (unsigned long)code];
+			*error = MADFileSystemOwnedFileError(path, exists ? 516 : 512, message);
+		}
+		return nil;
+	}
+	DWORD volume = 0, high = 0, low = 0;
+	if (!MADFileSystemWindowsIdentityOfHandle(handle, &volume, &high, &low)) {
+		DWORD identityError = GetLastError();
+		MADFileSystemWindowsMarkDeleted(handle);
+		CloseHandle(handle);
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file identity could not be read (Windows error %lu).",
+					(unsigned long)identityError]);
+		}
+		return nil;
+	}
+	MADFileSystemOwnedFile *file = [[self alloc] init];
+	file->_path = [path copy];
+	file->_handle = handle;
+	file->_volumeSerial = volume;
+	file->_fileIndexHigh = high;
+	file->_fileIndexLow = low;
+	return file;
+#else
+	int descriptor = -1;
+	mode_t mode = privacy == MADFileSystemWritePrivacyOwnerOnly
+		? (S_IRUSR | S_IWUSR) : (S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+	const char *filesystemPath = path.fileSystemRepresentation;
+	if (filesystemPath == NULL) {
+		if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512, @"The staging path could not be encoded.");
+		return nil;
+	}
+	do {
+		descriptor = open(filesystemPath,
+						  O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+	} while (descriptor < 0 && errno == EINTR);
+	if (descriptor < 0) {
+		int code = errno;
+		if (error != NULL) {
+			if (code == EEXIST) {
+				*error = MADFileSystemOwnedFileError(path, 516,
+					[NSString stringWithFormat: @"The destination '%@' already exists.", path]);
+			} else {
+				*error = MADFileSystemOwnedFileError(path, 512,
+					[NSString stringWithFormat: @"The staging file could not be created: %s.", strerror(code)]);
+			}
+		}
+		return nil;
+	}
+	BOOL enforcePrivate = privacy == MADFileSystemWritePrivacyOwnerOnly &&
+		fchmod(descriptor, S_IRUSR | S_IWUSR) != 0;
+#if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
+	if (privacy == MADFileSystemWritePrivacyOwnerOnly &&
+		MADFileSystemTestHookEnabled("MAD_TEST_PRIVATE_FCHMOD_FAIL")) {
+		errno = EPERM;
+		enforcePrivate = YES;
+	}
+#endif
+	if (enforcePrivate) {
+		int code = errno;
+		(void)MADFileSystemPOSIXRemoveIfMatchesDescriptor(descriptor, filesystemPath);
+		close(descriptor);
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file permissions could not be established: %s.", strerror(code)]);
+		}
+		return nil;
+	}
+	struct stat info;
+	if (fstat(descriptor, &info) != 0 || !S_ISREG(info.st_mode)) {
+		int code = errno;
+		(void)MADFileSystemPOSIXRemoveIfMatchesDescriptor(descriptor, filesystemPath);
+		close(descriptor);
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file identity could not be read: %s.", strerror(code)]);
+		}
+		return nil;
+	}
+	MADFileSystemOwnedFile *file = [[self alloc] init];
+	file->_path = [path copy];
+	file->_descriptor = descriptor;
+	file->_device = info.st_dev;
+	file->_inode = info.st_ino;
+	return file;
+#endif
+}
+
++ (nullable instancetype)openExistingRegularFileAtPath:(NSString *)path
+												  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (path.length == 0) {
+		if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512, @"The staging path is missing.");
+		return nil;
+	}
+#if defined(_WIN32)
+	wchar_t *wide = MADWinLongPathCopy(path);
+	if (wide == NULL) {
+		if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512, @"The staging path could not be encoded.");
+		return nil;
+	}
+	HANDLE handle = CreateFileW(wide, GENERIC_READ | DELETE | SYNCHRONIZE,
+								FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+								NULL, OPEN_EXISTING,
+								FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	DWORD code = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+	free(wide);
+	if (handle == INVALID_HANDLE_VALUE) {
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file could not be opened (Windows error %lu).",
+					(unsigned long)code]);
+		}
+		return nil;
+	}
+	BY_HANDLE_FILE_INFORMATION info;
+	if (!GetFileInformationByHandle(handle, &info)) {
+		DWORD infoError = GetLastError();
+		CloseHandle(handle);
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file identity could not be read (Windows error %lu).",
+					(unsigned long)infoError]);
+		}
+		return nil;
+	}
+	if ((info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+		(info.dwFileAttributes & FILE_ATTRIBUTE_DEVICE) != 0) {
+		CloseHandle(handle);
+		if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512,
+			@"The staging path is not a regular file.");
+		return nil;
+	}
+	MADFileSystemOwnedFile *file = [[self alloc] init];
+	file->_path = [path copy];
+	file->_handle = handle;
+	file->_volumeSerial = info.dwVolumeSerialNumber;
+	file->_fileIndexHigh = info.nFileIndexHigh;
+	file->_fileIndexLow = info.nFileIndexLow;
+	return file;
+#else
+	struct stat pathStat;
+	const char *filesystemPath = path.fileSystemRepresentation;
+	if (filesystemPath == NULL) {
+		if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512, @"The staging path could not be encoded.");
+		return nil;
+	}
+	if (lstat(filesystemPath, &pathStat) != 0) {
+		int code = errno;
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file could not be opened: %s.", strerror(code)]);
+		}
+		return nil;
+	}
+	if (!S_ISREG(pathStat.st_mode)) {
+		if (error != NULL) *error = MADFileSystemOwnedFileError(path, 512,
+			@"The staging path is not a regular file.");
+		return nil;
+	}
+	int descriptor = -1;
+	do {
+		descriptor = open(filesystemPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	} while (descriptor < 0 && errno == EINTR);
+	if (descriptor < 0) {
+		int code = errno;
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file could not be opened: %s.", strerror(code)]);
+		}
+		return nil;
+	}
+	struct stat descriptorStat;
+	if (fstat(descriptor, &descriptorStat) != 0 || !S_ISREG(descriptorStat.st_mode) ||
+		descriptorStat.st_dev != pathStat.st_dev || descriptorStat.st_ino != pathStat.st_ino) {
+		int code = errno != 0 ? errno : EIO;
+		close(descriptor);
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(path, 512,
+				[NSString stringWithFormat: @"The staging file could not be verified: %s.", strerror(code)]);
+		}
+		return nil;
+	}
+	MADFileSystemOwnedFile *file = [[self alloc] init];
+	file->_path = [path copy];
+	file->_descriptor = descriptor;
+	file->_device = descriptorStat.st_dev;
+	file->_inode = descriptorStat.st_ino;
+	return file;
+#endif
+}
+
+- (BOOL)mad_writeData:(NSData *)data
+			errorPath:(NSString *)errorPath
+				error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (_finished || data == nil) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(errorPath, EINVAL, MADFileSystemWinInvalidParameter);
+		return NO;
+	}
+	const uint8_t *bytes = data.bytes;
+	NSUInteger remaining = data.length;
+#if defined(_WIN32)
+	if (_handle == INVALID_HANDLE_VALUE) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(errorPath, EBADF, 0);
+		return NO;
+	}
+	LARGE_INTEGER zero;
+	zero.QuadPart = 0;
+	if (!SetFilePointerEx(_handle, zero, NULL, FILE_BEGIN) || !SetEndOfFile(_handle)) {
+		DWORD code = GetLastError();
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(errorPath, EIO, code);
+		return NO;
+	}
+	while (remaining > 0) {
+		DWORD chunk = remaining > 65536 ? 65536 : (DWORD)remaining;
+		DWORD written = 0;
+		if (!WriteFile(_handle, bytes, chunk, &written, NULL) || written == 0) {
+			DWORD code = GetLastError();
+			if (code == 0) code = ERROR_WRITE_FAULT;
+			if (error != NULL) *error = MADFileSystemAtomicWriteError(errorPath, EIO, code);
+			return NO;
+		}
+		bytes += written;
+		remaining -= (NSUInteger)written;
+	}
+	return YES;
+#else
+	if (_descriptor < 0) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(errorPath, EBADF, 0);
+		return NO;
+	}
+	if (ftruncate(_descriptor, 0) != 0 || lseek(_descriptor, 0, SEEK_SET) < 0) {
+		int code = errno;
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(errorPath, code, 0);
+		return NO;
+	}
+	while (remaining > 0) {
+		ssize_t written = write(_descriptor, bytes, remaining);
+		if (written < 0) {
+			if (errno == EINTR) continue;
+			int code = errno;
+			if (error != NULL) *error = MADFileSystemAtomicWriteError(errorPath, code, 0);
+			return NO;
+		}
+		if (written == 0) {
+			if (error != NULL) *error = MADFileSystemAtomicWriteError(errorPath, EIO, 0);
+			return NO;
+		}
+		bytes += written;
+		remaining -= (NSUInteger)written;
+	}
+	return YES;
+#endif
+}
+
+- (BOOL)mad_synchronizeWithErrorPath:(NSString *)errorPath
+								error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (_finished) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(errorPath, EBADF, 0);
+		return NO;
+	}
+#if defined(_WIN32)
+	if (_handle == INVALID_HANDLE_VALUE || !FlushFileBuffers(_handle)) {
+		DWORD code = GetLastError();
+		if (code == 0) code = ERROR_WRITE_FAULT;
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(errorPath, EIO, code);
+		return NO;
+	}
+	return YES;
+#else
+	if (_descriptor < 0 || fsync(_descriptor) != 0) {
+		int code = errno != 0 ? errno : EIO;
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(errorPath, code, 0);
+		return NO;
+	}
+	return YES;
+#endif
+}
+
+- (BOOL)mad_applyPermissionPolicyForDestination:(NSString *)destinationPath
+										privacy:(MADFileSystemWritePrivacy)privacy
+										  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+#if defined(_WIN32)
+	(void)destinationPath;
+	(void)privacy;
+	return YES;
+#else
+	if (_finished || _descriptor < 0) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(destinationPath, EBADF, 0);
+		return NO;
+	}
+	if (privacy == MADFileSystemWritePrivacyOwnerOnly) {
+		if (fchmod(_descriptor, S_IRUSR | S_IWUSR) != 0) {
+			int code = errno;
+			if (error != NULL) {
+				*error = MADFileSystemOwnedFileError(destinationPath, 512,
+					[NSString stringWithFormat: @"The private file permissions could not be established: %s.", strerror(code)]);
+			}
+			return NO;
+		}
+		return YES;
+	}
+	struct stat existing;
+	if (lstat(destinationPath.fileSystemRepresentation, &existing) == 0 &&
+		S_ISREG(existing.st_mode)) {
+		mode_t existingMode = existing.st_mode & 07777;
+		if (fchmod(_descriptor, existingMode) != 0) {
+			int code = errno;
+			if (error != NULL) {
+				*error = MADFileSystemOwnedFileError(destinationPath, 512,
+					[NSString stringWithFormat: @"The destination permissions could not be preserved: %s.", strerror(code)]);
+			}
+			return NO;
+		}
+	}
+	return YES;
+#endif
+}
+
+- (BOOL)publishExclusivelyToPath:(NSString *)destinationPath
+							error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (_finished || destinationPath.length == 0) {
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(destinationPath, 512,
+				NSLocalizedString(@"The publish path is missing.", @"Exclusive publish error when no path is supplied."));
+		}
+		return NO;
+	}
+#if defined(_WIN32)
+	if (_handle == INVALID_HANDLE_VALUE) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(destinationPath, EBADF, 0);
+		return NO;
+	}
+	DWORD code = 0;
+	if (!MADFileSystemWindowsRenameHandle(_handle, destinationPath, NO, &code)) {
+		BOOL exists = (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS);
+		if (error != NULL) {
+			NSString *message = exists
+				? [NSString stringWithFormat: @"The destination '%@' already exists.", destinationPath]
+				: [NSString stringWithFormat: @"The output could not be published (Windows error %lu).", (unsigned long)code];
+			*error = MADFileSystemOwnedFileError(destinationPath, exists ? 516 : 512, message);
+		}
+		return NO;
+	}
+	CloseHandle(_handle);
+	_handle = INVALID_HANDLE_VALUE;
+	_finished = YES;
+	_path = [destinationPath copy];
+	return YES;
+#else
+	if (_descriptor < 0) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(destinationPath, EBADF, 0);
+		return NO;
+	}
+	if (!MADFileSystemPOSIXPathMatchesDescriptor(_descriptor, _path)) {
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(destinationPath, 512,
+				@"The staging file was replaced; it was preserved.");
+		}
+		return NO;
+	}
+	if (MADFileSystemPOSIXPublishExclusive(_descriptor, _path, destinationPath) != 0) {
+		int failure = errno;
+		if (error != NULL) {
+			BOOL exists = (failure == EEXIST);
+			NSString *message = exists
+				? [NSString stringWithFormat: @"The destination '%@' already exists.", destinationPath]
+				: [NSString stringWithFormat: @"The output could not be published at '%@': %s.",
+					destinationPath, failure != 0 ? strerror(failure) : "unknown error"];
+			*error = MADFileSystemOwnedFileError(destinationPath, exists ? 516 : 512, message);
+		}
+		return NO;
+	}
+	close(_descriptor);
+	_descriptor = -1;
+	_finished = YES;
+	_path = [destinationPath copy];
+	return YES;
+#endif
+}
+
+- (BOOL)publishReplacingPath:(NSString *)destinationPath
+					   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (_finished || destinationPath.length == 0) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(destinationPath, EINVAL, MADFileSystemWinInvalidParameter);
+		return NO;
+	}
+#if defined(_WIN32)
+	if (_handle == INVALID_HANDLE_VALUE) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(destinationPath, EBADF, 0);
+		return NO;
+	}
+	DWORD code = 0;
+	if (!MADFileSystemWindowsRenameHandle(_handle, destinationPath, YES, &code)) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(destinationPath, EIO, code);
+		return NO;
+	}
+	CloseHandle(_handle);
+	_handle = INVALID_HANDLE_VALUE;
+	_finished = YES;
+	_path = [destinationPath copy];
+	return YES;
+#else
+	if (_descriptor < 0) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(destinationPath, EBADF, 0);
+		return NO;
+	}
+	if (!MADFileSystemPOSIXPathMatchesDescriptor(_descriptor, _path)) {
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(destinationPath, 512,
+				@"The staging file was replaced; it was preserved.");
+		}
+		return NO;
+	}
+	const char *from = _path.fileSystemRepresentation;
+	const char *to = destinationPath.fileSystemRepresentation;
+	if (from == NULL || to == NULL) {
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(destinationPath, EINVAL, 0);
+		return NO;
+	}
+	if (rename(from, to) != 0) {
+		int code = errno;
+		if (error != NULL) *error = MADFileSystemAtomicWriteError(destinationPath, code, 0);
+		return NO;
+	}
+	close(_descriptor);
+	_descriptor = -1;
+	_finished = YES;
+	_path = [destinationPath copy];
+	return YES;
+#endif
+}
+
+- (BOOL)removeOwnedFileWithError:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (_finished) {
+		if (error != NULL) *error = nil;
+		return YES;
+	}
+#if defined(_WIN32)
+	if (_handle == INVALID_HANDLE_VALUE) {
+		MADFileSystemFileIdentity savedIdentity;
+		savedIdentity.volume = (uint64_t)_volumeSerial;
+		savedIdentity.fileIndex = ((uint64_t)_fileIndexHigh << 32) | (uint64_t)_fileIndexLow;
+		_finished = YES;
+		return MADFileSystemRemoveSingleFileIfIdentityMatches(_path, savedIdentity, error);
+	}
+	DWORD code = 0;
+	int relation = MADFileSystemWindowsPathRelation(_handle, _volumeSerial, _fileIndexHigh,
+													_fileIndexLow, _path, &code);
+	if (relation == 0) {
+		// The owned file is no longer linked at the pathname.  Never touch
+		// whatever might appear there later; release only this handle (marking
+		// it deleted is harmless for the already-detached object).
+		(void)MADFileSystemWindowsMarkDeleted(_handle);
+		CloseHandle(_handle);
+		_handle = INVALID_HANDLE_VALUE;
+		_finished = YES;
+		if (error != NULL) *error = nil;
+		return YES;
+	}
+	if (relation < 0) {
+		CloseHandle(_handle);
+		_handle = INVALID_HANDLE_VALUE;
+		_finished = YES;
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(_path, 512,
+				[NSString stringWithFormat: @"The staging file could not be inspected; it was preserved (Windows error %lu).",
+					(unsigned long)code]);
+		}
+		return NO;
+	}
+	if (relation == 2) {
+		CloseHandle(_handle);
+		_handle = INVALID_HANDLE_VALUE;
+		_finished = YES;
+		if (error != NULL) *error = MADFileSystemOwnedFileError(_path, 512,
+			@"The staging file was replaced; it was preserved.");
+		return NO;
+	}
+	if (!MADFileSystemWindowsMarkDeleted(_handle)) {
+		DWORD deleteError = GetLastError();
+		CloseHandle(_handle);
+		_handle = INVALID_HANDLE_VALUE;
+		_finished = YES;
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(_path, 512,
+				[NSString stringWithFormat: @"The staging file could not be removed (Windows error %lu).",
+					(unsigned long)deleteError]);
+		}
+		return NO;
+	}
+	CloseHandle(_handle);
+	_handle = INVALID_HANDLE_VALUE;
+	_finished = YES;
+	if (error != NULL) *error = nil;
+	return YES;
+#else
+	if (_descriptor < 0) {
+		MADFileSystemFileIdentity savedIdentity;
+		savedIdentity.volume = (uint64_t)_device;
+		savedIdentity.fileIndex = (uint64_t)_inode;
+		_finished = YES;
+		return MADFileSystemRemoveSingleFileIfIdentityMatches(_path, savedIdentity, error);
+	}
+	struct stat descriptorStat;
+	struct stat pathStat;
+	const char *filesystemPath = _path.fileSystemRepresentation;
+	if (fstat(_descriptor, &descriptorStat) != 0 || filesystemPath == NULL) {
+		int code = errno != 0 ? errno : EIO;
+		close(_descriptor);
+		_descriptor = -1;
+		_finished = YES;
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(_path, 512,
+				[NSString stringWithFormat: @"The staging file could not be inspected: %s.", strerror(code)]);
+		}
+		return NO;
+	}
+	if (lstat(filesystemPath, &pathStat) != 0) {
+		int code = errno;
+		if (code == ENOENT || code == ENOTDIR) {
+			close(_descriptor);
+			_descriptor = -1;
+			_finished = YES;
+			if (error != NULL) *error = nil;
+			return YES;
+		}
+		close(_descriptor);
+		_descriptor = -1;
+		_finished = YES;
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(_path, 512,
+				[NSString stringWithFormat: @"The staging file could not be inspected: %s.", strerror(code)]);
+		}
+		return NO;
+	}
+	if (!S_ISREG(pathStat.st_mode) ||
+		pathStat.st_dev != descriptorStat.st_dev || pathStat.st_ino != descriptorStat.st_ino) {
+		close(_descriptor);
+		_descriptor = -1;
+		_finished = YES;
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(_path, 512,
+				@"The staging file was replaced; it was preserved.");
+		}
+		return NO;
+	}
+	if (unlink(filesystemPath) != 0) {
+		int code = errno;
+		close(_descriptor);
+		_descriptor = -1;
+		_finished = YES;
+		if (error != NULL) {
+			*error = MADFileSystemOwnedFileError(_path, 512,
+				[NSString stringWithFormat: @"The staging file could not be removed: %s.", strerror(code)]);
+		}
+		return NO;
+	}
+	close(_descriptor);
+	_descriptor = -1;
+	_finished = YES;
+	if (error != NULL) *error = nil;
+	return YES;
+#endif
+}
+
+- (void)releaseHandlePreservingOwnership {
+	if (_finished) return;
+#if defined(_WIN32)
+	if (_handle != INVALID_HANDLE_VALUE) {
+		CloseHandle(_handle);
+		_handle = INVALID_HANDLE_VALUE;
+	}
+#else
+	if (_descriptor >= 0) {
+		close(_descriptor);
+		_descriptor = -1;
+	}
+#endif
+}
+
+- (void)close {
+	if (_finished) return;
+	_finished = YES;
+#if defined(_WIN32)
+	if (_handle != INVALID_HANDLE_VALUE) {
+		CloseHandle(_handle);
+		_handle = INVALID_HANDLE_VALUE;
+	}
+#else
+	if (_descriptor >= 0) {
+		close(_descriptor);
+		_descriptor = -1;
+	}
+#endif
+}
+
+@end
+
+BOOL MADFileSystemWriteDataAtomicallyToPathWithPrivacy(NSString *path,
+														 NSData *data,
+														 MADFileSystemWritePrivacy privacy,
+														 NSError * _Nullable __autoreleasing *error) {
+	if (path.length == 0 || data == nil ||
+		(privacy != MADFileSystemWritePrivacyOrdinary && privacy != MADFileSystemWritePrivacyOwnerOnly)) {
 		if (error) *error = MADFileSystemAtomicWriteError(path, EINVAL, MADFileSystemWinInvalidParameter);
 		return NO;
 	}
@@ -623,106 +1670,66 @@ BOOL MADFileSystemWriteDataAtomicallyToPath(NSString *path, NSData *data, NSErro
 			if (error) *error = MADFileSystemAtomicWriteError(path, EINVAL, MADFileSystemWinInvalidParameter);
 			return NO;
 		}
-		NSString *stagingPath = stagingURL.path;
+		NSError *createError = nil;
+		MADFileSystemOwnedFile *staging = [MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:stagingURL.path
+																						 privacy:privacy
+																						   error:&createError];
+		if (staging == nil) {
+			if (createError.code == 516) continue;
+			if (error) *error = createError ?: MADFileSystemAtomicWriteError(path, EIO, 0);
+			return NO;
+		}
+		NSError *failure = nil;
+		BOOL ok = [staging mad_applyPermissionPolicyForDestination:path privacy:privacy error:&failure] &&
+			[staging mad_writeData:data errorPath:path error:&failure] &&
+			[staging mad_synchronizeWithErrorPath:path error:&failure];
+#if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
+		if (ok) {
+			const char *replacement = getenv("MAD_TEST_ATOMIC_REPLACE_STAGING");
+			if (replacement != NULL && replacement[0] != '\0') {
+				NSString *replacementPath = [NSString stringWithUTF8String:replacement];
+				NSString *stagingPath = staging.path;
 #if defined(_WIN32)
-		wchar_t *wideStaging = MADWinLongPathCopy(stagingPath);
-		if (wideStaging == NULL) {
-			if (error) *error = MADFileSystemAtomicWriteError(path, EINVAL, MADFileSystemWinInvalidParameter);
-			return NO;
-		}
-		int descriptor = _wopen(wideStaging, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
-								_S_IREAD | _S_IWRITE);
-		int openError = descriptor < 0 ? errno : 0;
-		DWORD openWindowsError = descriptor < 0 ? (DWORD)GetLastError() : 0;
-		if (descriptor < 0) {
-			free(wideStaging);
-			if (openError == EEXIST || openWindowsError == ERROR_FILE_EXISTS ||
-				openWindowsError == ERROR_ALREADY_EXISTS) continue;
-			if (error) *error = MADFileSystemAtomicWriteError(path, openError, openWindowsError);
-			return NO;
-		}
-		const uint8_t *bytes = data.bytes;
-		NSUInteger remaining = data.length;
-		BOOL ok = YES;
-		int writeErrno = 0;
-		while (remaining > 0) {
-			unsigned int chunk = (unsigned int)MIN(remaining, (NSUInteger)0x7fffffff);
-			int written = _write(descriptor, bytes, chunk);
-			if (written <= 0) { ok = NO; writeErrno = errno; break; }
-			bytes += written;
-			remaining -= (NSUInteger)written;
-		}
-		if (ok && _commit(descriptor) != 0) { ok = NO; writeErrno = errno; }
-		if (_close(descriptor) != 0 && ok) { ok = NO; writeErrno = errno; }
-		if (!ok) {
-			_wunlink(wideStaging);
-			free(wideStaging);
-			if (error) *error = MADFileSystemAtomicWriteError(path, writeErrno, 0);
-			return NO;
-		}
-		wchar_t *wideDestination = MADWinLongPathCopy(path);
-		if (wideDestination == NULL) {
-			_wunlink(wideStaging);
-			free(wideStaging);
-			if (error) *error = MADFileSystemAtomicWriteError(path, EINVAL, MADFileSystemWinInvalidParameter);
-			return NO;
-		}
-		BOOL replaced = MoveFileExW(wideStaging, wideDestination,
-									MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-		DWORD replaceError = replaced ? 0 : GetLastError();
-		free(wideStaging);
-		free(wideDestination);
-		if (!replaced) {
-			if (error) *error = MADFileSystemAtomicWriteError(path, EIO, replaceError);
-			return NO;
-		}
-		return YES;
+				wchar_t *wideFrom = MADWinLongPathCopy(replacementPath);
+				wchar_t *wideTo = MADWinLongPathCopy(stagingPath);
+				if (wideFrom != NULL && wideTo != NULL) {
+					(void)MoveFileExW(wideFrom, wideTo, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+				}
+				free(wideFrom);
+				free(wideTo);
 #else
-		int descriptor = -1;
-		do {
-			descriptor = open(stagingPath.fileSystemRepresentation,
-							  O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
-		} while (descriptor < 0 && errno == EINTR);
-		if (descriptor < 0) {
-			int openError = errno;
-			if (openError == EEXIST) continue;
-			if (error) *error = MADFileSystemAtomicWriteError(path, openError, 0);
-			return NO;
-		}
-		const uint8_t *bytes = data.bytes;
-		NSUInteger remaining = data.length;
-		BOOL ok = YES;
-		int writeErrno = 0;
-		while (remaining > 0) {
-			ssize_t written = write(descriptor, bytes, remaining);
-			if (written < 0) {
-				if (errno == EINTR) continue;
-				ok = NO; writeErrno = errno; break;
-			}
-			if (written == 0) { ok = NO; writeErrno = EIO; break; }
-			bytes += written;
-			remaining -= (NSUInteger)written;
-		}
-		if (ok && fsync(descriptor) != 0) { ok = NO; writeErrno = errno; }
-		if (close(descriptor) != 0 && ok) { ok = NO; writeErrno = errno; }
-		if (!ok) {
-			unlink(stagingPath.fileSystemRepresentation);
-			if (error) *error = MADFileSystemAtomicWriteError(path, writeErrno, 0);
-			return NO;
-		}
-		if (rename(stagingPath.fileSystemRepresentation, path.fileSystemRepresentation) != 0) {
-			int replaceError = errno;
-			unlink(stagingPath.fileSystemRepresentation);
-			if (error) *error = MADFileSystemAtomicWriteError(path, replaceError, 0);
-			return NO;
-		}
-		return YES;
+				if (replacementPath.length > 0 && stagingPath.length > 0) {
+					(void)rename(replacementPath.fileSystemRepresentation, stagingPath.fileSystemRepresentation);
+				}
 #endif
+			}
+		}
+#endif
+		if (ok) ok = [staging publishReplacingPath:path error:&failure];
+		if (!ok) {
+			NSError *cleanupError = nil;
+			(void)[staging removeOwnedFileWithError:&cleanupError];
+			if (cleanupError != nil) {
+				// Preserve the original failure and its error identity; the
+				// cleanup result is recorded in the underlying error when no
+				// other underlying detail exists.
+				os_log_error(OS_LOG_DEFAULT, "Error: staging cleanup: %s",
+						 cleanupError.localizedDescription.UTF8String);
+			}
+			if (error) *error = failure ?: MADFileSystemAtomicWriteError(path, EIO, 0);
+			return NO;
+		}
+		[staging close];
+		if (error) *error = nil;
+		return YES;
 	}
 	if (error) *error = MADFileSystemAtomicWriteError(path, EEXIST, MADFileSystemWinAlreadyExists);
 	return NO;
 }
 
+BOOL MADFileSystemWriteDataAtomicallyToPath(NSString *path, NSData *data, NSError * _Nullable __autoreleasing *error) {
+	return MADFileSystemWriteDataAtomicallyToPathWithPrivacy(path, data, MADFileSystemWritePrivacyOrdinary, error);
+}
 BOOL MADFileSystemReplaceFileAtomicallyFromPath(NSString *sourcePath,
 												 NSString *destinationPath,
 												 NSError * _Nullable __autoreleasing * _Nullable error) {
@@ -777,85 +1784,25 @@ BOOL MADFileSystemPublishFileExclusivelyFromPath(NSString *sourcePath,
 		}
 		return NO;
 	}
-#if defined(_WIN32)
-	wchar_t *source = MADWinLongPathCopy(sourcePath);
-	wchar_t *destination = MADWinLongPathCopy(destinationPath);
-	BOOL published = source != NULL && destination != NULL &&
-		MoveFileExW(source, destination, MOVEFILE_WRITE_THROUGH) != 0;
-	DWORD code = published ? 0 : GetLastError();
-	free(source);
-	free(destination);
+	NSError *openError = nil;
+	MADFileSystemOwnedFile *owned = [MADFileSystemOwnedFile openExistingRegularFileAtPath:sourcePath
+																					error:&openError];
+	if (owned == nil) {
+		if (error) {
+			*error = openError ?: [NSError errorWithDomain: NSCocoaErrorDomain code: 512
+													 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The publish path could not be encoded.", @"Exclusive publish error when a path cannot be encoded."),
+																  NSFilePathErrorKey: destinationPath }];
+		}
+		return NO;
+	}
+	NSError *publishError = nil;
+	BOOL published = [owned publishExclusivelyToPath:destinationPath error:&publishError];
 	if (!published) {
-		if (error) {
-			BOOL exists = (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS);
-			NSString *message = exists
-				? [NSString stringWithFormat: @"The destination '%@' already exists.", destinationPath]
-				: [NSString stringWithFormat: @"The output could not be published (Windows error %lu).", (unsigned long)code];
-			*error = [NSError errorWithDomain: NSCocoaErrorDomain code: exists ? 516 : 512
-									 userInfo: @{ NSLocalizedDescriptionKey: message,
-												  NSFilePathErrorKey: destinationPath }];
-		}
+		// A failed exclusive publish leaves the source pathname untouched.
+		[owned close];
+		if (error) *error = publishError;
 		return NO;
 	}
+	[owned close];
 	return YES;
-#else
-	const char *from = sourcePath.fileSystemRepresentation;
-	const char *to = destinationPath.fileSystemRepresentation;
-	if (from == NULL || to == NULL) {
-		if (error) {
-			*error = [NSError errorWithDomain: NSCocoaErrorDomain code: 512
-									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The publish path could not be encoded.", @"Exclusive publish error when a path cannot be encoded."),
-												  NSFilePathErrorKey: destinationPath }];
-		}
-		return NO;
-	}
-	BOOL published = NO;
-	int failure = 0;
-#if defined(__APPLE__)
-	if (renamex_np(from, to, RENAME_EXCL) == 0) published = YES;
-	else failure = errno;
-#elif defined(__linux__) && defined(SYS_renameat2) && defined(AT_FDCWD)
-	if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 1) == 0) published = YES;
-	else {
-		failure = errno;
-		if (failure == ENOSYS || failure == EINVAL || failure == ENOTSUP || failure == EOPNOTSUPP) {
-			if (link(from, to) == 0) {
-				if (unlink(from) == 0) {
-					published = YES;
-				} else {
-					failure = errno;
-					(void)unlink(to);
-				}
-			} else {
-				failure = errno;
-			}
-		}
-	}
-#else
-	if (link(from, to) == 0) {
-		if (unlink(from) == 0) {
-			published = YES;
-		} else {
-			failure = errno;
-			(void)unlink(to);
-		}
-	} else {
-		failure = errno;
-	}
-#endif
-	if (!published) {
-		if (error) {
-			BOOL exists = (failure == EEXIST);
-			NSString *message = exists
-				? [NSString stringWithFormat: @"The destination '%@' already exists.", destinationPath]
-				: [NSString stringWithFormat: @"The output could not be published at '%@': %s.",
-					destinationPath, failure != 0 ? strerror(failure) : "unknown error"];
-			*error = [NSError errorWithDomain: NSCocoaErrorDomain code: exists ? 516 : 512
-									 userInfo: @{ NSLocalizedDescriptionKey: message,
-												  NSFilePathErrorKey: destinationPath }];
-		}
-		return NO;
-	}
-	return YES;
-#endif
 }

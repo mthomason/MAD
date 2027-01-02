@@ -17,12 +17,12 @@ name outside the policy module is.
 | Concern | Owner | Rules |
 |---|---|---|
 | Every MAD-owned root, purpose directory, temporary file, cache/session/snapshot/trust-bundle name, staging sibling, archive staging, publication/result/cache leaf name, recovery/credential leaf name, format member name, canonical identity path | `MADFoundation/Source/MADURLFactory.{h,m}` | Pure calculations with semantic purpose and caller-supplied identifier. Never creates, prepares, tightens or deletes. Returned paths are logical (no `\\?\` spelling). One API per purpose; no caller-side literal names or root joins. |
-| Logical ↔ native Windows path conversion, wide-path SQLite/archive/export handles, Foundation path-operation wrappers, atomic-write replacement helper, path sanitizing in errors, logical path equality | `MADFoundation/Source/MADFileSystemPath.{h,m}` | The only place that builds `\\?\` / `\\?\UNC\` spellings. Converts at native boundaries only; strips back to logical paths for URLs, messages, metadata, cache keys and receipts. Short absolute paths pass through unchanged. Device paths (`\\.\`, `\??\`) are untouched; already-extended paths are not double-prefixed. |
+| Logical ↔ native Windows path conversion, wide-path SQLite/archive/export handles, Foundation path-operation wrappers, privacy-aware atomic writes, owned staging handles (`MADFileSystemOwnedFile`), identity-checked single-file cleanup, path sanitizing in errors, logical path equality | `MADFoundation/Source/MADFileSystemPath.{h,m}` | The only place that builds `\\?\` / `\\?\UNC\` spellings. Converts at native boundaries only; strips back to logical paths for URLs, messages, metadata, cache keys and receipts. Short absolute paths pass through unchanged. Device paths (`\\.\`, `\??\`) are untouched; already-extended paths are not double-prefixed. Private content uses `MADFileSystemWritePrivacyOwnerOnly`: 0600 from creation on POSIX (fchmod checked), private current-user DACL on Windows; ordinary output preserves an existing POSIX destination mode and otherwise honors umask. Staging cleanup goes through a retained handle/identity, never recursive removal. |
 | Root selection overrides and platform discovery (`TEMP`, `TMP`, `TMPDIR`, `LOCALAPPDATA`, Known Folders, XDG, `MAD_RECOVERY_DIR`, `CREDENTIALS_DIRECTORY`) | `MADURLFactory` | Policy only. Test-only environment overrides are compiled under `MAD_TEST_HOOKS`; shipping builds ignore them. |
 | Preparation, protection validation, private directories and files | `MADPrivateStorage`, `MADTemporaryWorkspace` | Fail closed. Owner-private creation, DACL/owner/no-follow validation, identity-checked cleanup. Operation owners never bypass preparation. |
 | Exclusive no-replace sibling reservation and publication | `MADFileReservation` (in `MADURLFactory.m`) | Retained handle/descriptor; writes only the private staging object; atomic exclusive publication; cancellation removes only its own staging object. |
 | Operation lifecycle: validation, exclusive staging creation with retry, retention of handles, overwrite semantics, publication rename, crash/stale cleanup discoverability, failure cleanup | The operation owner (`MADPublication`, `MADDocumentStore`, `MADDocumentRecoveryStore`, `MADCredentialIndexStore`, exporters, CLI commands, `serve`, native apps) | Policy computes the name; the owner creates it exclusively, preserves existing destinations unless the operation explicitly overwrites, removes only owned objects, and reports failures. |
-| WPF app-owned storage (preview/export temp, preferences, recent files, WebView data) | `Windows/App/Mad.Designer.Windows/Infrastructure/MadStoragePaths.cs` | The Objective-C policy is not callable from C#. Keep a single C# boundary aligned with the same purpose rules; do not scatter `Path.GetTempPath()`/`Environment.GetFolderPath()` calls. |
+| WPF app-owned storage (preview/export temp, preferences, recent files, WebView data) and owned staging | `Windows/App/Mad.Designer.Windows/Infrastructure/MadStoragePaths.cs`, `MadStagingFile.cs` | The Objective-C policy is not callable from C#. Keep a single C# boundary aligned with the same purpose rules; staging siblings use a fixed compact app-owned name independent of the destination filename, exclusive `CreateNew` reservation and a retained handle for safe cleanup/publication; do not scatter `Path.GetTempPath()`/`Environment.GetFolderPath()` calls or append staging suffixes to user filenames. |
 
 SQLite opens use `MADFileSystemSQLitePath`; libarchive, Win32 file APIs,
 wide-character entry points and CLI-file helpers use the matching
@@ -101,7 +101,13 @@ if (!staging) return ...;
 
 ```objc
 NSData *data = MADFileSystemReadDataAtPath(path, &error);
-BOOL ok = MADFileSystemWriteDataAtomicallyToPath(path, data, &error);
+BOOL ok = MADFileSystemWriteDataAtomicallyToPath(path, data, &error); // ordinary output
+BOOL privateOK = MADFileSystemWriteDataAtomicallyToPathWithPrivacy(mapPath, data,
+                                                            MADFileSystemWritePrivacyOwnerOnly, &error);
+MADFileSystemOwnedFile *staged = [MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:tmp
+                                                                                privacy:MADFileSystemWritePrivacyOrdinary
+                                                                                  error:&error];
+// publish with -publishExclusivelyToPath: or -publishReplacingPath:; cancel with -removeOwnedFileWithError:
 ```
 
 ```csharp
@@ -136,19 +142,29 @@ python3 -I scripts/dev/check_filesystem_policy_test.py     # checker positive/ne
 
 Also run `mad-verify` Tier 0 and the touched suite (`MADURLFactoryTests`,
 `MADPublicationIntegrityTests`, `MADDocumentRecoveryStore` tests, CLI process
-tests) according to the change. The checker is a static detector: it strips
-comments, matches known root/API and naming patterns across the shipping source
-trees (Objective-C/C, Swift, C# app) and skips policy modules, tests, build
-scripts and vendor code. It cannot prove runtime ownership, lifecycle or concurrency behavior,
-and it does not inspect test code, build scripts, vendor sources or every
-string-building form; behavioral tests remain authoritative.
+tests) according to the change. The checker fails if any monitored first-party shipping source tree is
+missing or renamed, and rejects an unmonitored code suffix (for example a new
+Swift/JS/Python file placed in a monitored tree) rather than silently skipping
+it. It scans Objective-C/C/C++ (`m`, `mm`, `c`, `h`, `cpp`, `hpp`) and C# in
+the shipping trees, including application-owned names such as
+`preferences.json`, `recent.json`, `preview-temp.html` and `preview-*.html`,
+plus roots, protocol tokens and duplicate wide-path conversion. Exemptions are
+rule-specific: the policy modules and `MADWindowsSecurity` may use root
+selection; naming is exempt only in the policy modules and the designated C#
+`MadStoragePaths.cs` boundary. It strips comments and skips test/build/vendor
+trees. It remains lexical: indirect naming through variables, dynamic assembly,
+user-supplied filenames and every string-building form are outside detection,
+and passing a user-selected URL to a file API is legitimate. It cannot prove
+runtime ownership, lifecycle or concurrency behavior; behavioral tests remain
+authoritative.
 
 ## Evidence anchors
 
 - `MADFoundation/Source/MADURLFactory.h` — `newStagingSiblingURLBesideURL:`
 - `MADFoundation/Source/MADURLFactory.m` — `exportStagingFileNameWithIdentifier:`
 - `MADFoundation/Source/MADFileSystemPath.h` — `MADFileSystemNativePath`
-- `MAD/Source/MADPublication.h` — `MADPublicationReserveExportStagingURLInDirectory`
+- `MAD/Source/MADPublication.h` — `MADPublicationReserveExportStagingFileInDirectory`
 - `Windows/App/Mad.Designer.Windows/Infrastructure/MadStoragePaths.cs` — `class MadStoragePaths`
+- `Windows/App/Mad.Designer.Windows/Infrastructure/MadStagingFile.cs` — `class MadStagingFile`
 - `scripts/dev/check_filesystem_policy.py` — `Filesystem policy clean: no unauthorized root selection,`
 - `docs/project/design/MAD_STORAGE_LAYOUT.md` — `## One authoritative location policy`

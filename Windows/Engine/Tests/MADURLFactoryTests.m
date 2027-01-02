@@ -18,6 +18,13 @@
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADFileSystemPath.h>
 #include <stdlib.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 static NSString *hashName(NSString *string) {
 	return [[NSString alloc] initWithFormat:@"%lu", (unsigned long)string.hash];
@@ -678,6 +685,307 @@ static void testFileSystemPathBoundaryAndOperations(void) {
 	[[NSFileManager defaultManager] removeItemAtPath:root.path error:NULL];
 }
 
+
+static NSArray<NSString *> *madWriteStagingNames(NSString *directory) {
+	NSArray<NSString *> *names = MADFileSystemContentsOfDirectoryAtPath(directory, NULL) ?: @[];
+	NSMutableArray<NSString *> *staging = [NSMutableArray array];
+	for (NSString *name in names) {
+		if ([name hasPrefix:@".mad-write-"]) [staging addObject:name];
+	}
+	return staging;
+}
+
+static void testAtomicWritePrivacyCleanupAndReplacement(void) {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSURL *dir = scratchDirectory();
+	NSString *dest = [dir.path stringByAppendingPathComponent:@"destination.bin"];
+	(void)dest;
+	NSString *destDir = [dir.path stringByAppendingPathComponent:@"destination-dir"];
+	NSData *sentinel = [@"sentinel-bytes" dataUsingEncoding:NSUTF8StringEncoding];
+	NSData *replacement = [@"new-bytes" dataUsingEncoding:NSUTF8StringEncoding];
+	NSError *error = nil;
+#if defined(_WIN32)
+	MAD_PASS(MADFileSystemWriteDataToPath(dest, sentinel, &error), "write sentinel for locked destination");
+	wchar_t *wideDest = MADWinLongPathCopy(dest);
+	HANDLE lock = wideDest != NULL ? CreateFileW(wideDest, GENERIC_READ, FILE_SHARE_READ, NULL,
+												OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
+	free(wideDest);
+	MAD_PASS(lock != INVALID_HANDLE_VALUE, "lock destination without write/delete sharing");
+	error = nil;
+	MAD_PASS(!MADFileSystemWriteDataAtomicallyToPath(dest, replacement, &error),
+			 "atomic write to locked destination fails");
+	MAD_PASS(error != nil, "failed atomic write reports an error");
+	CloseHandle(lock);
+	MAD_PASS([MADFileSystemReadDataAtPath(dest, NULL) isEqualToData:sentinel],
+			 "failed Windows replacement preserves destination sentinel");
+	MAD_PASS(madWriteStagingNames(dir.path).count == 0,
+			 "failed Windows replacement removes its owned .mad-write staging file");
+	error = nil;
+	MAD_PASS(MADFileSystemWriteDataAtomicallyToPath(dest, replacement, &error),
+			 "retry after unlocking succeeds");
+	MAD_PASS([MADFileSystemReadDataAtPath(dest, NULL) isEqualToData:replacement],
+			 "retry publishes replacement bytes");
+#else
+	MAD_PASS([fm createDirectoryAtPath:destDir withIntermediateDirectories:YES attributes:nil error:NULL],
+			 "create a non-file destination for failed replacement");
+	NSString *inside = [destDir stringByAppendingPathComponent:@"sentinel.txt"];
+	MAD_PASS(MADFileSystemWriteDataToPath(inside, sentinel, &error), "write sentinel inside destination directory");
+	error = nil;
+	MAD_PASS(!MADFileSystemWriteDataAtomicallyToPath(destDir, replacement, &error),
+			 "atomic write to a directory destination fails");
+	MAD_PASS(error != nil, "failed POSIX replacement reports an error");
+	MAD_PASS([MADFileSystemReadDataAtPath(inside, NULL) isEqualToData:sentinel],
+			 "failed POSIX replacement preserves existing directory content");
+	MAD_PASS(madWriteStagingNames(dir.path).count == 0,
+			 "failed POSIX replacement removes its owned .mad-write staging file");
+
+	// Permission contract across restrictive and permissive umasks.
+	mode_t savedMask = umask(0000);
+	NSString *ordinaryNew = [dir.path stringByAppendingPathComponent:@"ordinary-new.bin"];
+	NSString *privateNew = [dir.path stringByAppendingPathComponent:@"private-new.bin"];
+	// Compare against a direct open with the same creation mode and umask so
+	// a mount/filesystem that itself masks permissions is not mistaken for a
+	// policy failure (normal filesystems produce 0666 under umask 000).
+	NSString *controlPath = [dir.path stringByAppendingPathComponent:@"mode-control.bin"];
+	int controlFD = open(controlPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0666);
+	struct stat controlStat;
+	mode_t controlMode = 0;
+	if (controlFD >= 0) close(controlFD);
+	if (lstat(controlPath.fileSystemRepresentation, &controlStat) == 0) controlMode = controlStat.st_mode & 0777;
+	unlink(controlPath.fileSystemRepresentation);
+	error = nil;
+	MAD_PASS(MADFileSystemWriteDataAtomicallyToPath(ordinaryNew, replacement, &error),
+			 "ordinary new write under umask 000 succeeds");
+	struct stat st;
+	MAD_PASS(lstat(ordinaryNew.fileSystemRepresentation, &st) == 0 &&
+			 (st.st_mode & 0777) == controlMode, "ordinary new file honors umask 000 (direct open mode %03o)",
+			 (unsigned)controlMode);
+	MAD_PASS(MADFileSystemWriteDataAtomicallyToPathWithPrivacy(privateNew, replacement,
+															 MADFileSystemWritePrivacyOwnerOnly, &error),
+			 "private new write under umask 000 succeeds");
+	MAD_PASS(lstat(privateNew.fileSystemRepresentation, &st) == 0 &&
+			 (st.st_mode & 0777) == 0600, "private new file is 0600 regardless of umask 000");
+
+	NSString *ordinaryExisting = [dir.path stringByAppendingPathComponent:@"ordinary-existing.bin"];
+	MAD_PASS(MADFileSystemWriteDataToPath(ordinaryExisting, sentinel, &error), "write ordinary existing sentinel");
+	MAD_PASS(chmod(ordinaryExisting.fileSystemRepresentation, 0600) == 0, "set existing ordinary mode 0600");
+	umask(0022);
+	MAD_PASS(MADFileSystemWriteDataAtomicallyToPath(ordinaryExisting, replacement, &error),
+			 "ordinary replace existing succeeds");
+	MAD_PASS(lstat(ordinaryExisting.fileSystemRepresentation, &st) == 0 &&
+			 (st.st_mode & 0777) == 0600, "ordinary replacement preserves existing 0600 mode");
+	MAD_PASS(chmod(ordinaryExisting.fileSystemRepresentation, 0666) == 0, "set existing ordinary mode 0666");
+	umask(0077);
+	MAD_PASS(MADFileSystemWriteDataAtomicallyToPath(ordinaryExisting, sentinel, &error),
+			 "ordinary replace existing under umask 077 succeeds");
+	MAD_PASS(lstat(ordinaryExisting.fileSystemRepresentation, &st) == 0 &&
+			 (st.st_mode & 0777) == 0666, "ordinary replacement preserves existing 0666 mode");
+	MAD_PASS(chmod(ordinaryExisting.fileSystemRepresentation, 0666) == 0, "restore existing ordinary mode 0666");
+	umask(0000);
+	MAD_PASS(MADFileSystemWriteDataAtomicallyToPathWithPrivacy(ordinaryExisting, replacement,
+															 MADFileSystemWritePrivacyOwnerOnly, &error),
+			 "private replace existing succeeds");
+	MAD_PASS(lstat(ordinaryExisting.fileSystemRepresentation, &st) == 0 &&
+			 (st.st_mode & 0777) == 0600, "private replacement establishes 0600 over a wider existing mode");
+	umask(0077);
+	NSString *privateRestrictive = [dir.path stringByAppendingPathComponent:@"private-restrictive.bin"];
+	MAD_PASS(MADFileSystemWriteDataAtomicallyToPathWithPrivacy(privateRestrictive, replacement,
+															 MADFileSystemWritePrivacyOwnerOnly, &error),
+			 "private write under umask 077 succeeds");
+	MAD_PASS(lstat(privateRestrictive.fileSystemRepresentation, &st) == 0 &&
+			 (st.st_mode & 0777) == 0600, "private file is 0600 under restrictive umask");
+	umask(savedMask);
+	MAD_PASS(madWriteStagingNames(dir.path).count == 0, "successful writes leave no staging files");
+#endif
+#if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
+	// A replacement at the staging pathname is preserved, never unlinked.
+	NSString *hookDest = [dir.path stringByAppendingPathComponent:@"hook-destination.bin"];
+	NSString *hookReplacement = [dir.path stringByAppendingPathComponent:@"hook-replacement.bin"];
+	MAD_PASS(MADFileSystemWriteDataToPath(hookReplacement, [@"intervening replacement" dataUsingEncoding:NSUTF8StringEncoding], &error),
+			 "write staging replacement fixture");
+	setEnv(@"MAD_TEST_ATOMIC_REPLACE_STAGING", hookReplacement);
+	error = nil;
+	MAD_PASS(!MADFileSystemWriteDataAtomicallyToPath(hookDest, replacement, &error),
+			 "atomic write fails when its staging pathname is replaced");
+	setEnv(@"MAD_TEST_ATOMIC_REPLACE_STAGING", nil);
+	NSArray<NSString *> *replacedStaging = madWriteStagingNames(dir.path);
+	MAD_PASS(replacedStaging.count == 1, "intervening staging replacement is preserved (%lu)",
+			 (unsigned long)replacedStaging.count);
+	if (replacedStaging.count == 1) {
+		NSString *preserved = [dir.path stringByAppendingPathComponent:replacedStaging.firstObject];
+		MAD_PASS([MADFileSystemReadDataAtPath(preserved, NULL) isEqualToData:
+				  [@"intervening replacement" dataUsingEncoding:NSUTF8StringEncoding]],
+				 "preserved staging replacement keeps its bytes");
+		MAD_PASS([fm removeItemAtPath:preserved error:NULL], "remove preserved hook fixture");
+	}
+	MAD_PASS(!MADFileSystemPathExists(hookDest, NULL), "failed atomic write leaves destination absent");
+#if !defined(_WIN32)
+	NSString *chmodDest = [dir.path stringByAppendingPathComponent:@"private-chmod-failure.bin"];
+	setEnv(@"MAD_TEST_PRIVATE_FCHMOD_FAIL", @"1");
+	error = nil;
+	MAD_PASS(!MADFileSystemWriteDataAtomicallyToPathWithPrivacy(chmodDest, replacement,
+															 MADFileSystemWritePrivacyOwnerOnly, &error),
+			 "private write fails closed when permissions cannot be established");
+	setEnv(@"MAD_TEST_PRIVATE_FCHMOD_FAIL", nil);
+	MAD_PASS(error != nil, "private chmod failure reports an error");
+	MAD_PASS(!MADFileSystemPathExists(chmodDest, NULL), "private chmod failure publishes nothing");
+	MAD_PASS(madWriteStagingNames(dir.path).count == 0, "private chmod failure removes its staging file");
+#endif
+#endif
+	[fm removeItemAtPath:dir.path error:NULL];
+}
+
+static void testExclusivePublishOwnershipAndConcurrency(void) {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSURL *dir = scratchDirectory();
+	NSData *sentinel = [@"sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	NSString *dest = [dir.path stringByAppendingPathComponent:@"shared-destination.bin"];
+#if !defined(_WIN32)
+	setEnv(@"MAD_TEST_EXCLUSIVE_FALLBACK", @"1");
+	NSString *fallbackSource = [dir.path stringByAppendingPathComponent:@"fallback-src.bin"];
+	NSString *fallbackDest = [dir.path stringByAppendingPathComponent:@"fallback-dst.bin"];
+	NSData *payload = [@"fallback payload" dataUsingEncoding:NSUTF8StringEncoding];
+	NSError *error = nil;
+	MAD_PASS(MADFileSystemWriteDataToPath(fallbackSource, payload, &error), "write fallback source");
+	MAD_PASS(MADFileSystemPublishFileExclusivelyFromPath(fallbackSource, fallbackDest, &error),
+			 "exclusive publish succeeds through the link/unlink fallback");
+	MAD_PASS(!MADFileSystemPathExists(fallbackSource, NULL) &&
+			 [MADFileSystemReadDataAtPath(fallbackDest, NULL) isEqualToData:payload],
+			 "fallback publish moves source and preserves bytes");
+#if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
+	NSString *failedSource = [dir.path stringByAppendingPathComponent:@"failed-unlink-src.bin"];
+	NSString *failedDest = [dir.path stringByAppendingPathComponent:@"failed-unlink-dst.bin"];
+	MAD_PASS(MADFileSystemWriteDataToPath(failedSource, payload, &error), "write failed-unlink source");
+	setEnv(@"MAD_TEST_EXCLUSIVE_FALLBACK_FAIL_SOURCE_UNLINK", @"1");
+	error = nil;
+	MAD_PASS(!MADFileSystemPublishFileExclusivelyFromPath(failedSource, failedDest, &error),
+			 "exclusive publish fails when source unlink fails");
+	setEnv(@"MAD_TEST_EXCLUSIVE_FALLBACK_FAIL_SOURCE_UNLINK", nil);
+	MAD_PASS(error != nil, "failed source unlink reports an error");
+	MAD_PASS([MADFileSystemReadDataAtPath(failedSource, NULL) isEqualToData:payload],
+			 "failed source unlink preserves the source");
+	MAD_PASS(!MADFileSystemPathExists(failedDest, NULL),
+			 "failed source unlink rolls back only its own destination hard link");
+
+	NSString *replaceSource = [dir.path stringByAppendingPathComponent:@"replace-src.bin"];
+	NSString *replaceDest = [dir.path stringByAppendingPathComponent:@"replace-dst.bin"];
+	NSString *replacementFixture = [dir.path stringByAppendingPathComponent:@"intervening-replacement.bin"];
+	NSData *intervening = [@"intervening destination replacement" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PASS(MADFileSystemWriteDataToPath(replaceSource, payload, &error), "write replacement source");
+	MAD_PASS(MADFileSystemWriteDataToPath(replacementFixture, intervening, &error), "write intervening replacement");
+	setEnv(@"MAD_TEST_EXCLUSIVE_FALLBACK_FAIL_SOURCE_UNLINK", @"1");
+	setEnv(@"MAD_TEST_EXCLUSIVE_FALLBACK_REPLACE_DEST", @"1");
+	setEnv(@"MAD_TEST_EXCLUSIVE_FALLBACK_REPLACEMENT", replacementFixture);
+	error = nil;
+	MAD_PASS(!MADFileSystemPublishFileExclusivelyFromPath(replaceSource, replaceDest, &error),
+			 "exclusive publish reports failure when source unlink fails after destination replacement");
+	setEnv(@"MAD_TEST_EXCLUSIVE_FALLBACK_FAIL_SOURCE_UNLINK", nil);
+	setEnv(@"MAD_TEST_EXCLUSIVE_FALLBACK_REPLACE_DEST", nil);
+	setEnv(@"MAD_TEST_EXCLUSIVE_FALLBACK_REPLACEMENT", nil);
+	MAD_PASS([MADFileSystemReadDataAtPath(replaceSource, NULL) isEqualToData:payload],
+			 "source remains after failed destination replacement rollback");
+	MAD_PASS([MADFileSystemReadDataAtPath(replaceDest, NULL) isEqualToData:intervening],
+			 "intervening destination replacement is preserved, not unlinked");
+#endif
+	setEnv(@"MAD_TEST_EXCLUSIVE_FALLBACK", nil);
+#endif
+	// Concurrent publishers: exactly one exclusive winner, no replaced output.
+	const size_t workers = 8;
+	__block NSInteger wins = 0;
+	__block NSInteger conflicts = 0;
+	__block NSInteger unexpected = 0;
+	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+	dispatch_group_t group = dispatch_group_create();
+	for (size_t i = 0; i < workers; i++) {
+		dispatch_group_async(group, queue, ^{
+			NSString *source = [dir.path stringByAppendingPathComponent:
+				[NSString stringWithFormat:@"publisher-%zu.bin", i]];
+			NSData *payloadData = [[NSString stringWithFormat:@"publisher-%zu-payload", i] dataUsingEncoding:NSUTF8StringEncoding];
+			NSError *workerError = nil;
+			BOOL written = MADFileSystemWriteDataToPath(source, payloadData, &workerError);
+			BOOL published = written && MADFileSystemPublishFileExclusivelyFromPath(source, dest, &workerError);
+			@synchronized (dir) {
+				if (published) wins++;
+				else if (workerError != nil && workerError.code == 516) conflicts++;
+				else unexpected++;
+			}
+		});
+	}
+	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+#if !OS_OBJECT_USE_OBJC
+	dispatch_release(group);
+#endif
+	MAD_PASS(wins == 1 && conflicts == (NSInteger)(workers - 1) && unexpected == 0,
+			 "exactly one concurrent exclusive publisher wins (%ld won, %ld conflicts, %ld unexpected)",
+			 (long)wins, (long)conflicts, (long)unexpected);
+	NSData *published = MADFileSystemReadDataAtPath(dest, NULL);
+	MAD_PASS(published != nil && [published isEqualToData:sentinel] == NO,
+			 "published destination contains one complete publisher payload");
+	NSArray<NSString *> *remaining = MADFileSystemContentsOfDirectoryAtPath(dir.path, NULL) ?: @[];
+	for (NSString *name in remaining) {
+		if ([name hasPrefix:@"publisher-"] && [name isEqualToString:@"publisher-0.bin"] == false) {
+			// loser sources remain; the winner source was moved; cleanup below removes all.
+		}
+	}
+	// A failed exclusive publication never deletes the losing source.
+	NSString *secondSource = [dir.path stringByAppendingPathComponent:@"second-publish-src.bin"];
+	NSError *secondError = nil;
+	MAD_PASS(MADFileSystemWriteDataToPath(secondSource, payload, &secondError), "write losing source");
+	MAD_PASS(!MADFileSystemPublishFileExclusivelyFromPath(secondSource, dest, &secondError),
+			 "exclusive publish refuses the existing winner");
+	MAD_PASS(secondError.code == 516 && [MADFileSystemReadDataAtPath(secondSource, NULL) isEqualToData:payload],
+			 "refused publisher preserves its source and reports conflict");
+	// Owned staging cleanup: removal deletes our file, replacement is preserved.
+	NSString *ownedPath = [dir.path stringByAppendingPathComponent:@"owned-staging.tmp"];
+	MADFileSystemOwnedFile *owned = [MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:ownedPath
+																				 privacy:MADFileSystemWritePrivacyOrdinary
+																				   error:&secondError];
+	MAD_PASS(owned != nil, "owned staging file created exclusively");
+	NSError *duplicateError = nil;
+	MAD_PASS([MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:ownedPath
+															 privacy:MADFileSystemWritePrivacyOrdinary
+															   error:&duplicateError] == nil &&
+			 duplicateError.code == 516, "owned exclusive creation refuses existing path");
+	MAD_PASS([owned removeOwnedFileWithError:&secondError], "owned staging remove deletes its own file");
+	MAD_PASS(!MADFileSystemPathExists(ownedPath, NULL), "owned staging path removed");
+	MAD_PASS([owned removeOwnedFileWithError:&secondError], "owned staging remove is idempotent");
+	// Detached reservation cleanup: unchanged file is removed, replacement is preserved.
+	MADFileSystemOwnedFile *detachedCleanup = [MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:ownedPath
+																							  privacy:MADFileSystemWritePrivacyOrdinary
+																								error:&secondError];
+	MAD_PASS(detachedCleanup != nil, "detached owned staging created");
+	[detachedCleanup releaseHandlePreservingOwnership];
+	MAD_PASS([detachedCleanup removeOwnedFileWithError:&secondError] &&
+			 !MADFileSystemPathExists(ownedPath, NULL),
+			 "detached owned staging cleanup removes the unchanged reservation file");
+	MADFileSystemOwnedFile *replacedOwned = [MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:ownedPath
+																						  privacy:MADFileSystemWritePrivacyOrdinary
+																							error:&secondError];
+	MAD_PASS(replacedOwned != nil, "replacement owned staging created");
+	[replacedOwned releaseHandlePreservingOwnership];
+	NSString *interveningPath = [dir.path stringByAppendingPathComponent:@"owned-intervening.bin"];
+	NSData *interveningData = [@"owned intervening replacement" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PASS(MADFileSystemWriteDataToPath(interveningPath, interveningData, &secondError), "write owned replacement fixture");
+#if defined(_WIN32)
+	wchar_t *wideFrom = MADWinLongPathCopy(interveningPath);
+	wchar_t *wideTo = MADWinLongPathCopy(ownedPath);
+	BOOL replacedPath = wideFrom != NULL && wideTo != NULL &&
+		MoveFileExW(wideFrom, wideTo, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+	free(wideFrom); free(wideTo);
+#else
+	BOOL replacedPath = rename(interveningPath.fileSystemRepresentation, ownedPath.fileSystemRepresentation) == 0;
+#endif
+	MAD_PASS(replacedPath, "replace owned staging pathname with intervening object");
+	secondError = nil;
+	MAD_PASS(![replacedOwned removeOwnedFileWithError:&secondError],
+			 "owned staging removal refuses a replaced pathname");
+	MAD_PASS(secondError != nil, "owned staging replacement reports an error");
+	MAD_PASS([MADFileSystemReadDataAtPath(ownedPath, NULL) isEqualToData:interveningData],
+			 "owned staging replacement bytes are preserved");
+	[replacedOwned close];
+	MAD_PASS([fm removeItemAtPath:dir.path error:NULL], "remove test directory");
+}
+
 MAD_TEST_MAIN("MADURLFactoryTests",
 	MAD_TEST(testLocalTemporaryDirectoryUsesPlatformTemp),
 	MAD_TEST(testLocalCacheDirectoryIsPlatformPolicy),
@@ -702,4 +1010,6 @@ MAD_TEST_MAIN("MADURLFactoryTests",
 	MAD_TEST(testTestOnlyRootOverridesAreHookGated),
 	MAD_TEST(testPurposeSpecificNamingPolicy),
 	MAD_TEST(testStagingSiblingAndExportNamingPolicy),
-	MAD_TEST(testFileSystemPathBoundaryAndOperations));
+	MAD_TEST(testFileSystemPathBoundaryAndOperations),
+	MAD_TEST(testAtomicWritePrivacyCleanupAndReplacement),
+	MAD_TEST(testExclusivePublishOwnershipAndConcurrency));

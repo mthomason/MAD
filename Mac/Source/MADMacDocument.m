@@ -4404,20 +4404,29 @@ originalContentsURL:(NSURL *) __unused absoluteOriginalContentsURL
 	return YES;
 }
 
-static BOOL MADMacReplaceStagedExportFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error) {
-	if (stagedURL.path.length == 0 || destinationURL.path.length == 0) {
+static void MADMacDiscardOwnedStagingFile(MADFileSystemOwnedFile *file) {
+	if (file == nil) return;
+	NSError *cleanupError = nil;
+	if (![file removeOwnedFileWithError:&cleanupError] && cleanupError != nil) {
+		os_log_error(OS_LOG_DEFAULT, "The verified export staging file was preserved: %@", cleanupError.localizedDescription);
+	}
+	[file close];
+}
+
+static BOOL MADMacReplaceStagedExportFile(MADFileSystemOwnedFile *stagedFile, NSURL *destinationURL, NSError **error) {
+	if (stagedFile == nil || destinationURL.path.length == 0) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"The exported file could not replace the destination.", @"Export error when the staged verified output could not be moved into place.") }];
 		}
 		return NO;
 	}
-	if (rename(stagedURL.path.fileSystemRepresentation, destinationURL.path.fileSystemRepresentation) != 0) {
-		int code = errno;
+	NSError *publishError = nil;
+	if (![stagedFile publishReplacingPath:destinationURL.path error:&publishError]) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"The exported file could not replace the destination.", @"Export error when the staged verified output could not be moved into place."),
-				NSLocalizedFailureReasonErrorKey: [NSString stringWithUTF8String:strerror(code)] ?: @"unknown error" }];
+				NSLocalizedFailureReasonErrorKey: publishError.localizedDescription ?: @"unknown error" }];
 		}
 		return NO;
 	}
@@ -4678,8 +4687,9 @@ static BOOL MADMacReplaceStagedExportFile(NSURL *stagedURL, NSURL *destinationUR
 		if (error != NULL) *error = directoryError;
 		return NO;
 	}
-	NSURL *stagedURL = MADPublicationReserveExportStagingURLInDirectory(destinationDirectory);
-	if (stagedURL == nil) {
+	MADFileSystemOwnedFile *stagedFile = MADPublicationReserveExportStagingFileInDirectory(destinationDirectory, NULL);
+	NSURL *stagedURL = stagedFile != nil ? [NSURL fileURLWithPath:stagedFile.path isDirectory:NO] : nil;
+	if (stagedFile == nil || stagedURL == nil) {
 		[source.fallbackTable closeConnections];
 		if (error != NULL) {
 			*error = [NSError errorWithDomain:@"MADMacDocument" code:24 userInfo:@{
@@ -4688,6 +4698,9 @@ static BOOL MADMacReplaceStagedExportFile(NSURL *stagedURL, NSURL *destinationUR
 		return NO;
 	}
 	BOOL exported = NO;
+	// The exporter replaces this reserved staging pathname through its own
+	// rename; retain the reservation identity instead of an open handle.
+	[stagedFile releaseHandlePreservingOwnership];
 	if (cancellation != nil) [MADReportExportCancellation pushCurrentCancellation:cancellation];
 	@try {
 		id<MADReportExporting> exporter = [[exporterClassObj alloc] init];
@@ -4701,6 +4714,21 @@ static BOOL MADMacReplaceStagedExportFile(NSURL *stagedURL, NSURL *destinationUR
 		NSError *failure = nil;
 		if (!wrote) {
 			failure = [self verifiedExportErrorWithCode:24 underlying:exportError];
+		} else {
+			// The exporter replaced the reserved empty staging object with the
+			// completed output.  Release the reservation handle without
+			// deleting, then adopt the produced regular file before any
+			// cancellation, validation or publication decision.
+			[stagedFile close];
+			stagedFile = nil;
+			NSError *adoptError = nil;
+			stagedFile = [MADFileSystemOwnedFile openExistingRegularFileAtPath:stagedURL.path error:&adoptError];
+			if (stagedFile == nil) {
+				failure = [self verifiedExportErrorWithCode:24 underlying:adoptError];
+			}
+		}
+		if (failure != nil) {
+			// handled below
 		} else if ([MADReportExportCancellation isCurrentCancelled]) {
 			failure = [MADReportExportCancellation currentCancellationError] ?:
 				(cancellation != nil ? [cancellation cancelledError] : nil);
@@ -4752,22 +4780,26 @@ static BOOL MADMacReplaceStagedExportFile(NSURL *stagedURL, NSURL *destinationUR
 						(cancellation != nil ? [cancellation cancelledError] : nil);
 					if (failure == nil) failure = [self verifiedExportErrorWithCode:24 underlying:nil];
 				}
-				if (failure == nil && !MADMacReplaceStagedExportFile(stagedURL, url, &finalError)) {
+				if (failure == nil && !MADMacReplaceStagedExportFile(stagedFile, url, &finalError)) {
 					failure = finalError;
 				}
 			}
 		}
 		if (failure != nil) {
-			MADFileSystemRemoveItemAtPath(stagedURL.path, NULL);
+			MADMacDiscardOwnedStagingFile(stagedFile);
+			stagedFile = nil;
 			stagedURL = nil;
 			if (error != NULL) *error = failure;
 		} else {
-			exported = YES;
+			[stagedFile close];
+			stagedFile = nil;
 			stagedURL = nil;
+			exported = YES;
 		}
 	} @finally {
-		if (stagedURL != nil) {
-			MADFileSystemRemoveItemAtPath(stagedURL.path, NULL);
+		if (stagedFile != nil) {
+			MADMacDiscardOwnedStagingFile(stagedFile);
+			stagedFile = nil;
 		}
 		if (cancellation != nil) [MADReportExportCancellation popCurrentCancellation];
 		[source.fallbackTable closeConnections];

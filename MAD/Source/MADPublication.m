@@ -1455,38 +1455,45 @@ NSString *MADPublicationNewExportStagingFileName(void) {
 	return name ?: @"";
 }
 
-NSURL * _Nullable MADPublicationReserveExportStagingURLInDirectory(NSURL *directory) {
-	if (directory == nil || directory.path.length == 0) return nil;
+MADFileSystemOwnedFile * _Nullable MADPublicationReserveExportStagingFileInDirectory(NSURL *directory,
+																					  NSError * _Nullable __autoreleasing * _Nullable error) {
+	if (error != NULL) *error = nil;
+	if (directory == nil || directory.path.length == 0) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: NSCocoaErrorDomain code: 512
+									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export destination directory is missing.", @"Export staging error when no destination directory is available.") }];
+		}
+		return nil;
+	}
 	MADPublicationCleanupStaleExportStagingFiles(directory);
+	NSError *lastError = nil;
 	for (int attempt = 0; attempt < 32; attempt++) {
 		NSString *name = MADPublicationNewExportStagingFileName();
-		if (name.length == 0) return nil;
+		if (name.length == 0) break;
 		NSURL *candidate = [directory URLByAppendingPathComponent:name isDirectory:NO];
 		NSString *path = candidate.path;
-		if (path.length == 0) return nil;
-#if defined(_WIN32)
-		wchar_t *wide = MADWinLongPathCopy(path);
-		if (wide == NULL) return nil;
-		int descriptor = _wopen(wide, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
-								_S_IREAD | _S_IWRITE);
-		int openError = descriptor < 0 ? errno : 0;
-		if (descriptor >= 0) _close(descriptor);
-		free(wide);
-		if (descriptor >= 0) return candidate;
-		if (openError == EEXIST) continue;
-		return nil;
-#else
-		int descriptor = open(path.fileSystemRepresentation,
-							  O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
-		if (descriptor >= 0) {
-			close(descriptor);
-			return candidate;
-		}
-		if (errno == EEXIST) continue;
-		return nil;
-#endif
+		if (path.length == 0) break;
+		NSError *createError = nil;
+		MADFileSystemOwnedFile *reserved = [MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:path
+																						privacy:MADFileSystemWritePrivacyOrdinary
+																						  error:&createError];
+		if (reserved != nil) return reserved;
+		lastError = createError;
+		if (createError.code != 516) break;
+	}
+	if (error != NULL) {
+		*error = lastError ?: [NSError errorWithDomain: NSCocoaErrorDomain code: 512
+												userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export staging file could not be created.", @"Export staging error when no staging sibling could be reserved.") }];
 	}
 	return nil;
+}
+
+NSURL * _Nullable MADPublicationReserveExportStagingURLInDirectory(NSURL *directory) {
+	MADFileSystemOwnedFile *reserved = MADPublicationReserveExportStagingFileInDirectory(directory, NULL);
+	NSString *path = reserved.path;
+	if (path.length == 0) return nil;
+	[reserved close];
+	return [NSURL fileURLWithPath:path isDirectory:NO];
 }
 
 static BOOL MADPublicationParseExportStagingName(NSString *name,

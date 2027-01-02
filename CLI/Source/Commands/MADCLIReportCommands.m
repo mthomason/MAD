@@ -3352,6 +3352,15 @@ static BOOL MADCLICheckResultAge(MADCLIContext *context,
 	return MADCLICheckPublicationAge(context, published, error);
 }
 
+static void MADCLIDiscardOwnedStagingFile(MADFileSystemOwnedFile *file) {
+	if (file == nil) return;
+	NSError *cleanupError = nil;
+	if (![file removeOwnedFileWithError:&cleanupError] && cleanupError != nil) {
+		fprintf(stderr, "mad: warning: %s\n", cleanupError.localizedDescription.UTF8String ?: "the staging file was preserved");
+	}
+	[file close];
+}
+
 static MADCLIOutcome *MADCLIResultDeliverPrepared(MADCLIContext *context,
 												   RptqQuery *node,
 												   MADReportExportSource *source,
@@ -4167,18 +4176,24 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		? MADReportExportOptionsDeterministic : MADReportExportOptionsNone;
 	if (exactValues) options |= MADReportExportOptionsExactValues;
 	NSURL *stagedURL = nil;
+	MADFileSystemOwnedFile *stagedFile = nil;
 	NSURL *deliveryURL = outURL;
 	if (outURL != nil) {
 		NSURL *destinationDirectory = [outURL URLByDeletingLastPathComponent];
-		stagedURL = MADPublicationReserveExportStagingURLInDirectory(destinationDirectory);
-		if (stagedURL == nil) {
+		stagedFile = MADPublicationReserveExportStagingFileInDirectory(destinationDirectory, NULL);
+		if (stagedFile == nil) {
 			if (verifiedPath) {
 				MADCLICleanupVerifiedExport(verifiedSource, verifiedRenderBinding, verifiedDelivery);
 			}
 			return MADCLIOutcomeForFailure(MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 				@"The export staging file could not be created.", @"output", nil, nil), @"E_OUTPUT", @"output");
 		}
+		stagedURL = [NSURL fileURLWithPath: stagedFile.path isDirectory: NO];
 		deliveryURL = stagedURL;
+		// Exporters replace this reserved pathname through their own staging
+		// rename; close the reservation handle now and retain its identity so
+		// failure cleanup removes only this empty reservation object.
+		[stagedFile releaseHandlePreservingOwnership];
 	}
 	NSString *publishedGeneration = verifiedPath ? (verifiedGeneration ?: @"")
 		: (exportQuery != nil
@@ -4241,35 +4256,59 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 			exported = [exporter exportDocument: document toURL: deliveryURL options: options error: &exportError];
 		}
 		if (exported && stagedURL != nil) {
-			if ([exportCancellation isCancelled]) {
-				MADFileSystemRemoveItemAtPath(stagedURL.path, NULL);
+			// The exporter replaced our reserved empty staging object with the
+			// completed output.  Release the reservation handle without
+			// deleting, then adopt the produced regular file with its own
+			// retained handle before cancellation/revalidation/publication.
+			[stagedFile close];
+			stagedFile = nil;
+			NSError *adoptError = nil;
+			MADFileSystemOwnedFile *produced = [MADFileSystemOwnedFile openExistingRegularFileAtPath:stagedURL.path
+																							 error:&adoptError];
+			if (produced == nil) {
 				stagedURL = nil;
 				exported = NO;
-				exportError = [exportCancellation cancelledError];
+				exportError = adoptError ?: MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+					@"The exported staging file could not be verified.", @"output", nil, nil);
 			} else {
-				NSError *verifiedRevalidateError = nil;
-				BOOL viewValid = verifiedConsumeView == nil ||
-					[verifiedDelivery revalidateView: verifiedConsumeView error: &verifiedRevalidateError];
-				if (viewValid && verifiedRenderBinding != nil) {
-					viewValid = [verifiedRenderBinding revalidateWithError: &verifiedRevalidateError];
-				}
-				if (!viewValid) {
-					MADFileSystemRemoveItemAtPath(stagedURL.path, NULL);
+				stagedFile = produced;
+				if ([exportCancellation isCancelled]) {
+					MADCLIDiscardOwnedStagingFile(stagedFile);
+					stagedFile = nil;
 					stagedURL = nil;
 					exported = NO;
-					exportError = MADCLIVerifiedDeliveryError(verifiedRevalidateError, @"output");
+					exportError = [exportCancellation cancelledError];
 				} else {
-					NSError *publishError = nil;
-					if (!MADCLIReplaceOutputFile(stagedURL, outURL, &publishError)) {
-						MADFileSystemRemoveItemAtPath(stagedURL.path, NULL);
-						exported = NO;
-						exportError = publishError;
+					NSError *verifiedRevalidateError = nil;
+					BOOL viewValid = verifiedConsumeView == nil ||
+						[verifiedDelivery revalidateView: verifiedConsumeView error: &verifiedRevalidateError];
+					if (viewValid && verifiedRenderBinding != nil) {
+						viewValid = [verifiedRenderBinding revalidateWithError: &verifiedRevalidateError];
 					}
-					stagedURL = nil;
+					if (!viewValid) {
+						MADCLIDiscardOwnedStagingFile(stagedFile);
+						stagedFile = nil;
+						stagedURL = nil;
+						exported = NO;
+						exportError = MADCLIVerifiedDeliveryError(verifiedRevalidateError, @"output");
+					} else {
+						NSError *publishError = nil;
+						if (![stagedFile publishReplacingPath:outURL.path error:&publishError]) {
+							MADCLIDiscardOwnedStagingFile(stagedFile);
+							stagedFile = nil;
+							exported = NO;
+							exportError = publishError;
+						} else {
+							[stagedFile close];
+							stagedFile = nil;
+						}
+						stagedURL = nil;
+					}
 				}
 			}
 		} else if (!exported && stagedURL != nil) {
-			MADFileSystemRemoveItemAtPath(stagedURL.path, NULL);
+			MADCLIDiscardOwnedStagingFile(stagedFile);
+			stagedFile = nil;
 			stagedURL = nil;
 		} else if (exported && stagedURL == nil && verifiedConsumeView != nil) {
 			NSError *verifiedRevalidateError = nil;
@@ -4299,8 +4338,12 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 			verifiedCleanedUp = YES;
 		}
 	} @finally {
+		if (stagedFile != nil) {
+			MADCLIDiscardOwnedStagingFile(stagedFile);
+			stagedFile = nil;
+		}
 		if (stagedURL != nil) {
-			MADFileSystemRemoveItemAtPath(stagedURL.path, NULL);
+			stagedURL = nil;
 		}
 		if (!verifiedCleanedUp) {
 			MADCLICleanupVerifiedExport(verifiedSource, verifiedRenderBinding, verifiedDelivery);
@@ -4405,42 +4448,82 @@ static MADCLIOutcome *MADCLIWriteCommand(MADCLIContext *context, NSError **error
 	BOOL reproducible = [context.options hasOptionNamed: @"reproducible"];
 	BOOL noClobber = [context.options hasOptionNamed: @"no-clobber"];
 	NSURL *writeURL = outURL;
-	NSURL *stagingURL = nil;
+	MADFileSystemOwnedFile *stagingFile = nil;
 	if (noClobber) {
-		stagingURL = [MADURLFactory newStagingSiblingURLBesideURL:outURL
-														 purpose:MADStagingSiblingPurposeDocumentCreate
-													  identifier:NSUUID.UUID.UUIDString];
-		if (stagingURL == nil) {
+		NSError *stagingError = nil;
+		for (int attempt = 0; attempt < 32; attempt++) {
+			NSURL *candidate = [MADURLFactory newStagingSiblingURLBesideURL:outURL
+																	purpose:MADStagingSiblingPurposeDocumentCreate
+																 identifier:NSUUID.UUID.UUIDString];
+			if (candidate == nil || candidate.path.length == 0) break;
+			NSError *createError = nil;
+			MADFileSystemOwnedFile *reserved = [MADFileSystemOwnedFile createExclusiveEmptyFileAtPath:candidate.path
+																							  privacy:MADFileSystemWritePrivacyOrdinary
+																								error:&createError];
+			if (reserved != nil) {
+				stagingFile = reserved;
+				writeURL = candidate;
+				break;
+			}
+			stagingError = createError;
+			if (createError.code != 516) break;
+		}
+		if (stagingFile == nil) {
 			return [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_OUTPUT"
 																	  reason: @"output"
-																	 message: @"The output staging file could not be named."
+																	 message: stagingError.localizedDescription ?:
+																		 @"The output staging file could not be created."
 																	   phase: @"output"]];
 		}
-		writeURL = stagingURL;
+		// The archive writer replaces the reserved staging pathname with its
+		// completed document; retain identity, not an open handle, while it runs.
+		[stagingFile releaseHandlePreservingOwnership];
 	}
 	id <MADDocumentDataProtocol> document = cliDocument.document;
 	NSError *writeError = nil;
 	BOOL written = NO;
-	if ([document respondsToSelector: @selector(writeToURL:reproducible:error:)]) {
-		written = [(id <MADCLIReproducibleWriting>)document writeToURL: writeURL
-														 reproducible: reproducible
-																error: &writeError];
-	} else {
-		MADHeadlessDocument *headless = [MADHeadlessDocument documentWithContentsOfURL: url error: error];
-		if (headless == nil) {
-			if (stagingURL != nil) MADFileSystemRemoveItemAtPath(stagingURL.path, NULL);
-			return MADCLIOutcomeForFailure(error ? *error : nil, @"E_INPUT", @"open");
+	@try {
+		if ([document respondsToSelector: @selector(writeToURL:reproducible:error:)]) {
+			written = [(id <MADCLIReproducibleWriting>)document writeToURL: writeURL
+															 reproducible: reproducible
+																	error: &writeError];
+		} else {
+			MADHeadlessDocument *headless = [MADHeadlessDocument documentWithContentsOfURL: url error: error];
+			if (headless == nil) {
+				MADCLIDiscardOwnedStagingFile(stagingFile);
+				stagingFile = nil;
+				return MADCLIOutcomeForFailure(error ? *error : nil, @"E_INPUT", @"open");
+			}
+			written = [headless writeToURL: writeURL reproducible: reproducible error: &writeError];
 		}
-		written = [headless writeToURL: writeURL reproducible: reproducible error: &writeError];
+	} @catch (__unused NSException *exception) {
+		MADCLIDiscardOwnedStagingFile(stagingFile);
+		stagingFile = nil;
+		@throw;
 	}
 	if (!written) {
-		if (stagingURL != nil) MADFileSystemRemoveItemAtPath(stagingURL.path, NULL);
+		MADCLIDiscardOwnedStagingFile(stagingFile);
+		stagingFile = nil;
 		return MADCLIOutcomeForFailure(writeError, @"E_OUTPUT", @"write");
 	}
-	if (stagingURL != nil) {
+	if (stagingFile != nil) {
+		// The archive writer replaced our reserved staging object with the
+		// completed document; adopt the produced regular file by its retained
+		// handle and publish it without replacing a concurrent destination.
+		[stagingFile close];
+		stagingFile = nil;
+		NSError *adoptError = nil;
+		MADFileSystemOwnedFile *produced = [MADFileSystemOwnedFile openExistingRegularFileAtPath:writeURL.path
+																						 error:&adoptError];
+		if (produced == nil) {
+			return MADCLIOutcomeForFailure(adoptError ?: MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				@"The output staging file could not be verified.", @"output", nil, nil), @"E_OUTPUT", @"write");
+		}
+		stagingFile = produced;
 		NSError *publishError = nil;
-		if (!MADFileSystemPublishFileExclusivelyFromPath(stagingURL.path, outURL.path, &publishError)) {
-			MADFileSystemRemoveItemAtPath(stagingURL.path, NULL);
+		if (![stagingFile publishExclusivelyToPath:outURL.path error:&publishError]) {
+			MADCLIDiscardOwnedStagingFile(stagingFile);
+			stagingFile = nil;
 			if (publishError.code == 516) {
 				return [MADCLIOutcome failure: [MADCLICommandError errorWithCode: @"E_CONFLICT"
 																		  reason: @"exists"
@@ -4450,6 +4533,8 @@ static MADCLIOutcome *MADCLIWriteCommand(MADCLIContext *context, NSError **error
 			}
 			return MADCLIOutcomeForFailure(publishError, @"E_OUTPUT", @"write");
 		}
+		[stagingFile close];
+		stagingFile = nil;
 	}
 
 	NSDictionary *attributes = MADFileSystemAttributesAtPath(outURL.path);

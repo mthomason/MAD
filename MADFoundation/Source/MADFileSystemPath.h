@@ -25,6 +25,7 @@
 
 #import <Foundation/Foundation.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <wchar.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -121,9 +122,31 @@ FOUNDATION_EXPORT BOOL MADFileSystemWriteDataToPath(NSString *path,
 /// and leaves an existing destination byte-for-byte unchanged.  This replaces
 /// NSAttributedString/NSData's atomic writer, which fails on Windows
 /// extended-length paths.
+typedef NS_ENUM(NSInteger, MADFileSystemWritePrivacy) {
+	/// Ordinary user-selected output: a new file honors the process umask
+	/// (0666 on POSIX); replacing an existing regular file preserves its
+	/// POSIX permission bits; Windows uses the destination directory's
+	/// inherited security.
+	MADFileSystemWritePrivacyOrdinary = 0,
+	/// Private output such as a credential map: created owner-only (0600 on
+	/// POSIX from creation, enforced with fchmod; Windows current-user
+	/// protected DACL from creation) and published with that protection.
+	MADFileSystemWritePrivacyOwnerOnly = 1,
+};
+
 FOUNDATION_EXPORT BOOL MADFileSystemWriteDataAtomicallyToPath(NSString *path,
 															  NSData *data,
 															  NSError * _Nullable __autoreleasing * _Nullable error);
+/// Atomic write with an explicit privacy contract established on the staging
+/// file before any contents are written and retained on publication.  On
+/// failure only the owned staging file is removed (by its retained handle /
+/// descriptor identity), the original destination is preserved byte-for-byte
+/// and an error is filled.  Ordinary output preserves the existing file's
+/// POSIX mode when replacing and otherwise honors umask.
+FOUNDATION_EXPORT BOOL MADFileSystemWriteDataAtomicallyToPathWithPrivacy(NSString *path,
+																		 NSData *data,
+																		 MADFileSystemWritePrivacy privacy,
+																		 NSError * _Nullable __autoreleasing * _Nullable error);
 /// Atomically replaces `destinationPath` with the completed sibling staging
 /// file `sourcePath` (rename on POSIX; MoveFileExW with replace and
 /// write-through on Windows, using long-path-safe native spellings).  On
@@ -138,6 +161,88 @@ FOUNDATION_EXPORT BOOL MADFileSystemReplaceFileAtomicallyFromPath(NSString *sour
 FOUNDATION_EXPORT BOOL MADFileSystemPublishFileExclusivelyFromPath(NSString *sourcePath,
 																  NSString *destinationPath,
 																  NSError * _Nullable __autoreleasing * _Nullable error);
+/// Native file identity (volume + file index on Windows; device + inode on
+/// POSIX), captured from an open descriptor or compared before single-file
+/// staging cleanup.
+typedef struct {
+	uint64_t volume;
+	uint64_t fileIndex;
+} MADFileSystemFileIdentity;
+
+/// Captures the identity of the regular file behind `descriptor` (a POSIX file
+/// descriptor or a CRT file descriptor on Windows).  Returns NO when the
+/// descriptor is invalid, not a regular file or cannot be identified.
+FOUNDATION_EXPORT BOOL MADFileSystemCaptureFileIdentityForDescriptor(int descriptor,
+																	 MADFileSystemFileIdentity * _Nullable identity);
+
+/// Removes only the single regular file at `path` when its identity still
+/// matches `identity`.  An absent file is already removed (YES); a replaced,
+/// directory, symlink/reparse or otherwise different object is preserved and
+/// returns NO with an ownership error.  Never recursive.  Used by streaming
+/// exporters whose staging object was created exclusively and closed before
+/// the final move.
+FOUNDATION_EXPORT BOOL MADFileSystemRemoveSingleFileIfIdentityMatches(NSString *path,
+																	  MADFileSystemFileIdentity identity,
+																	  NSError * _Nullable __autoreleasing * _Nullable error);
+
+/// An owned single regular file backed by a retained native handle (Windows)
+/// or descriptor (POSIX).  Used for staging files whose clean-up must remove
+/// only the file object this operation created: a replaced, renamed or
+/// otherwise substituted pathname is preserved and reported as an ownership
+/// error.  Publication moves this retained file object exclusively or with
+/// atomic replacement; the destination is never replaced on a failed
+/// exclusive publication.
+@interface MADFileSystemOwnedFile : NSObject
+
+/// Creates a new empty regular file exclusively at `path` (CreateNew /
+/// O_CREAT|O_EXCL).  The file remains owned until publishExclusively,
+/// publishReplacing, removeOwnedFile or close.  Collision returns
+/// NSFileWriteFileExistsError (516); other failures return 512.
++ (nullable instancetype)createExclusiveEmptyFileAtPath:(NSString *)path
+												privacy:(MADFileSystemWritePrivacy)privacy
+												  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Opens an existing regular file (rejecting directories, symbolic links and
+/// other reparse points) with a retained handle/descriptor for ownership-safe
+/// publication or cleanup.
++ (nullable instancetype)openExistingRegularFileAtPath:(NSString *)path
+												  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+@property (nonatomic, readonly, copy) NSString *path;
+
+/// Publishes the owned file at `destinationPath` without replacing any
+/// existing object.  Collision returns NSFileWriteFileExistsError (516) and
+/// leaves both the owned file and the destination untouched.  On failure the
+/// caller retains ownership and cancels with removeOwnedFileWithError:.
+- (BOOL)publishExclusivelyToPath:(NSString *)destinationPath
+							error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Atomically replaces `destinationPath` with the owned file.  On failure the
+/// destination is untouched and the caller still owns the staging file.
+- (BOOL)publishReplacingPath:(NSString *)destinationPath
+					   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Removes only this owned file object when it is still the object linked at
+/// its pathname.  If the pathname was replaced, detached or is otherwise not
+/// this owned object, the replacement is preserved and NO is returned with an
+/// error.  A missing owned file is treated as already removed.  Do not use
+/// recursive or directory removal: this operation is for one staging file.
+- (BOOL)removeOwnedFileWithError:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Closes the retained handle/descriptor while retaining this object's
+/// recorded file identity, so a later removeOwnedFileWithError: removes the
+/// file only if it is still this reservation's object.  Used immediately
+/// before an external writer (archive/exporter/engine) atomically replaces the
+/// staging pathname; the reopened completed output is adopted separately with
+/// openExistingRegularFileAtPath:error:.
+- (void)releaseHandlePreservingOwnership;
+
+/// Releases the retained handle/descriptor without removing the file.  Safe
+/// to call repeatedly and after publication.
+- (void)close;
+
+@end
+
 FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable MADFileSystemDictionaryWithContentsOfFile(NSString *path);
 FOUNDATION_EXPORT BOOL MADFileSystemWriteDictionaryToFile(NSDictionary<NSString *, id> *dictionary,
 														  NSString *path);

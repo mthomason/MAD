@@ -44,14 +44,15 @@ public sealed class AppPreferences
 
     private void Save(Settings settings)
     {
-        string? temp = null;
+        MadStagingFile? staged = null;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(settings));
-            File.Move(temp, _path, overwrite: true);
-            temp = null;
+            staged = MadStagingFile.CreateBeside(_path);
+            staged.WriteAllText(JsonSerializer.Serialize(settings));
+            staged.PublishReplacing(_path);
+            staged.Dispose();
+            staged = null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or ArgumentException or NotSupportedException or System.Security.SecurityException)
@@ -61,10 +62,19 @@ public sealed class AppPreferences
         }
         finally
         {
-            if (temp != null)
+            if (staged != null)
             {
-                try { if (File.Exists(temp)) File.Delete(temp); }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+                try
+                {
+                    if (!staged.TryRemoveOwned(out string? cleanupError) && cleanupError != null)
+                    {
+                        System.Diagnostics.Trace.WriteLine(cleanupError);
+                    }
+                }
+                finally
+                {
+                    staged.Dispose();
+                }
             }
         }
     }

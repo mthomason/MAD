@@ -1104,8 +1104,7 @@ static MADCLIOutcome *MADCLITemplateCommand(MADCLIContext *context, NSError **er
 	if (index == nil) { if (error) *error = indexError; return nil; }
 	NSData *data = [index indexDataWithError: error];
 	if (data == nil) return nil;
-	if (!MADFileSystemWriteDataAtomicallyToPath(resolved, data, error)) return nil;
-	MADFileSystemSetAttributesAtPath(resolved, @{ NSFilePosixPermissions: @(0600) }, NULL);
+	if (!MADFileSystemWriteDataAtomicallyToPathWithPrivacy(resolved, data, MADFileSystemWritePrivacyOwnerOnly, error)) return nil;
 	NSDictionary *body = @{ @"path": resolved, @"revision": @1, @"profiles": receipt };
 	if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
 	[context writeLine: [NSString stringWithFormat: @"Wrote a disabled service map with %lu profile%@ to %@",

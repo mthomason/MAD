@@ -1,6 +1,7 @@
 //  Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 
 using System.Data;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
@@ -118,6 +119,10 @@ public sealed class ViewerViewModel : ObservableObject
     /// <summary>Test seam: awaited after the reviewed identity is re-checked and
     /// before the engine export call.</summary>
     internal Func<Task>? BeforeExportForTesting { get; set; }
+
+    /// <summary>Test-only coordination point after the staging file contains
+    /// the complete export and before the stale check/publication.</summary>
+    internal Func<Task>? AfterExportStagingForTesting { get; set; }
 
     /// <summary>The identity an export was initiated for.  Every engine call and the
     /// final publish use these captured values, never the mutable selection fields.</summary>
@@ -701,7 +706,7 @@ public sealed class ViewerViewModel : ObservableObject
             SetStatus(Localizer.Get("Viewer.JsonReportUnavailable"), ViewerStatusKind.Error);
             return;
         }
-        string? stagedPath = null;
+        MadStagingFile? staged = null;
         IsExporting = true;
         SetStatus(Localizer.Format("Viewer.Exporting", format.Format.ToUpperInvariant()), ViewerStatusKind.Neutral);
         try
@@ -740,31 +745,42 @@ public sealed class ViewerViewModel : ObservableObject
                 }
             }
 
-            // Stage beside the target for every format.  The engine writes PDF bytes
-            // itself; the text formats are written here.  The destination is untouched
-            // until the complete staged file is moved into place.
-            stagedPath = MadStoragePaths.StagingSiblingPath(outPath);
+            // Stage beside the target for every format with a compact independent
+            // sibling name and exclusive creation.  The retained handle owns the
+            // staging object: a replaced pathname is preserved, never deleted.
+            staged = MadStagingFile.CreateBeside(outPath);
             long bytes = 0;
             if (format.Format == "pdf")
             {
+                string stagedPath = staged.Path;
+                // The engine's exporter atomically replaces this pathname; close
+                // the reservation handle first while retaining its identity for
+                // failure cleanup, then adopt the produced file on success.
+                staged.ReleaseReservationHandleForExternalWrite();
                 bytes = await _engine.ExportToPathAsync(identity.Handle, format.Format,
                                                         stagedPath, identity.QueryId, generation);
+                staged = MadStagingFile.OpenProduced(stagedPath);
             }
             else
             {
                 string data = await _engine.ExportAsync(identity.Handle, format.Format,
                                                         identity.QueryId, generation);
-                await File.WriteAllTextAsync(stagedPath, data);
+                staged.WriteAllText(data);
+            }
+            if (AfterExportStagingForTesting != null)
+            {
+                await AfterExportStagingForTesting();
             }
             if (!IsCurrent(identity.Handle, identity.QueryId, identity.Epoch))
             {
-                TryDelete(stagedPath);
-                stagedPath = null;
+                DiscardStagedFile(staged);
+                staged = null;
                 ReportStaleExport();
                 return;
             }
-            File.Move(stagedPath, outPath, overwrite: true);
-            stagedPath = null;
+            staged.PublishReplacing(outPath);
+            staged.Dispose();
+            staged = null;
             if (format.Format == "pdf")
             {
                 SetStatus(Localizer.Format("Viewer.ExportStatusBytes",
@@ -781,9 +797,10 @@ public sealed class ViewerViewModel : ObservableObject
         }
         catch (Exception exception)
         {
-            if (stagedPath != null)
+            if (staged != null)
             {
-                TryDelete(stagedPath);
+                DiscardStagedFile(staged);
+                staged = null;
             }
             SetStatus(exception.Message, ViewerStatusKind.Error);
         }
@@ -796,17 +813,18 @@ public sealed class ViewerViewModel : ObservableObject
     private void ReportStaleExport()
         => SetStatus(Localizer.Get("Viewer.ExportCancelled"), ViewerStatusKind.Error);
 
-    private static void TryDelete(string path)
+    private static void DiscardStagedFile(MadStagingFile staged)
     {
         try
         {
-            File.Delete(path);
+            if (!staged.TryRemoveOwned(out string? error) && error != null)
+            {
+                Trace.WriteLine(error);
+            }
         }
-        catch (IOException)
+        finally
         {
-        }
-        catch (UnauthorizedAccessException)
-        {
+            staged.Dispose();
         }
     }
 
