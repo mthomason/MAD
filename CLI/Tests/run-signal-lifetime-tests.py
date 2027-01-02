@@ -50,7 +50,8 @@ def base_env(home: Path, tmp: Path) -> dict:
     env = dict(os.environ)
     for key in ("MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", "MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS",
                 "MAD_CLI_TEST_SIGNAL_HANDLER_MARKER", "MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS",
-                "MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS"):
+                "MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS",
+                "MAD_CLI_TEST_SIGNAL_MONITOR_START_DELAY_MS"):
         env.pop(key, None)
     env.update({"CFFIXED_USER_HOME": str(home), "TMPDIR": str(tmp), "TMP": str(tmp),
                 "TEMP": str(tmp), "NO_COLOR": "1", "MAD_LOCALE": "en"})
@@ -422,6 +423,34 @@ def main() -> int:
                   f"committed={committed} sent={sent} rc={proc.returncode} err={se[-300:]}")
             transition_dest.unlink(missing_ok=True)
 
+        # Ordering: a signal delivered as soon as the operation's staging file
+        # is visible must be handled cooperatively.  The hooks build delays
+        # monitor start; the operation must not create its staging object until
+        # the handlers are installed, so this delay cannot expose a staged file
+        # to the default disposition (which would kill it without cleanup).
+        for sig, name in ((signal.SIGINT, "SIGINT"), (signal.SIGTERM, "SIGTERM")):
+            ordered_dest = out / f"ordered-{name}.pdf"
+            ordered_dest.write_bytes(sentinel)
+            ordered_env = dict(env, MAD_CLI_TEST_SIGNAL_MONITOR_START_DELAY_MS="1500")
+            proc = subprocess.Popen([str(mad), *export_args(long_doc, "pdf", ordered_dest)],
+                                    cwd=str(root), env=ordered_env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            observed = wait_for_staging(proc, out)
+            if observed and proc.poll() is None:
+                proc.send_signal(sig)
+            try:
+                so, se = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill(); so, se = proc.communicate()
+            check(f"staging visibility follows handler installation ({name})",
+                  observed and proc.returncode == -sig and ordered_dest.read_bytes() == sentinel and
+                  not staging_files(out) and unrelated.read_bytes() == b"keep",
+                  f"observed={observed} rc={proc.returncode} "
+                  f"dest_ok={ordered_dest.read_bytes() == sentinel} "
+                  f"staging={[p.name for p in staging_files(out)]} err={se[-300:]}")
+            for leftover in staging_files(out):
+                leftover.unlink()
+
         # Startup delivery: signal sent immediately when the process starts is
         # never swallowed (either default death or monitored cancellation).
         early_dest = out / "early.pdf"
@@ -478,7 +507,8 @@ def main() -> int:
               all(token in binary_bytes for token in (
                   b"MAD_CLI_TEST_SIGNAL_HANDLER_MARKER", b"MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS",
                   b"MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", b"MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS",
-                  b"MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS")),
+                  b"MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS",
+                  b"MAD_CLI_TEST_SIGNAL_MONITOR_START_DELAY_MS")),
               "hook strings missing from opt-in build")
     finally:
         try:

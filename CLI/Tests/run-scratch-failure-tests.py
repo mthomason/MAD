@@ -62,7 +62,8 @@ def base_env(home: Path, tmp: Path) -> dict:
     for key in ("MAD_TEST_FAIL_SCRATCH_DIRECTORY", "MAD_TEST_FAIL_ARRAY_CACHE_INIT",
                 "MAD_TEST_THROW_ARRAY_CACHE_INIT", "MAD_TEST_FAIL_SCRATCH_REMOVE",
                 "MAD_CLI_TEST_SIGNAL_HANDLER_MARKER", "MAD_CLI_TEST_SIGNAL_HANDLER_DELAY_MS",
-                "MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", "MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS"):
+                "MAD_CLI_TEST_FAIL_SIGNAL_SOURCE", "MAD_CLI_TEST_SIGNAL_TEARDOWN_DELAY_MS",
+                "MAD_CLI_TEST_SIGNAL_MONITOR_START_DELAY_MS"):
         env.pop(key, None)
     env.update({"CFFIXED_USER_HOME": str(home), "TMPDIR": str(tmp), "TMP": str(tmp),
                 "TEMP": str(tmp), "NO_COLOR": "1", "MAD_LOCALE": "en"})
