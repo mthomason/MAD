@@ -56,6 +56,7 @@
 #import <MAD/MADQueryLinkType.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 static NSString *MADCLISectionTypeName(MADDocumentSectionType type) {
 	switch (type) {
@@ -1296,11 +1297,9 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 							  @"message": @"This build has no json-report renderer to walk pages with." }];
 		return issues;
 	}
-	NSString *temporaryRoot = [MADURLFactory newURLLocalTemporaryDirectory].path;
-	NSString *temporary = temporaryRoot.length > 0
-		? [temporaryRoot stringByAppendingPathComponent:
-			[NSString stringWithFormat: @"mad-layout-verify-%@.json", [[NSUUID UUID] UUIDString]]]
-		: nil;
+	NSString *temporary = [MADURLFactory newURLForTemporaryFileWithPurpose:@"layout-verify"
+																 identifier:[[NSUUID UUID] UUIDString]
+															  pathExtension:@"json"].path;
 	if (temporary.length == 0) {
 		[issues addObject: @{ @"severity": @"error", @"code": @"render-failed",
 							  @"message": @"The page walk failed." }];
@@ -1314,8 +1313,8 @@ static NSArray<RptqDocumentSection *> *MADCLIOrderedSections(MADHeadlessDocument
 							  @"message": exportError.localizedDescription ?: @"The page walk failed." }];
 		return issues;
 	}
-	NSData *data = [NSData dataWithContentsOfURL: temporaryURL options: 0 error: NULL];
-	[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(temporaryURL.path, NULL);
+	MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 	NSDictionary *object = data != nil ? [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL] : nil;
 	NSDictionary *report = [object isKindOfClass: [NSDictionary class]] ? object[@"report"] : nil;
 	NSArray *pages = [report isKindOfClass: [NSDictionary class]] ? report[@"pages"] : nil;

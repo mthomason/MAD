@@ -52,6 +52,8 @@ python3 -I scripts/localization/audit.py
 python3 -I scripts/localization/sync_catalog.py --check
 python3 -I scripts/localization/check_translations.py
 python3 -I scripts/dev/check_source_lists.py
+python3 -I scripts/dev/check_filesystem_policy.py
+python3 -I scripts/dev/check_filesystem_policy_test.py
 ```
 
 The docs CI runs `check_translations.py --require-complete`; locally, omit

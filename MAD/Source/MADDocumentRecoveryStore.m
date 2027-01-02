@@ -40,6 +40,8 @@
 #include <sys/file.h>
 #include <unistd.h>
 #endif
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 NSString * const MADDocumentRecoveryErrorDomain = @"com.everydayapps.mad.recovery";
 
@@ -132,11 +134,11 @@ static BOOL MADRecoveryLeaseIsOwnedBySession(NSDictionary *lease, MADRecoverySes
 }
 
 static NSURL *MADRecoveryTombstoneURL(NSURL *directory) {
-	return [directory URLByAppendingPathComponent: @".discard"];
+	return [directory URLByAppendingPathComponent: [MADURLFactory recoveryDiscardMarkerFileName]];
 }
 
 static BOOL MADRecoverySessionIsTombstoned(NSURL *directory) {
-	return [[NSFileManager defaultManager] fileExistsAtPath: MADRecoveryTombstoneURL(directory).path];
+	return MADFileSystemPathExists(MADRecoveryTombstoneURL(directory).path, NULL);
 }
 
 static NSUInteger MADRecoverySequenceFromName(NSString *name) {
@@ -154,7 +156,7 @@ static NSUInteger MADRecoverySequenceFromName(NSString *name) {
 
 static NSURL *MADRecoveryRevisionURL(NSURL *directory, NSUInteger sequence) {
 	return [directory URLByAppendingPathComponent:
-		[NSString stringWithFormat: @"checkpoint-%lu.revision", (unsigned long)sequence]];
+		[MADURLFactory recoveryRevisionFileNameWithSequence:sequence]];
 }
 
 static BOOL MADRecoveryWriteRevision(NSInteger revision, NSURL *directory, NSUInteger sequence) {
@@ -164,8 +166,7 @@ static BOOL MADRecoveryWriteRevision(NSInteger revision, NSURL *directory, NSUIn
 }
 
 static BOOL MADRecoveryReadRevision(NSURL *directory, NSUInteger sequence, NSInteger *revision) {
-	NSData *data = [NSData dataWithContentsOfURL: MADRecoveryRevisionURL(directory, sequence)
-										 options: 0 error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(MADRecoveryRevisionURL(directory, sequence).path, NULL);
 	if (data.length == 0) return NO;
 	NSString *text = [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding];
 	if (revision != NULL) *revision = text.integerValue;
@@ -178,14 +179,7 @@ static BOOL MADRecoveryWriteTombstone(NSURL *directory) {
 
 #if defined(_WIN32)
 static wchar_t *MADRecoveryWidePath(NSString *path) {
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) return NULL;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
-	if (wide == NULL) return NULL;
-	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length);
-	return wide;
+	return MADWinLongPathCopy(path);
 }
 #endif
 
@@ -193,7 +187,7 @@ static wchar_t *MADRecoveryWidePath(NSString *path) {
 /// across processes.  The lock file carries no state; it only orders the
 /// readers of owner.json and the checkpoint directory.
 static int MADRecoveryOpenSessionLock(NSURL *sessionDirectory) {
-	NSString *path = [sessionDirectory.path stringByAppendingPathComponent: @".owner.lock"];
+	NSString *path = [sessionDirectory.path stringByAppendingPathComponent: [MADURLFactory recoveryOwnerLockFileName]];
 #if defined(_WIN32)
 	wchar_t *wide = MADRecoveryWidePath(path);
 	if (wide == NULL) return -1;
@@ -249,11 +243,20 @@ static BOOL MADRecoveryWriteAtomic(NSData *data, NSURL *url, NSError **error) {
 	// serializes the durable writes for one session; the 8 hex digits only have to
 	// keep unrelated same-directory publications apart.
 	NSString *token = [[[NSUUID UUID] UUIDString] substringToIndex: 8];
-	NSString *temporary = [url.path stringByAppendingFormat: @".tmp-%@", token];
+	NSURL *stagingURL = [MADURLFactory newStagingSiblingURLBesideURL:url
+													   purpose:MADStagingSiblingPurposeAtomicWrite
+													identifier:token];
+	NSString *temporary = stagingURL.path;
+	if (temporary.length == 0) {
+		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
+			@"A recovery temporary file could not be named.");
+		return NO;
+	}
 #if defined(_WIN32)
-	wchar_t wideTemporary[32768], wideDestination[32768];
-	if (MultiByteToWideChar(CP_UTF8, 0, temporary.UTF8String, -1, wideTemporary, 32768) <= 0 ||
-		MultiByteToWideChar(CP_UTF8, 0, url.path.UTF8String, -1, wideDestination, 32768) <= 0) {
+	wchar_t *wideTemporary = MADWinLongPathCopy(temporary);
+	wchar_t *wideDestination = MADWinLongPathCopy(url.path);
+	if (wideTemporary == NULL || wideDestination == NULL) {
+		free(wideTemporary); free(wideDestination);
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
 			@"A recovery path cannot be represented on this system.");
 		return NO;
@@ -261,15 +264,26 @@ static BOOL MADRecoveryWriteAtomic(NSData *data, NSURL *url, NSError **error) {
 	int descriptor = _wopen(wideTemporary, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
 							_S_IREAD | _S_IWRITE);
 	if (descriptor < 0) {
+		free(wideTemporary); free(wideDestination);
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
 			@"A recovery temporary file could not be created.");
 		return NO;
 	}
-	BOOL written = _write(descriptor, data.bytes, (unsigned int)data.length) == (int)data.length;
+	BOOL written = YES;
+	const uint8_t *bytes = data.bytes;
+	NSUInteger remaining = data.length;
+	while (remaining > 0) {
+		unsigned int chunk = (unsigned int)MIN(remaining, (NSUInteger)0x7fffffff);
+		int count = _write(descriptor, bytes, chunk);
+		if (count <= 0) { written = NO; break; }
+		bytes += count;
+		remaining -= (NSUInteger)count;
+	}
 	if (written) written = _commit(descriptor) == 0;
 	_close(descriptor);
 	if (written) written = MoveFileExW(wideTemporary, wideDestination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 	if (!written) _wunlink(wideTemporary);
+	free(wideTemporary); free(wideDestination);
 #else
 	int descriptor = open(temporary.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0600);
 	if (descriptor < 0) {
@@ -308,32 +322,23 @@ static BOOL MADRecoveryWriteAtomic(NSData *data, NSURL *url, NSError **error) {
 /// directory removal through the platform call rather than leaving an empty
 /// session behind.
 static BOOL MADRecoveryRemoveEmptyDirectory(NSURL *url) {
-	const char *utf8 = url.path.UTF8String;
-	if (utf8 == NULL) return NO;
 #if defined(_WIN32)
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 1) return NO;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
+	wchar_t *wide = MADWinLongPathCopy(url.path);
 	if (wide == NULL) return NO;
-	BOOL ok = NO;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) > 0) {
-		size_t end = wcslen(wide);
-		while (end > 3 && (wide[end - 1] == L'/' || wide[end - 1] == L'\\')) wide[--end] = L'\0';
-		for (size_t i = 0; i < end; i++) {
-			if (wide[i] == L'/') wide[i] = L'\\';
-		}
-		ok = _wrmdir(wide) == 0 || errno == ENOENT;
-	}
+	size_t end = wcslen(wide);
+	while (end > 3 && wide[end - 1] == L'\\') wide[--end] = L'\0';
+	BOOL ok = _wrmdir(wide) == 0 || errno == ENOENT;
 	free(wide);
 	return ok;
 #else
+	const char *utf8 = url.path.fileSystemRepresentation;
+	if (utf8 == NULL) return NO;
 	return rmdir(utf8) == 0 || errno == ENOENT;
 #endif
 }
 
 static BOOL MADRecoveryDirectoryIsEmpty(NSURL *url) {
-	NSArray<NSString *> *contents = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: url.path
-																						 error: NULL];
+	NSArray<NSString *> *contents = MADFileSystemContentsOfDirectoryAtPath(url.path, NULL);
 	return contents != nil && contents.count == 0;
 }
 
@@ -343,13 +348,12 @@ static BOOL MADRecoveryDirectoryIsEmpty(NSURL *url) {
 /// removal can delete the marker first and expose the held checkpoint on the
 /// next listing.  Answers YES only when every other entry was removed.
 static BOOL MADRecoveryRemoveSessionContents(NSURL *directory) {
-	NSFileManager *manager = [NSFileManager defaultManager];
-	NSArray<NSString *> *names = [manager contentsOfDirectoryAtPath: directory.path error: NULL] ?: @[];
+	NSArray<NSString *> *names = MADFileSystemContentsOfDirectoryAtPath(directory.path, NULL) ?: @[];
 	BOOL removedEverything = YES;
 	for (NSString *name in names) {
-		if ([name isEqualToString: @".discard"]) continue;
+		if ([name isEqualToString: [MADURLFactory recoveryDiscardMarkerFileName]]) continue;
 		NSURL *entry = [directory URLByAppendingPathComponent: name];
-		if (![manager removeItemAtURL: entry error: NULL]) removedEverything = NO;
+		if (!MADFileSystemRemoveItemAtPath(entry.path, NULL)) removedEverything = NO;
 	}
 	return removedEverything;
 }
@@ -433,25 +437,6 @@ static NSDate *MADRecoveryDate(NSString *text) {
 @end
 
 @implementation MADDocumentRecoveryStore
-
-static NSString * _Nullable MADRecoveryEnvironment(NSString *name) {
-	const char *raw = getenv(name.UTF8String);
-	if (raw == NULL || raw[0] == '\0') return nil;
-	return [NSString stringWithUTF8String:raw];
-}
-
-static BOOL MADRecoveryAbsolutePath(NSString *path) {
-	if (path.length == 0) return NO;
-#if defined(_WIN32)
-	if (path.length >= 3 && [path characterAtIndex:1] == ':') {
-		unichar slash = [path characterAtIndex:2];
-		return slash == '/' || slash == '\\';
-	}
-	return [path hasPrefix:@"\\\\"] || [path hasPrefix:@"/"];
-#else
-	return [path hasPrefix:@"/"];
-#endif
-}
 
 #if defined(_WIN32)
 static BOOL MADRecoveryWindowsDaclIsPrivate(PSID owner, PACL dacl,
@@ -577,11 +562,13 @@ static BOOL MADRecoveryWindowsEnsureDirectoryPrivate(NSString *path, NSError **e
 #endif
 
 static BOOL MADRecoveryDirectoryHasManagedArtifacts(NSString *directoryPath) {
-	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directoryPath error:NULL];
+	NSArray<NSString *> *names = MADFileSystemContentsOfDirectoryAtPath(directoryPath, NULL);
 	if (names == nil) return NO;
 	for (NSString *name in names) {
-		if ([name isEqualToString:@"session.json"] || [name isEqualToString:@"owner.json"] ||
-			[name isEqualToString:@".owner.lock"] || [name isEqualToString:@".discard"]) return YES;
+		if ([name isEqualToString:[MADURLFactory recoverySessionMetadataFileName]] ||
+			[name isEqualToString:[MADURLFactory recoveryOwnerFileName]] ||
+			[name isEqualToString:[MADURLFactory recoveryOwnerLockFileName]] ||
+			[name isEqualToString:[MADURLFactory recoveryDiscardMarkerFileName]]) return YES;
 		if ([name hasPrefix:@"checkpoint-"] &&
 			([name.pathExtension isEqualToString:@"mad"] || [name.pathExtension isEqualToString:@"revision"])) return YES;
 		if ([name hasPrefix:@".checkpoint-"] && [name.pathExtension isEqualToString:@"mad"]) return YES;
@@ -684,61 +671,17 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 #endif
 
 + (instancetype)defaultStore {
-	// Tests, the serve process and embedders may isolate recovery storage.  The
-	// override is a directory the caller owns; it never changes what a document
-	// or credential provider treats as the user's storage.
-	NSString *override = MADRecoveryEnvironment(@"MAD_RECOVERY_DIR");
-	if (override.length > 0) {
-		return [[self alloc] initWithDirectory: [NSURL fileURLWithPath: override isDirectory: YES]];
+	// The override and platform root selection live in MADURLFactory; legacy
+	// Windows %LOCALAPPDATA% discovery stays available when that tree is the
+	// only one present, so an existing session is never stranded.
+	NSURL *primary = [MADURLFactory newURLForLocalRecoveryDirectory];
+	NSURL *legacy = [MADURLFactory newURLForLegacyLocalRecoveryDirectory];
+	if (legacy != nil &&
+		!MADFileSystemPathExists(primary.path, NULL) &&
+		MADFileSystemPathExists(legacy.path, NULL)) {
+		return [[self alloc] initWithDirectory: legacy];
 	}
-#if defined(_WIN32)
-	// The Known Folder is authoritative for new sessions; if a prior session
-	// tree exists only at the legacy %LOCALAPPDATA% spelling (a redirected or
-	// environment-only profile), keep discovering it rather than stranding it.
-	NSString *known = nil;
-	wchar_t *widePath = MADWinCopyLocalAppDataPath();
-	if (widePath != NULL) {
-		known = [[NSString alloc] initWithCharacters:widePath length:wcslen(widePath)];
-		free(widePath);
-	}
-	NSString *legacy = MADRecoveryEnvironment(@"LOCALAPPDATA");
-	if (legacy.length > 0 && !MADRecoveryAbsolutePath(legacy)) legacy = nil;
-	NSURL *knownDirectory = known.length > 0
-		? [[NSURL fileURLWithPath: known isDirectory: YES] URLByAppendingPathComponent: @"MAD Designer/Recovery" isDirectory: YES]
-		: nil;
-	NSURL *legacyDirectory = legacy.length > 0
-		? [[NSURL fileURLWithPath: legacy isDirectory: YES] URLByAppendingPathComponent: @"MAD Designer/Recovery" isDirectory: YES]
-		: nil;
-	BOOL knownExists = knownDirectory != nil &&
-		[[NSFileManager defaultManager] fileExistsAtPath:knownDirectory.path];
-	BOOL legacyExists = legacyDirectory != nil &&
-		[[NSFileManager defaultManager] fileExistsAtPath:legacyDirectory.path];
-	if (!knownExists && legacyExists) return [[self alloc] initWithDirectory: legacyDirectory];
-	if (knownDirectory != nil) return [[self alloc] initWithDirectory: knownDirectory];
-	if (legacyDirectory != nil) return [[self alloc] initWithDirectory: legacyDirectory];
-	return [[self alloc] initWithDirectory:
-		[[NSURL fileURLWithPath: NSHomeDirectory() isDirectory: YES] URLByAppendingPathComponent: @"MAD Designer/Recovery" isDirectory: YES]];
-#elif defined(__linux__)
-	// XDG_STATE_HOME must be absolute; a relative value is ignored and the
-	// standard per-user fallback is used.
-	NSString *base = MADRecoveryEnvironment(@"XDG_STATE_HOME");
-	if (base.length == 0 || !MADRecoveryAbsolutePath(base)) {
-		// GNUstep's NSHomeDirectory() uses the account database rather than
-		// HOME; honour an absolute HOME first so isolated automation reaches
-		// the standard per-user state fallback inside its own namespace.
-		NSString *home = MADRecoveryEnvironment(@"HOME");
-		if (home.length == 0 || !MADRecoveryAbsolutePath(home)) home = NSHomeDirectory();
-		base = [home stringByAppendingPathComponent: @".local/state"];
-	}
-	return [[self alloc] initWithDirectory:
-		[[NSURL fileURLWithPath: base] URLByAppendingPathComponent: @"mad/recovery"]];
-#else
-	NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
-																	 NSUserDomainMask, YES);
-	NSString *base = paths.firstObject ?: NSHomeDirectory();
-	return [[self alloc] initWithDirectory:
-		[[NSURL fileURLWithPath: base] URLByAppendingPathComponent: @"MAD Designer/Recovery"]];
-#endif
+	return [[self alloc] initWithDirectory: primary];
 }
 
 - (instancetype)initWithDirectory:(NSURL *)directory {
@@ -755,7 +698,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 	// candidates: valid UUID directory name with MAD recovery artifacts.  The
 	// caller-provided recovery root may contain unrelated sibling or nested
 	// directories; those are never chmod'ed or hardened recursively.
-	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:url.path error:NULL];
+	NSArray<NSString *> *names = MADFileSystemContentsOfDirectoryAtPath(url.path, NULL);
 	for (NSString *name in names) {
 		if ([[NSUUID alloc] initWithUUIDString:name] == nil) continue;
 		NSString *childPath = [url.path stringByAppendingPathComponent:name];
@@ -883,11 +826,11 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 }
 
 - (NSURL *)metadataURLForSession:(NSString *)sessionID {
-	return [[self sessionURL: sessionID] URLByAppendingPathComponent: @"session.json"];
+	return [[self sessionURL: sessionID] URLByAppendingPathComponent: [MADURLFactory recoverySessionMetadataFileName]];
 }
 
 - (NSURL *)leaseURLForSession:(NSString *)sessionID {
-	return [[self sessionURL: sessionID] URLByAppendingPathComponent: @"owner.json"];
+	return [[self sessionURL: sessionID] URLByAppendingPathComponent: [MADURLFactory recoveryOwnerFileName]];
 }
 
 - (BOOL)writeLeaseForSession:(MADRecoverySession *)session error:(NSError **)error {
@@ -959,7 +902,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 	session.directory = directory;
 	if (![self writeLeaseForSession: session error: error] ||
 		![self writeMetadataForSession: session error: error]) {
-		[[NSFileManager defaultManager] removeItemAtURL: directory error: NULL];
+		MADFileSystemRemoveItemAtPath((directory).path, NULL);
 		return nil;
 	}
 	return session;
@@ -992,17 +935,17 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 	// the caller's process-local edit revision, so a recovered context starting
 	// below its predecessor's revisions cannot collide with or sort beneath it.
 	NSUInteger sequence = [self nextSequenceForDirectory: directory session: session];
-	NSString *name = [NSString stringWithFormat: @"checkpoint-%lu.mad", (unsigned long)sequence];
+	NSString *name = [MADURLFactory recoveryCheckpointFileNameWithSequence:sequence];
 	NSURL *destination = [directory URLByAppendingPathComponent: name];
 	// Use the same short unique token as the atomic sidecar writer: the
 	// session lock already serializes durable writes, and a full UUID here
 	// pushed deep Unicode recovery roots past Windows MAX_PATH.
 	NSString *temporaryToken = [[[NSUUID UUID] UUIDString] substringToIndex: 8];
 	NSURL *temporary = [directory URLByAppendingPathComponent:
-		[NSString stringWithFormat: @".checkpoint-%@.mad", temporaryToken]];
+		[MADURLFactory recoveryCheckpointStagingFileNameWithIdentifier:temporaryToken]];
 	NSError *writeError = nil;
 	if (![document writeCheckpointToURL: temporary error: &writeError]) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporary error: NULL];
+		MADFileSystemRemoveItemAtPath((temporary).path, NULL);
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
 		if (error) *error = writeError ?: MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
@@ -1012,7 +955,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 	if ([document respondsToSelector: @selector(validateCheckpointAtURL:error:)]) {
 		NSError *validationError = nil;
 		if (![document validateCheckpointAtURL: temporary error: &validationError]) {
-			[[NSFileManager defaultManager] removeItemAtURL: temporary error: NULL];
+			MADFileSystemRemoveItemAtPath((temporary).path, NULL);
 			MADRecoveryUnlockSession(lock);
 			MADRecoveryCloseSessionLock(lock);
 			if (error) *error = validationError ?: MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
@@ -1020,8 +963,8 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 			return NO;
 		}
 	}
-	NSData *bytes = [NSData dataWithContentsOfURL: temporary options: 0 error: NULL];
-	[[NSFileManager defaultManager] removeItemAtURL: temporary error: NULL];
+	NSData *bytes = MADFileSystemReadDataAtPath(temporary.path, NULL);
+	MADFileSystemRemoveItemAtPath((temporary).path, NULL);
 	if (bytes.length == 0) {
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
@@ -1040,7 +983,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 		return NO;
 	}
 	if (!MADRecoveryWriteAtomic(bytes, destination, &writeError)) {
-		[[NSFileManager defaultManager] removeItemAtURL: MADRecoveryRevisionURL(directory, sequence) error: NULL];
+		MADFileSystemRemoveItemAtPath((MADRecoveryRevisionURL(directory, sequence)).path, NULL);
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
 		if (error) *error = writeError;
@@ -1069,8 +1012,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 }
 
 - (nullable NSDictionary *)leaseAtDirectory:(NSURL *)directory {
-	NSData *data = [NSData dataWithContentsOfURL:
-		[directory URLByAppendingPathComponent: @"owner.json"] options: 0 error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath([directory URLByAppendingPathComponent: [MADURLFactory recoveryOwnerFileName]].path, NULL);
 	if (data == nil) return nil;
 	id object = [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL];
 	return [object isKindOfClass: [NSDictionary class]] ? object : nil;
@@ -1098,8 +1040,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 }
 
 - (nullable NSURL *)newestValidCheckpointAtDirectory:(NSURL *)directory sequence:(NSUInteger *)sequence {
-	NSFileManager *manager = [NSFileManager defaultManager];
-	NSArray<NSString *> *names = [manager contentsOfDirectoryAtPath: directory.path error: NULL] ?: @[];
+	NSArray<NSString *> *names = MADFileSystemContentsOfDirectoryAtPath(directory.path, NULL) ?: @[];
 	NSMutableArray<NSString *> *checkpoints = [NSMutableArray array];
 	for (NSString *name in names) {
 		if (![name hasPrefix: @"checkpoint-"] || ![name.pathExtension isEqualToString: @"mad"]) continue;
@@ -1129,8 +1070,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 }
 
 - (NSUInteger)nextSequenceForDirectory:(NSURL *)directory session:(MADRecoverySession *)session {
-	NSFileManager *manager = [NSFileManager defaultManager];
-	NSArray<NSString *> *names = [manager contentsOfDirectoryAtPath: directory.path error: NULL] ?: @[];
+	NSArray<NSString *> *names = MADFileSystemContentsOfDirectoryAtPath(directory.path, NULL) ?: @[];
 	NSUInteger maximum = session.sequence;
 	for (NSString *name in names) {
 		if (![name hasPrefix: @"checkpoint-"] || ![name.pathExtension isEqualToString: @"mad"]) continue;
@@ -1149,8 +1089,8 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 - (void)releaseLeaseAtDirectory:(NSURL *)directory {
 	// A failed recovery must not leave an abandoned source owned by a handle
 	// token the caller never received.  The checkpoint bytes are untouched.
-	[[NSFileManager defaultManager] removeItemAtURL:
-		[directory URLByAppendingPathComponent: @"owner.json"] error: NULL];
+	MADFileSystemRemoveItemAtPath(
+		[directory URLByAppendingPathComponent: [MADURLFactory recoveryOwnerFileName]].path, NULL);
 }
 
 - (MADRecoverySession *)claimSessionWithIdentifier:(NSString *)sessionID error:(NSError **)error {
@@ -1165,7 +1105,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 		return nil;
 	}
 	NSURL *directory = [self sessionURL: sessionID];
-	if (![[NSFileManager defaultManager] fileExistsAtPath: directory.path]) {
+	if (!MADFileSystemPathExists(directory.path, NULL)) {
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorInvalidSession, @"No such recovery session.");
 		return nil;
 	}
@@ -1182,7 +1122,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 		return nil;
 	}
 	MADRecoverySession *session = [self sessionWithMetadataAtURL:
-		[directory URLByAppendingPathComponent: @"session.json"] directory: directory];
+		[directory URLByAppendingPathComponent: [MADURLFactory recoverySessionMetadataFileName]] directory: directory];
 	if (session == nil) {
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
@@ -1256,7 +1196,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 			@"The recovery session has no valid checkpoint to seed the working session.");
 		return nil;
 	}
-	NSData *seedBytes = [NSData dataWithContentsOfURL: oldCheckpoint options: 0 error: NULL];
+	NSData *seedBytes = MADFileSystemReadDataAtPath(oldCheckpoint.path, NULL);
 	if (seedBytes.length == 0) {
 		if (claimedForRecovery) [self releaseLeaseAtDirectory: oldDirectory];
 		MADRecoveryUnlockSession(lock);
@@ -1298,7 +1238,8 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 	working.sequence = 1;
 	working.dirty = YES;
 	NSURL *workingDirectory = [self sessionURL: working.sessionID];
-	NSURL *seedURL = [workingDirectory URLByAppendingPathComponent: @"checkpoint-1.mad"];
+	NSURL *seedURL = [workingDirectory URLByAppendingPathComponent:
+		[MADURLFactory recoveryCheckpointFileNameWithSequence:1]];
 	working.checkpointURL = seedURL;
 	working.byteCount = seedBytes.length;
 	working.updatedAt = [NSDate date];
@@ -1315,7 +1256,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 		seeded = MADRecoveryWriteAtomic(seedBytes, seedURL, &writeError);
 	}
 	if (seeded) {
-		NSData *readBack = [NSData dataWithContentsOfURL: seedURL options: 0 error: NULL];
+		NSData *readBack = MADFileSystemReadDataAtPath(seedURL.path, NULL);
 		seeded = readBack.length == seedBytes.length && [readBack isEqualToData: seedBytes];
 		if (!seeded) {
 			writeError = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
@@ -1323,7 +1264,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 		}
 	}
 	if (!seeded) {
-		[[NSFileManager defaultManager] removeItemAtURL: workingDirectory error: NULL];
+		MADFileSystemRemoveItemAtPath((workingDirectory).path, NULL);
 		if (claimedForRecovery) [self releaseLeaseAtDirectory: oldDirectory];
 		MADRecoveryUnlockSession(lock);
 		MADRecoveryCloseSessionLock(lock);
@@ -1340,8 +1281,8 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 		// Remove the old files before the marker so a held checkpoint cannot be
 		// offered again after a partial Windows removal.
 		if (MADRecoveryRemoveSessionContents(oldDirectory)) {
-			[[NSFileManager defaultManager] removeItemAtURL: MADRecoveryTombstoneURL(oldDirectory) error: NULL];
-			if (![[NSFileManager defaultManager] removeItemAtURL: oldDirectory error: NULL]) {
+			MADFileSystemRemoveItemAtPath((MADRecoveryTombstoneURL(oldDirectory)).path, NULL);
+			if (!MADFileSystemRemoveItemAtPath((oldDirectory).path, NULL)) {
 				MADRecoveryRemoveEmptyDirectory(oldDirectory);
 			}
 		}
@@ -1352,8 +1293,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 }
 
 - (void)pruneSessionDirectory:(NSURL *)directory {
-	NSFileManager *manager = [NSFileManager defaultManager];
-	NSArray<NSString *> *names = [manager contentsOfDirectoryAtPath: directory.path error: NULL] ?: @[];
+	NSArray<NSString *> *names = MADFileSystemContentsOfDirectoryAtPath(directory.path, NULL) ?: @[];
 	NSMutableArray<NSURL *> *checkpoints = [NSMutableArray array];
 	for (NSString *name in names) {
 		if (![name hasPrefix: @"checkpoint-"] || ![name.pathExtension isEqualToString: @"mad"]) continue;
@@ -1385,13 +1325,13 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 	unsigned long long total = 0;
 	for (NSUInteger i = 0; i < checkpoints.count; i++) {
 		BOOL isValid = valid[i].boolValue;
-		NSDictionary *attributes = [manager attributesOfItemAtPath: checkpoints[i].path error: NULL];
+		NSDictionary *attributes = MADFileSystemAttributesAtPath(checkpoints[i].path);
 		unsigned long long bytes = [attributes[NSFileSize] unsignedLongLongValue];
 		if (!isValid) {
 			if (anyValid) {
 				NSUInteger sequence = MADRecoverySequenceFromName(checkpoints[i].lastPathComponent);
-				[manager removeItemAtURL: MADRecoveryRevisionURL(directory, sequence) error: NULL];
-				[manager removeItemAtURL: checkpoints[i] error: NULL];
+				MADFileSystemRemoveItemAtPath((MADRecoveryRevisionURL(directory, sequence)).path, NULL);
+				MADFileSystemRemoveItemAtPath((checkpoints[i]).path, NULL);
 			}
 			continue;
 		}
@@ -1399,8 +1339,8 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 		BOOL overBudget = total + bytes > self.byteBudget && total > 0;
 		if ((overCount || overBudget) && keptValid >= 1) {
 			NSUInteger sequence = MADRecoverySequenceFromName(checkpoints[i].lastPathComponent);
-			[manager removeItemAtURL: MADRecoveryRevisionURL(directory, sequence) error: NULL];
-			[manager removeItemAtURL: checkpoints[i] error: NULL];
+			MADFileSystemRemoveItemAtPath((MADRecoveryRevisionURL(directory, sequence)).path, NULL);
+			MADFileSystemRemoveItemAtPath((checkpoints[i]).path, NULL);
 			continue;
 		}
 		keptValid++;
@@ -1436,7 +1376,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 	if ([[NSUUID alloc] initWithUUIDString: directoryName] == nil) return nil;
 
 	NSDictionary *metadata = nil;
-	NSData *data = [NSData dataWithContentsOfURL: metadataURL options: 0 error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(metadataURL.path, NULL);
 	id object = data != nil ? [NSJSONSerialization JSONObjectWithData: data options: 0 error: NULL] : nil;
 	if ([object isKindOfClass: [NSDictionary class]]) {
 		NSDictionary *candidate = object;
@@ -1480,7 +1420,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 	// working copy that requires an explicit save.
 	session.dirty = YES;
 	session.checkpointURL = checkpoint;
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: checkpoint.path error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(checkpoint.path);
 	session.byteCount = [attributes[NSFileSize] unsignedLongLongValue];
 	NSDate *metadataDate = [metadata[@"updatedAt"] isKindOfClass: [NSString class]]
 		? MADRecoveryDate(metadata[@"updatedAt"]) : nil;
@@ -1496,36 +1436,35 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 }
 
 - (NSArray<MADRecoverySession *> *)sessionsWithError:(NSError **)error {
-	NSFileManager *manager = [NSFileManager defaultManager];
-	if (![manager fileExistsAtPath: self.directory.path]) return @[];
-	NSArray<NSString *> *names = [manager contentsOfDirectoryAtPath: self.directory.path error: error];
+	if (!MADFileSystemPathExists(self.directory.path, NULL)) return @[];
+	NSArray<NSString *> *names = MADFileSystemContentsOfDirectoryAtPath(self.directory.path, error);
 	if (names == nil) return @[];
 	NSMutableArray<MADRecoverySession *> *sessions = [NSMutableArray array];
 	for (NSString *name in names) {
 		NSURL *directory = [self.directory URLByAppendingPathComponent: name isDirectory: YES];
 		BOOL isDirectory = NO;
-		if (![manager fileExistsAtPath: directory.path isDirectory: &isDirectory] || !isDirectory) continue;
+		if (!MADFileSystemPathExists(directory.path, &isDirectory) || !isDirectory) continue;
 		if (MADRecoverySessionIsTombstoned(directory)) {
 			// The discard marker is the removal from the claimable set; the
 			// directory bytes are cleaned up now or by a later listing.  The
 			// marker itself goes only after every other file, so a checkpoint
 			// still held by a closing handle cannot become visible again.
 			if (MADRecoveryRemoveSessionContents(directory)) {
-				[manager removeItemAtURL: MADRecoveryTombstoneURL(directory) error: NULL];
-				if (![manager removeItemAtURL: directory error: NULL]) {
+				MADFileSystemRemoveItemAtPath((MADRecoveryTombstoneURL(directory)).path, NULL);
+				if (!MADFileSystemRemoveItemAtPath((directory).path, NULL)) {
 					MADRecoveryRemoveEmptyDirectory(directory);
 				}
 			}
 			continue;
 		}
-		NSURL *metadata = [directory URLByAppendingPathComponent: @"session.json"];
+		NSURL *metadata = [directory URLByAppendingPathComponent: [MADURLFactory recoverySessionMetadataFileName]];
 		MADRecoverySession *session = [self sessionWithMetadataAtURL: metadata directory: directory];
 		if (session != nil) {
 			[sessions addObject: session];
 		} else if (MADRecoveryDirectoryIsEmpty(directory)) {
 			// A discarded session whose directory could not be removed while a
 			// closing handle existed is cleaned up on the next listing.
-			if (![manager removeItemAtURL: directory error: NULL]) {
+			if (!MADFileSystemRemoveItemAtPath((directory).path, NULL)) {
 				MADRecoveryRemoveEmptyDirectory(directory);
 			}
 		}
@@ -1555,7 +1494,7 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 		return NO;
 	}
 	NSURL *directory = [self sessionURL: session.sessionID];
-	if (![[NSFileManager defaultManager] fileExistsAtPath: directory.path]) return YES;
+	if (!MADFileSystemPathExists(directory.path, NULL)) return YES;
 	int lock = MADRecoveryOpenSessionLock(directory);
 	if (!MADRecoveryLockSession(lock)) {
 		MADRecoveryCloseSessionLock(lock);
@@ -1571,8 +1510,8 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 				@"The recovery session files are still in use.");
 			return NO;
 		}
-		[[NSFileManager defaultManager] removeItemAtURL: MADRecoveryTombstoneURL(directory) error: NULL];
-		if ([[NSFileManager defaultManager] removeItemAtURL: directory error: NULL]) return YES;
+		MADFileSystemRemoveItemAtPath((MADRecoveryTombstoneURL(directory)).path, NULL);
+		if (MADFileSystemRemoveItemAtPath((directory).path, NULL)) return YES;
 		if (MADRecoveryRemoveEmptyDirectory(directory)) return YES;
 		if (MADRecoveryDirectoryIsEmpty(directory)) return YES;
 		if (error) *error = MADRecoveryError(MADDocumentRecoveryErrorWriteFailed,
@@ -1608,8 +1547,8 @@ static BOOL MADRecoveryPOSIXCreateDirectoryChain(NSString *path, NSError **error
 		return NO;
 	}
 	NSError *removeError = nil;
-	[[NSFileManager defaultManager] removeItemAtURL: MADRecoveryTombstoneURL(directory) error: NULL];
-	if ([[NSFileManager defaultManager] removeItemAtURL: directory error: &removeError]) {
+	MADFileSystemRemoveItemAtPath((MADRecoveryTombstoneURL(directory)).path, NULL);
+	if (MADFileSystemRemoveItemAtPath((directory).path, &removeError)) {
 		return YES;
 	}
 	if (MADRecoveryRemoveEmptyDirectory(directory)) return YES;

@@ -14,12 +14,9 @@
 #import <MAD/MADArchiveManager.h>
 #import <MAD/MADConstants.h>
 #import <MADFoundation/MADTemporaryWorkspace.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
-static NSString * const MADCLIMetaPlistName		= @"meta.plist";
-static NSString * const MADCLIStoreDirectory	= @"StoreContent";
-static NSString * const MADCLIStoreName			= @"analyitics";	// misspelled on disk; see docs/project/MAD_FORMAT.md section 2
-static NSString * const MADCLIPortableStoreName	= @"store.sqlite";	// MAD_DocumentStore's name for it
-static NSString * const MADCLIAdditionalContent	= @"AdditionalContent";
 
 static NSError *MADCLIContainerError(NSInteger code, NSString *message) {
 	return [NSError errorWithDomain: @"MADCLI" code: code
@@ -74,9 +71,8 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 
 + (instancetype)containerWithContentsOfURL:(NSURL *)url error:(NSError **)error {
 
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	BOOL isDirectory = NO;
-	if (![fileManager fileExistsAtPath: url.path isDirectory: &isDirectory] || isDirectory) {
+	if (!MADFileSystemPathExists(url.path, &isDirectory) || isDirectory) {
 		if (error) *error = MADCLIContainerError(MADCLIExitBadDocument,
 												 [NSString stringWithFormat: @"No such document: %@", url.path]);
 		return nil;
@@ -128,7 +124,7 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 	container.workspace = workspace;
 	// The guts live inside the workspace container so extraction replacement
 	// never replaces the workspace identity itself.
-	container.gutsURL = [workspace.URL URLByAppendingPathComponent:@"Contents" isDirectory:YES];
+	container.gutsURL = [workspace.URL URLByAppendingPathComponent:[MADURLFactory cliDocumentDirectoryName] isDirectory:YES];
 
 	MADArchiveManager *manager = [[MADArchiveManager alloc] initWithFileWrapperURL: container.gutsURL
 																	   archiveURL: url];
@@ -143,8 +139,8 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 		return nil;
 	}
 
-	NSURL *metaURL = [container.gutsURL URLByAppendingPathComponent: MADCLIMetaPlistName];
-	container.meta = [NSDictionary dictionaryWithContentsOfURL: metaURL] ?: @{};
+	NSString *metaPath = [container.gutsURL.path stringByAppendingPathComponent: [MADURLFactory documentMetadataFileName]];
+	container.meta = MADFileSystemDictionaryWithContentsOfFile(metaPath) ?: @{};
 
 	return container;
 }
@@ -152,26 +148,26 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 #pragma mark - Members
 
 - (NSURL *)storeURL {
-	NSURL *directory = [self.gutsURL URLByAppendingPathComponent: MADCLIStoreDirectory isDirectory: YES];
-	NSURL *portable = [directory URLByAppendingPathComponent: MADCLIPortableStoreName];
-	if ([[NSFileManager defaultManager] fileExistsAtPath: portable.path]) {
+	NSURL *directory = [self.gutsURL URLByAppendingPathComponent: [MADURLFactory storeContentDirectoryName] isDirectory: YES];
+	NSURL *portable = [directory URLByAppendingPathComponent: [MADURLFactory portableStoreFileName]];
+	if (MADFileSystemPathExists(portable.path, NULL)) {
 		return portable;
 	}
-	NSURL *legacy = [directory URLByAppendingPathComponent: MADCLIStoreName];
-	if ([[NSFileManager defaultManager] fileExistsAtPath: legacy.path]) {
+	NSURL *legacy = [directory URLByAppendingPathComponent: [MADURLFactory cliLegacyStoreFileName]];
+	if (MADFileSystemPathExists(legacy.path, NULL)) {
 		return legacy;
 	}
 	return nil;
 }
 
 - (MADCLIContainerStoreKind)storeKind {
-	NSURL *directory = [self.gutsURL URLByAppendingPathComponent: MADCLIStoreDirectory isDirectory: YES];
-	if ([[NSFileManager defaultManager] fileExistsAtPath:
-		 [directory URLByAppendingPathComponent: MADCLIPortableStoreName].path]) {
+	NSURL *directory = [self.gutsURL URLByAppendingPathComponent: [MADURLFactory storeContentDirectoryName] isDirectory: YES];
+	if (MADFileSystemPathExists(
+		 [directory URLByAppendingPathComponent: [MADURLFactory portableStoreFileName]].path, NULL)) {
 		return MADCLIContainerStoreKindPortable;
 	}
-	if ([[NSFileManager defaultManager] fileExistsAtPath:
-		 [directory URLByAppendingPathComponent: MADCLIStoreName].path]) {
+	if (MADFileSystemPathExists(
+		 [directory URLByAppendingPathComponent: [MADURLFactory cliLegacyStoreFileName]].path, NULL)) {
 		return MADCLIContainerStoreKindLegacyCoreData;
 	}
 	return MADCLIContainerStoreKindNone;
@@ -184,7 +180,7 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 	if (store == nil) return nil;
 	NSURL *url = [store.URLByDeletingLastPathComponent
 				  URLByAppendingPathComponent: [store.lastPathComponent stringByAppendingString: suffix]];
-	return [[NSFileManager defaultManager] fileExistsAtPath: url.path] ? url : nil;
+	return MADFileSystemPathExists(url.path, NULL) ? url : nil;
 }
 
 - (NSURL *)walURL {
@@ -196,9 +192,9 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 }
 
 - (NSURL *)additionalContentURL {
-	NSURL *url = [self.gutsURL URLByAppendingPathComponent: MADCLIAdditionalContent isDirectory: YES];
+	NSURL *url = [self.gutsURL URLByAppendingPathComponent: [MADURLFactory additionalContentDirectoryName] isDirectory: YES];
 	BOOL isDirectory = NO;
-	if ([[NSFileManager defaultManager] fileExistsAtPath: url.path isDirectory: &isDirectory] && isDirectory) {
+	if (MADFileSystemPathExists(url.path, &isDirectory) && isDirectory) {
 		return url;
 	}
 	return nil;
@@ -210,8 +206,7 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 	// 2026-10-16 -- file:///repo/.../London.dataset yields file:///Contents.json),
 	// and the relative paths are what this list is made of anyway.  Both platforms
 	// answer the same thing here.  See Linux/README.md.
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	NSArray <NSString *> *paths = [fileManager subpathsAtPath: self.gutsURL.path];
+	NSArray <NSString *> *paths = MADFileSystemSubpathsAtPath(self.gutsURL.path);
 	return [paths sortedArrayUsingSelector: @selector(compare:)];
 }
 
@@ -225,9 +220,7 @@ NSString *MADCLISQLiteVersionString(uint32_t versionNumber) {
 	NSURL *storeURL = self.storeURL;
 	if (storeURL == nil) return result;
 
-	NSData *data = [NSData dataWithContentsOfURL: storeURL
-										 options: NSDataReadingMappedIfSafe
-										   error: NULL];
+	NSData *data = MADFileSystemReadDataAtPath(storeURL.path, NULL);
 	if (data.length < 100) return result;
 
 	const uint8_t *bytes = data.bytes;

@@ -54,6 +54,8 @@
 #import <Foundation/NSValue.h>
 
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #include <cairo.h>
 #include <cairo-pdf.h>
@@ -71,6 +73,7 @@
 #include <string.h>
 #if defined(_WIN32)
 #include <windows.h>
+#include <io.h>
 #endif
 
 #if defined(__linux__)
@@ -370,20 +373,31 @@ static cairo_status_t MADReportPDFReadPNG(void *closure, unsigned char *buffer, 
 #pragma mark - The stream a PDF is written to
 
 typedef struct {
-	__unsafe_unretained NSFileHandle *handle;
+	int fd;
 	BOOL failed;
 } MADReportPDFFileTarget;
 
 static cairo_status_t MADReportPDFWrite(void *closure, const unsigned char *data, unsigned int length) {
 	MADReportPDFFileTarget *target = (MADReportPDFFileTarget *)closure;
-	@autoreleasepool {
-		NSData *chunk = [NSData dataWithBytes: data length: length];
-		@try {
-			[target->handle writeData: chunk];
-		} @catch (NSException *exception) {
+	if (target->fd < 0) { target->failed = YES; return CAIRO_STATUS_WRITE_ERROR; }
+	const unsigned char *cursor = data;
+	unsigned int remaining = length;
+	while (remaining > 0) {
+#if defined(_WIN32)
+		int written = _write(target->fd, cursor, remaining);
+#else
+		ssize_t written = write(target->fd, cursor, remaining);
+#endif
+		if (written < 0) {
+#if !defined(_WIN32)
+			if (errno == EINTR) continue;
+#endif
 			target->failed = YES;
 			return CAIRO_STATUS_WRITE_ERROR;
 		}
+		if (written == 0) { target->failed = YES; return CAIRO_STATUS_WRITE_ERROR; }
+		cursor += written;
+		remaining -= (unsigned int)written;
 	}
 	return CAIRO_STATUS_SUCCESS;
 }
@@ -453,12 +467,11 @@ static BOOL MADReportPDFSharedLoaded = NO;
 		[candidates addObject: @"/usr/local/share/fonts/liberation"];
 		[candidates addObject: @"/usr/share/fonts/truetype/liberation"];
 
-		NSFileManager *fileManager = [NSFileManager defaultManager];
 		for (NSString *candidate in candidates) {
 			NSString *probe = [[candidate stringByAppendingPathComponent:
 								MADReportPDFFaceFile(MADReportPDFFamilySans, NO, NO)]
 							   stringByAppendingPathExtension: @"ttf"];
-			if ([fileManager fileExistsAtPath: probe]) {
+			if (MADFileSystemPathExists(probe, NULL)) {
 				directory = [candidate copy];
 				break;
 			}
@@ -537,7 +550,7 @@ static BOOL MADReportPDFSharedLoaded = NO;
 					// Loaded from memory rather than by path: GNUstep's Windows
 					// -fileSystemRepresentation is UTF-16, and FreeType's path API takes
 					// char.  The bytes stay alive with the face for the process.
-					NSData *data = [NSData dataWithContentsOfFile: path];
+					NSData *data = MADFileSystemReadDataAtPath(path, NULL);
 					FT_Face face = NULL;
 					if (data.length == 0 ||
 						FT_New_Memory_Face(MADReportPDFSharedLibrary, data.bytes,
@@ -889,7 +902,7 @@ static NSError *MADReportPDFMissingImageSurfaceError(MADReportLineRepresentation
 	return [writer writeDocument: document toURL: url options: options pageBuilder: pageBuilder error: error];
 }
 
-static BOOL MADReportPDFCloseFile(NSFileHandle *handle);
+static BOOL MADReportPDFCloseFD(int fd);
 
 static NSError *MADReportPDFFileError(NSInteger code, NSString *description) {
 	return [NSError errorWithDomain: @"MADReportExport"
@@ -899,30 +912,43 @@ static NSError *MADReportPDFFileError(NSInteger code, NSString *description) {
 
 #if defined(_WIN32)
 static wchar_t *MADReportPDFCopyWidePath(NSString *path) {
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) return NULL;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
-	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
-		free(wide);
-		return NULL;
-	}
-	return wide;
+	return MADWinLongPathCopy(path);
 }
 #endif
 
-static NSString *MADReportPDFStagingPath(NSString *destinationPath) {
-	NSFileManager *manager = [NSFileManager defaultManager];
+static int MADReportPDFOpenStaging(NSString *destinationPath, NSString **outStagingPath) {
+	if (outStagingPath != NULL) *outStagingPath = nil;
 	NSString *parent = destinationPath.stringByDeletingLastPathComponent;
-	if (parent.length == 0) return nil;
+	if (parent.length == 0) return -1;
+	NSURL *destinationURL = [NSURL fileURLWithPath:destinationPath isDirectory:NO];
 	for (int attempt = 0; attempt < 32; attempt++) {
-		NSString *candidate = [parent stringByAppendingPathComponent:
-			[NSString stringWithFormat: @".mad-pdf-%@.part", NSUUID.UUID.UUIDString.lowercaseString]];
-		if (![manager fileExistsAtPath: candidate]) return candidate;
+		NSURL *candidateURL = [MADURLFactory newStagingSiblingURLBesideURL:destinationURL
+																   purpose:MADStagingSiblingPurposePDFExport
+																identifier:NSUUID.UUID.UUIDString.lowercaseString];
+		NSString *candidate = candidateURL.path;
+		if (candidate.length == 0) return -1;
+#if defined(_WIN32)
+		wchar_t *wide = MADReportPDFCopyWidePath(candidate);
+		if (wide == NULL) return -1;
+		int fd = _wopen(wide, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+						_S_IREAD | _S_IWRITE);
+		int openError = fd < 0 ? errno : 0;
+		free(wide);
+		if (fd >= 0) {
+			if (outStagingPath != NULL) *outStagingPath = candidate;
+			return fd;
+		}
+#else
+		int fd = open(candidate.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0666);
+		int openError = fd < 0 ? errno : 0;
+		if (fd >= 0) {
+			if (outStagingPath != NULL) *outStagingPath = candidate;
+			return fd;
+		}
+#endif
+		if (openError != EEXIST) return -1;
 	}
-	return nil;
+	return -1;
 }
 
 static BOOL MADReportPDFReplaceFile(NSString *stagingPath, NSString *destinationPath,
@@ -936,7 +962,7 @@ static BOOL MADReportPDFReplaceFile(NSString *stagingPath, NSString *destination
 	free(staged);
 	free(destination);
 	if (!replaced) {
-		[[NSFileManager defaultManager] removeItemAtPath: stagingPath error: NULL];
+		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
 		if (error) {
 			*error = MADReportPDFFileError(9,
 				[NSString stringWithFormat: @"The PDF could not replace %@ (Windows error %lu).",
@@ -950,7 +976,7 @@ static BOOL MADReportPDFReplaceFile(NSString *stagingPath, NSString *destination
 		return YES;
 	}
 	int code = errno;
-	[[NSFileManager defaultManager] removeItemAtPath: stagingPath error: NULL];
+	MADFileSystemRemoveItemAtPath(stagingPath, NULL);
 	if (error) {
 		*error = MADReportPDFFileError(9,
 			[NSString stringWithFormat: @"The PDF could not replace %@: %s.",
@@ -960,53 +986,58 @@ static BOOL MADReportPDFReplaceFile(NSString *stagingPath, NSString *destination
 #endif
 }
 
-static BOOL MADReportPDFDataContainsEOF(NSData *tail) {
-	if (tail.length < 5) return NO;
-	const uint8_t *bytes = tail.bytes;
-	for (NSUInteger i = 0; i + 5 <= tail.length; i++) {
-		if (bytes[i] == '%' && bytes[i + 1] == '%' && bytes[i + 2] == 'E' &&
-			bytes[i + 3] == 'O' && bytes[i + 4] == 'F') return YES;
-	}
-	return NO;
-}
-
 static BOOL MADReportPDFIsCompleteFile(NSString *path) {
-	NSFileManager *manager = [NSFileManager defaultManager];
 	BOOL isDirectory = NO;
-	if (![manager fileExistsAtPath: path isDirectory: &isDirectory] || isDirectory) return NO;
-	NSDictionary *attributes = [manager attributesOfItemAtPath: path error: NULL];
+	if (!MADFileSystemPathExists(path, &isDirectory) || isDirectory) return NO;
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(path);
 	long long size = [attributes[NSFileSize] longLongValue];
 	if (size <= 0) return NO;
-	NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath: path];
-	if (handle == nil) return NO;
-	NSData *head = nil;
-	NSData *tail = nil;
-	@try {
-		head = [handle readDataOfLength: 5];
-		unsigned long long tailLength = (unsigned long long)MIN((long long)4096, size);
-		[handle seekToFileOffset: (unsigned long long)size - tailLength];
-		tail = [handle readDataOfLength: (NSUInteger)tailLength];
-	} @catch (NSException *exception) {
-		head = nil;
-		tail = nil;
-	}
-	// Close after the catch rather than in @finally: Windows Clang 20.1.8 crashes
-	// in IR generation for a @try/@catch/@finally in a static C function.
-	BOOL closed = MADReportPDFCloseFile(handle);
-	return closed && head.length == 5 && memcmp(head.bytes, "%PDF-", 5) == 0 &&
-		MADReportPDFDataContainsEOF(tail);
-}
-
-// NSFileHandle raises rather than returning an error; a close failure must fail
-// the export rather than replace the destination with a truncated PDF.
-static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
-	@try {
-		[handle closeFile];
-		return YES;
-	} @catch (NSException *exception) {
-		os_log_error(GetMadLog(), "MADReportExporterPDFCairo: PDF close failed: %@", exception);
+#if defined(_WIN32)
+	wchar_t *wide = MADReportPDFCopyWidePath(path);
+	if (wide == NULL) return NO;
+	int fd = _wopen(wide, _O_RDONLY | _O_BINARY);
+	free(wide);
+#else
+	int fd = open(path.fileSystemRepresentation, O_RDONLY);
+#endif
+	if (fd < 0) return NO;
+	unsigned char head[5];
+#if defined(_WIN32)
+	int gotHead = _read(fd, head, 5);
+	unsigned long long tailLength = (unsigned long long)MIN((long long)4096, size);
+	__int64 seeked = _lseeki64(fd, (__int64)((unsigned long long)size - tailLength), SEEK_SET);
+	unsigned char *tail = (unsigned char *)malloc((size_t)tailLength);
+	int tailRead = (tail != NULL && seeked >= 0) ? _read(fd, tail, (unsigned int)tailLength) : -1;
+#else
+	ssize_t gotHead = read(fd, head, 5);
+	unsigned long long tailLength = (unsigned long long)MIN((long long)4096, size);
+	off_t seeked = lseek(fd, (off_t)((unsigned long long)size - tailLength), SEEK_SET);
+	unsigned char *tail = (unsigned char *)malloc((size_t)tailLength);
+	ssize_t tailRead = (tail != NULL && seeked >= 0) ? read(fd, tail, (size_t)tailLength) : -1;
+#endif
+	BOOL closed = MADReportPDFCloseFD(fd);
+	if (!closed || gotHead != 5 || memcmp(head, "%PDF-", 5) != 0) {
+		free(tail);
 		return NO;
 	}
+	if (tail == NULL || tailRead < 0) { free(tail); return NO; }
+	BOOL complete = NO;
+	size_t tailBytes = (size_t)tailRead;
+	for (size_t i = 0; i + 5 <= tailBytes; i++) {
+		if (tail[i] == '%' && tail[i + 1] == '%' && tail[i + 2] == 'E' &&
+			tail[i + 3] == 'O' && tail[i + 4] == 'F') { complete = YES; break; }
+	}
+	free(tail);
+	return complete;
+}
+
+static BOOL MADReportPDFCloseFD(int fd) {
+	if (fd < 0) return YES;
+#if defined(_WIN32)
+	return _close(fd) == 0;
+#else
+	return close(fd) == 0;
+#endif
 }
 
 - (BOOL)writeDocument:(id <MADDocumentDataProtocol>)document
@@ -1067,9 +1098,8 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 	if (![self loadFontsWithError: error]) return NO;
 
 	NSString *path = url.path;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	BOOL isDirectory = NO;
-	if ([fileManager fileExistsAtPath: path isDirectory: &isDirectory] && isDirectory) {
+	if (MADFileSystemPathExists(path, &isDirectory) && isDirectory) {
 		if (error) {
 			*error = [MADReportExporterPDFCairo errorWithCode: 9 description:
 					  [NSString stringWithFormat:
@@ -1086,39 +1116,20 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 		if (error) *error = [MADReportExportCancellation currentCancellationError];
 		return NO;
 	}
-	NSString *stagingPath = MADReportPDFStagingPath(path);
-	if (stagingPath == nil) {
+	NSString *stagingPath = nil;
+	int fd = MADReportPDFOpenStaging(path, &stagingPath);
+	if (fd < 0 || stagingPath.length == 0) {
 		if (error) {
 			*error = [MADReportExporterPDFCairo errorWithCode: 9 description:
 					  [NSString stringWithFormat:
 					   NSLocalizedString(@"The PDF could not be written to %@.", @"Error when the PDF output file cannot be created; %@ is the path."),
-					   path]];
-		}
-		return NO;
-	}
-	if (![fileManager createFileAtPath: stagingPath contents: nil attributes: nil]) {
-		if (error) {
-			*error = [MADReportExporterPDFCairo errorWithCode: 9 description:
-					  [NSString stringWithFormat:
-					   NSLocalizedString(@"The PDF could not be written to %@.", @"Error when the PDF output file cannot be created; %@ is the path."),
-					   path]];
-		}
-		return NO;
-	}
-	NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath: stagingPath];
-	if (handle == nil) {
-		[fileManager removeItemAtPath: stagingPath error: NULL];
-		if (error) {
-			*error = [MADReportExporterPDFCairo errorWithCode: 9 description:
-					  [NSString stringWithFormat:
-					   NSLocalizedString(@"The PDF could not be written to %@.", @"Error when the PDF output file cannot be opened; %@ is the path."),
 					   path]];
 		}
 		return NO;
 	}
 
 	MADReportPDFFileTarget target;
-	target.handle = handle;
+	target.fd = fd;
 	target.failed = NO;
 
 	// PDF 1.4: a classic cross-reference table and plain objects.  Cairo defaults to
@@ -1130,8 +1141,8 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 	cairo_status_t surfaceStatus = cairo_surface_status(surface);
 	if (surfaceStatus != CAIRO_STATUS_SUCCESS) {
 		cairo_surface_destroy(surface);
-		MADReportPDFCloseFile(handle);
-		[fileManager removeItemAtPath: stagingPath error: NULL];
+		MADReportPDFCloseFD(fd);
+		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
 		if (error) {
 			*error = [MADReportExporterPDFCairo errorWithCode: 10 description:
 					  [NSString stringWithFormat:
@@ -1197,8 +1208,8 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 		cairo_destroy(cr);
 		cairo_surface_finish(surface);
 		cairo_surface_destroy(surface);
-		MADReportPDFCloseFile(handle);
-		[fileManager removeItemAtPath: stagingPath error: NULL];
+		MADReportPDFCloseFD(fd);
+		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
 		if (error) {
 			*error = pageError ?: [NSError errorWithDomain:@"MADReportExport" code:9 userInfo:@{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"The report page could not be rendered.", @"Error when the PDF exporter cannot render a page.") }];
@@ -1211,11 +1222,11 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 	cairo_surface_finish(surface);
 	cairo_status_t finishedStatus = cairo_surface_status(surface);
 	cairo_surface_destroy(surface);
-	BOOL closed = MADReportPDFCloseFile(handle);
+	BOOL closed = MADReportPDFCloseFD(fd);
 
 	if (contextStatus != CAIRO_STATUS_SUCCESS || finishedStatus != CAIRO_STATUS_SUCCESS ||
 		target.failed || !closed) {
-		[fileManager removeItemAtPath: stagingPath error: NULL];
+		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
 		if (error) {
 			cairo_status_t status = contextStatus != CAIRO_STATUS_SUCCESS ? contextStatus
 				: (finishedStatus != CAIRO_STATUS_SUCCESS ? finishedStatus : CAIRO_STATUS_WRITE_ERROR);
@@ -1228,7 +1239,7 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 	}
 
 	if (!MADReportPDFIsCompleteFile(stagingPath)) {
-		[fileManager removeItemAtPath: stagingPath error: NULL];
+		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
 		if (error) {
 			*error = [MADReportExporterPDFCairo errorWithCode: 5 description:
 					  NSLocalizedString(@"No PDF was written.", @"Error when the PDF export produced no file.")];
@@ -1240,7 +1251,7 @@ static BOOL MADReportPDFCloseFile(NSFileHandle *handle) {
 	// discards this operation's staging file and leaves the destination untouched;
 	// once the rename succeeds the export is committed.
 	if ([MADReportExportCancellation isCurrentCancelled]) {
-		[fileManager removeItemAtPath: stagingPath error: NULL];
+		MADFileSystemRemoveItemAtPath(stagingPath, NULL);
 		if (error) *error = [MADReportExportCancellation currentCancellationError];
 		return NO;
 	}

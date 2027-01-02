@@ -100,11 +100,224 @@ typedef NS_ENUM(NSInteger, MADURLFactoryErrorCode) {
 + (nullable NSURL *)newURLForLocalCacheDirectoryNamed:(NSString *)handle;
 + (NSURL *)newURLApplicationSupportFile:(NSString *)filename
 							  extension:(NSString *)extension;
+/// The application-support base for a group identifier: the app-group
+/// container on iOS when available, otherwise the platform per-user
+/// application-support directory (never the app-group fallback path when the
+/// entitlement is absent).
++ (NSURL *)newURLForApplicationSupportBaseDirectoryForGroupIdentifier:(NSString *)groupIdentifier;
 
 /// YES when `path` is the platform temporary root or lies inside it.  This is
 /// the single temporary-root predicate used by the result-cache storage
 /// policy; the legacy ~/tmp location is not included.
 + (BOOL)isPathUnderTemporaryRoot:(NSString *)path;
+
+#pragma mark - Purpose-specific locations and naming policy
+
+// Every MAD-owned runtime location is derived here from a semantic purpose and
+// caller-supplied identifiers.  Each method is a pure calculation: it never
+// creates, prepares or removes anything, and the returned path is a logical
+// path (no Windows extended-length spelling).  Operation owners keep
+// validation, exclusive creation, privacy, publication and cleanup.
+//
+//  Purpose                         Root      Name
+//  ---------------------------------------------------------------------------
+//  temporary directory             temp      mad-<purpose>-<identifier>
+//  temporary file                  temp      mad-<purpose>-<identifier>.<ext>
+//  document session cache          temp      mad-session-<identifier>
+//  verified result snapshot dir    temp      mad-verified-<identifier>
+//  verified TLS trust bundle dir   temp      mad-verified-ca-<identifier>
+//  staging sibling (see enum)      dest dir  hidden prefix/suffix per purpose
+//  export staging sibling          dest dir  .mad-export-<pid>-<token>-<id>.part
+//  archive staging (extract/body)  parent    .mex-<id> / .madb-<id> / .mads-<id>
+//  private-storage atomic staging  dest dir  .mad-private-<id>.tmp
+//  publication manifest            cache     generation.json
+//  publication format marker       cache     publication-format.json
+//  publication lock                cache     .publication.lock
+//  publication parameter key       cache     .publication-param.key
+//  publication stage lease         cache     .mad-stage-<generation>
+//  publication pin marker          cache     .mad-serve-pin-<gen>-<pid>-<owner>
+//  publication stable staging      cache     .mad-stable-<gen>-<id>.tmp
+//  result row database             cache     <generation>.maddb
+//  result column map               cache     <generation>.mdcache
+//  result telemetry sidecar        cache     <generation>.telemetry.json
+//  result SQLite sidecars          cache     <generation>.maddb-{journal,wal,shm}
+//  credential index                config    credentials-v2/index.json
+//  credential index staging/lock   config    .<index name>.<id>.tmp / .lock
+//  recovery root                   state     platform recovery location
+//  recovery session files          session   session.json, owner.json, ...
+//  layout cache scratch/shared     cache     <id><side><size>[_<gen>]
+
+/// The default local recovery root (MAD_RECOVERY_DIR override first, then the
+/// platform per-user recovery location).  Discovery of a legacy Windows
+/// %LOCALAPPDATA% tree stays available through
+/// +newURLForLegacyLocalRecoveryDirectory.
++ (NSURL *)newURLForLocalRecoveryDirectory;
++ (nullable NSURL *)newURLForLegacyLocalRecoveryDirectory;
+/// Fixed recovery session leaf names (sessions own their lifetime).
++ (NSString *)recoverySessionMetadataFileName;
++ (NSString *)recoveryOwnerFileName;
++ (NSString *)recoveryOwnerLockFileName;
++ (NSString *)recoveryDiscardMarkerFileName;
++ (NSString *)recoveryCheckpointFileNameWithSequence:(NSUInteger)sequence;
++ (NSString *)recoveryRevisionFileNameWithSequence:(NSUInteger)sequence;
++ (NSString *)recoveryCheckpointStagingFileNameWithIdentifier:(NSString *)identifier;
+/// System and user containers that are never treated as a MAD-managed result
+/// namespace leaf (used by MADPrivateStorage's protection check).
++ (NSArray<NSString *> *)protectedSystemContainerPaths;
+
+/// The credential service-map index file for `clientName` and its fixed leaf
+/// directory/file names.  The caller validates `clientName` and owns creation
+/// and privacy.
++ (nullable NSURL *)newURLForCredentialIndexFileForClientName:(NSString *)clientName;
++ (NSString *)credentialIndexDirectoryName;
++ (NSString *)credentialIndexFileName;
++ (nullable NSURL *)newURLForCredentialIndexStagingFileBesideIndexURL:(NSURL *)indexURL
+														   identifier:(NSString *)identifier;
++ (nullable NSURL *)newURLForCredentialIndexLockFileBesideIndexURL:(NSURL *)indexURL;
+/// The systemd CREDENTIALS_DIRECTORY root when set to an absolute path; this
+/// is an externally supplied system location, not a MAD-managed root.  The raw
+/// spelling is exposed so the provider can report unset versus non-absolute.
++ (nullable NSURL *)newURLForSystemCredentialDirectory;
++ (nullable NSString *)systemCredentialDirectoryPath;
+/// The service-map secret file name derived from a source logical name
+/// (mad-<sanitized>-v1).
++ (NSString *)credentialSecretFileNameForSourceName:(NSString *)sourceName;
+
+/// Temporary item naming.  The purpose is sanitized with the same rules
+/// MADTemporaryWorkspace has always used (lowercase letters, digits, hyphens,
+/// 24 characters, "workspace" when empty).
++ (NSString *)sanitizedTemporaryPurpose:(NSString *)purpose;
++ (nullable NSURL *)newURLForTemporaryDirectoryWithPurpose:(NSString *)purpose
+												identifier:(NSString *)identifier;
++ (nullable NSURL *)newURLForTemporaryFileWithPurpose:(NSString *)purpose
+										   identifier:(NSString *)identifier
+										pathExtension:(nullable NSString *)pathExtension;
++ (nullable NSURL *)newURLForSessionCacheDirectoryWithIdentifier:(NSString *)identifier;
+/// The single shared preview PDF in the temporary root (the deterministic
+/// document-interaction/activity preview location).
++ (nullable NSURL *)newURLForPDFPreviewFile;
+/// The Mac app's cache subdirectory inside a document's cache namespace (the
+/// documented app-owned `mac-designer` directory).
++ (NSString *)macDesignerCacheSubdirectoryName;
+/// YES when `directoryURL` is a temporary session cache (mad-session-* or the
+/// Mac Designer mad-mac-designer-* form) under the platform temporary root.
++ (BOOL)isTemporarySessionCacheDirectoryURL:(NSURL *)directoryURL;
++ (nullable NSURL *)newURLForVerifiedSnapshotDirectoryWithIdentifier:(NSString *)identifier;
++ (nullable NSURL *)newURLForVerifiedTrustBundleDirectoryWithIdentifier:(NSString *)identifier;
++ (NSString *)verifiedTrustBundleFileName;
++ (BOOL)isVerifiedTrustBundleDirectoryURL:(NSURL *)directoryURL;
++ (NSString *)temporaryWorkspaceDatabaseFileName;
+
+/// Sibling staging names derive from the destination URL, a semantic purpose
+/// and a caller-supplied collision token.  The name is always in the same
+/// directory as the destination so publication stays an atomic same-volume
+/// rename; the caller creates it exclusively and retries with a new token.
+typedef NS_ENUM(NSInteger, MADStagingSiblingPurpose) {
+	MADStagingSiblingPurposeDocumentBuild = 1,   // .mad-build-<id>.mad
+	MADStagingSiblingPurposeDocumentApply,       // .mad-apply-<id>.mad
+	MADStagingSiblingPurposeDocumentCreate,      // .mad-create-<id>.mad
+	MADStagingSiblingPurposeDocumentLayout,      // .mad-layout-<id>.mad
+	MADStagingSiblingPurposeDocumentSources,     // .mad-sources-<id>.mad
+	MADStagingSiblingPurposeDocumentCompose,     // .mad-compose-<id>.mad
+	MADStagingSiblingPurposeDocumentRun,         // .mad-run-<id>.part
+	MADStagingSiblingPurposeExportProbe,         // .mad-export-probe-<id>
+	MADStagingSiblingPurposePDFExport,           // .mad-pdf-<id>.part
+	MADStagingSiblingPurposeAtomicWrite,         // .mad-write-<id>.tmp
+};
++ (nullable NSURL *)newStagingSiblingURLBesideURL:(NSURL *)destinationURL
+										  purpose:(MADStagingSiblingPurpose)purpose
+									   identifier:(NSString *)identifier;
+
+/// Archive staging sibling names in a parent directory (the archive manager
+/// chooses the collision token).
++ (nullable NSURL *)newArchiveExtractionStagingURLInDirectory:(NSURL *)directory
+												   identifier:(NSString *)identifier;
++ (nullable NSURL *)newArchiveBodyStagingURLInDirectory:(NSURL *)directory
+											 identifier:(NSString *)identifier;
++ (nullable NSURL *)newArchiveOutputStagingURLInDirectory:(NSURL *)directory
+											   identifier:(NSString *)identifier;
++ (nullable NSURL *)newArchiveBackupStagingURLInDirectory:(NSURL *)directory
+											   identifier:(NSString *)identifier;
++ (NSString *)archiveRequirementsFileName;
+
+/// Publication and export staging conventions.
+/// Owned staging object beside a destination for MADFileReservation:
+/// `.mad-file-stage-<identifier>.tmp`.  The reservation creates it exclusively.
++ (NSString *)fileReservationStagingFileNameWithIdentifier:(NSString *)identifier;
++ (NSString *)privateStorageStagingFileNameWithIdentifier:(NSString *)identifier;
++ (NSString *)privateStorageStagingFilePrefix;
++ (NSString *)publicationStableStagingPrefix;
++ (NSString *)publicationPromotePrefix;
++ (NSArray<NSString *> *)managedArtifactFileNameSuffixes;
+/// Compact export staging sibling: .mad-export-<pid>-<token8>-<id16>.part.
++ (NSString *)exportStagingFileNameWithIdentifier:(NSString *)identifier
+								processIdentifier:(long long)processIdentifier
+								 processStartToken:(NSString *)processStartToken;
++ (NSString *)exportStagingFileNamePrefix;
++ (NSString *)exportStagingFileNameSuffix;
+/// Parses the compact export staging form and the historical
+/// .mad-export-<uuid>-<pid>-<token16>.part form.  Returns NO for names that do
+/// not belong to the export staging convention (including unrelated
+/// .mad-export-*.part sentinels).
++ (BOOL)parseExportStagingFileName:(NSString *)name
+				 processIdentifier:(long long * _Nullable)processIdentifier
+				 processStartToken:(NSString * _Nullable * _Nullable)processStartToken;
+
+/// Publication result/cache file names.
++ (NSString *)publicationManifestFileName;
++ (NSString *)publicationFormatFileName;
++ (NSString *)publicationLockFileName;
++ (NSString *)publicationParameterKeyFileName;
++ (NSString *)publicationStageLeaseFileNameWithGeneration:(NSString *)generation;
++ (NSString *)publicationStageLeasePrefix;
++ (NSString *)publicationPinFileNameWithGeneration:(NSString *)generation
+								 processIdentifier:(long long)processIdentifier
+											 owner:(NSString *)owner;
++ (NSString *)publicationPinPrefix;
++ (NSString *)publicationStableStagingFileNameWithGeneration:(NSString *)generation
+												  identifier:(NSString *)identifier;
++ (NSString *)publicationReceiptStagingFileNameWithPublicationIdentifier:(NSString *)publicationIdentifier
+													   processIdentifier:(long long)processIdentifier;
++ (NSString *)publicationReceiptStagingPrefix;
++ (NSString *)composerScratchRowFileNameWithIdentifier:(NSString *)identifier;
++ (NSString *)resultRowFileNameWithGeneration:(NSString *)generation;
++ (NSString *)resultColumnMapFileNameWithGeneration:(NSString *)generation;
++ (NSString *)resultTelemetryFileNameWithGeneration:(NSString *)generation;
++ (NSArray<NSString *> *)resultDatabaseSidecarFileNamesWithGeneration:(NSString *)generation;
+
+/// Formatter layout-cache file name.  `side` is the cache kind ("ih" index or
+/// "lh" layout); `sizeText` is the page-size text; `generation` is nil for a
+/// per-operation scratch cache and the published generation for the shared
+/// document cache.  The caller appends the versioned `_v2_<digest>.madac`
+/// namespace through the array-caching owner.
++ (NSString *)layoutCacheFileNameWithIdentifier:(NSUInteger)layoutIdentifier
+										   side:(NSString *)side
+									   sizeText:(NSString *)sizeText
+									 generation:(nullable NSString *)generation;
+/// The versioned layout-cache database name (`<base>_v2_<digest>.madac`).
++ (NSString *)layoutCacheVersionedFileNameWithBaseIdentifier:(NSString *)baseIdentifier
+											  identityDigest:(NSString *)digest;
++ (NSString *)layoutCacheLegacyFileNameWithBaseIdentifier:(NSString *)baseIdentifier;
+/// The SQLite sidecar suffixes (-journal, -wal, -shm) used by MAD databases.
++ (NSArray<NSString *> *)sqliteSidecarSuffixes;
+
+/// Internal working-copy and document format member names.  These are
+/// serialized-format contracts; centralizing them keeps the inventory in one
+/// place without changing any bytes.
++ (NSString *)workingCopyDirectoryName;
++ (NSString *)headlessDocumentDirectoryName;
++ (NSString *)cliDocumentDirectoryName;
++ (NSString *)storeContentDirectoryName;
++ (NSString *)portableStoreFileName;
++ (NSString *)documentMetadataFileName;
++ (NSString *)cliLegacyStoreFileName;
++ (NSString *)additionalContentDirectoryName;
+
+/// The canonical identity path for a document URL (used for its derived cache
+/// namespace and publication lock): on Windows the resolved long path with
+/// forward slashes normalized to backslashes and case folded; on POSIX the
+/// resolved path with the existing case-insensitive-volume folding.  Pure.
++ (NSString *)canonicalIdentityPathForDocumentURL:(NSURL *)documentURL;
 
 @end
 

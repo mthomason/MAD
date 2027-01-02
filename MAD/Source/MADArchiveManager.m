@@ -22,6 +22,8 @@
 #endif
 #import <MADFoundation/madlog.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <Foundation/NSURL.h>
 #import <Foundation/NSFileManager.h>
@@ -39,8 +41,6 @@
 #import "madtar.h"
 
 NSString * const MADArchiveErrorDomain = @"com.everydayapps.mad.archive";
-
-static NSString * const MADRequirementsRecordName = @"requirements.plist";
 
 /// Whether this build supports a required capability, keyed to the requirements
 /// record names and consistent with `engine-info`.
@@ -108,16 +108,23 @@ static NSString *MADTakeReason(char **reason) {
 	return text;
 }
 
-static NSString *MADUniqueSiblingPath(NSString *directory, NSString *prefix) {
-	NSFileManager *manager = [NSFileManager defaultManager];
+static NSString *MADArchiveNewStagingToken(void) {
+	for (int attempt = 0; attempt < 8; attempt++) {
+		NSString *token = [[[NSUUID UUID].UUIDString stringByReplacingOccurrencesOfString:@"-"
+																				withString:@""] lowercaseString];
+		if (token.length >= 12) return [token substringToIndex:12];
+	}
+	return nil;
+}
+
+static NSString * _Nullable MADArchiveFreeStagingPath(NSURL *directoryURL, NSURL * _Nullable (^makeURL)(NSString *token)) {
+	if (directoryURL == nil || makeURL == nil) return nil;
 	for (int attempt = 0; attempt < 32; attempt++) {
-		NSString *token = [[NSUUID UUID].UUIDString stringByReplacingOccurrencesOfString: @"-"
-																				withString: @""];
+		NSString *token = MADArchiveNewStagingToken();
 		if (token.length < 12) continue;
-		NSString *name = [NSString stringWithFormat: @"%@%@", prefix,
-			[[token substringToIndex: 12] lowercaseString]];
-		NSString *candidate = [directory stringByAppendingPathComponent: name];
-		if (![manager fileExistsAtPath: candidate]) return candidate;
+		NSURL *candidate = makeURL(token);
+		if (candidate == nil || candidate.path.length == 0) continue;
+		if (!MADFileSystemPathExists(candidate.path, NULL)) return candidate.path;
 	}
 	return nil;
 }
@@ -140,17 +147,7 @@ static NSData *MADFileFormatHeader(BOOL checkpointed, uint16_t minorVersion) {
 
 #if defined(_WIN32)
 static wchar_t *MADCopyWidePath(NSString *path) {
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) return NULL;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
-	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
-		free(wide);
-		return NULL;
-	}
-	return wide;
+	return MADWinLongPathCopy(path);
 }
 #endif
 
@@ -187,13 +184,12 @@ static BOOL MADMovePath(NSString *fromPath, NSString *toPath, NSError * __autore
 /// failed operation can remove only those directories.
 static BOOL MADPrepareDirectory(NSString *directory, NSMutableArray<NSString *> *created,
 								NSError * __autoreleasing *error) {
-	NSFileManager *manager = [NSFileManager defaultManager];
 	if (directory.length == 0) {
 		MADArchiveAssignError(error, MADArchiveErrorInvalidInput, @"The directory path is empty.", nil);
 		return NO;
 	}
 	BOOL isDirectory = NO;
-	if ([manager fileExistsAtPath: directory isDirectory: &isDirectory]) {
+	if (MADFileSystemPathExists(directory, &isDirectory)) {
 		if (!isDirectory) {
 			MADArchiveAssignError(error, MADArchiveErrorInvalidInput,
 				[NSString stringWithFormat: @"'%@' is not a directory.", directory], nil);
@@ -203,7 +199,7 @@ static BOOL MADPrepareDirectory(NSString *directory, NSMutableArray<NSString *> 
 	}
 	NSMutableArray<NSString *> *missing = [NSMutableArray array];
 	NSString *cursor = directory;
-	while (cursor.length > 1 && ![manager fileExistsAtPath: cursor]) {
+	while (cursor.length > 1 && !MADFileSystemPathExists(cursor, NULL)) {
 		[missing insertObject: cursor atIndex: 0];
 		NSString *parent = cursor.stringByDeletingLastPathComponent;
 		if (parent.length == 0 || [parent isEqualToString: cursor]) break;
@@ -214,15 +210,14 @@ static BOOL MADPrepareDirectory(NSString *directory, NSMutableArray<NSString *> 
 #if defined(_WIN32)
 		BOOL createdOK = MADWinCreatePrivateDirectory(path, &createError);
 #else
-		BOOL createdOK = [manager createDirectoryAtPath: path withIntermediateDirectories: NO
-											  attributes: nil error: &createError];
+		BOOL createdOK = MADFileSystemCreateDirectoryAtPath(path, NO, nil, &createError);
 #endif
 		if (!createdOK) {
 			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 				[NSString stringWithFormat: @"Could not create '%@': %@", path,
 					createError.localizedDescription ?: @"unknown error"], createError);
 			for (NSString *createdPath in created.reverseObjectEnumerator) {
-				[manager removeItemAtPath: createdPath error: NULL];
+				MADFileSystemRemoveItemAtPath(createdPath, NULL);
 			}
 			[created removeAllObjects];
 			return NO;
@@ -233,18 +228,19 @@ static BOOL MADPrepareDirectory(NSString *directory, NSMutableArray<NSString *> 
 }
 
 static void MADRemoveCreatedDirectories(NSMutableArray<NSString *> *created) {
-	NSFileManager *manager = [NSFileManager defaultManager];
 	for (NSString *path in created.reverseObjectEnumerator) {
-		[manager removeItemAtPath: path error: NULL];
+		MADFileSystemRemoveItemAtPath(path, NULL);
 	}
 	[created removeAllObjects];
 }
 
 static BOOL MADMakeStagingDirectory(NSString *parent, NSString **outPath,
 									NSError * __autoreleasing *error) {
-	NSFileManager *manager = [NSFileManager defaultManager];
+	NSURL *parentURL = [NSURL fileURLWithPath:parent isDirectory:YES];
 	for (int attempt = 0; attempt < 32; attempt++) {
-		NSString *path = MADUniqueSiblingPath(parent, @".mex-");
+		NSString *token = MADArchiveNewStagingToken();
+		NSURL *candidate = [MADURLFactory newArchiveExtractionStagingURLInDirectory:parentURL identifier:token];
+		NSString *path = candidate.path;
 		if (path == nil) break;
 		NSError *createError = nil;
 #if defined(_WIN32)
@@ -255,14 +251,13 @@ static BOOL MADMakeStagingDirectory(NSString *parent, NSString **outPath,
 		}
 #else
 		NSDictionary *privateAttributes = @{ NSFilePosixPermissions: @0700 };
-		if ([manager createDirectoryAtPath: path withIntermediateDirectories: NO
-								attributes: privateAttributes error: &createError]) {
+		if (MADFileSystemCreateDirectoryAtPath(path, NO, privateAttributes, &createError)) {
 			(void)chmod(path.fileSystemRepresentation, 0700);
 			if (outPath) *outPath = path;
 			return YES;
 		}
 #endif
-		if (![manager fileExistsAtPath: path]) {
+		if (!MADFileSystemPathExists(path, NULL)) {
 			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 				[NSString stringWithFormat: @"Could not create the private staging directory in '%@': %@",
 					parent, createError.localizedDescription ?: @"unknown error"], createError);
@@ -279,9 +274,8 @@ static BOOL MADMakeStagingDirectory(NSString *parent, NSString **outPath,
 /// Reads the requirements record in the extracted wrapper at `wrapperPath` and
 /// checks every required capability against this build.
 static BOOL MADCheckRequirementsAtPath(NSString *wrapperPath, NSError * __autoreleasing *error) {
-	NSURL *url = [NSURL fileURLWithPath:
-		[wrapperPath stringByAppendingPathComponent: MADRequirementsRecordName] isDirectory: NO];
-	NSDictionary *record = [NSDictionary dictionaryWithContentsOfURL: url];
+	NSDictionary *record = MADFileSystemDictionaryWithContentsOfFile(
+		[wrapperPath stringByAppendingPathComponent: [MADURLFactory archiveRequirementsFileName]]);
 	if (record == nil) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: MADFileFormatErrorDomain code: 2 userInfo: @{
@@ -338,7 +332,6 @@ static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPat
 								  NSString *relativePrefix,
 								  NSMutableSet<NSString *> *seen,
 								  NSError * __autoreleasing *error) {
-	NSFileManager *manager = [NSFileManager defaultManager];
 	NSDictionary *children = wrapper.fileWrappers;
 	NSArray<NSString *> *keys = [[children allKeys] sortedArrayUsingSelector: @selector(compare:)];
 	for (NSString *key in keys) {
@@ -371,7 +364,7 @@ static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPat
 		}
 		[seen addObject: seenKey];
 		NSString *targetPath = [directoryPath stringByAppendingPathComponent: relative];
-		if ([manager fileExistsAtPath: targetPath]) {
+		if (MADFileSystemPathExists(targetPath, NULL)) {
 			MADArchiveAssignError(error, MADArchiveErrorInvalidArchive,
 				[NSString stringWithFormat: @"The legacy member '%@' collides with existing content.", relative], nil);
 			return NO;
@@ -382,8 +375,7 @@ static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPat
 			BOOL createdDir = MADWinCreatePrivateDirectory(targetPath, &createError);
 #else
 			NSDictionary *privateAttributes = @{ NSFilePosixPermissions: @0700 };
-			BOOL createdDir = [manager createDirectoryAtPath: targetPath withIntermediateDirectories: NO
-												  attributes: privateAttributes error: &createError];
+			BOOL createdDir = MADFileSystemCreateDirectoryAtPath(targetPath, NO, privateAttributes, &createError);
 #endif
 			if (!createdDir) {
 				MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
@@ -404,7 +396,7 @@ static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPat
 				return NO;
 			}
 			NSError *writeError = nil;
-			if (![contents writeToFile: targetPath options: 0 error: &writeError]) {
+			if (!MADFileSystemWriteDataToPath(targetPath, contents, &writeError)) {
 				MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 					[NSString stringWithFormat: @"Could not write '%@': %@", targetPath,
 						writeError.localizedDescription ?: @"unknown error"], writeError);
@@ -413,8 +405,7 @@ static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPat
 #if !defined(_WIN32)
 			// Legacy extraction writes report content; keep it owner-private
 			// independent of the process umask.
-			[manager setAttributes: @{ NSFilePosixPermissions: @0600 }
-					  ofItemAtPath: targetPath error: NULL];
+			MADFileSystemSetAttributesAtPath(targetPath, @{ NSFilePosixPermissions: @0600 }, NULL);
 #endif
 		}
 	}
@@ -423,7 +414,7 @@ static BOOL MADWriteLegacyWrapper(NSFileWrapper *wrapper, NSString *directoryPat
 
 static BOOL MADWriteLegacyArchive(NSString *archivePath, NSString *stagingPath,
 								  NSError * __autoreleasing *error) {
-	NSData *data = [NSData dataWithContentsOfFile: archivePath];
+	NSData *data = MADFileSystemReadDataAtPath(archivePath, NULL);
 	if (data == nil) {
 		MADArchiveAssignError(error, MADArchiveErrorInvalidArchive,
 			[NSString stringWithFormat: @"The legacy document '%@' could not be read.",
@@ -487,10 +478,12 @@ static NSString *MADArchiveTestReplacementFault(void) {
 /// directory is deleted only after the new one is in place.
 static BOOL MADReplaceDirectory(NSString *stagingPath, NSString *destinationPath,
 								NSError * __autoreleasing *error) {
-	NSFileManager *manager = [NSFileManager defaultManager];
-	if ([manager fileExistsAtPath: destinationPath]) {
+	if (MADFileSystemPathExists(destinationPath, NULL)) {
 		NSString *parent = destinationPath.stringByDeletingLastPathComponent;
-		NSString *backupPath = MADUniqueSiblingPath(parent, @".mbk-");
+		NSURL *parentURL = [NSURL fileURLWithPath:parent isDirectory:YES];
+		NSString *backupPath = MADArchiveFreeStagingPath(parentURL, ^NSURL *(NSString *token) {
+			return [MADURLFactory newArchiveBackupStagingURLInDirectory:parentURL identifier:token];
+		});
 		if (backupPath == nil) {
 			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 				@"Could not reserve a backup name for the existing document.", nil);
@@ -525,7 +518,7 @@ static BOOL MADReplaceDirectory(NSString *stagingPath, NSString *destinationPath
 			return NO;
 		}
 		NSError *removeError = nil;
-		if (![manager removeItemAtPath: backupPath error: &removeError]) {
+		if (!MADFileSystemRemoveItemAtPath(backupPath, &removeError)) {
 			os_log_error(OS_LOG_DEFAULT, "The new document was installed, but its previous copy at %s could not be removed: %s",
 				backupPath.UTF8String, (removeError.localizedDescription ?: @"unknown error").UTF8String);
 		}
@@ -536,12 +529,11 @@ static BOOL MADReplaceDirectory(NSString *stagingPath, NSString *destinationPath
 
 #if !defined(_WIN32)
 static void MADMakeTreeRemovable(NSString *path) {
-	NSFileManager *manager = [NSFileManager defaultManager];
-	NSDictionary *attributes = [manager attributesOfItemAtPath: path error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(path);
 	if (attributes == nil) return;
 	chmod(path.fileSystemRepresentation, 0700);
 	if ([attributes[NSFileType] isEqualToString: NSFileTypeDirectory]) {
-		for (NSString *child in [manager contentsOfDirectoryAtPath: path error: NULL]) {
+		for (NSString *child in MADFileSystemContentsOfDirectoryAtPath(path, NULL)) {
 			MADMakeTreeRemovable([path stringByAppendingPathComponent: child]);
 		}
 	}
@@ -553,14 +545,13 @@ static void MADRemoveStagingTree(NSString *path) {
 #if !defined(_WIN32)
 	MADMakeTreeRemovable(path);
 #endif
-	[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+	MADFileSystemRemoveItemAtPath(path, NULL);
 }
 
 static BOOL MADUnarchiveIntoDestination(NSString *archivePath, long long headerOffset,
 										BOOL hasHeader, BOOL requiresRequirements,
 										NSString *destinationPath,
 										NSError * __autoreleasing *error) {
-	NSFileManager *manager = [NSFileManager defaultManager];
 	NSString *parent = destinationPath.stringByDeletingLastPathComponent;
 	NSMutableArray<NSString *> *createdParents = [NSMutableArray array];
 	if (!MADPrepareDirectory(parent, createdParents, error)) return NO;
@@ -667,11 +658,11 @@ static BOOL MADUnarchiveIntoDestination(NSString *archivePath, long long headerO
 /// UTF-8 path converted explicitly.
 static int MADArchiveOpenOutput(struct archive *archive, NSURL *url) {
 #if defined(_WIN32)
-	wchar_t wide[32768];
-	if (MultiByteToWideChar(CP_UTF8, 0, url.path.UTF8String, -1, wide, 32768) <= 0) {
-		return ARCHIVE_FATAL;
-	}
-	return archive_write_open_filename_w(archive, wide);
+	wchar_t *wide = MADWinLongPathCopy(url.path);
+	if (wide == NULL) return ARCHIVE_FATAL;
+	int result = archive_write_open_filename_w(archive, wide);
+	free(wide);
+	return result;
 #else
 	return archive_write_open_filename(archive, url.path.fileSystemRepresentation);
 #endif
@@ -725,9 +716,18 @@ static int MADWriteArchiveBody(NSURL *outURL, NSURL *filewrapper, int reproducib
 	// (docs/project/registers/BUGS.md, the byte-identity entry; Linux/README.md).
 	NSString *basePath = filewrapper.path;
 	NSMutableArray <NSString *> *relativePaths = [NSMutableArray array];
-	for (NSString *relativePath in [[NSFileManager defaultManager] subpathsAtPath: basePath]) {
-		if (!mad_path_is_hidden(relativePath)) {
-			[relativePaths addObject: relativePath];
+	NSArray<NSString *> *discovered = MADFileSystemSubpathsAtPath(basePath);
+	int archive_status;
+	BOOL failed = NO;
+	if (discovered == nil) {
+		os_log_error(OS_LOG_DEFAULT, "Error: the archive source directory could not be listed.");
+		r = ARCHIVE_FATAL;
+		failed = YES;
+	} else {
+		for (NSString *relativePath in discovered) {
+			if (!mad_path_is_hidden(relativePath)) {
+				[relativePaths addObject: relativePath];
+			}
 		}
 	}
 
@@ -737,8 +737,6 @@ static int MADWriteArchiveBody(NSURL *outURL, NSURL *filewrapper, int reproducib
 		[relativePaths sortUsingSelector: @selector(compare:)];
 	}
 
-	int archive_status;
-	BOOL failed = NO;
 	for (NSString *relativePath in relativePaths) {
 		NSString *absolutePath = [basePath stringByAppendingPathComponent: relativePath];
 
@@ -843,14 +841,13 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	if (self.canonicalBarcode) [requiredCapabilities addObject: MADDocumentCapabilityCanonicalBarcode];
 	NSDictionary *record = @{ @"format": @1,
 							  @"requiredCapabilities": [requiredCapabilities copy] };
-	NSURL *url = [NSURL fileURLWithPath:
-		[wrapperPath stringByAppendingPathComponent: MADRequirementsRecordName] isDirectory: NO];
+	NSString *path = [wrapperPath stringByAppendingPathComponent: [MADURLFactory archiveRequirementsFileName]];
 	NSError *serializationError = nil;
 	NSData *plist = [NSPropertyListSerialization dataWithPropertyList: record
 															   format: NSPropertyListXMLFormat_v1_0
 															  options: 0
 																error: &serializationError];
-	if (plist == nil || ![plist writeToURL: url options: NSDataWritingAtomic error: &serializationError]) {
+	if (plist == nil || !MADFileSystemWriteDataAtomicallyToPath(path, plist, &serializationError)) {
 		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 			@"The document's requirements record could not be written.", serializationError);
 		return NO;
@@ -883,7 +880,6 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	(void)overwrite;
 	if (error != NULL) *error = nil;
 
-	NSFileManager *manager = [NSFileManager defaultManager];
 	NSString *wrapperPath = MADResolvePath(self.filewrapper.path);
 	NSString *archivePath = MADResolvePath(self.archive.path);
 	if (wrapperPath.length == 0 || archivePath.length == 0) {
@@ -892,7 +888,7 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 		return NO;
 	}
 	BOOL isDirectory = NO;
-	if (![manager fileExistsAtPath: wrapperPath isDirectory: &isDirectory] || !isDirectory) {
+	if (!MADFileSystemPathExists(wrapperPath, &isDirectory) || !isDirectory) {
 		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 			[NSString stringWithFormat: @"The document working directory '%@' is missing.",
 				wrapperPath.lastPathComponent], nil);
@@ -900,7 +896,7 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	}
 	NSString *parent = archivePath.stringByDeletingLastPathComponent;
 	BOOL parentIsDirectory = NO;
-	if (parent.length == 0 || ![manager fileExistsAtPath: parent isDirectory: &parentIsDirectory] ||
+	if (parent.length == 0 || !MADFileSystemPathExists(parent, &parentIsDirectory) ||
 		!parentIsDirectory) {
 		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 			[NSString stringWithFormat: @"The directory for '%@' is missing.",
@@ -911,16 +907,16 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	// A composed document carries a requirements record and a 1.1 header; an
 	// ordinary one is 1.0 and must not carry a stale record left from an earlier
 	// composed save.
-	NSString *requirementsPath = [wrapperPath stringByAppendingPathComponent: MADRequirementsRecordName];
+	NSString *requirementsPath = [wrapperPath stringByAppendingPathComponent: [MADURLFactory archiveRequirementsFileName]];
 	if (self.composed || self.madql || self.madqlExtended || self.fieldImage || self.canonicalBarcode) {
 		NSError *requirementsError = nil;
 		if (![self writeRequirementsRecordWithError: &requirementsError]) {
 			if (error != NULL) *error = requirementsError;
 			return NO;
 		}
-	} else if ([manager fileExistsAtPath: requirementsPath]) {
+	} else if (MADFileSystemPathExists(requirementsPath, NULL)) {
 		NSError *removeError = nil;
-		if (![manager removeItemAtPath: requirementsPath error: &removeError]) {
+		if (!MADFileSystemRemoveItemAtPath(requirementsPath, &removeError)) {
 			MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 				[NSString stringWithFormat: @"A stale requirements record could not be removed: %@",
 					removeError.localizedDescription ?: @"unknown error"], removeError);
@@ -928,8 +924,17 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 		}
 	}
 
-	NSString *bodyPath = MADUniqueSiblingPath(parent, @".madb-");
-	NSString *stagePath = MADUniqueSiblingPath(parent, @".mads-");
+	NSURL *parentURL = [NSURL fileURLWithPath:parent isDirectory:YES];
+	NSString *bodyPath = MADArchiveFreeStagingPath(parentURL, ^NSURL *(NSString *token) {
+		return [MADURLFactory newArchiveBodyStagingURLInDirectory:parentURL identifier:token];
+	});
+	NSString *stagePath = nil;
+	for (int attempt = 0; attempt < 32 && stagePath == nil; attempt++) {
+		NSString *candidate = MADArchiveFreeStagingPath(parentURL, ^NSURL *(NSString *token) {
+			return [MADURLFactory newArchiveOutputStagingURLInDirectory:parentURL identifier:token];
+		});
+		if (candidate != nil && ![candidate isEqualToString:bodyPath]) stagePath = candidate;
+	}
 	if (bodyPath == nil || stagePath == nil) {
 		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 			@"Could not reserve temporary archive names.", nil);
@@ -939,8 +944,8 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	NSURL *bodyURL = [NSURL fileURLWithPath: bodyPath isDirectory: NO];
 	int status = write_archive(bodyURL, wrapperURL, self.reproducible);
 	if (status != ARCHIVE_OK) {
-		[manager removeItemAtPath: bodyPath error: NULL];
-		[manager removeItemAtPath: stagePath error: NULL];
+		MADFileSystemRemoveItemAtPath(bodyPath, NULL);
+		MADFileSystemRemoveItemAtPath(stagePath, NULL);
 		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 			[NSString stringWithFormat: @"Could not write the document archive body (status %d).", status], nil);
 		return NO;
@@ -963,9 +968,9 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 	free(archiveC);
 	free(bodyC);
 	free(stageC);
-	[manager removeItemAtPath: bodyPath error: NULL];
+	MADFileSystemRemoveItemAtPath(bodyPath, NULL);
 	if (writeStatus != ARCHIVE_OK) {
-		[manager removeItemAtPath: stagePath error: NULL];
+		MADFileSystemRemoveItemAtPath(stagePath, NULL);
 		MADArchiveAssignError(error, MADArchiveErrorWriteFailed,
 			[NSString stringWithFormat: @"Could not write the document '%@'%@.",
 				archivePath.lastPathComponent,
@@ -982,7 +987,6 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 - (BOOL)unarchiveWithError:(NSError * __autoreleasing *)error {
 	if (error != NULL) *error = nil;
 
-	NSFileManager *manager = [NSFileManager defaultManager];
 	NSString *archivePath = MADResolvePath(self.archive.path);
 	if (archivePath.length == 0) {
 		MADArchiveAssignError(error, MADArchiveErrorInvalidInput,
@@ -990,7 +994,7 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 		return NO;
 	}
 	BOOL isDirectory = NO;
-	if (![manager fileExistsAtPath: archivePath isDirectory: &isDirectory] || isDirectory) {
+	if (!MADFileSystemPathExists(archivePath, &isDirectory) || isDirectory) {
 		MADArchiveAssignError(error, MADArchiveErrorUnreadable,
 			[NSString stringWithFormat: @"The document '%@' is missing or is not a file.",
 				archivePath.lastPathComponent], nil);
@@ -1031,7 +1035,7 @@ int write_archive(NSURL *outURL, NSURL *filewrapper, int reproducible) {
 			@"The document destination directory is invalid.", nil);
 		return NO;
 	}
-	NSDictionary *destinationAttributes = [manager attributesOfItemAtPath: destinationPath error: NULL];
+	NSDictionary *destinationAttributes = MADFileSystemAttributesAtPath(destinationPath);
 	if (destinationAttributes != nil) {
 		NSString *type = destinationAttributes[NSFileType];
 		if ([type isEqualToString: NSFileTypeSymbolicLink] ||

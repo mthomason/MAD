@@ -39,6 +39,7 @@ set(MADFOUNDATION_SOURCES
 	"${SOURCE_DIR}/BDHost.m"
 	"${SOURCE_DIR}/MADApplication.m"
 	"${SOURCE_DIR}/MADURLFactory.m"
+	"${SOURCE_DIR}/MADFileSystemPath.m"
 	"${SOURCE_DIR}/MADPrivateStorage.m"
 	"${SOURCE_DIR}/MADTemporaryWorkspace.m"
 	"${SOURCE_DIR}/MADWindowsSecurity.m"

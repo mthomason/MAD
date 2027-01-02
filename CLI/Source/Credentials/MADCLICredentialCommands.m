@@ -28,6 +28,8 @@
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 
 #import <MADFoundation/MADCredentialIndex.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADCredentialMapProvider.h>
 #import <MADFoundation/MADCredentialIndexStore.h>
 #import <MADFoundation/MADCredentialSecret.h>
@@ -51,7 +53,7 @@
 	NSString *bindingsPath = [context.options stringForOptionNamed: @"bindings"];
 	if (bindingsPath.length > 0) {
 		NSString *resolved = [context resolvePath: bindingsPath];
-		NSData *data = [NSData dataWithContentsOfFile: resolved];
+		NSData *data = MADFileSystemReadDataAtPath(resolved, NULL);
 		if (data == nil && error != NULL && *error == NULL) {
 			*error = MADCLICredentialFailure(@"input_required",
 				[NSString stringWithFormat: @"The bindings file '%@' could not be read.", resolved], nil, @"bind");
@@ -1053,7 +1055,7 @@ static MADCLIOutcome *MADCLITemplateCommand(MADCLIContext *context, NSError **er
 		return nil;
 	}
 	NSString *resolved = [context resolvePath: outPath];
-	if ([[NSFileManager defaultManager] fileExistsAtPath: resolved]) {
+	if (MADFileSystemPathExists(resolved, NULL)) {
 		if (error) *error = MADCLICredentialFailure(@"occupied",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", resolved], nil, @"output");
 		return nil;
@@ -1074,7 +1076,7 @@ static MADCLIOutcome *MADCLITemplateCommand(MADCLIContext *context, NSError **er
 		// service-map secret reference accepts letters, digits, '_' and '-'.
 		NSString *safe = [[name componentsSeparatedByCharactersInSet:
 						   [NSCharacterSet characterSetWithCharactersInString: @" /\\:."] ] componentsJoinedByString: @"-"];
-		NSString *secretRef = [NSString stringWithFormat: @"mad-%@-v1", safe];
+		NSString *secretRef = [MADURLFactory credentialSecretFileNameForSourceName:name];
 		NSError *profileError = nil;
 		MADCredentialProfile *profile =
 			[MADCredentialProfile profileWithIdentifier: profileId
@@ -1102,9 +1104,8 @@ static MADCLIOutcome *MADCLITemplateCommand(MADCLIContext *context, NSError **er
 	if (index == nil) { if (error) *error = indexError; return nil; }
 	NSData *data = [index indexDataWithError: error];
 	if (data == nil) return nil;
-	if (![data writeToFile: resolved options: NSDataWritingAtomic error: error]) return nil;
-	[[NSFileManager defaultManager] setAttributes: @{ NSFilePosixPermissions: @(0600) }
-									 ofItemAtPath: resolved error: NULL];
+	if (!MADFileSystemWriteDataAtomicallyToPath(resolved, data, error)) return nil;
+	MADFileSystemSetAttributesAtPath(resolved, @{ NSFilePosixPermissions: @(0600) }, NULL);
 	NSDictionary *body = @{ @"path": resolved, @"revision": @1, @"profiles": receipt };
 	if (context.jsonRequested) return [MADCLIOutcome successWithBody: body];
 	[context writeLine: [NSString stringWithFormat: @"Wrote a disabled service map with %lu profile%@ to %@",

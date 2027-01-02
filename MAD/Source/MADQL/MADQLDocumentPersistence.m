@@ -13,6 +13,8 @@
 #import "MADQLError.h"
 
 #import <MADFoundation/MADSHA256.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADAPI/MADDatabaseType.h>
 #import <MAD/MADStore.h>
@@ -529,9 +531,8 @@ static BOOL MADQLHasColumn(sqlite3 *database, NSString *table, NSString *column)
 		if ([token isEqualToString: @"sqlite3"]) {
 			NSString *storedPath = source.filePath.length > 0 ? source.filePath : source.host;
 			NSString *resolved = storedPath;
-			NSFileManager *manager = [NSFileManager defaultManager];
 			BOOL found = NO;
-			if (storedPath.length > 0 && storedPath.isAbsolutePath && [manager fileExistsAtPath: storedPath]) {
+			if (storedPath.length > 0 && storedPath.isAbsolutePath && MADFileSystemPathExists(storedPath, NULL)) {
 				found = YES;
 			}
 			NSString *basename = storedPath.lastPathComponent;
@@ -541,7 +542,7 @@ static BOOL MADQLHasColumn(sqlite3 *database, NSString *table, NSString *column)
 				NSURL *candidate = [NSURL fileURLWithPath: storedPath relativeToURL: documentURL.URLByDeletingLastPathComponent];
 				if (candidate != nil) {
 					NSString *candidatePath = candidate.standardizedURL.path;
-					if ([manager fileExistsAtPath: candidatePath]) {
+					if (MADFileSystemPathExists(candidatePath, NULL)) {
 						resolved = candidatePath;
 						found = YES;
 					} else if (candidatePath.length > 0) {
@@ -551,7 +552,7 @@ static BOOL MADQLHasColumn(sqlite3 *database, NSString *table, NSString *column)
 			}
 			if (!found && basename.length > 0 && documentURL.isFileURL) {
 				NSURL *sibling = [[documentURL URLByDeletingLastPathComponent] URLByAppendingPathComponent: basename];
-				if ([manager fileExistsAtPath: sibling.path]) {
+				if (MADFileSystemPathExists(sibling.path, NULL)) {
 					resolved = sibling.path;
 					found = YES;
 				}

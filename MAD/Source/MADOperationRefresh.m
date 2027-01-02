@@ -14,6 +14,8 @@
 #import "MADOperationRefreshInitialize.h"
 #import "MADOperationRefreshInitalizeMainDataTable.h"
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADAPI/MADDatabase.h>
@@ -502,22 +504,21 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	NSURL *directory = rowURL.URLByDeletingLastPathComponent ?: columnMapURL.URLByDeletingLastPathComponent;
 	NSString *identifier = table.cacheFileIdentifier ?: rowURL.lastPathComponent.stringByDeletingPathExtension;
 	[table closeConnections];
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSError *removeError = nil;
 	NSError *firstFailure = nil;
-	if (rowURL != nil && [fileManager fileExistsAtPath: rowURL.path]) {
-		if (![fileManager removeItemAtURL: rowURL error: &removeError]) firstFailure = removeError;
+	if (rowURL != nil && MADFileSystemPathExists(rowURL.path, NULL)) {
+		if (!MADFileSystemRemoveItemAtPath(rowURL.path, &removeError)) firstFailure = removeError;
 	}
-	if (columnMapURL != nil && [fileManager fileExistsAtPath: columnMapURL.path]) {
-		if (![fileManager removeItemAtURL: columnMapURL error: &removeError] && firstFailure == nil) {
+	if (columnMapURL != nil && MADFileSystemPathExists(columnMapURL.path, NULL)) {
+		if (!MADFileSystemRemoveItemAtPath(columnMapURL.path, &removeError) && firstFailure == nil) {
 			firstFailure = removeError;
 		}
 	}
 	if (directory != nil) {
 		NSURL *tagURL = [directory URLByAppendingPathComponent:
 			[[NSString stringWithFormat: @"%lu", (unsigned long)tag] stringByAppendingPathExtension: @"maddb"]];
-		if ([fileManager fileExistsAtPath: tagURL.path] &&
-			![fileManager removeItemAtURL: tagURL error: &removeError] && firstFailure == nil) {
+		if (MADFileSystemPathExists(tagURL.path, NULL) &&
+			!MADFileSystemRemoveItemAtPath(tagURL.path, &removeError) && firstFailure == nil) {
 			firstFailure = removeError;
 		}
 	}
@@ -1293,7 +1294,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 			MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: identifier.hash
 																		cacheFileIdentifier: identifier
 																			cacheDirectory: cacheDirectory];
-			NSURL *columnMap = [cacheDirectory URLByAppendingPathComponent: [identifier stringByAppendingString: @".mdcache"]];
+			NSURL *columnMap = [cacheDirectory URLByAppendingPathComponent: [MADURLFactory resultColumnMapFileNameWithGeneration:identifier]];
 			if (![self refreshComposingNode: plan
 					   resultsByIdentifier: resultsByIdentifier
 						  plansByIdentifier: plansByIdentifier
@@ -1685,7 +1686,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 			@"code": @"E_UNREPRESENTABLE" }];
 		return nil;
 	}
-	NSURL *columnMap = [cacheDirectory URLByAppendingPathComponent: [identifier stringByAppendingString: @".mdcache"]];
+	NSURL *columnMap = [cacheDirectory URLByAppendingPathComponent: [MADURLFactory resultColumnMapFileNameWithGeneration:identifier]];
 	NSError *cacheError = nil;
 	if (![table cacheWithUrl: columnMap error: &cacheError]) {
 		_lastNodeCleanupError = MADRemoveStagedLeafFiles(table, columnMap);
@@ -1746,7 +1747,7 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	MADComposingResolver *resolver = [[MADComposingResolver alloc] initWithChildren: children];
 
 	NSString *scratchIdentifier = NSUUID.UUID.UUIDString;
-	NSURL *scratchURL = [cacheDirectory URLByAppendingPathComponent: [scratchIdentifier stringByAppendingString: @"-composer.maddb"]];
+	NSURL *scratchURL = [cacheDirectory URLByAppendingPathComponent: [MADURLFactory composerScratchRowFileNameWithIdentifier:scratchIdentifier]];
 	NSError *scratchPrivacyError = nil;
 	if (![MADPrivateStorage prepareManagedFileAtURL: scratchURL createIfMissing: YES error: &scratchPrivacyError]) {
 		_lastNodeError = scratchPrivacyError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
@@ -1774,8 +1775,8 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	NSError *error = compileError;
 	if (compileError != nil || sql.length == 0) {
 		[composer closeDatabaseConnectionIfOpen];
-		if (![[NSFileManager defaultManager] removeItemAtURL: scratchURL error: NULL] &&
-			[[NSFileManager defaultManager] fileExistsAtPath: scratchURL.path]) {
+		if (!MADFileSystemRemoveItemAtPath(scratchURL.path, NULL) &&
+			MADFileSystemPathExists(scratchURL.path, NULL)) {
 			_lastNodeCleanupError = [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
 				NSLocalizedDescriptionKey: NSLocalizedString(@"The composition scratch file could not be removed.", @"Composed scratch cleanup failure.") }];
 		}
@@ -1787,8 +1788,8 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	for (MADComposingChild *child in children) {
 		if (![composer attachReadOnlyDatabaseAtURL: child.result.rowDatabaseURL asName: child.attachAlias error: &error]) {
 			[composer closeDatabaseConnectionIfOpen];
-			if (![[NSFileManager defaultManager] removeItemAtURL: scratchURL error: NULL] &&
-				[[NSFileManager defaultManager] fileExistsAtPath: scratchURL.path]) {
+			if (!MADFileSystemRemoveItemAtPath(scratchURL.path, NULL) &&
+				MADFileSystemPathExists(scratchURL.path, NULL)) {
 				_lastNodeCleanupError = [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
 					NSLocalizedDescriptionKey: NSLocalizedString(@"The composition scratch file could not be removed.", @"Composed scratch cleanup failure.") }];
 			}
@@ -1821,8 +1822,8 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 	}
 
 	[composer closeDatabaseConnectionIfOpen];
-	if (![[NSFileManager defaultManager] removeItemAtURL: scratchURL error: NULL] &&
-		[[NSFileManager defaultManager] fileExistsAtPath: scratchURL.path]) {
+	if (!MADFileSystemRemoveItemAtPath(scratchURL.path, NULL) &&
+		MADFileSystemPathExists(scratchURL.path, NULL)) {
 		_lastNodeCleanupError = [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The composition scratch file could not be removed.", @"Composed scratch cleanup failure.") }];
 	}
@@ -1880,26 +1881,25 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 
 - (NSArray<NSError *> *)discardIntermediateResults:(NSDictionary<NSNumber *, MADDataResult *> *)results {
 	NSMutableArray<NSError *> *errors = [NSMutableArray array];
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (MADDataResult *result in results.allValues) {
 		MADDataTableFast *table = result.dataTable;
 		NSUInteger tag = table.tag;
 		NSURL *rowURL = result.rowDatabaseURL;
 		NSURL *columnMapURL = result.columnMapURL;
 		[table closeConnections];
-		if (rowURL != nil && [fileManager fileExistsAtPath: rowURL.path]) {
+		if (rowURL != nil && MADFileSystemPathExists(rowURL.path, NULL)) {
 			NSError *removeError = nil;
-			if (![fileManager removeItemAtURL: rowURL error: &removeError]) [errors addObject: removeError];
+			if (!MADFileSystemRemoveItemAtPath(rowURL.path, &removeError)) [errors addObject: removeError];
 		}
-		if (columnMapURL != nil && [fileManager fileExistsAtPath: columnMapURL.path]) {
+		if (columnMapURL != nil && MADFileSystemPathExists(columnMapURL.path, NULL)) {
 			NSError *removeError = nil;
-			if (![fileManager removeItemAtURL: columnMapURL error: &removeError]) [errors addObject: removeError];
+			if (!MADFileSystemRemoveItemAtPath(columnMapURL.path, &removeError)) [errors addObject: removeError];
 		}
 		NSURL *tagURL = [[rowURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:
 			[[NSString stringWithFormat: @"%lu", (unsigned long)tag] stringByAppendingPathExtension: @"maddb"]];
-		if (tagURL != nil && [fileManager fileExistsAtPath: tagURL.path]) {
+		if (tagURL != nil && MADFileSystemPathExists(tagURL.path, NULL)) {
 			NSError *removeError = nil;
-			if (![fileManager removeItemAtURL: tagURL error: &removeError]) [errors addObject: removeError];
+			if (!MADFileSystemRemoveItemAtPath(tagURL.path, &removeError)) [errors addObject: removeError];
 		}
 		NSURL *directory = rowURL.URLByDeletingLastPathComponent ?: columnMapURL.URLByDeletingLastPathComponent;
 		NSString *identifier = result.identifier ?: table.cacheFileIdentifier;

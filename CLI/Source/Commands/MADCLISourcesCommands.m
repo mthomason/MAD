@@ -45,6 +45,8 @@
 #import <MADFoundation/MADEndpointDescriptor.h>
 #import <MADFoundation/MADSHA256.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #pragma mark - Selection
 
@@ -487,7 +489,7 @@ MADCLIOutcome *MADCLISourcesCompareCommand(MADCLIContext *context, NSError **err
 	MADCLISourcesSelection *selection = MADCLISourcesSelect(model, document.fileURL, sourceKey, error);
 	if (selection == nil) return MADCLIAuthoringFailureOutcome(error ? *error : nil, @"E_INPUT", @"select");
 	NSString *snapshotPath = [context resolvePath: snapshotOption];
-	NSData *snapshotData = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: snapshotPath] options: 0 error: NULL];
+	NSData *snapshotData = MADFileSystemReadDataAtPath(snapshotPath, NULL);
 	if (snapshotData == nil) {
 		return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_INPUT",
 			[NSString stringWithFormat: @"The snapshot '%@' could not be read.", snapshotOption], @"snapshot"),
@@ -598,7 +600,7 @@ MADCLIOutcome *MADCLISourcesCheckCommand(MADCLIContext *context, NSError **error
 	NSDictionary *plan = MADCLIStrictJSONObjectFromFile([context resolvePath: context.operands.firstObject], &readError);
 	if (plan == nil) return MADCLIAuthoringFailureOutcome(readError, @"E_INPUT", @"read");
 	NSString *documentPath = [context resolvePath: against];
-	NSData *snapshotData = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: [context resolvePath: snapshotOption]] options: 0 error: NULL];
+	NSData *snapshotData = MADFileSystemReadDataAtPath([context resolvePath: snapshotOption], NULL);
 	MADCLISourceSnapshot *snapshot = snapshotData != nil ? MADCLISnapshotFromData(snapshotData, &readError) : nil;
 	if (snapshot == nil) {
 		return MADCLIAuthoringFailureOutcome(readError ?: MADCLIAuthoringError(@"E_INPUT",
@@ -650,7 +652,7 @@ MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error
 	}
 	NSString *documentPath = [context resolvePath: against];
 	NSString *out = [context resolvePath: outOption];
-	if ([[NSFileManager defaultManager] fileExistsAtPath: out]) {
+	if (MADFileSystemPathExists(out, NULL)) {
 		return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_CONFLICT",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", out], @"output"),
 			@"E_CONFLICT", @"output");
@@ -659,7 +661,7 @@ MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error
 	NSDictionary *plan = MADCLIStrictJSONObjectFromFile([context resolvePath: context.operands.firstObject], &readError);
 	if (plan == nil) return MADCLIAuthoringFailureOutcome(readError, @"E_INPUT", @"read");
 	NSString *snapshotPath = [context resolvePath: snapshotOption];
-	NSData *snapshotData = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: snapshotPath] options: 0 error: NULL];
+	NSData *snapshotData = MADFileSystemReadDataAtPath(snapshotPath, NULL);
 	MADCLISourceSnapshot *snapshot = snapshotData != nil ? MADCLISnapshotFromData(snapshotData, &readError) : nil;
 	if (snapshot == nil) {
 		return MADCLIAuthoringFailureOutcome(readError ?: MADCLIAuthoringError(@"E_INPUT",
@@ -796,15 +798,15 @@ MADCLIOutcome *MADCLISourcesApplyCommand(MADCLIContext *context, NSError **error
 				   targetDescriptor.host ?: @"", (long)targetDescriptor.port, targetDescriptor.database ?: @""];
 		}
 	}
-	NSString *temporary = [out.stringByDeletingLastPathComponent stringByAppendingPathComponent:
-		[NSString stringWithFormat: @".mad-sources-%@.mad", [[NSUUID UUID] UUIDString]]];
-	NSURL *temporaryURL = [NSURL fileURLWithPath: temporary];
+	NSURL *temporaryURL = [MADURLFactory newStagingSiblingURLBesideURL:[NSURL fileURLWithPath:out isDirectory:NO]
+																  purpose:MADStagingSiblingPurposeDocumentSources
+															   identifier:[NSUUID UUID].UUIDString];
 	if (![document writeToURL: temporaryURL reproducible: NO error: &readError]) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 		return MADCLIAuthoringFailureOutcome(readError, @"E_OUTPUT", @"output");
 	}
-	NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL options: 0 error: NULL];
-	[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+	NSData *bytes = MADFileSystemReadDataAtPath(temporaryURL.path, NULL);
+	MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 	if (bytes == nil || !MADCLIWriteArtifact(bytes, [NSURL fileURLWithPath: out], YES, &readError)) {
 		return MADCLIAuthoringFailureOutcome(readError ?: MADCLIAuthoringError(@"E_OUTPUT",
 			@"The migrated document could not be written.", @"output"), @"E_OUTPUT", @"output");

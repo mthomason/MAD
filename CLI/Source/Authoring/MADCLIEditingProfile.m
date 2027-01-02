@@ -62,6 +62,8 @@
 #import <MADAPI/MADDatabaseTable.h>
 #import <MADAPI/MADDatabaseType.h>
 #import <MADFoundation/MADCredential.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 @interface MADCLIEditingProfile ()
 + (void)validatePredicates:(NSArray<MADQLPredicate *> *)predicates
@@ -1479,13 +1481,12 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 		return nil;
 	}
 
-	NSString *parent = url.URLByDeletingLastPathComponent.path;
-	NSString *temporaryPath = [parent stringByAppendingPathComponent:
-		[NSString stringWithFormat: @".mad-build-%@.mad", [[NSUUID UUID] UUIDString]]];
-	NSURL *temporaryURL = [NSURL fileURLWithPath: temporaryPath];
+	NSURL *temporaryURL = [MADURLFactory newStagingSiblingURLBesideURL:url
+																  purpose:MADStagingSiblingPurposeDocumentBuild
+															   identifier:[NSUUID UUID].UUIDString];
 	MADHeadlessDocument *document = [MADHeadlessDocument createEmptyDocumentAtURL: temporaryURL error: error];
 	if (document == nil) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 		return nil;
 	}
 	RptqStoreContext *context = document.storeContext;
@@ -1504,7 +1505,7 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 										   error: error];
 		if (database == nil) {
 			[document writeToURL: temporaryURL reproducible: NO error: NULL];
-			[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+			MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 			return nil;
 		}
 		databases[declaration.symbol] = database;
@@ -1513,7 +1514,7 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 	NSMutableArray<MADCLIEditingDiagnostic *> *orderDiagnostics = [NSMutableArray array];
 	NSArray<MADQLQuery *> *order = MADCLIQueryOrder(program, orderDiagnostics);
 	if (order == nil) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 		if (error) *error = MADCLIAuthoringError(@"E_INTERNAL", @"The validated program has no dependency order.", @"build");
 		return nil;
 	}
@@ -1670,7 +1671,7 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 	if (model.rootQuery != nil) {
 		NSError *graphError = nil;
 		if (![model validateCompositionGraphWithError: &graphError]) {
-			[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+			MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 			if (error) *error = graphError ?: MADCLIAuthoringError(@"E_BINDING", @"The composition graph is invalid.", @"build");
 			return nil;
 		}
@@ -1690,17 +1691,17 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 	if (![self generateTableLayoutForDocument: document model: model query: rootPlan.query
 										title: url.lastPathComponent.stringByDeletingPathExtension
 								 outputFields: layoutFields error: &layoutError]) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 		if (error) *error = layoutError;
 		return nil;
 	}
 
 	if (![document writeToURL: temporaryURL reproducible: NO error: error]) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 		return nil;
 	}
-	NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL options: 0 error: NULL];
-	[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+	NSData *bytes = MADFileSystemReadDataAtPath(temporaryURL.path, NULL);
+	MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 	if (bytes == nil) {
 		if (error) *error = MADCLIAuthoringError(@"E_OUTPUT", @"The built document could not be read back.", @"output");
 		return nil;
@@ -2376,7 +2377,7 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 			return NO;
 		}
 	}
-	if ([[NSFileManager defaultManager] fileExistsAtPath: outURL.path]) {
+	if (MADFileSystemPathExists(outURL.path, NULL)) {
 		if (error) *error = MADCLIAuthoringError(@"E_CONFLICT",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", outURL.path], @"output");
 		return NO;
@@ -2814,17 +2815,17 @@ static NSArray<MADCLIEditingDiagnostic *> *MADCLILineageDiagnostics(MADQLProgram
 		}
 	}
 
-	NSString *temporaryPath = [outURL.URLByDeletingLastPathComponent.path
-		stringByAppendingPathComponent: [NSString stringWithFormat: @".mad-apply-%@.mad", [[NSUUID UUID] UUIDString]]];
-	NSURL *temporaryURL = [NSURL fileURLWithPath: temporaryPath];
+	NSURL *temporaryURL = [MADURLFactory newStagingSiblingURLBesideURL:outURL
+																  purpose:MADStagingSiblingPurposeDocumentApply
+															   identifier:[NSUUID UUID].UUIDString];
 	NSError *saveError = nil;
 	if (![document writeToURL: temporaryURL reproducible: NO error: &saveError]) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 		if (error) *error = saveError ?: MADCLIAuthoringError(@"E_OUTPUT", @"The document could not be written.", @"output");
 		return NO;
 	}
-	NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL options: 0 error: NULL];
-	[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+	NSData *bytes = MADFileSystemReadDataAtPath(temporaryURL.path, NULL);
+	MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 	if (bytes == nil) {
 		if (error) *error = MADCLIAuthoringError(@"E_OUTPUT", @"The written document could not be read back.", @"output");
 		return NO;

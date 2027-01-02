@@ -234,6 +234,10 @@ FOUNDATION_EXPORT MADCLICommandError *MADCLIErrorFromNSError(NSError * _Nullable
 /// Opens a binary output file by path, using the wide API on Windows so a
 /// non-ASCII name is not interpreted in the active ANSI code page.
 FOUNDATION_EXPORT FILE * _Nullable MADCLIOpenBinaryFile(NSString *path);
+/// Creates a new binary output file exclusively (fails with errno EEXIST when
+/// the path already exists).  Staging callers retry with a fresh name on
+/// EEXIST and remove the returned staging file on failure.
+FOUNDATION_EXPORT FILE * _Nullable MADCLIOpenExclusiveBinaryFile(NSString *path);
 
 /// Serializes one UTF-8 JSON object followed by a single LF.
 FOUNDATION_EXPORT NSData * _Nullable MADCLIJSONData(id object, NSError * _Nullable * _Nullable error);
@@ -247,6 +251,11 @@ FOUNDATION_EXPORT NSDictionary *MADCLIExtendedVersionInfo(void);
 /// named event and source are appended to it.  It has no effect in an ordinary
 /// invocation and never changes an operation's behavior.
 FOUNDATION_EXPORT void MADCLITestTraceEvent(NSString *event, NSString * _Nullable sourceName);
+
+/// Installs the CLI output layer's path-policy providers (the private stdout
+/// spool location and atomic replace).  Every CLI entry point, including the
+/// test-only verified-delivery harness, calls this before command handlers run.
+FOUNDATION_EXPORT void MADCLIInstallOutputPathProviders(void);
 
 FOUNDATION_EXPORT NSError *MADCLIUsageError(NSString *message);
 

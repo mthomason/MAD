@@ -36,17 +36,8 @@ static BOOL MADSqliteFileIsValidNonEmptyAtPath(NSString *path) {
 }
 
 static NSURL *MADSqliteDefaultApplicationSupportBaseDirectory(void) {
-	NSFileManager *fm = [NSFileManager defaultManager];
 	NSString *groupID = [MADApplication groupIdentifier];
-#if __APPLE__
-	if (groupID.length > 0 && [fm containerURLForSecurityApplicationGroupIdentifier:groupID] != nil) {
-		return [MADURLFactory newURLLocalApplicationSupportDirectoryForGroupID:groupID];
-	}
-	return [MADURLFactory newURLForLocalApplicationSupportDirectory];
-#else
-	(void)fm;
-	return [MADURLFactory newURLLocalApplicationSupportDirectoryForGroupID:groupID];
-#endif
+	return [MADURLFactory newURLForApplicationSupportBaseDirectoryForGroupIdentifier:groupID];
 }
 
 @interface MADDatabaseConnectionSqlite3VerifiedBinding : NSObject <MADVerifiedConnectionBinding>

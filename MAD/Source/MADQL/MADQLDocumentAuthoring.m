@@ -52,6 +52,7 @@
 #import <MADAPI/MADDatabaseField.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADFoundation/MADSHA256.h>
 #import <sqlite3.h>
@@ -343,40 +344,40 @@ static BOOL MADQLAuthoringPublishData(NSData *data, NSURL *url, NSError **error)
 	}
 	NSString *parent = url.URLByDeletingLastPathComponent.path;
 	BOOL directory = NO;
-	if (![[NSFileManager defaultManager] fileExistsAtPath: parent isDirectory: &directory] || !directory) {
+	if (!MADFileSystemPathExists(parent, &directory) || !directory) {
 		if (error) *error = MADQLAuthoringError(@"E_OUTPUT", @"missing_parent",
 			[NSString stringWithFormat: @"The parent directory '%@' does not exist.", parent], @"output");
 		return NO;
 	}
-	if ([[NSFileManager defaultManager] fileExistsAtPath: url.path]) {
+	if (MADFileSystemPathExists(url.path, NULL)) {
 		if (error) *error = MADQLAuthoringError(@"E_CONFLICT", @"output_exists",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", url.path], @"output");
 		return NO;
 	}
-	NSString *temporary = [url.path stringByAppendingFormat: @".tmp-%@", [NSUUID UUID].UUIDString];
-#if defined(_WIN32)
-	NSString *temporaryPath = temporary;
-	if (![data writeToFile: temporaryPath options: 0 error: NULL]) {
+	NSString *temporary = [MADURLFactory newStagingSiblingURLBesideURL:url
+																purpose:MADStagingSiblingPurposeAtomicWrite
+															 identifier:[NSUUID UUID].UUIDString].path;
+	if (temporary.length == 0) {
 		if (error) *error = MADQLAuthoringError(@"E_OUTPUT", @"write_failed", @"The output could not be written.", @"output");
 		return NO;
 	}
-	const char *tempUTF8 = temporaryPath.UTF8String;
-	const char *destUTF8 = url.path.UTF8String;
-	int tempChars = MultiByteToWideChar(CP_UTF8, 0, tempUTF8, -1, NULL, 0);
-	int destChars = MultiByteToWideChar(CP_UTF8, 0, destUTF8, -1, NULL, 0);
-	wchar_t *wideTemp = tempChars > 0 ? malloc(sizeof(wchar_t) * (size_t)tempChars) : NULL;
-	wchar_t *wideDest = destChars > 0 ? malloc(sizeof(wchar_t) * (size_t)destChars) : NULL;
+#if defined(_WIN32)
+	NSString *temporaryPath = temporary;
+	if (!MADFileSystemWriteDataToPath(temporaryPath, data, NULL)) {
+		if (error) *error = MADQLAuthoringError(@"E_OUTPUT", @"write_failed", @"The output could not be written.", @"output");
+		return NO;
+	}
+	wchar_t *wideTemp = MADWinLongPathCopy(temporaryPath);
+	wchar_t *wideDest = MADWinLongPathCopy(url.path);
 	BOOL published = NO;
 	DWORD failure = 0;
-	if (wideTemp != NULL && wideDest != NULL &&
-		MultiByteToWideChar(CP_UTF8, 0, tempUTF8, -1, wideTemp, tempChars) > 0 &&
-		MultiByteToWideChar(CP_UTF8, 0, destUTF8, -1, wideDest, destChars) > 0) {
+	if (wideTemp != NULL && wideDest != NULL) {
 		published = MoveFileExW(wideTemp, wideDest, MOVEFILE_WRITE_THROUGH) != 0;
 		if (!published) failure = GetLastError();
 	}
 	free(wideTemp); free(wideDest);
 	if (!published) {
-		[[NSFileManager defaultManager] removeItemAtPath: temporaryPath error: NULL];
+		MADFileSystemRemoveItemAtPath(temporaryPath, NULL);
 		if (error) *error = MADQLAuthoringError(@"E_OUTPUT", @"publish_failed",
 			[NSString stringWithFormat: @"The output could not be published (error %lu).", (unsigned long)failure], @"output");
 	}
@@ -1751,7 +1752,7 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 	}
 	NSArray<MADQLAuthoringNode *> *nodes = MADQLAuthoringNodesForProgram(program, boundStatement, error);
 	if (nodes == nil) return nil;
-	if ([[NSFileManager defaultManager] fileExistsAtPath: url.path]) {
+	if (MADFileSystemPathExists(url.path, NULL)) {
 		if (error) *error = MADQLAuthoringError(@"E_CONFLICT", @"output_exists",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", url.path], @"output");
 		return nil;
@@ -1791,13 +1792,16 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 		}
 	}
 
-	NSString *parent = url.URLByDeletingLastPathComponent.path;
-	NSString *temporaryPath = [parent stringByAppendingPathComponent:
-		[NSString stringWithFormat: @".mad-build-%@.mad", [NSUUID UUID].UUIDString]];
-	NSURL *temporaryURL = [NSURL fileURLWithPath: temporaryPath];
+	NSURL *temporaryURL = [MADURLFactory newStagingSiblingURLBesideURL:url
+																  purpose:MADStagingSiblingPurposeDocumentBuild
+															   identifier:[NSUUID UUID].UUIDString];
+	if (temporaryURL == nil) {
+		if (error) *error = MADQLAuthoringError(@"E_OUTPUT", @"write_failed", @"The output could not be written.", @"output");
+		return nil;
+	}
 	MADHeadlessDocument *document = [MADHeadlessDocument createEmptyDocumentAtURL: temporaryURL error: error];
 	if (document == nil) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 		return nil;
 	}
 	RptqStoreContext *context = document.storeContext;
@@ -1810,7 +1814,7 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 		RptqDatabase *database = nil;
 		if (!MADQLAuthoringAddSource(name, descriptors[name], schemas[name], model, context,
 									 sourceIndex, &database, error)) {
-			[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+			MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 			return nil;
 		}
 		databaseByName[name] = database;
@@ -1875,7 +1879,7 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 		if ([node.nodeID isEqualToString: boundStatement.rootNodeID]) rootQuery = query;
 	}
 	if (rootQuery == nil) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 		if (error) *error = MADQLAuthoringError(@"E_INVALID", @"missing_root_query", @"The bound root query is missing.", @"build");
 		return nil;
 	}
@@ -1901,7 +1905,7 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 	}
 	NSString *title = url.lastPathComponent.stringByDeletingPathExtension;
 	if (!MADQLAuthoringGenerateTableLayout(document, model, rootQuery, title, layoutFields, error)) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 		return nil;
 	}
 
@@ -1909,7 +1913,7 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 	// own transactional write (which validates the saved bridge rows).
 	NSError *storeError = nil;
 	if (![context saveComposed: &storeError]) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 		if (error) *error = storeError;
 		return nil;
 	}
@@ -1920,13 +1924,13 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 								fieldIDsByOutput: fieldIDsByOutput
 											store: context.store
 											error: &storeError]) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 		if (error) *error = storeError;
 		return nil;
 	}
 
 	if (![document writeToURL: temporaryURL reproducible: NO error: &storeError]) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 		if (error) *error = storeError;
 		return nil;
 	}
@@ -1935,19 +1939,19 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 	// container, capability record, store revision and definition survive a reopen.
 	MADHeadlessDocument *verification = [MADHeadlessDocument documentWithContentsOfURL: temporaryURL error: &storeError];
 	if (verification == nil) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 		if (error) *error = storeError ?: MADQLAuthoringError(@"E_OUTPUT", @"readback_failed",
 			@"The written MADQL document could not be reopened.", @"output");
 		return nil;
 	}
 	MADQLDocumentStoredProgram *reopened = [MADQLDocumentPersistence readProgramFromStore: verification.storeContext.store error: &storeError];
 	if (reopened == nil) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 		if (error) *error = storeError;
 		return nil;
 	}
-	NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL options: 0 error: NULL];
-	[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+	NSData *bytes = MADFileSystemReadDataAtPath((temporaryURL).path, NULL);
+	MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 	if (bytes == nil) {
 		if (error) *error = MADQLAuthoringError(@"E_OUTPUT", @"readback_failed",
 			@"The written MADQL document could not be read back.", @"output");
@@ -1982,7 +1986,7 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 	MADQLDocumentStoredProgram *oldProgram = [MADQLDocumentPersistence readProgramFromStore: store error: error];
 	if (oldProgram == nil) return NO;
 	if (ifMatch.length > 0) {
-		NSData *documentBytes = [NSData dataWithContentsOfURL: document.fileURL options: 0 error: NULL];
+		NSData *documentBytes = MADFileSystemReadDataAtPath((document.fileURL).path, NULL);
 		NSString *digest = documentBytes != nil
 			? [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: documentBytes]] : nil;
 		if (digest == nil || ![digest.lowercaseString isEqualToString: ifMatch.lowercaseString]) {
@@ -2001,14 +2005,14 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 			@"madql apply writes a new document; --out cannot be --against.", @"apply");
 		return NO;
 	}
-	if ([[NSFileManager defaultManager] fileExistsAtPath: outPath]) {
+	if (MADFileSystemPathExists(outPath, NULL)) {
 		if (error) *error = MADQLAuthoringError(@"E_CONFLICT", @"output_exists",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", outPath], @"apply");
 		return NO;
 	}
 	BOOL parentIsDirectory = NO;
-	if (![[NSFileManager defaultManager] fileExistsAtPath: outURL.URLByDeletingLastPathComponent.path
-											   isDirectory: &parentIsDirectory] || !parentIsDirectory) {
+	NSString *parentPath = outURL.URLByDeletingLastPathComponent.path;
+	if (parentPath.length == 0 || !MADFileSystemPathExists(parentPath, &parentIsDirectory) || !parentIsDirectory) {
 		if (error) *error = MADQLAuthoringError(@"E_OUTPUT", @"missing_parent",
 			@"The output's parent directory does not exist.", @"apply");
 		return NO;
@@ -2018,11 +2022,9 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 	// (including archive write or destination publication) leaves the caller's
 	// working document and store untouched.
 	MADHeadlessDocument *inputDocument = document;
-	NSString *temporaryRoot = [MADURLFactory newURLLocalTemporaryDirectory].path;
-	NSString *workPath = temporaryRoot.length > 0
-		? [temporaryRoot stringByAppendingPathComponent:
-			[NSString stringWithFormat: @"mad-apply-work-%@.mad", NSUUID.UUID.UUIDString]]
-		: nil;
+	NSString *workPath = [MADURLFactory newURLForTemporaryFileWithPurpose:@"apply-work"
+																identifier:NSUUID.UUID.UUIDString
+															 pathExtension:@"mad"].path;
 	if (workPath.length == 0) {
 		if (error) *error = MADQLAuthoringError(@"E_OUTPUT", @"write_failed",
 			@"The input document could not be prepared for apply.", @"apply");
@@ -2037,7 +2039,7 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 	}
 	MADHeadlessDocument *workDocument = [MADHeadlessDocument documentWithContentsOfURL: workURL error: &workError];
 	if (workDocument == nil) {
-		[[NSFileManager defaultManager] removeItemAtURL: workURL error: NULL];
+		MADFileSystemRemoveItemAtPath((workURL).path, NULL);
 		if (error) *error = workError ?: MADQLAuthoringError(@"E_INPUT", @"read_failed",
 			@"The input document could not be copied for apply.", @"apply");
 		return NO;
@@ -2479,12 +2481,12 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 
 	// Write the new archive to a sibling temporary, reopen and validate it, then
 	// publish without clobbering an existing destination.
-	NSString *temporaryPath = [[outURL.URLByDeletingLastPathComponent.path stringByAppendingPathComponent:
-		[NSString stringWithFormat: @".mad-apply-%@.mad", [NSUUID UUID].UUIDString]] copy];
-	NSURL *temporaryURL = [NSURL fileURLWithPath: temporaryPath];
+	NSURL *temporaryURL = [MADURLFactory newStagingSiblingURLBesideURL:outURL
+																  purpose:MADStagingSiblingPurposeDocumentApply
+															   identifier:[NSUUID UUID].UUIDString];
 	NSError *archiveError = nil;
 	if (![document writeToURL: temporaryURL reproducible: NO error: &archiveError]) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 		if (error) *error = archiveError ?: MADQLAuthoringError(@"E_OUTPUT", @"write_failed",
 			@"The applied document could not be written.", @"output");
 		return NO;
@@ -2493,13 +2495,13 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 	MADQLDocumentStoredProgram *reopened = verification != nil
 		? [MADQLDocumentPersistence readProgramFromStore: verification.storeContext.store error: &archiveError] : nil;
 	if (reopened == nil) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 		if (error) *error = archiveError ?: MADQLAuthoringError(@"E_OUTPUT", @"readback_failed",
 			@"The applied document failed read-back validation.", @"output");
 		return NO;
 	}
-	NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL options: 0 error: NULL];
-	[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+	NSData *bytes = MADFileSystemReadDataAtPath((temporaryURL).path, NULL);
+	MADFileSystemRemoveItemAtPath((temporaryURL).path, NULL);
 	if (bytes == nil) {
 		if (error) *error = MADQLAuthoringError(@"E_OUTPUT", @"readback_failed",
 			@"The applied document could not be read back.", @"output");
@@ -2508,7 +2510,7 @@ static MADQLBoundStatement * _Nullable MADQLApplyBoundStatementByAdoptingStableN
 	if (!MADQLAuthoringPublishData(bytes, outURL, error)) return NO;
 	return YES;
 	} @finally {
-		[[NSFileManager defaultManager] removeItemAtURL: workURL error: NULL];
+		MADFileSystemRemoveItemAtPath((workURL).path, NULL);
 	}
 }
 

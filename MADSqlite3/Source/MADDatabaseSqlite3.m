@@ -10,6 +10,7 @@
 #import "MADDatabaseSqlite3SourceFile.h"
 #import "MADVerifiedRowAccess.h"
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import "MADQueryCacheDeleteAllFromTable.h"
 #import "MADQueryCacheSyncOff.h"
@@ -1588,7 +1589,7 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 		MADVerifiedRowAccessRunTestInterlock(@"verified_sqlite_open");
 	}
 	NSString *openFilename = verifiedAdmission != nil ? verifiedAdmission.sqliteFilename : pathString;
-	const char *path = openFilename.UTF8String;
+	const char *path = MADFileSystemSQLitePath(openFilename);
 	int openFlags = verifiedAdmission != nil
 		? (SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_URI)
 		: flags;
@@ -3860,7 +3861,7 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 	unsigned long long fileSize = 0;
 	BOOL exists = NO;
 #if defined(_WIN32)
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: path error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(path);
 	if (attributes != nil) {
 		exists = YES;
 		isRegular = [attributes[NSFileType] isEqualToString: NSFileTypeRegular];
@@ -4197,7 +4198,7 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 		![MADPrivateStorage registerActiveDatabaseAtURL: storeURL error: NULL]) {
 		return NO;
 	}
-	if (sqlite3_open_v2(storeURL.fileSystemRepresentation, &database,
+	if (sqlite3_open_v2(MADFileSystemSQLitePath(storePath), &database,
 						SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
 		if (database) sqlite3_close(database);
 		if (storePath.length > 0) [MADPrivateStorage unregisterActiveDatabaseAtURL: storeURL];
@@ -4250,7 +4251,7 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 												error: error
 											   writer: ^BOOL(NSURL *temporaryURL, NSError * __autoreleasing *writerError) {
 		sqlite3 *sourceDatabase = NULL;
-		int openSource = sqlite3_open_v2(sourcePath.UTF8String, &sourceDatabase,
+		int openSource = sqlite3_open_v2(MADFileSystemSQLitePath(sourcePath), &sourceDatabase,
 										 SQLITE_OPEN_READONLY, NULL);
 		if (openSource != SQLITE_OK || sourceDatabase == NULL) {
 			NSString *reason = sourceDatabase != NULL
@@ -4265,7 +4266,7 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 		}
 		sqlite3_busy_timeout(sourceDatabase, 5000);
 		sqlite3 *destinationDatabase = NULL;
-		int openDestination = sqlite3_open_v2(temporaryURL.path.UTF8String, &destinationDatabase,
+		int openDestination = sqlite3_open_v2(MADFileSystemSQLitePath(temporaryURL.path), &destinationDatabase,
 											  SQLITE_OPEN_READWRITE, NULL);
 		if (openDestination != SQLITE_OK || destinationDatabase == NULL) {
 			NSString *reason = destinationDatabase != NULL

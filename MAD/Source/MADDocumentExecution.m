@@ -17,6 +17,8 @@
 
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADTemporaryWorkspace.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/madlog.h>
@@ -694,8 +696,8 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 				NSDictionary<NSString *, id> *committedManifest = nil;
 				BOOL unpublishedDirectory = MADPublicationDirectoryIsUnpublished(cacheDirectory);
 				if (!unpublishedDirectory) {
-					NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
-					NSData *data = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
+					NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:[MADURLFactory publicationManifestFileName]];
+					NSData *data = MADFileSystemReadDataAtPath(manifestURL.path, NULL);
 					id object = nil;
 					if (data != nil) {
 						@try {
@@ -857,18 +859,17 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 		[_preservedStagedIdentifiers containsObject: stagedIdentifier];
 	[_publicationStateLock unlock];
 	if (preserved) return nil;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSError *removeError = nil;
 	NSError *firstFailure = nil;
-	if (rowDatabaseURL != nil && [fileManager fileExistsAtPath: rowDatabaseURL.path]) {
-		if (![fileManager removeItemAtURL: rowDatabaseURL error: &removeError]) {
+	if (rowDatabaseURL != nil && MADFileSystemPathExists(rowDatabaseURL.path, NULL)) {
+		if (!MADFileSystemRemoveItemAtPath(rowDatabaseURL.path, &removeError)) {
 			os_log_error(GetMadLog(), "Failed to remove the staged row file %@: %@",
 						 rowDatabaseURL.lastPathComponent, removeError.localizedDescription);
 			firstFailure = removeError;
 		}
 	}
-	if (columnMapURL != nil && [fileManager fileExistsAtPath: columnMapURL.path]) {
-		if (![fileManager removeItemAtURL: columnMapURL error: &removeError]) {
+	if (columnMapURL != nil && MADFileSystemPathExists(columnMapURL.path, NULL)) {
+		if (!MADFileSystemRemoveItemAtPath(columnMapURL.path, &removeError)) {
 			os_log_error(GetMadLog(), "Failed to remove the staged column map %@: %@",
 						 columnMapURL.lastPathComponent, removeError.localizedDescription);
 			if (firstFailure == nil) firstFailure = removeError;
@@ -999,8 +1000,7 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	if (manifest == nil) {
 		NSURL *dir = result.columnMapURL.URLByDeletingLastPathComponent;
 		if (dir != nil) {
-			NSData *data = [NSData dataWithContentsOfURL:[dir URLByAppendingPathComponent:@"generation.json"]
-												 options:0 error:NULL];
+			NSData *data = MADFileSystemReadDataAtPath([dir URLByAppendingPathComponent:[MADURLFactory publicationManifestFileName]].path, NULL);
 			id object = nil;
 			if (data != nil) {
 				@try { object = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]; }
@@ -1037,14 +1037,13 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 			message:NSLocalizedString(@"The report is no longer available.", @"Publication read failure when the owning document has been released.")];
 		return MADDocumentPublicationLoadStateInvalid;
 	}
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *cacheDirectory = self.cacheDirectory;
 	// A pure cache-root lookup can point at a leaf that has never been created
 	// (a clean first use).  That is a missing result, not an invalid cache and
 	// not an error: only an existing namespace is privacy-validated before a
 	// read, and refresh prepares it before the first publication.
 	BOOL directoryExists = cacheDirectory != nil && cacheDirectory.path.length > 0 &&
-		[fileManager fileExistsAtPath:cacheDirectory.path];
+		MADFileSystemPathExists(cacheDirectory.path, NULL);
 	if (directoryExists) {
 		NSError *privacyError = nil;
 		if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
@@ -1056,7 +1055,7 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 			return MADDocumentPublicationLoadStateInvalid;
 		}
 	}
-	NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
+	NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:[MADURLFactory publicationManifestFileName]];
 	__block NSError *loadError = nil;
 	__block MADDocumentPublicationLoadState outcome = MADDocumentPublicationLoadStateMissing;
 	__block NSDictionary<NSString *, id> *selectedManifest = nil;
@@ -1068,10 +1067,10 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	if (!directoryExists) {
 		outcome = MADDocumentPublicationLoadStateMissing;
 	} else {
-		BOOL markerExists = [fileManager fileExistsAtPath:
-			[cacheDirectory URLByAppendingPathComponent:@"publication-format.json"].path];
-		BOOL hasAnyPublicationFile = [fileManager fileExistsAtPath:manifestURL.path] || markerExists ||
-			[fileManager fileExistsAtPath:[self urlDataTableCache].path];
+		BOOL markerExists = MADFileSystemPathExists(
+			[cacheDirectory URLByAppendingPathComponent:[MADURLFactory publicationFormatFileName]].path, NULL);
+		BOOL hasAnyPublicationFile = MADFileSystemPathExists(manifestURL.path, NULL) || markerExists ||
+			MADFileSystemPathExists([self urlDataTableCache].path, NULL);
 		if (!hasAnyPublicationFile) {
 			outcome = MADDocumentPublicationLoadStateMissing;
 		} else {
@@ -1085,7 +1084,7 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 					// A pre-receipt stable map is an obsolete cache format for
 					// UIKit.  Distinguish it from a genuinely missing result.
 					NSURL *stable = [self urlDataTableCache];
-					if (stable != nil && [fileManager fileExistsAtPath:stable.path]) {
+					if (stable != nil && MADFileSystemPathExists(stable.path, NULL)) {
 						outcome = MADDocumentPublicationLoadStateLegacy;
 						loadError = [self friendlyLoadErrorForState:MADDocumentPublicationLoadStateLegacy underlying:receiptError];
 					} else {
@@ -1274,9 +1273,9 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 		if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
 											   createIfMissing: NO
 														 error: &sessionPrivacyError] ||
-			(mapURL != nil && ![[NSFileManager defaultManager] fileExistsAtPath: mapURL.path]) ||
+			(mapURL != nil && !MADFileSystemPathExists(mapURL.path, NULL)) ||
 			(mapURL != nil && ![MADPrivateStorage prepareManagedFileAtURL: mapURL createIfMissing: NO error: &sessionPrivacyError]) ||
-			(rowURL != nil && ![[NSFileManager defaultManager] fileExistsAtPath: rowURL.path]) ||
+			(rowURL != nil && !MADFileSystemPathExists(rowURL.path, NULL)) ||
 			(rowURL != nil && ![MADPrivateStorage prepareManagedFileAtURL: rowURL createIfMissing: NO error: &sessionPrivacyError])) {
 			if (error) {
 				*error = sessionPrivacyError ?: [self executionErrorWithCode:MADDocumentExecutionErrorNotVerified
@@ -1290,14 +1289,13 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 			}
 			return NO;
 		}
-		NSFileManager *fm = [NSFileManager defaultManager];
-		NSData *mapData = mapURL != nil ? [NSData dataWithContentsOfURL:mapURL options:0 error:NULL] : nil;
+		NSData *mapData = mapURL != nil ? MADFileSystemReadDataAtPath(mapURL.path, NULL) : nil;
 		id plist = mapData != nil
 			? [NSPropertyListSerialization propertyListWithData:mapData options:NSPropertyListImmutable format:NULL error:NULL]
 			: nil;
 		NSString *rowName = [plist isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)plist)[@"urlFastCache"] : nil;
-		BOOL intact = rowURL != nil && [fm fileExistsAtPath:rowURL.path] &&
-			mapURL != nil && [fm fileExistsAtPath:mapURL.path] &&
+		BOOL intact = rowURL != nil && MADFileSystemPathExists(rowURL.path, NULL) &&
+			mapURL != nil && MADFileSystemPathExists(mapURL.path, NULL) &&
 			[plist isKindOfClass:[NSDictionary class]] &&
 			[rowName isEqualToString:rowURL.lastPathComponent];
 		if (!intact) {
@@ -1426,13 +1424,13 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 	__block NSError *restampError = nil;
 	__block NSDictionary *validatedManifest = nil;
 	BOOL ok = MADPublicationWithLock(cacheDirectory, -1, &restampError, ^BOOL(NSError **blockError) {
-		NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
+		NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:[MADURLFactory publicationManifestFileName]];
 		NSError *manifestPrivacyError = nil;
 		if (![MADPrivateStorage prepareManagedFileAtURL:manifestURL createIfMissing:NO error:&manifestPrivacyError]) {
 			if (blockError) *blockError = manifestPrivacyError;
 			return NO;
 		}
-		NSData *data = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
+		NSData *data = MADFileSystemReadDataAtPath(manifestURL.path, NULL);
 		NSDictionary *object = nil;
 		NSError *parseError = nil;
 		if (!MADPublicationParseLegacyReceiptDataForRestamp(data, &object, &parseError)) {

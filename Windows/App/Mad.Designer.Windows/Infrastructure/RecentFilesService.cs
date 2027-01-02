@@ -14,9 +14,7 @@ public sealed class RecentFilesService
 
     public RecentFilesService(string? filePath = null)
     {
-        _path = filePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "MAD", "recent.json");
+        _path = filePath ?? MadStoragePaths.RecentFilesFile();
     }
 
     public IReadOnlyList<string> Get()

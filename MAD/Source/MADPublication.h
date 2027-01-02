@@ -170,6 +170,12 @@ FOUNDATION_EXPORT BOOL MADPublicationSyncParentDirectory(NSString *path);
 /// names are left untouched).
 FOUNDATION_EXPORT NSString *MADPublicationNewExportStagingFileName(void);
 
+/// Reserves an empty, uniquely named export staging sibling in `directory`
+/// with exclusive creation and retry on collision, after reclaiming stale
+/// staging files owned by dead processes.  Returns nil when no staging file
+/// can be created.
+FOUNDATION_EXPORT NSURL * _Nullable MADPublicationReserveExportStagingURLInDirectory(NSURL * _Nullable directory);
+
 /// Removes stale `.mad-export-*-<pid>-<startToken>.part` files in `directory`
 /// owned by a dead or reused process.  Foreign files and legacy untagged
 /// staging names are preserved.

@@ -9,6 +9,8 @@
 #import "MADOperationRefreshInitialize.h"
 #import "MADOperationRefreshInitalizeMainDataTable.h"
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MADAPI/MADDatabaseConnectionsPropertiesURLProtocol.h>
@@ -127,8 +129,7 @@ static void MADApplyTransportToConnection(id<MADDocumentDataProtocol> document,
 				   [document.database.databaseConnection conformsToProtocol:@protocol(MADDatabaseConnectionsPropertiesURL)]) {
 			NSURL *curUrl = ((id <MADDatabaseConnectionsPropertiesURL>)document.database.databaseConnection).databaseUrl;
 			NSString *curPath = curUrl.path;
-			NSFileManager *fm = [NSFileManager defaultManager];
-			BOOL existsNonEmpty = (curPath.length > 0 && [fm fileExistsAtPath:curPath] && [[fm attributesOfItemAtPath:curPath error:nil] fileSize] > 0);
+			BOOL existsNonEmpty = (curPath.length > 0 && MADFileSystemPathExists(curPath, NULL) && [MADFileSystemAttributesAtPath(curPath) fileSize] > 0);
 			if (!existsNonEmpty) {
 				RptqDatabaseCredentals *rptqUser = rptqQuery.inDatabase.ownedByUser;
 				NSURL *docURL = [document respondsToSelector:@selector(fileURL)] ? [(id)document fileURL] : nil;

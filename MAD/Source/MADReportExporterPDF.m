@@ -15,6 +15,8 @@
 #endif
 
 #import "MADReportExporterPDF.h"
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import "MADVerifiedResultDelivery.h"
 #import "MADVerifiedRenderingInternal.h"
 
@@ -139,24 +141,20 @@ static void MADReportExporterPinPDFMetadata(NSURL *url) {
 }
 
 static NSURL *MADReportExporterPDFStagingURL(NSURL *destinationURL) {
-	NSFileManager *manager = [NSFileManager defaultManager];
-	NSString *parent = destinationURL.path.stringByDeletingLastPathComponent;
-	if (parent.length == 0) return nil;
+	if (destinationURL.path.stringByDeletingLastPathComponent.length == 0) return nil;
 	for (int attempt = 0; attempt < 32; attempt++) {
-		NSString *name = [NSString stringWithFormat: @".mad-pdf-%@.part",
-			NSUUID.UUID.UUIDString.lowercaseString];
-		NSURL *candidate = [NSURL fileURLWithPath:
-			[parent stringByAppendingPathComponent: name] isDirectory: NO];
-		if (![manager fileExistsAtPath: candidate.path]) return candidate;
+		NSURL *candidate = [MADURLFactory newStagingSiblingURLBesideURL:destinationURL
+																 purpose:MADStagingSiblingPurposePDFExport
+															  identifier:NSUUID.UUID.UUIDString.lowercaseString];
+		if (candidate != nil && !MADFileSystemPathExists(candidate.path, NULL)) return candidate;
 	}
 	return nil;
 }
 
 static BOOL MADReportExporterPDFIsCompleteFile(NSURL *url) {
-	NSFileManager *manager = [NSFileManager defaultManager];
 	BOOL isDirectory = NO;
-	if (![manager fileExistsAtPath: url.path isDirectory: &isDirectory] || isDirectory) return NO;
-	NSDictionary *attributes = [manager attributesOfItemAtPath: url.path error: NULL];
+	if (!MADFileSystemPathExists(url.path, &isDirectory) || isDirectory) return NO;
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(url.path);
 	long long size = [attributes[NSFileSize] longLongValue];
 	if (size <= 0) return NO;
 	NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath: url.path];
@@ -194,7 +192,7 @@ static BOOL MADReportExporterPDFReplaceFile(NSURL *stagingURL, NSURL *destinatio
 		return YES;
 	}
 	int code = errno;
-	[[NSFileManager defaultManager] removeItemAtURL: stagingURL error: NULL];
+	MADFileSystemRemoveItemAtPath(stagingURL.path, NULL);
 	if (error != NULL) {
 		*error = [NSError errorWithDomain: @"MADReportExport"
 									 code: 5

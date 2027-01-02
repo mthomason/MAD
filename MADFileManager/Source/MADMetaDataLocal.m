@@ -7,6 +7,7 @@
 //
 
 #import "MADMetaDataLocal.h"
+#import <MADFoundation/MADFileSystemPath.h>
 #import <Foundation/NSURL.h>
 #import <Foundation/NSString.h>
 #import <Foundation/NSValue.h>
@@ -33,8 +34,7 @@
 		if ((path = url.path)) {
 			NSDictionary *attributes;
 			NSError *__autoreleasing error = nil;
-			attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: path
-																		  error: &error];
+			attributes = MADFileSystemAttributesAtPathWithError(path, &error);
 			_attributes = attributes;
 		}
 		

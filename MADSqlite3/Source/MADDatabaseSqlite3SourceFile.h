@@ -22,6 +22,9 @@
 #define MADSqlite3_MADDatabaseSqlite3SourceFile_h
 
 #import <Foundation/Foundation.h>
+#if defined(_WIN32)
+#import <MADFoundation/MADFileSystemPath.h>
+#endif
 
 #include <errno.h>
 #include <limits.h>
@@ -80,23 +83,8 @@ static inline MADSQLiteSourceFileState MADSQLiteInspectSourceFile(NSString * _Nu
 	unsigned long long byteLength = 0;
 
 #if defined(_WIN32)
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) {
-		if (outFailureDetail != NULL) *outFailureDetail = @"the path is not valid UTF-8";
-		return MADSQLiteSourceFileStateInaccessible;
-	}
-	int wideCount = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (wideCount <= 0) {
-		if (outFailureDetail != NULL) *outFailureDetail = @"the path could not be converted for inspection";
-		return MADSQLiteSourceFileStateInaccessible;
-	}
-	wchar_t *wide = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)wideCount);
+	wchar_t *wide = MADWinLongPathCopy(path);
 	if (wide == NULL) {
-		if (outFailureDetail != NULL) *outFailureDetail = @"inspection buffer allocation failed";
-		return MADSQLiteSourceFileStateInaccessible;
-	}
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, wideCount) <= 0) {
-		free(wide);
 		if (outFailureDetail != NULL) *outFailureDetail = @"the path could not be converted for inspection";
 		return MADSQLiteSourceFileStateInaccessible;
 	}

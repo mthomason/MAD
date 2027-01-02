@@ -7,6 +7,7 @@
 //
 
 #import "MADMetaData.h"
+#import <MADFoundation/MADFileSystemPath.h>
 #import <Foundation/NSURL.h>
 #import <Foundation/NSArray.h>
 #import <Foundation/NSFileManager.h>
@@ -126,8 +127,7 @@ NSException *exceptionNotImplemented(SEL thwoingSelector) {
 	NSString *path;
 	if ((path = self.URL.path)) {
 		NSError *error = nil;
-		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: path
-																					error: &error];
+		NSDictionary *attributes = MADFileSystemAttributesAtPathWithError(path, &error);
 		NSNumber *fsfn = attributes[NSFileSystemFileNumber];
 		return fsfn.unsignedLongLongValue;
 	} else {
@@ -139,8 +139,7 @@ NSException *exceptionNotImplemented(SEL thwoingSelector) {
 	NSString *path;
 	if ((path = self.URL.path)) {
 		NSError *error = nil;
-		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: path
-																					error: &error];
+		NSDictionary *attributes = MADFileSystemAttributesAtPathWithError(path, &error);
 		NSNumber *fsf = attributes[NSFileSystemNumber];
 		return fsf.unsignedLongLongValue;
 	} else {
@@ -155,7 +154,7 @@ NSException *exceptionNotImplemented(SEL thwoingSelector) {
 	// index, the Windows equivalent of an inode.
 	NSString *path = self.URL.path;
 	if (path.length == 0) return 0;
-	wchar_t *wide = MADCompatPathCopyWideUTF8(path.UTF8String);
+	wchar_t *wide = MADWinLongPathCopy(path);
 	if (wide == NULL) return 0;
 	HANDLE handle = CreateFileW(wide, FILE_READ_ATTRIBUTES,
 								FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,

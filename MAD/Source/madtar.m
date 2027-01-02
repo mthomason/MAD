@@ -22,6 +22,7 @@
 #import <sys/stat.h>
 
 #import <MADFoundation/madlog.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <Foundation/Foundation.h>
 #if defined(_WIN32)
@@ -225,25 +226,10 @@ static void MADArchiveSetReasonErrno(char **outReason, NSString *prefix, int err
 	MADArchiveSetReason(outReason, reason);
 }
 
-#if defined(_WIN32)
-static wchar_t *MADArchiveWidePath(const char *utf8) {
-	if (utf8 == NULL) return NULL;
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) return NULL;
-	wchar_t *wide = calloc((size_t)length, sizeof(wchar_t));
-	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length) <= 0) {
-		free(wide);
-		return NULL;
-	}
-	return wide;
-}
-#endif
-
 static int MADArchiveOpenReadRaw(const char *path) {
 	if (path == NULL || path[0] == '\0') return -1;
 #if defined(_WIN32)
-	wchar_t *wide = MADArchiveWidePath(path);
+	wchar_t *wide = MADWinLongPathCopyUTF8(path);
 	if (wide == NULL) { errno = EINVAL; return -1; }
 	int fd = _wopen(wide, _O_RDONLY | _O_BINARY);
 	free(wide);
@@ -258,7 +244,7 @@ static int MADArchiveOpenReadRaw(const char *path) {
 static int MADArchiveOpenNewRaw(const char *path, mode_t mode) {
 	if (path == NULL || path[0] == '\0') return -1;
 #if defined(_WIN32)
-	wchar_t *wide = MADArchiveWidePath(path);
+	wchar_t *wide = MADWinLongPathCopyUTF8(path);
 	if (wide == NULL) { errno = EINVAL; return -1; }
 	int fd = _wopen(wide, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
 	free(wide);
@@ -323,7 +309,7 @@ static int MADArchiveFsyncFd(int fd) {
 
 static int MADArchiveUnlinkRaw(const char *path) {
 #if defined(_WIN32)
-	wchar_t *wide = MADArchiveWidePath(path);
+	wchar_t *wide = MADWinLongPathCopyUTF8(path);
 	if (wide == NULL) return -1;
 	int result = _wunlink(wide);
 	free(wide);
@@ -356,8 +342,8 @@ static NSDate *MADArchiveEntryDate(struct archive_entry *entry) {
 	return [NSDate dateWithTimeIntervalSince1970: seconds];
 }
 
-static BOOL MADArchivePathIsSymlink(NSFileManager *manager, NSString *path) {
-	NSDictionary *attributes = [manager attributesOfItemAtPath: path error: NULL];
+static BOOL MADArchivePathIsSymlink(NSFileManager * __unused manager, NSString *path) {
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(path);
 	return attributes != nil &&
 		[attributes[NSFileType] isEqualToString: NSFileTypeSymbolicLink];
 }
@@ -374,10 +360,7 @@ static BOOL MADArchiveCreatePrivateDirectory(NSString *path, NSError **error) {
 	}
 	return YES;
 #else
-	if (![[NSFileManager defaultManager] createDirectoryAtPath: path
-									withIntermediateDirectories: NO
-													 attributes: @{ NSFilePosixPermissions: @0700 }
-														  error: error]) {
+	if (!MADFileSystemCreateDirectoryAtPath(path, NO, @{ NSFilePosixPermissions: @0700 }, error)) {
 		return NO;
 	}
 	if (chmod(path.fileSystemRepresentation, 0700) != 0) {
@@ -412,7 +395,6 @@ static BOOL MADArchiveProtectExtractedFile(NSString *path, int descriptor) {
 static BOOL MADArchiveCreateDirectoriesBelow(NSString *stopAt, NSString *path,
 											 NSMutableArray<NSString *> *createdDirectories,
 											 NSString **outReason) {
-	NSFileManager *manager = [NSFileManager defaultManager];
 	if (path.length == 0) return YES;
 	if ([path isEqualToString: stopAt]) return YES;
 	if (![path hasPrefix: stopAt]) {
@@ -426,7 +408,7 @@ static BOOL MADArchiveCreateDirectoriesBelow(NSString *stopAt, NSString *path,
 	for (NSString *component in [relative componentsSeparatedByString: @"/"]) {
 		if (component.length == 0) continue;
 		cursor = [cursor stringByAppendingPathComponent: component];
-		NSDictionary *attributes = [manager attributesOfItemAtPath: cursor error: NULL];
+		NSDictionary *attributes = MADFileSystemAttributesAtPath(cursor);
 		if (attributes != nil) {
 			NSString *type = attributes[NSFileType];
 			if ([type isEqualToString: NSFileTypeSymbolicLink]) {
@@ -457,9 +439,8 @@ static BOOL MADArchiveCreateDirectoriesBelow(NSString *stopAt, NSString *path,
 /// macOS) are followed, as the filesystem expects.
 static BOOL MADArchiveEnsurePath(NSString *path, NSMutableArray<NSString *> *createdDirectories,
 								 NSString **outReason) {
-	NSFileManager *manager = [NSFileManager defaultManager];
 	BOOL isDirectory = NO;
-	if ([manager fileExistsAtPath: path isDirectory: &isDirectory]) {
+	if (MADFileSystemPathExists(path, &isDirectory)) {
 		if (!isDirectory) {
 			if (outReason) *outReason = [NSString stringWithFormat: @"The extraction root is not a directory: %@", path];
 			return NO;
@@ -468,7 +449,7 @@ static BOOL MADArchiveEnsurePath(NSString *path, NSMutableArray<NSString *> *cre
 	}
 	NSMutableArray<NSString *> *missing = [NSMutableArray array];
 	NSString *cursor = path;
-	while (cursor.length > 1 && ![manager fileExistsAtPath: cursor]) {
+	while (cursor.length > 1 && !MADFileSystemPathExists(cursor, NULL)) {
 		[missing insertObject: cursor atIndex: 0];
 		NSString *parent = [cursor stringByDeletingLastPathComponent];
 		if (parent.length == 0 || [parent isEqualToString: cursor]) break;
@@ -480,7 +461,7 @@ static BOOL MADArchiveEnsurePath(NSString *path, NSMutableArray<NSString *> *cre
 			if (outReason) *outReason = [NSString stringWithFormat: @"Cannot create %@: %@",
 				directory, error.localizedDescription ?: @"directory creation failed"];
 			for (NSString *createdPath in [createdDirectories reverseObjectEnumerator]) {
-				[manager removeItemAtPath: createdPath error: NULL];
+				MADFileSystemRemoveItemAtPath(createdPath, NULL);
 			}
 			[createdDirectories removeAllObjects];
 			return NO;
@@ -574,7 +555,7 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 	}
 	validationSourcePath = validationSourcePath.stringByStandardizingPath;
 	BOOL sourceIsDirectory = NO;
-	if (![manager fileExistsAtPath: validationSourcePath isDirectory: &sourceIsDirectory] || sourceIsDirectory) {
+	if (!MADFileSystemPathExists(validationSourcePath, &sourceIsDirectory) || sourceIsDirectory) {
 		MADArchiveSetReason(outReason, [NSString stringWithFormat:
 			@"The archive '%@' is missing or is not a regular file.", sourcePath.lastPathComponent]);
 		return ARCHIVE_FAILED;
@@ -613,7 +594,7 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 	NSMutableArray<NSDictionary *> *directoryAttributes = [NSMutableArray array];
 	NSMutableSet<NSString *> *seenMembers = [NSMutableSet set];
 	NSString *failureReason = nil;
-	BOOL rootExisted = [manager fileExistsAtPath: rootPath isDirectory: NULL];
+	BOOL rootExisted = MADFileSystemPathExists(rootPath, NULL);
 	BOOL rootCreated = NO;
 	int result = ARCHIVE_FAILED;
 
@@ -630,7 +611,7 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 				rootPath, rootError.localizedDescription ?: @"unknown error"]);
 			MADArchiveCloseFd(sourceFd);
 			for (NSString *directory in [createdAncestors reverseObjectEnumerator]) {
-				[manager removeItemAtPath: directory error: NULL];
+				MADFileSystemRemoveItemAtPath(directory, NULL);
 			}
 			return ARCHIVE_FAILED;
 		}
@@ -643,9 +624,9 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 		MADArchiveSetReason(outReason, [NSString stringWithFormat: @"Cannot restrict the extraction root %@: %s",
 			rootPath, strerror(errno)]);
 		MADArchiveCloseFd(sourceFd);
-		if (rootCreated) [manager removeItemAtPath: rootPath error: NULL];
+		if (rootCreated) MADFileSystemRemoveItemAtPath(rootPath, NULL);
 		for (NSString *directory in [createdAncestors reverseObjectEnumerator]) {
-			[manager removeItemAtPath: directory error: NULL];
+			MADFileSystemRemoveItemAtPath(directory, NULL);
 		}
 		return ARCHIVE_FAILED;
 	}
@@ -658,9 +639,9 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 	if (state.buffer == NULL) {
 		MADArchiveSetReason(outReason, @"Memory for archive extraction could not be allocated.");
 		MADArchiveCloseFd(sourceFd);
-		if (rootCreated) [manager removeItemAtPath: rootPath error: NULL];
+		if (rootCreated) MADFileSystemRemoveItemAtPath(rootPath, NULL);
 		for (NSString *directory in [createdAncestors reverseObjectEnumerator]) {
-			[manager removeItemAtPath: directory error: NULL];
+			MADFileSystemRemoveItemAtPath(directory, NULL);
 		}
 		return ARCHIVE_FAILED;
 	}
@@ -675,9 +656,9 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 		archive_read_free(sourceArchive);
 		free(state.buffer);
 		MADArchiveCloseFd(sourceFd);
-		if (rootCreated) [manager removeItemAtPath: rootPath error: NULL];
+		if (rootCreated) MADFileSystemRemoveItemAtPath(rootPath, NULL);
 		for (NSString *directory in [createdAncestors reverseObjectEnumerator]) {
-			[manager removeItemAtPath: directory error: NULL];
+			MADFileSystemRemoveItemAtPath(directory, NULL);
 		}
 		return ARCHIVE_FAILED;
 	}
@@ -743,7 +724,7 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 			break;
 		}
 
-		NSDictionary *existing = [manager attributesOfItemAtPath: targetPath error: NULL];
+		NSDictionary *existing = MADFileSystemAttributesAtPath(targetPath);
 		BOOL createdByExtraction = (existing == nil) || [createdDirectories containsObject: targetPath];
 		if (S_ISDIR(fileType)) {
 			if (existing != nil) {
@@ -810,9 +791,9 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 			if (!wrote) break;
 			// Keep the owner-private 0600 mode regardless of the archive member
 			// mode; only the modification date comes from the entry.
-			[manager setAttributes: @{
+			MADFileSystemSetAttributesAtPath(targetPath, @{
 				NSFileModificationDate: MADArchiveEntryDate(entry),
-			} ofItemAtPath: targetPath error: NULL];
+			}, NULL);
 		}
 	}
 
@@ -829,9 +810,9 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 		}];
 		for (NSDictionary *attributes in sortedDirectories) {
 			// Directories stay owner-private 0700 regardless of the archive mode.
-			[manager setAttributes: @{
+			MADFileSystemSetAttributesAtPath(attributes[@"path"], @{
 				NSFileModificationDate: attributes[@"date"],
-			} ofItemAtPath: attributes[@"path"] error: NULL];
+			}, NULL);
 		}
 		result = ARCHIVE_OK;
 	} else {
@@ -841,16 +822,16 @@ static int MADArchiveExtractRootBody(const char *sourceC, const char *rootC,
 		os_log_error(OS_LOG_DEFAULT, "Archive extraction failed: %s", failureReason.UTF8String);
 		MADArchiveSetReason(outReason, failureReason);
 		for (NSString *file in [createdFiles reverseObjectEnumerator]) {
-			[manager removeItemAtPath: file error: NULL];
+			MADFileSystemRemoveItemAtPath(file, NULL);
 		}
 		for (NSString *directory in [createdDirectories reverseObjectEnumerator]) {
-			[manager removeItemAtPath: directory error: NULL];
+			MADFileSystemRemoveItemAtPath(directory, NULL);
 		}
 		if (rootCreated) {
-			[manager removeItemAtPath: rootPath error: NULL];
+			MADFileSystemRemoveItemAtPath(rootPath, NULL);
 		}
 		for (NSString *directory in [createdAncestors reverseObjectEnumerator]) {
-			[manager removeItemAtPath: directory error: NULL];
+			MADFileSystemRemoveItemAtPath(directory, NULL);
 		}
 	}
 
@@ -929,7 +910,7 @@ static int MADArchiveWriteArchiveFile(const char *archiveC, const char *bodyC,
 	}
 	mode_t mode = 0644;
 #if defined(_WIN32)
-	wchar_t *existingWide = MADArchiveWidePath(archiveC);
+	wchar_t *existingWide = MADWinLongPathCopyUTF8(archiveC);
 	if (existingWide != NULL) {
 		DWORD existingAttributes = GetFileAttributesW(existingWide);
 		free(existingWide);
@@ -1016,8 +997,8 @@ static int MADArchiveWriteArchiveFile(const char *archiveC, const char *bodyC,
 		return ARCHIVE_FAILED;
 	}
 #if defined(_WIN32)
-	wchar_t *wideStage = MADArchiveWidePath(stageC);
-	wchar_t *wideArchive = MADArchiveWidePath(archiveC);
+	wchar_t *wideStage = MADWinLongPathCopyUTF8(stageC);
+	wchar_t *wideArchive = MADWinLongPathCopyUTF8(archiveC);
 	BOOL replaced = wideStage != NULL && wideArchive != NULL &&
 		MoveFileExW(wideStage, wideArchive, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 	free(wideStage);
@@ -1127,7 +1108,7 @@ int mad_archive_write_file(struct archive *archive, const char *filename, const 
 	NSString *entryPath = relativePath ? [NSString stringWithUTF8String: relativePath] : nil;
 	if (filePath == nil || entryPath == nil) return -1;
 	entryPath = [entryPath stringByReplacingOccurrencesOfString: @"\\" withString: @"/"];
-	wchar_t *wideName = MADArchiveWidePath(filename);
+	wchar_t *wideName = MADWinLongPathCopyUTF8(filename);
 	if (wideName == NULL) return -1;
 	DWORD fileAttributes = GetFileAttributesW(wideName);
 	free(wideName);
@@ -1136,7 +1117,7 @@ int mad_archive_write_file(struct archive *archive, const char *filename, const 
 		os_log_error(OS_LOG_DEFAULT, "Unsupported or missing member for %s.", filename);
 		return -1;
 	}
-	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: filePath error: NULL];
+	NSDictionary *attributes = MADFileSystemAttributesAtPath(filePath);
 	if (attributes == nil) {
 		os_log_error(OS_LOG_DEFAULT, "Failed to get file status for %s.", filename);
 		return -1;

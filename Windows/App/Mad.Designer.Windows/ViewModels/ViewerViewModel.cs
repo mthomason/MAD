@@ -743,7 +743,7 @@ public sealed class ViewerViewModel : ObservableObject
             // Stage beside the target for every format.  The engine writes PDF bytes
             // itself; the text formats are written here.  The destination is untouched
             // until the complete staged file is moved into place.
-            stagedPath = $"{outPath}.{Guid.NewGuid():N}.part";
+            stagedPath = MadStoragePaths.StagingSiblingPath(outPath);
             long bytes = 0;
             if (format.Format == "pdf")
             {
@@ -826,7 +826,7 @@ public sealed class ViewerViewModel : ObservableObject
         {
             return; // the user cancelled the save dialog
         }
-        path ??= Path.Combine(Path.GetTempPath(), $"mad-export-{Guid.NewGuid():N}.{format.Extension}");
+        path ??= MadStoragePaths.NewTemporaryExportPath(format.Extension);
         await ExportCoreAsync(path, identity.Value);
     }
 

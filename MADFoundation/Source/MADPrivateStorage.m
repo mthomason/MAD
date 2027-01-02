@@ -10,6 +10,7 @@
 #endif
 
 #import "MADPrivateStorage.h"
+#import "MADFileSystemPath.h"
 #import "MADURLFactory.h"
 
 #import <Foundation/NSArray.h>
@@ -22,6 +23,9 @@
 #import <Foundation/NSURL.h>
 #import <Foundation/NSUUID.h>
 
+#if defined(_WIN32)
+#include <wctype.h>
+#endif
 #include <errno.h>
 #include <limits.h>
 #include <stdint.h>
@@ -160,36 +164,9 @@ static BOOL MADPrivatePathIsProtectedContainer(NSString *path) {
 	if (standard.pathComponents.count <= 1) return YES;
 #endif
 	NSMutableArray<NSString *> *protected = [NSMutableArray array];
-	MADPrivateAddProtectedPath(protected, NSHomeDirectory());
-	MADPrivateAddProtectedPath(protected, [MADURLFactory newURLLocalTemporaryDirectory].path);
-	MADPrivateAddProtectedPath(protected, [MADURLFactory newURLForLocalCacheDirectory].path);
-	MADPrivateAddProtectedPath(protected, [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject]);
-	MADPrivateAddProtectedPath(protected, [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject]);
-	MADPrivateAddProtectedPath(protected, [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject]);
-	MADPrivateAddProtectedPath(protected, @"/tmp");
-	MADPrivateAddProtectedPath(protected, @"/private/tmp");
-	MADPrivateAddProtectedPath(protected, @"/var/tmp");
-	MADPrivateAddProtectedPath(protected, @"/private/var/tmp");
-	MADPrivateAddProtectedPath(protected, @"/Users");
-	MADPrivateAddProtectedPath(protected, @"/Volumes");
-	MADPrivateAddProtectedPath(protected, @"/System");
-	MADPrivateAddProtectedPath(protected, @"/Library");
-	MADPrivateAddProtectedPath(protected, @"/Applications");
-#if defined(_WIN32)
-	const char *envNames[] = { "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
-		"SystemRoot", "ProgramData", "SystemDrive" };
-	for (size_t i = 0; i < sizeof(envNames) / sizeof(envNames[0]); i++) {
-		char *value = NULL;
-		size_t valueLength = 0;
-		if (_dupenv_s(&value, &valueLength, envNames[i]) == 0 && value != NULL) {
-			if (*value != '\0') {
-				MADPrivateAddProtectedPath(protected, [NSString stringWithUTF8String: value]);
-			}
-			free(value);
-		}
+	for (NSString *container in [MADURLFactory protectedSystemContainerPaths]) {
+		MADPrivateAddProtectedPath(protected, container);
 	}
-	MADPrivateAddProtectedPath(protected, [NSHomeDirectory() stringByAppendingPathComponent: @"Library"]);
-#endif
 	return [protected containsObject: standard];
 }
 
@@ -207,20 +184,22 @@ static BOOL MADPrivateNameHasSuffix(NSString *name, NSArray<NSString *> *suffixe
 /// and then accepted (owner policy for BUG-083 correction).
 static BOOL MADPrivateIsManagedArtifactName(NSString *name) {
 	if (name.length == 0) return NO;
-	if ([name isEqualToString: @"generation.json"] ||
-		[name isEqualToString: @"publication-format.json"] ||
-		[name isEqualToString: @".publication.lock"]) return YES;
-	if ([name hasPrefix: @".mad-serve-pin-"] || [name hasPrefix: @".mad-stage-"] ||
-		[name hasPrefix: @".mad-stable-"] || [name hasPrefix: @".mad-promote-"] ||
-		[name hasPrefix: @".mad-private-"]) return YES;
-	if (MADPrivateNameHasSuffix(name, @[ @".maddb", @".mdcache", @".madac",
-			@".telemetry.json", @".maddb-journal", @".maddb-wal", @".maddb-shm" ])) return YES;
-	if ([name isEqualToString: @"rows.sqlite3"] || [name isEqualToString: @"store.sqlite"]) return YES;
+	if ([name isEqualToString: [MADURLFactory publicationManifestFileName]] ||
+		[name isEqualToString: [MADURLFactory publicationFormatFileName]] ||
+		[name isEqualToString: [MADURLFactory publicationLockFileName]]) return YES;
+	if ([name hasPrefix: [MADURLFactory publicationPinPrefix]] ||
+		[name hasPrefix: [MADURLFactory publicationStageLeasePrefix]] ||
+		[name hasPrefix: [MADURLFactory publicationStableStagingPrefix]] ||
+		[name hasPrefix: [MADURLFactory publicationPromotePrefix]] ||
+		[name hasPrefix: [MADURLFactory privateStorageStagingFilePrefix]]) return YES;
+	if (MADPrivateNameHasSuffix(name, [MADURLFactory managedArtifactFileNameSuffixes])) return YES;
+	if ([name isEqualToString: [MADURLFactory temporaryWorkspaceDatabaseFileName]] ||
+		[name isEqualToString: [MADURLFactory portableStoreFileName]]) return YES;
 	return NO;
 }
 
 static BOOL MADPrivateIsManagedSubdirectoryName(NSString *name) {
-	return [name isEqualToString: @"mac-designer"];
+	return [name isEqualToString: [MADURLFactory macDesignerCacheSubdirectoryName]];
 }
 
 /// Recognised MAD-managed result namespace names.  This is only one part of
@@ -230,7 +209,8 @@ static BOOL MADPrivateIsManagedSubdirectoryName(NSString *name) {
 /// roots; an unrecognised existing directory is never modified.
 static BOOL MADPrivateIsRecognizedManagedDirectoryName(NSString *name) {
 	if (name.length == 0) return NO;
-	if ([name isEqualToString: @"mac-designer"] || [name isEqualToString: @"Cache"]) return YES;
+	if ([name isEqualToString: [MADURLFactory macDesignerCacheSubdirectoryName]] ||
+		[name isEqualToString: @"Cache"]) return YES;
 	if ([name hasPrefix: @"mad-"] && name.length > 4) return YES;
 	BOOL allDigits = YES;
 	for (NSUInteger i = 0; i < name.length; i++) {
@@ -1120,10 +1100,9 @@ static BOOL MADPosixOpenAnchor(NSString *anchor, BOOL appGroup, BOOL createMissi
 			// account (for example ~/GNUstep/Library/Caches).  Never modify an
 			// existing root; create only the missing per-user chain privately.
 			NSError *createError = nil;
-			if (![[NSFileManager defaultManager] createDirectoryAtPath: anchor
-										   withIntermediateDirectories: YES
-															attributes: @{ NSFilePosixPermissions: @0700 }
-																 error: &createError]) {
+			if (!MADFileSystemCreateDirectoryAtPath(anchor, YES,
+													@{ NSFilePosixPermissions: @0700 },
+													&createError)) {
 				if (error) *error = createError ?: MADPrivateError(MADPrivateStorageErrorIO,
 					@"The per-user managed result cache root could not be created.", anchor, nil);
 				return NO;
@@ -2044,7 +2023,7 @@ static BOOL MADPosixWriteDataPrivate(NSData *data, NSString *path, NSError **err
 																 context.provenance, context.leaf, error)) {
 			return NO;
 		}
-		NSString *tempName = [NSString stringWithFormat: @".mad-private-%@.tmp", NSUUID.UUID.UUIDString.lowercaseString];
+		NSString *tempName = [MADURLFactory privateStorageStagingFileNameWithIdentifier: NSUUID.UUID.UUIDString];
 		int fd = openat(context.parentFD, tempName.UTF8String, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 		if (fd < 0) {
 			int code = errno;
@@ -2194,7 +2173,7 @@ static BOOL MADPosixWriteFileCustom(NSString *path,
 																 context.provenance, context.leaf, error)) {
 			return NO;
 		}
-		NSString *tempName = [NSString stringWithFormat: @".mad-private-%@.tmp", NSUUID.UUID.UUIDString.lowercaseString];
+		NSString *tempName = [MADURLFactory privateStorageStagingFileNameWithIdentifier: NSUUID.UUID.UUIDString];
 		NSString *tempPath = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent: tempName];
 		int fd = openat(context.parentFD, tempName.UTF8String, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 		if (fd < 0) {
@@ -2443,7 +2422,7 @@ static BOOL MADPosixCopyFilePrivate(NSString *sourcePath, NSString *destinationP
 			return NO;
 		}
 		BOOL ok = NO;
-		NSString *tempName = [NSString stringWithFormat: @".mad-private-%@.tmp", NSUUID.UUID.UUIDString.lowercaseString];
+		NSString *tempName = [MADURLFactory privateStorageStagingFileNameWithIdentifier: NSUUID.UUID.UUIDString];
 		@synchronized(MADPrivateRegistryLockObject()) {
 			if (MADPrivatePathIsActiveDatabaseLocked(sourcePath) ||
 				MADPrivatePathIsActiveDatabaseLocked(destinationPath)) {
@@ -2651,7 +2630,17 @@ static BOOL MADWinEnsureLocalAclVolume(const wchar_t *wideProbePath, NSString *e
 			@"The MAD result cache path cannot be represented.", errorPath, nil);
 		return NO;
 	}
-	if (wideProbePath[0] == L'\\' && wideProbePath[1] == L'\\') {
+	// A long logical path arrives in extended-length spelling (\\?\C:\...).
+	// That is still a local drive path: treat only the UNC extended form
+	// (\\?\UNC\...), ordinary UNC (\\server\share) and device namespaces as
+	// unsupported locations.
+	BOOL extendedPrefix = wcsncmp(wideProbePath, L"\\\\?\\", 4) == 0;
+	BOOL extendedUnc = wcsncmp(wideProbePath, L"\\\\?\\UNC\\", 8) == 0;
+	BOOL ordinaryUnc = !extendedPrefix && wideProbePath[0] == L'\\' && wideProbePath[1] == L'\\';
+	BOOL devicePrefix = wcsncmp(wideProbePath, L"\\\\.\\", 4) == 0 ||
+		wcsncmp(wideProbePath, L"\\??\\", 4) == 0;
+	if (extendedUnc || ordinaryUnc || devicePrefix ||
+		(extendedPrefix && !(iswalpha(wideProbePath[4]) && wideProbePath[5] == L':'))) {
 		if (error) *error = MADPrivateError(MADPrivateStorageErrorUnsupportedLocation,
 			@"MAD result storage must be on a local filesystem; UNC and network locations are refused.", errorPath, nil);
 		return NO;
@@ -2663,14 +2652,16 @@ static BOOL MADWinEnsureLocalAclVolume(const wchar_t *wideProbePath, NSString *e
 		if (error) *error = MADPrivateSystemError(@"The result cache volume could not be resolved.", errorPath, (int)code);
 		return NO;
 	}
-	UINT driveType = GetDriveTypeW(volumeRoot);
+	const wchar_t *volumeQuery = volumeRoot;
+	if (wcsncmp(volumeQuery, L"\\\\?\\", 4) == 0) volumeQuery += 4;
+	UINT driveType = GetDriveTypeW(volumeQuery);
 	if (driveType == DRIVE_REMOTE || driveType == DRIVE_UNKNOWN || driveType == DRIVE_NO_ROOT_DIR) {
 		if (error) *error = MADPrivateError(MADPrivateStorageErrorUnsupportedLocation,
 			@"MAD result storage must be on a local filesystem; network, mapped and roamed locations are refused.", errorPath, nil);
 		return NO;
 	}
 	DWORD fileSystemFlags = 0;
-	if (!GetVolumeInformationW(volumeRoot, NULL, 0, NULL, NULL, &fileSystemFlags, NULL, 0)) {
+	if (!GetVolumeInformationW(volumeQuery, NULL, 0, NULL, NULL, &fileSystemFlags, NULL, 0)) {
 		DWORD code = GetLastError();
 		if (error) *error = MADPrivateSystemError(@"The result cache filesystem capabilities could not be read.", errorPath, (int)code);
 		return NO;
@@ -2694,7 +2685,7 @@ static NSString *MADWinLongComparablePath(NSString *path) {
 		if (buffer != NULL) {
 			DWORD length = GetLongPathNameW(wide, buffer, needed + 1);
 			if (length > 0 && length <= needed) {
-				longPath = [[NSString alloc] initWithCharacters: buffer length: length];
+				longPath = MADWinLogicalPathFromWide(buffer, length);
 			}
 			free(buffer);
 		}
@@ -2724,10 +2715,9 @@ static BOOL MADWinHandleFinalPathMatches(HANDLE handle, NSString *expectedPath, 
 		if (error) *error = MADPrivateSystemError(@"The result cache entry's resolved location could not be read.", errorPath, (int)code);
 		return NO;
 	}
-	NSString *resolved = [[NSString alloc] initWithCharacters: buffer length: written];
+	NSString *resolved = MADWinLogicalPathFromWide(buffer, written);
 	free(buffer);
-	if ([resolved hasPrefix: @"\\\\?\\"]) resolved = [resolved substringFromIndex: 4];
-	if ([resolved hasPrefix: @"\\\\?\\UNC\\"]) resolved = [@"\\\\" stringByAppendingString: [resolved substringFromIndex: 8]];
+	if (resolved == nil) resolved = @"";
 	NSString *resolvedComparable = MADPrivateComparablePath(resolved);
 	NSString *expectedComparable = MADWinLongComparablePath(expectedPath);
 	if (![resolvedComparable isEqualToString: expectedComparable]) {
@@ -4180,7 +4170,7 @@ static BOOL MADWinWriteDataPrivate(NSData *data, NSString *path, NSError **error
 		return NO;
 	}
 	NSString *parent = path.stringByDeletingLastPathComponent;
-	NSString *tempName = [NSString stringWithFormat: @".mad-private-%@.tmp", NSUUID.UUID.UUIDString.lowercaseString];
+	NSString *tempName = [MADURLFactory privateStorageStagingFileNameWithIdentifier: NSUUID.UUID.UUIDString];
 	NSString *tempPath = [parent stringByAppendingPathComponent: tempName];
 	wchar_t *wideTemp = MADWinWidePath(tempPath);
 	wchar_t *wideDest = MADWinWidePath(path);
@@ -4265,7 +4255,7 @@ static BOOL MADWinWriteFileCustom(NSString *path,
 		return NO;
 	}
 	NSString *parent = path.stringByDeletingLastPathComponent;
-	NSString *tempName = [NSString stringWithFormat: @".mad-private-%@.tmp", NSUUID.UUID.UUIDString.lowercaseString];
+	NSString *tempName = [MADURLFactory privateStorageStagingFileNameWithIdentifier: NSUUID.UUID.UUIDString];
 	NSString *tempPath = [parent stringByAppendingPathComponent: tempName];
 	wchar_t *wideTemp = MADWinWidePath(tempPath);
 	wchar_t *wideDest = MADWinWidePath(path);
@@ -4511,7 +4501,7 @@ static BOOL MADWinCopyFilePrivate(NSString *sourcePath, NSString *destinationPat
 		return NO;
 	}
 	NSString *parent = destinationPath.stringByDeletingLastPathComponent;
-	NSString *tempName = [NSString stringWithFormat: @".mad-private-%@.tmp", NSUUID.UUID.UUIDString.lowercaseString];
+	NSString *tempName = [MADURLFactory privateStorageStagingFileNameWithIdentifier: NSUUID.UUID.UUIDString];
 	NSString *tempPath = [parent stringByAppendingPathComponent: tempName];
 	wchar_t *wideTemp = MADWinWidePath(tempPath);
 	wchar_t *wideDest = MADWinWidePath(destinationPath);

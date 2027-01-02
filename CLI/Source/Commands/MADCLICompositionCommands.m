@@ -30,6 +30,8 @@
 #import <MAD/RptqDocumentSection+Extras.h>
 #import <MAD/MADQueryLinkType.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 @interface MADCLIComposeChild : NSObject
 @property (copy, nonatomic) NSString *name;
@@ -414,7 +416,7 @@ MADCLIOutcome *MADCLIComposeBuildCommand(MADCLIContext *context, NSError **error
 	NSString *outOption = [context.options stringForOptionNamed: @"out"];
 	if (outOption.length == 0) return MADCLIAuthoringUsageOutcome(@"compose build needs --out NEW.");
 	NSString *out = [context resolvePath: outOption];
-	if ([[NSFileManager defaultManager] fileExistsAtPath: out]) {
+	if (MADFileSystemPathExists(out, NULL)) {
 		return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_CONFLICT",
 			[NSString stringWithFormat: @"The destination '%@' already exists.", out], @"output"), @"E_CONFLICT", @"output");
 	}
@@ -431,10 +433,9 @@ MADCLIOutcome *MADCLIComposeBuildCommand(MADCLIContext *context, NSError **error
 		return outcome;
 	}
 
-	NSString *parent = out.stringByDeletingLastPathComponent;
-	NSString *temporary = [parent stringByAppendingPathComponent:
-		[NSString stringWithFormat: @".mad-compose-%@.mad", [[NSUUID UUID] UUIDString]]];
-	NSURL *temporaryURL = [NSURL fileURLWithPath: temporary];
+	NSURL *temporaryURL = [MADURLFactory newStagingSiblingURLBesideURL:[NSURL fileURLWithPath:out isDirectory:NO]
+																  purpose:MADStagingSiblingPurposeDocumentCompose
+															   identifier:[NSUUID UUID].UUIDString];
 	MADHeadlessDocument *destination = [MADHeadlessDocument createEmptyDocumentAtURL: temporaryURL error: &readError];
 	if (destination == nil) return MADCLIAuthoringFailureOutcome(readError, @"E_OUTPUT", @"create");
 	RptqStoreContext *destinationContext = destination.storeContext;
@@ -540,14 +541,14 @@ MADCLIOutcome *MADCLIComposeBuildCommand(MADCLIContext *context, NSError **error
 	destinationModel.rootQuery = root.query;
 	NSError *graphError = nil;
 	if (![destinationModel validateCompositionGraphWithError: &graphError]) {
-		[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+		MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 		return MADCLIAuthoringFailureOutcome(graphError, @"E_BINDING", @"build");
 	}
 	if (![destination writeToURL: temporaryURL reproducible: NO error: &readError]) {
 		return MADCLIAuthoringFailureOutcome(readError, @"E_OUTPUT", @"output");
 	}
-	NSData *bytes = [NSData dataWithContentsOfURL: temporaryURL options: 0 error: NULL];
-	[[NSFileManager defaultManager] removeItemAtURL: temporaryURL error: NULL];
+	NSData *bytes = MADFileSystemReadDataAtPath(temporaryURL.path, NULL);
+	MADFileSystemRemoveItemAtPath(temporaryURL.path, NULL);
 	if (bytes == nil) {
 		return MADCLIAuthoringFailureOutcome(MADCLIAuthoringError(@"E_OUTPUT",
 			@"The built document could not be read back.", @"output"), @"E_OUTPUT", @"output");

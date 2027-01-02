@@ -1438,7 +1438,7 @@ public sealed class DocumentViewModel : ObservableObject
         string? outPath = _exportPath?.Invoke(format);
         if (string.IsNullOrEmpty(outPath))
         {
-            outPath = Path.Combine(Path.GetTempPath(), $"mad-export-{Guid.NewGuid():N}.{format}");
+            outPath = MadStoragePaths.NewTemporaryExportPath(format);
         }
         await ExportAsync(format, outPath);
     }

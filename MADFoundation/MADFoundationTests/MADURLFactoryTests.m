@@ -23,6 +23,7 @@
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADURLFactory.h>
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 @interface MADURLFactoryTests : XCTestCase
 
@@ -300,4 +301,124 @@
 	}
 }
 
+#pragma mark - Purpose-specific naming and long-path boundary
+
+- (void)testPurposeSpecificNamingPolicy {
+	NSURL *root = [MADURLFactory newURLLocalTemporaryDirectory];
+	NSURL *dir = [MADURLFactory newURLForTemporaryDirectoryWithPurpose:@"Run_Test" identifier:@"ABC-123"];
+	XCTAssertEqualObjects(dir.lastPathComponent, @"mad-run-test-ABC-123");
+	XCTAssertEqualObjects(dir.URLByDeletingLastPathComponent.path.stringByStandardizingPath,
+						  root.path.stringByStandardizingPath);
+	XCTAssertNil([MADURLFactory newURLForTemporaryDirectoryWithPurpose:@"" identifier:@"x"]);
+	XCTAssertNil([MADURLFactory newURLForTemporaryDirectoryWithPurpose:@"ok" identifier:@"../x"]);
+	XCTAssertEqualObjects([MADURLFactory newURLForTemporaryFileWithPurpose:@"layout-verify" identifier:@"ABC" pathExtension:@"json"].lastPathComponent,
+						  @"mad-layout-verify-ABC.json");
+	XCTAssertEqualObjects([MADURLFactory newURLForSessionCacheDirectoryWithIdentifier:@"ABC"].lastPathComponent, @"mad-session-ABC");
+	XCTAssertTrue([MADURLFactory isTemporarySessionCacheDirectoryURL:[MADURLFactory newURLForSessionCacheDirectoryWithIdentifier:@"ABC"]]);
+	XCTAssertEqualObjects([MADURLFactory newURLForVerifiedSnapshotDirectoryWithIdentifier:@"abc"].lastPathComponent, @"mad-verified-abc");
+	XCTAssertEqualObjects([MADURLFactory newURLForVerifiedTrustBundleDirectoryWithIdentifier:@"abc"].lastPathComponent, @"mad-verified-ca-abc");
+	XCTAssertTrue([MADURLFactory isVerifiedTrustBundleDirectoryURL:[MADURLFactory newURLForVerifiedTrustBundleDirectoryWithIdentifier:@"abc"]]);
+	XCTAssertEqualObjects([MADURLFactory newURLForPDFPreviewFile].lastPathComponent, @"preview.pdf");
+	XCTAssertEqualObjects([MADURLFactory layoutCacheFileNameWithIdentifier:42 side:@"ih" sizeText:@"{612, 792}" generation:nil],
+						  @"42ih{612, 792}");
+	XCTAssertEqualObjects([MADURLFactory layoutCacheFileNameWithIdentifier:42 side:@"lh" sizeText:@"{612, 792}" generation:@"gen"],
+						  @"42lh{612, 792}_gen");
+	XCTAssertEqualObjects([MADURLFactory layoutCacheVersionedFileNameWithBaseIdentifier:@"base" identityDigest:@"abc"],
+						  @"base_v2_abc.madac");
+	XCTAssertEqualObjects([MADURLFactory resultRowFileNameWithGeneration:@"g"], @"g.maddb");
+	XCTAssertEqualObjects([MADURLFactory resultColumnMapFileNameWithGeneration:@"g"], @"g.mdcache");
+	XCTAssertEqualObjects([MADURLFactory resultTelemetryFileNameWithGeneration:@"g"], @"g.telemetry.json");
+	XCTAssertEqualObjects([MADURLFactory publicationManifestFileName], @"generation.json");
+	XCTAssertEqualObjects([MADURLFactory publicationFormatFileName], @"publication-format.json");
+	XCTAssertEqualObjects([MADURLFactory publicationLockFileName], @".publication.lock");
+	XCTAssertEqualObjects([MADURLFactory publicationStageLeaseFileNameWithGeneration:@"g"], @".mad-stage-g");
+	XCTAssertEqualObjects([MADURLFactory publicationPinFileNameWithGeneration:@"g" processIdentifier:12 owner:@"o"], @".mad-serve-pin-g-12-o");
+	XCTAssertEqualObjects([MADURLFactory publicationStableStagingFileNameWithGeneration:@"g" identifier:@"i"], @".mad-stable-g-i.tmp");
+	XCTAssertEqualObjects([MADURLFactory publicationReceiptStagingFileNameWithPublicationIdentifier:@"p" processIdentifier:7], @".mad-receipt-p-7.tmp");
+	XCTAssertEqualObjects([MADURLFactory privateStorageStagingFileNameWithIdentifier:@"ABC"], @".mad-private-abc.tmp");
+	XCTAssertEqualObjects([MADURLFactory fileReservationStagingFileNameWithIdentifier:@"ABC"], @".mad-file-stage-ABC.tmp");
+	XCTAssertEqualObjects([MADURLFactory credentialSecretFileNameForSourceName:@"MySQL.employees"], @"mad-MySQL-employees-v1");
+	XCTAssertEqualObjects([MADURLFactory recoveryCheckpointFileNameWithSequence:3], @"checkpoint-3.mad");
+	XCTAssertEqualObjects([MADURLFactory recoveryCheckpointStagingFileNameWithIdentifier:@"x"], @".checkpoint-x.mad");
+	XCTAssertEqualObjects([MADURLFactory cliLegacyStoreFileName], @"analyitics");
+	XCTAssertEqualObjects([MADURLFactory additionalContentDirectoryName], @"AdditionalContent");
+}
+
+- (void)testStagingSiblingAndExportNamingPolicy {
+	NSURL *destination = [[MADURLFactory newURLLocalTemporaryDirectory] URLByAppendingPathComponent:@"Report.mad" isDirectory:NO];
+	XCTAssertEqualObjects([MADURLFactory newStagingSiblingURLBesideURL:destination purpose:MADStagingSiblingPurposeDocumentBuild identifier:@"T"].lastPathComponent,
+						  @".mad-build-T.mad");
+	XCTAssertEqualObjects([MADURLFactory newStagingSiblingURLBesideURL:destination purpose:MADStagingSiblingPurposeDocumentApply identifier:@"T"].lastPathComponent,
+						  @".mad-apply-T.mad");
+	XCTAssertEqualObjects([MADURLFactory newStagingSiblingURLBesideURL:destination purpose:MADStagingSiblingPurposeDocumentCreate identifier:@"T"].lastPathComponent,
+						  @".mad-create-T.mad");
+	XCTAssertEqualObjects([MADURLFactory newStagingSiblingURLBesideURL:destination purpose:MADStagingSiblingPurposeDocumentRun identifier:@"T"].lastPathComponent,
+						  @".mad-run-T.part");
+	XCTAssertEqualObjects([MADURLFactory newStagingSiblingURLBesideURL:destination purpose:MADStagingSiblingPurposePDFExport identifier:@"T"].lastPathComponent,
+						  @".mad-pdf-T.part");
+	XCTAssertEqualObjects([MADURLFactory newStagingSiblingURLBesideURL:destination purpose:MADStagingSiblingPurposeAtomicWrite identifier:@"T"].lastPathComponent,
+						  @".mad-write-T.tmp");
+	XCTAssertNil([MADURLFactory newStagingSiblingURLBesideURL:destination purpose:(MADStagingSiblingPurpose)999 identifier:@"T"]);
+	NSString *name = [MADURLFactory exportStagingFileNameWithIdentifier:@"0123456789abcdef" processIdentifier:1234 processStartToken:@"ABCDEF0123456789"];
+	XCTAssertEqualObjects(name, @".mad-export-1234-abcdef01-0123456789abcdef.part");
+	XCTAssertLessThanOrEqual(name.length, (NSUInteger)50);
+	long long pid = 0;
+	NSString *token = nil;
+	XCTAssertTrue([MADURLFactory parseExportStagingFileName:name processIdentifier:&pid processStartToken:&token]);
+	XCTAssertEqual(pid, (long long)1234);
+	XCTAssertEqualObjects(token, @"abcdef01");
+	NSString *legacy = @".mad-export-12345678-1234-5678-9abc-def012345678-4321-0123456789abcdef.part";
+	XCTAssertTrue([MADURLFactory parseExportStagingFileName:legacy processIdentifier:&pid processStartToken:&token]);
+	XCTAssertEqual(pid, (long long)4321);
+	XCTAssertEqualObjects(token, @"0123456789abcdef");
+	XCTAssertFalse([MADURLFactory parseExportStagingFileName:@".mad-export-unrelated.part" processIdentifier:&pid processStartToken:&token]);
+	XCTAssertFalse([MADURLFactory parseExportStagingFileName:@".mad-pdf-unrelated.part" processIdentifier:&pid processStartToken:&token]);
+}
+
+- (void)testFileSystemBoundaryOperationsAtDeepPath {
+	NSURL *root = [self scratchDirectory];
+	NSMutableString *deep = [root.path mutableCopy];
+	for (int i = 0; i < 8; i++) {
+		[deep appendString:@"/segment with space ü 日本 😀 0123456789"];
+	}
+	XCTAssertGreaterThan(deep.length, (NSUInteger)300);
+	NSError *error = nil;
+	XCTAssertTrue(MADFileSystemCreateDirectoryAtPath(deep, YES, nil, &error));
+	BOOL isDirectory = NO;
+	XCTAssertTrue(MADFileSystemPathExists(deep, &isDirectory) && isDirectory);
+	NSString *file = [deep stringByAppendingPathComponent:@"data ü 日本.txt"];
+	NSData *data = [@"hello-long-path" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue(MADFileSystemWriteDataToPath(file, data, &error));
+	XCTAssertTrue(MADFileSystemPathIsWritable(file));
+	XCTAssertFalse(MADFileSystemPathIsWritable([deep stringByAppendingPathComponent:@"missing.bin"]));
+	XCTAssertEqualObjects(MADFileSystemReadDataAtPath(file, &error), data);
+	XCTAssertTrue(MADFileSystemContentsOfDirectoryAtPath(deep, &error).count == 1);
+	NSArray<NSString *> *subpaths = MADFileSystemSubpathsAtPath(deep);
+	XCTAssertEqual(subpaths.count, (NSUInteger)1);
+	XCTAssertEqualObjects(subpaths.firstObject.pathExtension, @"txt");
+	NSData *replacement = [@"replacement" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue(MADFileSystemWriteDataAtomicallyToPath(file, replacement, &error));
+	XCTAssertEqualObjects(MADFileSystemReadDataAtPath(file, NULL), replacement);
+	NSString *exclusiveSource = [deep stringByAppendingPathComponent:@"exclusive-src.bin"];
+	NSString *exclusiveDest = [deep stringByAppendingPathComponent:@"exclusive-dst.bin"];
+	NSData *exclusivePayload = [@"exclusive payload" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue(MADFileSystemWriteDataToPath(exclusiveSource, exclusivePayload, &error));
+	XCTAssertTrue(MADFileSystemPublishFileExclusivelyFromPath(exclusiveSource, exclusiveDest, &error));
+	XCTAssertFalse(MADFileSystemPathExists(exclusiveSource, NULL));
+	XCTAssertEqualObjects(MADFileSystemReadDataAtPath(exclusiveDest, NULL), exclusivePayload);
+	NSString *exclusiveSecond = [deep stringByAppendingPathComponent:@"exclusive-second.bin"];
+	NSData *exclusiveOther = [@"other payload" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue(MADFileSystemWriteDataToPath(exclusiveSecond, exclusiveOther, &error));
+	NSError *publishError = nil;
+	XCTAssertFalse(MADFileSystemPublishFileExclusivelyFromPath(exclusiveSecond, exclusiveDest, &publishError));
+	XCTAssertEqual(publishError.code, (NSInteger)516);
+	XCTAssertEqualObjects(MADFileSystemReadDataAtPath(exclusiveSecond, NULL), exclusiveOther);
+	XCTAssertEqualObjects(MADFileSystemReadDataAtPath(exclusiveDest, NULL), exclusivePayload);
+	XCTAssertTrue(MADFileSystemRemoveItemAtPath(deep, &error));
+	XCTAssertFalse(MADFileSystemPathExists(deep, NULL));
+	XCTAssertEqualObjects(MADFileSystemNativePath(@"/tmp/x"), @"/tmp/x");
+	XCTAssertEqualObjects(MADFileSystemLogicalPath(@"relative/x"), @"relative/x");
+}
+
 @end
+

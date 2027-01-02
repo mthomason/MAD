@@ -15,6 +15,8 @@
 #import <MAD/MADQueryResult.h>
 
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataTable.h>
 
@@ -313,11 +315,10 @@ const NSInteger MADReportExportErrorNoEligibleResult = 9;
 		return NO;
 	}
 	self.publicationPin = pin;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	for (NSURL *url in @[ rowURL ?: [NSNull null], mapURL ?: [NSNull null] ]) {
 		if (![url isKindOfClass: [NSURL class]]) continue;
 		BOOL isDirectory = NO;
-		if (![fileManager fileExistsAtPath: ((NSURL *)url).path isDirectory: &isDirectory] || isDirectory) {
+		if (!MADFileSystemPathExists(((NSURL *)url).path, &isDirectory) || isDirectory) {
 			[pin releasePin];
 			self.publicationPin = nil;
 			if (error != NULL) *error = [NSError errorWithDomain: @"MADReportExport" code: 5
@@ -1243,7 +1244,7 @@ static BOOL MADReportSchemaTypeCompatibleWithColumnType(MADDataType declaredType
 											limit:(NSUInteger)limit
 											error:(NSError * _Nullable __autoreleasing *)error {
 	if (self.result.rowDatabaseURL != nil &&
-		![[NSFileManager defaultManager] fileExistsAtPath: self.result.rowDatabaseURL.path]) {
+		!MADFileSystemPathExists(self.result.rowDatabaseURL.path, NULL)) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: @"MADReportExport" code: 5
 									 userInfo: @{ NSLocalizedDescriptionKey:

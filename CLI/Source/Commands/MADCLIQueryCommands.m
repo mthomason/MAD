@@ -42,6 +42,7 @@
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADDataType.h>
 
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
@@ -96,7 +97,7 @@
 + (nullable instancetype)bindingsWithPath:(NSString *)path error:(NSError **)error {
 	NSString *resolved = [path isAbsolutePath] ? path : [[NSFileManager defaultManager].currentDirectoryPath stringByAppendingPathComponent: path];
 	resolved = resolved.stringByStandardizingPath;
-	NSData *data = [NSData dataWithContentsOfFile: resolved];
+	NSData *data = MADFileSystemReadDataAtPath(resolved, NULL);
 	if (data == nil && error != NULL && *error == NULL) {
 		*error = MADQLErrorMake(MADQLErrorInput, @"E_INPUT",
 								[NSString stringWithFormat: @"The bindings file '%@' could not be read.", path],
@@ -259,9 +260,8 @@
 
 static MADDatabaseConnection *MADCLIUntracedConnectionForSource(MADQLSourceDescriptor *source, NSError **error) {
 	if (source.isSQLite) {
-		NSFileManager *fileManager = [NSFileManager defaultManager];
 		BOOL directory = NO;
-		if (![fileManager fileExistsAtPath: source.filePath isDirectory: &directory] || directory) {
+		if (!MADFileSystemPathExists(source.filePath, &directory) || directory) {
 			if (error) *error = MADQLErrorMake(MADQLErrorSource, @"E_SOURCE",
 											   [NSString stringWithFormat: @"The SQLite file '%@' does not exist.", source.filePath],
 											   @"connect", source.logicalName, nil);
@@ -517,7 +517,7 @@ NSString *MADCLIAdjacentBindingsPath(NSString *programPath) {
 	NSString *directory = programPath.stringByDeletingLastPathComponent;
 	NSString *candidate = [directory stringByAppendingPathComponent: @"sources.json"];
 	BOOL directoryFlag = NO;
-	if ([[NSFileManager defaultManager] fileExistsAtPath: candidate isDirectory: &directoryFlag] && !directoryFlag) {
+	if (MADFileSystemPathExists(candidate, &directoryFlag) && !directoryFlag) {
 		return candidate;
 	}
 	return nil;
@@ -661,15 +661,25 @@ static BOOL MADCLIValidateDisplayOptions(MADCLIContext *context, NSString *forma
 	return YES;
 }
 
-static NSString * _Nullable MADCLIStagingPathBeside(NSString *destination) {
+static FILE * _Nullable MADCLIOpenStagingFileBeside(NSString *destination, NSString * _Nullable * _Nullable outPath) {
+	if (outPath != NULL) *outPath = nil;
 	NSString *parent = destination.stringByDeletingLastPathComponent;
 	if (parent.length == 0) parent = @".";
+	NSURL *parentURL = [NSURL fileURLWithPath:parent isDirectory:YES];
 	for (int attempt = 0; attempt < 32; attempt++) {
-		NSString *candidate = [parent stringByAppendingPathComponent:
-			[NSString stringWithFormat: @".mad-run-%@.part", NSUUID.UUID.UUIDString.lowercaseString]];
-		if (![[NSFileManager defaultManager] fileExistsAtPath: candidate]) return candidate;
+		NSURL *candidate = [MADURLFactory newStagingSiblingURLBesideURL:
+							[parentURL URLByAppendingPathComponent:destination.lastPathComponent isDirectory:NO]
+															   purpose:MADStagingSiblingPurposeDocumentRun
+															identifier:NSUUID.UUID.UUIDString.lowercaseString];
+		if (candidate == nil) break;
+		FILE *file = MADCLIOpenExclusiveBinaryFile(candidate.path);
+		if (file != NULL) {
+			if (outPath != NULL) *outPath = candidate.path;
+			return file;
+		}
+		if (errno != EEXIST) break;
 	}
-	return nil;
+	return NULL;
 }
 
 static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
@@ -685,7 +695,7 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 		if (error) *error = MADCLIUsageError(@"--format json is not streamable; use ndjson for --out -.");
 		return nil;
 	}
-	if (toDestination && noClobber && [[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
+	if (toDestination && noClobber && MADFileSystemPathExists(resolvedOut, NULL)) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_CONFLICT",
 										   [NSString stringWithFormat: @"The destination '%@' already exists.", resolvedOut],
 										   @"output", nil, nil);
@@ -716,14 +726,8 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 
 	if (context.jsonRequested) {
 		if (toDestination) {
-			NSString *stagedPath = MADCLIStagingPathBeside(resolvedOut);
-			if (stagedPath == nil) {
-				if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-												   [NSString stringWithFormat: @"A staging file for '%@' could not be named.", resolvedOut],
-												   @"output", nil, nil);
-				return nil;
-			}
-			FILE *file = MADCLIOpenBinaryFile(stagedPath);
+			NSString *stagedPath = nil;
+			FILE *file = MADCLIOpenStagingFileBeside(resolvedOut, &stagedPath);
 			if (file == NULL) {
 				if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 												   [NSString stringWithFormat: @"The destination '%@' could not be written.", resolvedOut],
@@ -749,11 +753,11 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 				}
 			}
 			if (writeError != nil) {
-				[[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL];
+				MADFileSystemRemoveItemAtPath(stagedPath, NULL);
 				if (error) *error = writeError;
 				return nil;
 			}
-			NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: resolvedOut error: NULL];
+			NSDictionary *attributes = MADFileSystemAttributesAtPath(resolvedOut);
 			return [MADCLIOutcome successWithBody: @{ @"path": resolvedOut,
 													  @"format": @"json",
 													  @"bytes": attributes[NSFileSize] ?: @0,
@@ -783,14 +787,7 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 	FILE *file = stdout;
 	NSString *stagedPath = nil;
 	if (toDestination) {
-		stagedPath = MADCLIStagingPathBeside(resolvedOut);
-		if (stagedPath == nil) {
-			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
-											   [NSString stringWithFormat: @"A staging file for '%@' could not be named.", resolvedOut],
-											   @"output", nil, nil);
-			return nil;
-		}
-		file = MADCLIOpenBinaryFile(stagedPath);
+		file = MADCLIOpenStagingFileBeside(resolvedOut, &stagedPath);
 		if (file == NULL) {
 			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 											   [NSString stringWithFormat: @"The destination '%@' could not be written.", resolvedOut],
@@ -823,19 +820,19 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 		if (explicitLimit) {
 			NSError *limitError = nil;
 			limit = [context.options integerForOptionNamed: @"limit" minimum: 0 maximum: NSIntegerMax error: &limitError];
-			if (limit == nil) { if (file != stdout) fclose(file); if (stagedPath != nil) [[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL]; if (error) *error = limitError; return nil; }
+			if (limit == nil) { if (file != stdout) fclose(file); if (stagedPath != nil) MADFileSystemRemoveItemAtPath(stagedPath, NULL); if (error) *error = limitError; return nil; }
 			options.displayLimit = limit.integerValue;
 		}
 		options.displayLimitIsExplicit = explicitLimit;
 		NSError *offsetError = nil;
 		NSNumber *offset = [context.options integerForOptionNamed: @"offset" minimum: 0 maximum: NSIntegerMax error: &offsetError];
-		if (offsetError != nil) { if (file != stdout) fclose(file); if (stagedPath != nil) [[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL]; if (error) *error = offsetError; return nil; }
+		if (offsetError != nil) { if (file != stdout) fclose(file); if (stagedPath != nil) MADFileSystemRemoveItemAtPath(stagedPath, NULL); if (error) *error = offsetError; return nil; }
 		options.offset = offset.unsignedIntegerValue;
 		options.selectedColumnKeys = [context.options stringForOptionNamed: @"columns"] ?
 			[[context.options stringForOptionNamed: @"columns"] componentsSeparatedByString: @","] : nil;
 		NSError *widthError = nil;
 		NSNumber *width = [context.options integerForOptionNamed: @"width" minimum: 1 maximum: 4096 error: &widthError];
-		if (widthError != nil) { if (file != stdout) fclose(file); if (stagedPath != nil) [[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL]; if (error) *error = widthError; return nil; }
+		if (widthError != nil) { if (file != stdout) fclose(file); if (stagedPath != nil) MADFileSystemRemoveItemAtPath(stagedPath, NULL); if (error) *error = widthError; return nil; }
 		options.width = width.unsignedIntegerValue;
 		options.vertical = [context.options hasOptionNamed: @"vertical"];
 		options.color = context.color && [format isEqualToString: @"table"];
@@ -856,12 +853,12 @@ static MADCLIOutcome *MADCLIWriteQueryResult(MADCLIContext *context,
 		}
 	}
 	if (writeError != nil) {
-		if (stagedPath != nil) [[NSFileManager defaultManager] removeItemAtPath: stagedPath error: NULL];
+		if (stagedPath != nil) MADFileSystemRemoveItemAtPath(stagedPath, NULL);
 		if (error) *error = writeError;
 		return nil;
 	}
 	if (toDestination) {
-		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: resolvedOut error: NULL];
+		NSDictionary *attributes = MADFileSystemAttributesAtPath(resolvedOut);
 		return [MADCLIOutcome successWithBody: @{ @"path": resolvedOut,
 												  @"format": format,
 												  @"bytes": attributes[NSFileSize] ?: @0,
@@ -1035,7 +1032,7 @@ static MADCLIOutcome *MADCLIRunCommand(MADCLIContext *context, NSError **error) 
 	if (outOption.length > 0 && ![outOption isEqualToString: @"-"] &&
 		[context.options hasOptionNamed: @"no-clobber"]) {
 		NSString *resolvedOut = [context resolvePath: outOption];
-		if ([[NSFileManager defaultManager] fileExistsAtPath: resolvedOut]) {
+		if (MADFileSystemPathExists(resolvedOut, NULL)) {
 			if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_CONFLICT",
 											   [NSString stringWithFormat: @"The destination '%@' already exists.", resolvedOut],
 											   @"output", nil, nil);
@@ -1294,7 +1291,7 @@ static NSDictionary<NSString *, MADCLISourceSnapshot *> *MADCLILoadSnapshotsForS
 	NSMutableDictionary<NSString *, MADCLISourceSnapshot *> *snapshots = [NSMutableDictionary dictionary];
 	for (NSString *path in snapshotPaths) {
 		NSString *resolved = [context resolvePath: path];
-		NSData *data = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: resolved] options: 0 error: NULL];
+		NSData *data = MADFileSystemReadDataAtPath(resolved, NULL);
 		NSError *readError = nil;
 		MADCLISourceSnapshot *snapshot = data != nil ? MADCLISnapshotFromData(data, &readError) : nil;
 		if (snapshot == nil) {
@@ -1910,7 +1907,7 @@ static MADCLIOutcome *MADCLISourcesMetadataCommand(MADCLIContext *context, BOOL 
 
 static BOOL MADCLICreateSQLiteFile(NSString *path, NSArray<NSString *> *statements, NSError **error) {
 	sqlite3 *database = NULL;
-	if (sqlite3_open(path.UTF8String, &database) != SQLITE_OK) {
+	if (sqlite3_open(MADFileSystemSQLitePath(path), &database) != SQLITE_OK) {
 		if (error) *error = MADQLErrorMake(MADQLErrorInternal, @"E_INTERNAL",
 										   @"The demo database could not be created.", @"demo", nil, nil);
 		if (database) sqlite3_close(database);
@@ -1957,9 +1954,7 @@ static NSString *MADCLIDemoProgram(void) {
 }
 
 static BOOL MADCLIWriteDemoFiles(NSString *directory, NSError **error) {
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	if (![fileManager createDirectoryAtPath: directory withIntermediateDirectories: YES
-								 attributes: @{ NSFilePosixPermissions: @(0700) } error: error]) {
+	if (!MADFileSystemCreateDirectoryAtPath(directory, YES, @{ NSFilePosixPermissions: @(0700) }, error)) {
 		return NO;
 	}
 	NSString *billingPath = [directory stringByAppendingPathComponent: @"billing.sqlite3"];
@@ -1974,10 +1969,10 @@ static BOOL MADCLIWriteDemoFiles(NSString *directory, NSError **error) {
 		], error)) return NO;
 	NSString *bindings = @"{\"billing\":{\"driver\":\"sqlite3\",\"file\":\"billing.sqlite3\"},\n"
 						  " \"ledger\":{\"driver\":\"sqlite3\",\"file\":\"ledger.sqlite3\"}}\n";
-	if (![bindings writeToFile: [directory stringByAppendingPathComponent: @"sources.json"]
-					atomically: YES encoding: NSUTF8StringEncoding error: error]) return NO;
-	if (![MADCLIDemoProgram() writeToFile: [directory stringByAppendingPathComponent: @"balance.madql"]
-							   atomically: YES encoding: NSUTF8StringEncoding error: error]) return NO;
+	if (!MADFileSystemWriteDataToPath([directory stringByAppendingPathComponent:@"sources.json"],
+									  [bindings dataUsingEncoding:NSUTF8StringEncoding], error)) return NO;
+	if (!MADFileSystemWriteDataToPath([directory stringByAppendingPathComponent:@"balance.madql"],
+									  [MADCLIDemoProgram() dataUsingEncoding:NSUTF8StringEncoding], error)) return NO;
 	return YES;
 }
 
@@ -1985,15 +1980,15 @@ static MADCLIOutcome *MADCLIDemoCommand(MADCLIContext *context, NSError **error)
 	NSString *outPath = [context.options stringForOptionNamed: @"out"];
 	BOOL keep = outPath.length > 0;
 	NSString *directory = keep ? [context resolvePath: outPath] :
-		[[MADURLFactory newURLLocalTemporaryDirectory].path stringByAppendingPathComponent:
-			[NSString stringWithFormat: @"mad-demo-%@", NSUUID.UUID.UUIDString]];
+		[MADURLFactory newURLForTemporaryDirectoryWithPurpose:@"demo"
+												   identifier:NSUUID.UUID.UUIDString].path;
 	if (directory.length == 0) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 										   @"The demo directory could not be created.",
 										   @"demo", nil, nil);
 		return nil;
 	}
-	BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath: directory];
+	BOOL exists = MADFileSystemPathExists(directory, NULL);
 	if (keep && exists) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_CONFLICT",
 										   [NSString stringWithFormat: @"The directory '%@' already exists.", directory],
@@ -2001,7 +1996,7 @@ static MADCLIOutcome *MADCLIDemoCommand(MADCLIContext *context, NSError **error)
 		return nil;
 	}
 	if (!MADCLIWriteDemoFiles(directory, error)) {
-		if (!keep) [[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+		if (!keep) MADFileSystemRemoveItemAtPath(directory, NULL);
 		return nil;
 	}
 	NSString *programPath = [directory stringByAppendingPathComponent: @"balance.madql"];
@@ -2033,7 +2028,7 @@ static MADCLIOutcome *MADCLIDemoCommand(MADCLIContext *context, NSError **error)
 	runContext.output = context.output;
 	runContext.errorOutput = context.errorOutput;
 	MADCLIOutcome *outcome = MADCLIRunCommand(runContext, error);
-	[[NSFileManager defaultManager] removeItemAtPath: directory error: NULL];
+	MADFileSystemRemoveItemAtPath(directory, NULL);
 	return outcome;
 }
 

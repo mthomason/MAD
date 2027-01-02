@@ -7,6 +7,7 @@
 
 #import "MADStore.h"
 #import "../../MADQL/MADQLDocumentPersistence.h"
+#import <MADFoundation/MADFileSystemPath.h>
 #import <sqlite3.h>
 #import <string.h>
 
@@ -90,15 +91,10 @@ typedef NSMutableDictionary<NSString *, NSMutableDictionary<NSNumber *, NSNumber
 	if (self.open) return YES;
 
 	sqlite3 *database = NULL;
-	// UTF8String, not -fileSystemRepresentation (GNUstep NSString returns UTF-16
-	// on Windows); see MADArchiveManager.m.
-#if defined(_WIN32)
-	int result = sqlite3_open_v2(self.url.path.UTF8String, &database,
+	// MADFileSystemSQLitePath gives SQLite the platform path bytes (UTF-8 on
+	// Windows, with the extended-length form for deep working copies).
+	int result = sqlite3_open_v2(MADFileSystemSQLitePath(self.url.path), &database,
 								 SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
-#else
-	int result = sqlite3_open_v2(self.url.path.fileSystemRepresentation, &database,
-								 SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
-#endif
 	if (result != SQLITE_OK) {
 		if (error) *error = MADStoreSQLiteError(database, @"Could not open the store");
 		if (database) sqlite3_close(database);

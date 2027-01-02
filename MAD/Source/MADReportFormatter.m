@@ -38,6 +38,8 @@
 #import "MADSectionGroupLayout.h"
 #import <MADFoundation/madlog.h>
 #import <MADFoundation/MADTemporaryWorkspace.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <MADAPI/MADAliases.h>
 #import <MADAPI/MADDatabase.h>
@@ -117,7 +119,7 @@ static void MADReportFormatterCleanupScratchPaths(void) {
 		[registry removeAllObjects];
 	}
 	for (NSString *path in paths) {
-		[[NSFileManager defaultManager] removeItemAtPath: path error: NULL];
+		MADFileSystemRemoveItemAtPath(path, NULL);
 	}
 }
 static NSMutableArray<NSString *> *MADReportFormatterScratchRegistry(void) {
@@ -615,7 +617,7 @@ static NSInteger MADLayoutTestCancelAfterRows(void) {
 	} else
 #endif
 	if (!exists || (workspace != nil ? [workspace relinquishWithError:&removeError]
-									  : [[NSFileManager defaultManager] removeItemAtPath:path error:&removeError])) {
+									  : MADFileSystemRemoveItemAtPath(path, &removeError))) {
 		self.scratchCache = nil;
 		MADReportFormatterUnregisterScratchPath(path);
 		_scratchCacheDirectory = nil;
@@ -778,17 +780,17 @@ static NSInteger MADLayoutTestCancelAfterRows(void) {
 	// layout cache filename does not need the publication UUID.  Omitting it keeps
 	// the versioned scratch path below Windows MAX_PATH for deep temporary roots;
 	// shared document-cache layout files keep the generation in their name.
-	if (self.overrideIdentifier.length > 0) {
-		return [[NSString alloc] initWithFormat:@"%lu%s%@", (unsigned long)[self layoutIdentifier], "ih", NSStringFromCGSize(_page.layoutSize)];
-	}
-	return [[NSString alloc] initWithFormat:@"%lu%s%@_%@", (unsigned long)[self layoutIdentifier], "ih", NSStringFromCGSize(_page.layoutSize), [self generationIdentifier]];
+	return [MADURLFactory layoutCacheFileNameWithIdentifier:self.layoutIdentifier
+													   side:@"ih"
+												   sizeText:NSStringFromCGSize(_page.layoutSize)
+												 generation:self.overrideIdentifier.length > 0 ? nil : [self generationIdentifier]];
 }
 
 - (NSString *)newStringNameCurrentReportLayout:(CGSize)size andHash:(unsigned long)hash {
-	if (self.overrideIdentifier.length > 0) {
-		return [[NSString alloc] initWithFormat:@"%lu%s%@", (unsigned long)[self layoutIdentifier], "lh", NSStringFromCGSize(_page.layoutSize)];
-	}
-	return [[NSString alloc] initWithFormat:@"%lu%s%@_%@", (unsigned long)[self layoutIdentifier], "lh", NSStringFromCGSize(_page.layoutSize), [self generationIdentifier]];
+	return [MADURLFactory layoutCacheFileNameWithIdentifier:self.layoutIdentifier
+													   side:@"lh"
+												   sizeText:NSStringFromCGSize(_page.layoutSize)
+												 generation:self.overrideIdentifier.length > 0 ? nil : [self generationIdentifier]];
 }
 
 - (NSUInteger)layoutIdentifier {
@@ -1340,8 +1342,7 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 											  digest:(NSString *)digest {
 	NSURL *directory = delegate.cachedFilesDirectory;
 	if (directory == nil) return nil;
-	NSString *base = [[NSString alloc] initWithFormat:@"%@_v2_%@", baseIdentifier, digest];
-	NSString *fileName = [base stringByAppendingPathExtension:@"madac"];
+	NSString *fileName = [MADURLFactory layoutCacheVersionedFileNameWithBaseIdentifier:baseIdentifier identityDigest:digest];
 	return fileName != nil ? [directory URLByAppendingPathComponent:fileName isDirectory:NO] : nil;
 }
 
@@ -1351,14 +1352,14 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 		self.layoutIndexBaseIdentifier ?: [self newStringNameCurrentReportIndexes: _page.layoutSize andHash: (unsigned long)[self layoutIdentifier]],
 		self.layoutBaseIdentifier ?: [self newStringNameCurrentReportLayout: _page.layoutSize andHash: (unsigned long)[self layoutIdentifier]],
 	];
-	NSFileManager *manager = [NSFileManager defaultManager];
 	for (NSString *base in bases) {
 		NSURL *url = [self versionedLayoutFileURLForBaseIdentifier:base delegate:delegate digest:digest];
 		NSString *path = url.path;
 		if (path.length == 0) continue;
-		for (NSString *suffix in @[ @"", @"-journal", @"-wal", @"-shm" ]) {
+		NSArray<NSString *> *suffixes = [@[@""] arrayByAddingObjectsFromArray:[MADURLFactory sqliteSidecarSuffixes]];
+		for (NSString *suffix in suffixes) {
 			NSString *candidate = [path stringByAppendingString:suffix];
-			if ([manager fileExistsAtPath:candidate]) [manager removeItemAtPath:candidate error:NULL];
+			if (MADFileSystemPathExists(candidate, NULL)) MADFileSystemRemoveItemAtPath(candidate, NULL);
 		}
 	}
 }

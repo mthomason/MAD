@@ -15,6 +15,7 @@
 
 #import "MADReceiptV3.h"
 #import "MADReceiptV3Internal.h"
+#import <MADFoundation/MADURLFactory.h>
 
 #import <Foundation/NSArray.h>
 #import <Foundation/NSData.h>
@@ -1005,13 +1006,13 @@ static BOOL MADValidateInternalSemantics(MADReceiptV3Receipt *receipt, NSError *
 					@"A node entry query identifier does not match its node key.");
 			}
 		}
-		NSString *expectedRow = [entry.generation stringByAppendingString:@".maddb"];
+		NSString *expectedRow = [MADURLFactory resultRowFileNameWithGeneration:entry.generation];
 		if (![entry.rowFile isEqualToString:expectedRow]) {
 			return MADInconsistentError(error, @"row_file_mismatch",
 				MADMemberPath(entryPath, @"rowFile"),
 				@"A row file name does not match its generation.");
 		}
-		NSString *expectedMap = [entry.generation stringByAppendingString:@".mdcache"];
+		NSString *expectedMap = [MADURLFactory resultColumnMapFileNameWithGeneration:entry.generation];
 		if (![entry.columnMapFile isEqualToString:expectedMap]) {
 			return MADInconsistentError(error, @"column_map_file_mismatch",
 				MADMemberPath(entryPath, @"columnMapFile"),

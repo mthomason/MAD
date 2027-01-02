@@ -14,6 +14,8 @@
 #import <MAD/MADArchiveManager.h>
 
 #import <MAD/MADConstants.h>
+#import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #import <CoreGraphics/CoreGraphics.h>
 #include <TargetConditionals.h>
@@ -441,10 +443,8 @@ static BOOL MADStoreLooksLikeADocument(NSURL *url) {
 						   toStoreAtURL:(NSURL *)storeURL
 								  model:(NSManagedObjectModel *)model
 								  error:(NSError * __autoreleasing *)error {
-	NSURL *guts = [NSURL fileURLWithPath:
-		[NSTemporaryDirectory() stringByAppendingPathComponent:
-			[[NSString alloc] initWithFormat:@"mad-convert-%@", NSUUID.UUID.UUIDString]]
-				   isDirectory:YES];
+	NSURL *guts = [MADURLFactory newURLForTemporaryDirectoryWithPurpose:@"convert"
+																identifier:NSUUID.UUID.UUIDString];
 
 	NSURL *storeFile = [self legacyStoreURLForDocumentAtURL:documentURL
 												extractedTo:guts
@@ -453,7 +453,7 @@ static BOOL MADStoreLooksLikeADocument(NSURL *url) {
 														 toStoreAtURL:storeURL
 																model:model
 																error:error] : nil;
-	[[NSFileManager defaultManager] removeItemAtURL:guts error:NULL];
+	if (guts != nil) MADFileSystemRemoveItemAtPath(guts.path, NULL);
 	return graph;
 }
 

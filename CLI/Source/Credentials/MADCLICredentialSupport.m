@@ -22,6 +22,7 @@
 #import <MADFoundation/MADCredentialIndexStore.h>
 #import <MADFoundation/MADCredentialMapProvider.h>
 #import <MADFoundation/MADUnavailableCredentialProvider.h>
+#import <MADFoundation/MADFileSystemPath.h>
 
 #if __APPLE__
 #import <MADFoundation/MADKeychainCredentialProvider.h>
@@ -161,8 +162,7 @@ BOOL MADCLIApplyTransportOverrides(MADCLIContext *context,
 	NSString *caPath = hasCA ? [context resolvePath: [context.options stringForOptionNamed: @"ca"]] : nil;
 	if (hasCA) {
 		BOOL directory = NO;
-		if (caPath.length == 0 ||
-			![[NSFileManager defaultManager] fileExistsAtPath: caPath isDirectory: &directory] || directory) {
+		if (caPath.length == 0 || !MADFileSystemPathExists(caPath, &directory) || directory) {
 			if (error) *error = MADCLITransportError(@"E_USAGE", @"--ca needs the path to an existing certificate file.");
 			return NO;
 		}

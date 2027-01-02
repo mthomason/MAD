@@ -25,7 +25,7 @@ Use mad-verify to select platform commands. Prove the relevant compatible round 
 
 ## Source anchors
 
-- `MAD/Source/MADArchiveManager.m` — `MADRequirementsRecordName`
+- `MAD/Source/MADArchiveManager.m` — `archiveRequirementsFileName`
 - `MAD/Source/rptq/store/MADStore.m` — `sqlite3_open_v2`
 - `MAD/Source/MADArchiveManager.m` — `unarchiveWithError:`
 - `MAD/Source/MADHeadlessDocument.m` — `readFromURL:`

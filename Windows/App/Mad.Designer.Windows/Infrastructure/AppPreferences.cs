@@ -14,9 +14,7 @@ public sealed class AppPreferences
 
     public AppPreferences(string? filePath = null)
     {
-        _path = filePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "MAD", "preferences.json");
+        _path = filePath ?? MadStoragePaths.PreferencesFile();
     }
 
     public bool AutomaticSave => Load().AutomaticSave;

@@ -22,6 +22,7 @@
 
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADFileSystemPath.h>
 #import <MADFoundation/MADStreamingSHA256.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
@@ -539,17 +540,7 @@ static MADVerifiedFileIdentity MADVerifiedIdentityFromStat(const struct stat *st
 
 #if defined(_WIN32)
 static wchar_t *MADVerifiedWidePath(NSString *path) {
-	const char *utf8 = path.UTF8String;
-	if (utf8 == NULL) return NULL;
-	int needed = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (needed <= 0) return NULL;
-	wchar_t *wide = (wchar_t *)calloc((size_t)needed, sizeof(wchar_t));
-	if (wide == NULL) return NULL;
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, needed) <= 0) {
-		free(wide);
-		return NULL;
-	}
-	return wide;
+	return MADWinLongPathCopy(path);
 }
 #endif
 
@@ -3708,8 +3699,8 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 				BOOL handleStopped = !live;
 				if (handleStopped) stopFailure = [_failureError copy];
 				if (live && _snapshotDirectoryURL == nil) {
-					NSString *dirName = [NSString stringWithFormat:@"mad-verified-%@", NSUUID.UUID.UUIDString.lowercaseString];
-					NSURL *dirURL = [[MADURLFactory newURLLocalTemporaryDirectory] URLByAppendingPathComponent:dirName isDirectory:YES];
+					NSURL *dirURL = [MADURLFactory newURLForVerifiedSnapshotDirectoryWithIdentifier:
+									 NSUUID.UUID.UUIDString.lowercaseString];
 					if ([MADPrivateStorage prepareManagedDirectoryAtURL:dirURL createIfMissing:YES error:&dirError]) {
 						_snapshotDirectoryURL = dirURL;
 					} else {
@@ -3735,7 +3726,7 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 					return NO;
 				}
 				NSURL *snapshotURL = [snapshotDirectory URLByAppendingPathComponent:
-					[NSString stringWithFormat:@"%@.maddb", state.generation]];
+					[MADURLFactory resultRowFileNameWithGeneration:state.generation]];
 				__block NSError *copyError = nil;
 				__block uint64_t copied = 0;
 				BOOL wrote = [MADPrivateStorage writePrivateFileAtURL:snapshotURL durable:NO error:&copyError writer:^BOOL(NSURL *temporaryURL, NSError * _Nullable __autoreleasing *writerError) {
@@ -3764,7 +3755,7 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 					return NO;
 				}
 				if (!MADVerifiedFileIdentityEqual(&identity, &afterCopy)) {
-					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
+					MADFileSystemRemoveItemAtPath(snapshotURL.path, NULL);
 					[claim releaseClaim];
 					state.readerClaim = nil;
 					NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_changed_during_verification",
@@ -3778,7 +3769,7 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 				int snapshotFD = -1;
 				NSError *snapshotOpenError = nil;
 				if (!MADVerifiedOpenVerifiedFileReadOnly(snapshotURL, @"snapshot", &snapshotIdentity, &snapshotFD, &snapshotOpenError)) {
-					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
+					MADFileSystemRemoveItemAtPath(snapshotURL.path, NULL);
 					[claim releaseClaim];
 					state.readerClaim = nil;
 					if (error != NULL) *error = snapshotOpenError ?: MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_open_failed",
@@ -3787,7 +3778,7 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 				}
 				if (snapshotIdentity.size != receiptEntry.integrity.rowFileBytes) {
 					MADVerifiedCloseFD(&snapshotFD);
-					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
+					MADFileSystemRemoveItemAtPath(snapshotURL.path, NULL);
 					[claim releaseClaim];
 					state.readerClaim = nil;
 					NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_length_mismatch",
@@ -3800,7 +3791,7 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 				if (!MADVerifiedHashDescriptor(snapshotFD, receiptEntry.integrity.rowFileBytes,
 											   receiptEntry.integrity.rowFileSha256, effectiveCancellation, NULL, &snapshotHashError)) {
 					MADVerifiedCloseFD(&snapshotFD);
-					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
+					MADFileSystemRemoveItemAtPath(snapshotURL.path, NULL);
 					[claim releaseClaim];
 					state.readerClaim = nil;
 					if (snapshotHashError == nil) {
@@ -3825,7 +3816,7 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 				if (!MADVerifiedFileIdentityEqual(&snapshotIdentity, &afterHash) ||
 					!MADVerifiedFileIdentityEqual(&snapshotIdentity, &afterHashPath)) {
 					MADVerifiedCloseFD(&snapshotFD);
-					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
+					MADFileSystemRemoveItemAtPath(snapshotURL.path, NULL);
 					[claim releaseClaim];
 					state.readerClaim = nil;
 					NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_changed_during_verification",
@@ -3836,7 +3827,7 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 				}
 				if (MADVerifiedCancellationRequested(effectiveCancellation)) {
 					MADVerifiedCloseFD(&snapshotFD);
-					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
+					MADFileSystemRemoveItemAtPath(snapshotURL.path, NULL);
 					[claim releaseClaim];
 					state.readerClaim = nil;
 					NSError *cancelled = MADVerifiedCancelledError();
@@ -3857,7 +3848,7 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 				if (!liveStore) {
 					[_lock unlock];
 					MADVerifiedCloseFD(&snapshotFD);
-					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
+					MADFileSystemRemoveItemAtPath(snapshotURL.path, NULL);
 					[claim releaseClaim];
 					state.readerClaim = nil;
 					if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
@@ -4733,12 +4724,11 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 				[state.verificationLock unlock];
 			}
 			if (snapshotDirectory != nil) {
-				NSFileManager *fileManager = [NSFileManager defaultManager];
-				NSArray<NSURL *> *contents = [fileManager contentsOfDirectoryAtURL:snapshotDirectory includingPropertiesForKeys:nil options:0 error:NULL];
+				NSArray<NSURL *> *contents = MADFileSystemContentsOfDirectoryAtURL(snapshotDirectory, NULL);
 				for (NSURL *url in contents) {
-					[fileManager removeItemAtURL:url error:NULL];
+					MADFileSystemRemoveItemAtPath(url.path, NULL);
 				}
-				[fileManager removeItemAtURL:snapshotDirectory error:NULL];
+				MADFileSystemRemoveItemAtPath(snapshotDirectory.path, NULL);
 			}
 			for (MADPublicationPin *pin in pins) {
 				[pin releasePin];
@@ -4805,7 +4795,7 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 	NSDictionary *entriesByQueryIdentifier = nil;
 	NSDictionary *entriesByGeneration = nil;
 	@try {
-		NSURL *receiptURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
+		NSURL *receiptURL = [cacheDirectory URLByAppendingPathComponent:[MADURLFactory publicationManifestFileName]];
 		NSString *receiptPath = receiptURL.path;
 		if (!MADVerifiedPathExistsIncludingSymlink(receiptPath)) {
 			openError = MADVerifiedError(MADVerifiedResultErrorReceiptUnavailable, @"incomplete_publication", @"receipt_missing",
@@ -5130,7 +5120,7 @@ static NSString *MADVerifiedColumnContractToken(MADReceiptV3Column *column) {
 	}
 	if (openError == nil) {
 		for (MADPublicationPin *pin in pins) {
-			if (pin.markerPath.length > 0 && ![[NSFileManager defaultManager] fileExistsAtPath:pin.markerPath]) {
+			if (pin.markerPath.length > 0 && !MADFileSystemPathExists(pin.markerPath, NULL)) {
 				openError = MADVerifiedError(MADVerifiedResultErrorPublicationChanged, @"incomplete_publication", @"pin_lost",
 					@"The publication pin was lost before the handle could be exposed.", pin.generation, nil);
 				break;

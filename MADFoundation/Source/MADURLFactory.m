@@ -8,6 +8,7 @@
 
 #import "MADURLFactory.h"
 #import "MADSHA256.h"
+#import "MADFileSystemPath.h"
 
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADStringUtilities.h>
@@ -456,6 +457,17 @@ static NSError *MADURLReservationError(NSString *message) {
 		: appSupportDirectory;
 }
 
++ (NSURL *)newURLForApplicationSupportBaseDirectoryForGroupIdentifier:(NSString *)groupIdentifier {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+	NSURL *groupURL = [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:groupIdentifier ?: @""];
+	if (groupURL != nil) {
+		return [groupURL URLByAppendingPathComponent:MADPathComponentAppSupport isDirectory:YES];
+	}
+#endif
+	(void)groupIdentifier;
+	return [MADURLFactory newURLForLocalApplicationSupportDirectory];
+}
+
 + (NSURL *)newURLApplicationSupportFile:(NSString *)filename extension:(NSString *)extension {
 	NSString *groupID = [MADApplication groupIdentifier];
 	NSURL *appSupportDirectory = [MADURLFactory newURLLocalApplicationSupportDirectoryForGroupID: groupID];
@@ -487,6 +499,781 @@ static NSError *MADURLReservationError(NSString *message) {
 	return [self newURLForLocalDirectoryForGroupIdentifier: groupIdentifier
 											 pathComponent: MADPathComponentAppSupport
 									   alternativeSelector: @selector(newURLForLocalApplicationSupportDirectory)];
+}
+
+#pragma mark - Purpose-specific locations and naming
+
+static BOOL MADURLPurposeValid(NSString *purpose) {
+	if (purpose.length == 0 || purpose.length > 24) return NO;
+	for (NSUInteger i = 0; i < purpose.length; i++) {
+		unichar c = [purpose characterAtIndex:i];
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return NO;
+	}
+	return YES;
+}
+
+static BOOL MADURLIdentifierValid(NSString *identifier) {
+	if (identifier.length == 0 || identifier.length > 128) return NO;
+	if ([identifier isEqualToString:@"."] || [identifier isEqualToString:@".."]) return NO;
+	for (NSUInteger i = 0; i < identifier.length; i++) {
+		unichar c = [identifier characterAtIndex:i];
+		BOOL okay = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+		if (!okay) return NO;
+	}
+	return YES;
+}
+
+static NSString * _Nullable MADURLTemporaryRootPath(void) {
+	return [MADURLFactory newURLLocalTemporaryDirectory].path;
+}
+
+static NSString * _Nullable MADURLRecoveryOverridePath(void) {
+	NSString *override = MADURLEnvironmentValue(@"MAD_RECOVERY_DIR");
+	if (override.length > 0 && MADURLAbsolutePath(override)) return override;
+	return nil;
+}
+
++ (NSString *)sanitizedTemporaryPurpose:(NSString *)purpose {
+	NSString *lower = purpose.lowercaseString ?: @"";
+	NSMutableString *clean = [NSMutableString stringWithCapacity:MIN(lower.length, (NSUInteger)24)];
+	for (NSUInteger i = 0; i < lower.length && clean.length < 24; i++) {
+		unichar c = [lower characterAtIndex:i];
+		if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			[clean appendFormat:@"%C", c];
+		} else if (c == '-' || c == '_' || c == ' ') {
+			if (clean.length > 0 && [clean characterAtIndex:clean.length - 1] != '-') {
+				[clean appendString:@"-"];
+			}
+		}
+	}
+	while (clean.length > 0 && [clean characterAtIndex:clean.length - 1] == '-') {
+		[clean deleteCharactersInRange:NSMakeRange(clean.length - 1, 1)];
+	}
+	return clean.length > 0 ? clean : @"workspace";
+}
+
++ (nullable NSURL *)newURLForTemporaryDirectoryWithPurpose:(NSString *)purpose
+												identifier:(NSString *)identifier {
+	// The workspace-facing purpose goes through the same sanitizer the
+	// workspace API has always applied; a purpose that sanitizes to empty is
+	// still rejected by the caller's validation, while an already-clean purpose
+	// such as "run" or "verified-ca" is used as supplied.
+	if (purpose.length == 0) return nil;
+	NSString *clean = [self sanitizedTemporaryPurpose:purpose];
+	if (!MADURLPurposeValid(clean) || !MADURLIdentifierValid(identifier)) return nil;
+	NSString *root = MADURLTemporaryRootPath();
+	if (root.length == 0) return nil;
+	NSString *name = [NSString stringWithFormat:@"mad-%@-%@", clean, identifier];
+	return [[NSURL fileURLWithPath:root isDirectory:YES] URLByAppendingPathComponent:name isDirectory:YES];
+}
+
++ (nullable NSURL *)newURLForTemporaryFileWithPurpose:(NSString *)purpose
+										   identifier:(NSString *)identifier
+										pathExtension:(nullable NSString *)pathExtension {
+	if (purpose.length == 0) return nil;
+	NSString *clean = [self sanitizedTemporaryPurpose:purpose];
+	if (!MADURLPurposeValid(clean) || !MADURLIdentifierValid(identifier)) return nil;
+	if (pathExtension.length > 0) {
+		if (pathExtension.length > 16 || !MADURLIdentifierValid(pathExtension) ||
+			[pathExtension rangeOfString:@"."].location != NSNotFound) return nil;
+	}
+	NSString *root = MADURLTemporaryRootPath();
+	if (root.length == 0) return nil;
+	NSString *name = [NSString stringWithFormat:@"mad-%@-%@", clean, identifier];
+	if (pathExtension.length > 0) name = [name stringByAppendingPathExtension:pathExtension];
+	return [[NSURL fileURLWithPath:root isDirectory:YES] URLByAppendingPathComponent:name isDirectory:NO];
+}
+
++ (nullable NSURL *)newURLForSessionCacheDirectoryWithIdentifier:(NSString *)identifier {
+	return [self newURLForTemporaryDirectoryWithPurpose:@"session" identifier:identifier];
+}
+
++ (nullable NSURL *)newURLForPDFPreviewFile {
+	NSString *root = MADURLTemporaryRootPath();
+	if (root.length == 0) return nil;
+	return [[NSURL fileURLWithPath:root isDirectory:YES] URLByAppendingPathComponent:@"preview.pdf" isDirectory:NO];
+}
+
++ (NSString *)macDesignerCacheSubdirectoryName { return @"mac-designer"; }
+
++ (BOOL)isTemporarySessionCacheDirectoryURL:(NSURL *)directoryURL {
+	if (directoryURL == nil || !directoryURL.isFileURL) return NO;
+	NSString *path = directoryURL.path;
+	NSString *name = path.lastPathComponent;
+	if (![name hasPrefix:@"mad-session-"] && ![name hasPrefix:@"mad-mac-designer-"]) return NO;
+	NSString *temporary = MADURLTemporaryRootPath();
+	if (temporary.length == 0) return NO;
+	NSString *logicalPath = MADFileSystemLogicalPath(path);
+	NSString *logicalRoot = MADFileSystemLogicalPath(temporary);
+#if defined(_WIN32)
+	logicalPath = [logicalPath stringByReplacingOccurrencesOfString:@"/" withString:@"\\"];
+	logicalRoot = [logicalRoot stringByReplacingOccurrencesOfString:@"/" withString:@"\\"];
+#endif
+	while (logicalRoot.length > 1 &&
+		   ([logicalRoot hasSuffix:@"/"] || [logicalRoot hasSuffix:@"\\"])) {
+		logicalRoot = [logicalRoot substringToIndex: logicalRoot.length - 1];
+	}
+	if (logicalRoot.length == 0 || logicalPath.length <= logicalRoot.length) return NO;
+	NSString *separator = @"/";
+#if defined(_WIN32)
+	logicalPath = logicalPath.lowercaseString;
+	logicalRoot = logicalRoot.lowercaseString;
+	separator = @"\\";
+#endif
+	NSString *prefix = [logicalRoot hasSuffix:separator] ? logicalRoot : [logicalRoot stringByAppendingString:separator];
+	return [logicalPath hasPrefix: prefix];
+}
+
++ (nullable NSURL *)newURLForVerifiedSnapshotDirectoryWithIdentifier:(NSString *)identifier {
+	return [self newURLForTemporaryDirectoryWithPurpose:@"verified" identifier:identifier];
+}
+
++ (nullable NSURL *)newURLForVerifiedTrustBundleDirectoryWithIdentifier:(NSString *)identifier {
+	return [self newURLForTemporaryDirectoryWithPurpose:@"verified-ca" identifier:identifier];
+}
+
++ (NSString *)verifiedTrustBundleFileName {
+	return @"ca.pem";
+}
+
++ (BOOL)isVerifiedTrustBundleDirectoryURL:(NSURL *)directoryURL {
+	if (directoryURL == nil || !directoryURL.isFileURL) return NO;
+	NSString *root = MADURLTemporaryRootPath();
+	if (root.length == 0) return NO;
+	NSURL *parent = [directoryURL URLByDeletingLastPathComponent];
+	if (parent == nil) return NO;
+	if (!MADFileSystemPathsEqual(parent.path, root)) return NO;
+	return [directoryURL.path.lastPathComponent hasPrefix:@"mad-verified-ca-"];
+}
+
++ (NSString *)temporaryWorkspaceDatabaseFileName {
+	return @"rows.sqlite3";
+}
+
++ (NSURL *)newURLForLocalRecoveryDirectory {
+	NSString *override = MADURLRecoveryOverridePath();
+	if (override != nil) return [NSURL fileURLWithPath:override isDirectory:YES];
+#if defined(_WIN32)
+	NSString *known = nil;
+	wchar_t *widePath = MADWinCopyLocalAppDataPath();
+	if (widePath != NULL) {
+		known = [[NSString alloc] initWithCharacters:widePath length:wcslen(widePath)];
+		free(widePath);
+	}
+	NSString *legacy = MADURLEnvironmentValue(@"LOCALAPPDATA");
+	if (legacy.length > 0 && !MADURLAbsolutePath(legacy)) legacy = nil;
+	if (known.length > 0) {
+		return [[NSURL fileURLWithPath: known isDirectory: YES]
+				URLByAppendingPathComponent: @"MAD Designer/Recovery" isDirectory: YES];
+	}
+	if (legacy.length > 0) {
+		return [[NSURL fileURLWithPath: legacy isDirectory: YES]
+				URLByAppendingPathComponent: @"MAD Designer/Recovery" isDirectory: YES];
+	}
+	return [[NSURL fileURLWithPath: NSHomeDirectory() isDirectory: YES]
+			URLByAppendingPathComponent: @"MAD Designer/Recovery" isDirectory: YES];
+#elif defined(__linux__)
+	// XDG_STATE_HOME must be absolute; a relative value is ignored and the
+	// standard per-user fallback is used.
+	NSString *base = MADURLEnvironmentValue(@"XDG_STATE_HOME");
+	if (base.length == 0 || !MADURLAbsolutePath(base)) {
+		// GNUstep's NSHomeDirectory() uses the account database rather than
+		// HOME; honour an absolute HOME first so isolated automation reaches
+		// the standard per-user state fallback inside its own namespace.
+		NSString *home = MADURLEnvironmentValue(@"HOME");
+		if (home.length == 0 || !MADURLAbsolutePath(home)) home = NSHomeDirectory();
+		base = [home stringByAppendingPathComponent: @".local/state"];
+	}
+	return [[NSURL fileURLWithPath: base isDirectory: YES]
+			URLByAppendingPathComponent: @"mad/recovery" isDirectory: YES];
+#else
+	NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
+																	 NSUserDomainMask, YES);
+	NSString *base = paths.firstObject ?: NSHomeDirectory();
+	return [[NSURL fileURLWithPath: base isDirectory: YES]
+			URLByAppendingPathComponent: @"MAD Designer/Recovery" isDirectory: YES];
+#endif
+}
+
++ (nullable NSURL *)newURLForLegacyLocalRecoveryDirectory {
+	if (MADURLRecoveryOverridePath() != nil) return nil;
+#if defined(_WIN32)
+	NSString *legacy = MADURLEnvironmentValue(@"LOCALAPPDATA");
+	if (legacy.length == 0 || !MADURLAbsolutePath(legacy)) return nil;
+	return [[NSURL fileURLWithPath: legacy isDirectory: YES]
+			URLByAppendingPathComponent: @"MAD Designer/Recovery" isDirectory: YES];
+#else
+	return nil;
+#endif
+}
+
++ (NSString *)recoverySessionMetadataFileName { return @"session.json"; }
++ (NSString *)recoveryOwnerFileName { return @"owner.json"; }
++ (NSString *)recoveryOwnerLockFileName { return @".owner.lock"; }
++ (NSString *)recoveryDiscardMarkerFileName { return @".discard"; }
++ (NSString *)recoveryCheckpointFileNameWithSequence:(NSUInteger)sequence {
+	return [NSString stringWithFormat:@"checkpoint-%lu.mad", (unsigned long)sequence];
+}
++ (NSString *)recoveryRevisionFileNameWithSequence:(NSUInteger)sequence {
+	return [NSString stringWithFormat:@"checkpoint-%lu.revision", (unsigned long)sequence];
+}
++ (NSString *)recoveryCheckpointStagingFileNameWithIdentifier:(NSString *)identifier {
+	return [NSString stringWithFormat:@".checkpoint-%@.mad", identifier ?: @""];
+}
+
++ (NSArray<NSString *> *)protectedSystemContainerPaths {
+	NSMutableArray<NSString *> *protected = [NSMutableArray array];
+	void (^add)(NSString *) = ^(NSString *path) {
+		if (path.length > 0) [protected addObject:path];
+	};
+	add(NSHomeDirectory());
+	add([MADURLFactory newURLLocalTemporaryDirectory].path);
+	add([MADURLFactory newURLForLocalCacheDirectory].path);
+	add([NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject]);
+	add([NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject]);
+	add([NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject]);
+#if defined(_WIN32)
+	for (NSString *name in @[@"USERPROFILE", @"APPDATA", @"LOCALAPPDATA", @"TEMP", @"TMP",
+							 @"SystemRoot", @"ProgramData", @"SystemDrive"]) {
+		add(MADURLEnvironmentValue(name));
+	}
+	add([NSHomeDirectory() stringByAppendingPathComponent:@"Library"]);
+#else
+	for (NSString *path in @[@"/tmp", @"/private/tmp", @"/var/tmp", @"/private/var/tmp",
+							 @"/Users", @"/Volumes", @"/System", @"/Library", @"/Applications"]) {
+		add(path);
+	}
+#endif
+	return protected;
+}
+
++ (nullable NSURL *)newURLForCredentialIndexFileForClientName:(NSString *)clientName {
+	if (clientName.length == 0) return nil;
+	if ([clientName rangeOfString:@"/"].location != NSNotFound ||
+		[clientName rangeOfString:@"\\"].location != NSNotFound ||
+		[clientName rangeOfString:@":"].location != NSNotFound) return nil;
+	NSString *base = nil;
+	NSString *configHome = MADURLEnvironmentValue(@"MAD_CONFIG_HOME");
+	if (configHome.length > 0 && MADURLAbsolutePath(configHome)) {
+		base = configHome;
+	} else {
+		NSString *xdgConfigHome = MADURLEnvironmentValue(@"XDG_CONFIG_HOME");
+		if (xdgConfigHome.length > 0 && MADURLAbsolutePath(xdgConfigHome)) {
+			base = [xdgConfigHome stringByAppendingPathComponent:@"mad"];
+		}
+	}
+#if __APPLE__
+	if (base == nil) {
+		NSString *applicationSupport =
+			[NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
+												 NSUserDomainMask, YES) firstObject];
+		if (applicationSupport.length == 0) {
+			applicationSupport = [NSHomeDirectory() stringByAppendingPathComponent:
+								  @"Library/Application Support"];
+		}
+		base = [applicationSupport stringByAppendingPathComponent:clientName];
+	}
+#else
+	if (base == nil) {
+		base = [NSHomeDirectory() stringByAppendingPathComponent:@".config/mad"];
+	}
+#endif
+	if (base.length == 0) return nil;
+	NSString *path = [[base stringByAppendingPathComponent:[self credentialIndexDirectoryName]]
+					  stringByAppendingPathComponent:[self credentialIndexFileName]];
+	return [NSURL fileURLWithPath:path isDirectory:NO];
+}
+
++ (NSString *)credentialIndexDirectoryName {
+	return @"credentials-v2";
+}
+
++ (NSString *)credentialIndexFileName {
+	return @"index.json";
+}
+
++ (nullable NSURL *)newURLForCredentialIndexStagingFileBesideIndexURL:(NSURL *)indexURL
+														   identifier:(NSString *)identifier {
+	if (indexURL == nil || indexURL.path.length == 0 || !MADURLIdentifierValid(identifier)) return nil;
+	NSString *name = [NSString stringWithFormat:@".%@.%@.tmp", indexURL.path.lastPathComponent, identifier];
+	return [[indexURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:name isDirectory:NO];
+}
+
++ (nullable NSURL *)newURLForCredentialIndexLockFileBesideIndexURL:(NSURL *)indexURL {
+	if (indexURL == nil || indexURL.path.length == 0) return nil;
+	return [NSURL fileURLWithPath:[indexURL.path stringByAppendingString:@".lock"] isDirectory:NO];
+}
+
++ (nullable NSString *)systemCredentialDirectoryPath {
+	return MADURLEnvironmentValue(@"CREDENTIALS_DIRECTORY");
+}
+
++ (nullable NSURL *)newURLForSystemCredentialDirectory {
+	NSString *value = [self systemCredentialDirectoryPath];
+	if (value.length == 0 || !MADURLAbsolutePath(value)) return nil;
+	return [NSURL fileURLWithPath:value isDirectory:YES];
+}
+
++ (NSString *)credentialSecretFileNameForSourceName:(NSString *)sourceName {
+	NSString *name = sourceName ?: @"";
+	NSCharacterSet *unsafe = [NSCharacterSet characterSetWithCharactersInString:@" /\\:."];
+	NSString *safe = [[name componentsSeparatedByCharactersInSet:unsafe] componentsJoinedByString:@"-"];
+	return [NSString stringWithFormat:@"mad-%@-v1", safe];
+}
+
+#pragma mark Sibling staging and archive staging
+
++ (nullable NSURL *)newStagingSiblingURLBesideURL:(NSURL *)destinationURL
+										  purpose:(MADStagingSiblingPurpose)purpose
+									   identifier:(NSString *)identifier {
+	if (destinationURL == nil || destinationURL.path.length == 0 || !MADURLIdentifierValid(identifier)) return nil;
+	NSString *directory = destinationURL.path.stringByDeletingLastPathComponent;
+	NSString *leaf = destinationURL.path.lastPathComponent;
+	if (directory.length == 0 || leaf.length == 0) return nil;
+	NSString *name = nil;
+	switch (purpose) {
+		case MADStagingSiblingPurposeDocumentBuild:
+			name = [NSString stringWithFormat:@".mad-build-%@.mad", identifier]; break;
+		case MADStagingSiblingPurposeDocumentApply:
+			name = [NSString stringWithFormat:@".mad-apply-%@.mad", identifier]; break;
+		case MADStagingSiblingPurposeDocumentCreate:
+			name = [NSString stringWithFormat:@".mad-create-%@.mad", identifier]; break;
+		case MADStagingSiblingPurposeDocumentLayout:
+			name = [NSString stringWithFormat:@".mad-layout-%@.mad", identifier]; break;
+		case MADStagingSiblingPurposeDocumentSources:
+			name = [NSString stringWithFormat:@".mad-sources-%@.mad", identifier]; break;
+		case MADStagingSiblingPurposeDocumentCompose:
+			name = [NSString stringWithFormat:@".mad-compose-%@.mad", identifier]; break;
+		case MADStagingSiblingPurposeDocumentRun:
+			name = [NSString stringWithFormat:@".mad-run-%@.part", identifier]; break;
+		case MADStagingSiblingPurposeExportProbe:
+			name = [NSString stringWithFormat:@".mad-export-probe-%@", identifier]; break;
+		case MADStagingSiblingPurposePDFExport:
+			name = [NSString stringWithFormat:@".mad-pdf-%@.part", identifier]; break;
+		case MADStagingSiblingPurposeAtomicWrite:
+			name = [NSString stringWithFormat:@".mad-write-%@.tmp", identifier]; break;
+		default:
+			return nil;
+	}
+	return [[NSURL fileURLWithPath:directory isDirectory:YES] URLByAppendingPathComponent:name isDirectory:NO];
+}
+
++ (nullable NSURL *)newArchiveExtractionStagingURLInDirectory:(NSURL *)directory
+												   identifier:(NSString *)identifier {
+	if (directory == nil || directory.path.length == 0 || !MADURLIdentifierValid(identifier)) return nil;
+	NSString *name = [NSString stringWithFormat:@".mex-%@", identifier.lowercaseString];
+	return [directory URLByAppendingPathComponent:name isDirectory:YES];
+}
+
++ (nullable NSURL *)newArchiveBodyStagingURLInDirectory:(NSURL *)directory
+											 identifier:(NSString *)identifier {
+	if (directory == nil || directory.path.length == 0 || !MADURLIdentifierValid(identifier)) return nil;
+	NSString *name = [NSString stringWithFormat:@".madb-%@", identifier.lowercaseString];
+	return [directory URLByAppendingPathComponent:name isDirectory:NO];
+}
+
++ (nullable NSURL *)newArchiveOutputStagingURLInDirectory:(NSURL *)directory
+											   identifier:(NSString *)identifier {
+	if (directory == nil || directory.path.length == 0 || !MADURLIdentifierValid(identifier)) return nil;
+	NSString *name = [NSString stringWithFormat:@".mads-%@", identifier.lowercaseString];
+	return [directory URLByAppendingPathComponent:name isDirectory:NO];
+}
+
++ (nullable NSURL *)newArchiveBackupStagingURLInDirectory:(NSURL *)directory
+											   identifier:(NSString *)identifier {
+	if (directory == nil || directory.path.length == 0 || !MADURLIdentifierValid(identifier)) return nil;
+	NSString *name = [NSString stringWithFormat:@".mbk-%@", identifier.lowercaseString];
+	return [directory URLByAppendingPathComponent:name isDirectory:YES];
+}
+
++ (NSString *)archiveRequirementsFileName { return @"requirements.plist"; }
+
++ (NSString *)privateStorageStagingFilePrefix { return @".mad-private-"; }
++ (NSString *)privateStorageStagingFileNameWithIdentifier:(NSString *)identifier {
+	return [NSString stringWithFormat:@".mad-private-%@.tmp", identifier.lowercaseString];
+}
+
++ (NSString *)fileReservationStagingFileNameWithIdentifier:(NSString *)identifier {
+	return [NSString stringWithFormat:@".mad-file-stage-%@.tmp", identifier];
+}
++ (NSString *)publicationStableStagingPrefix { return @".mad-stable-"; }
++ (NSString *)publicationPromotePrefix { return @".mad-promote-"; }
++ (NSArray<NSString *> *)managedArtifactFileNameSuffixes {
+	return @[@".maddb", @".mdcache", @".madac", @".telemetry.json",
+			 @".maddb-journal", @".maddb-wal", @".maddb-shm"];
+}
+
++ (NSString *)exportStagingFileNamePrefix {
+	return @".mad-export-";
+}
+
++ (NSString *)exportStagingFileNameSuffix {
+	return @".part";
+}
+
+static BOOL MADURLExportTokenIsHex(NSString *text, NSUInteger minimumLength, NSUInteger maximumLength) {
+	if (text.length < minimumLength || text.length > maximumLength) return NO;
+	for (NSUInteger i = 0; i < text.length; i++) {
+		unichar c = [text characterAtIndex:i];
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return NO;
+	}
+	return YES;
+}
+
+static BOOL MADURLExportPidIsDecimal(NSString *text) {
+	if (text.length == 0 || text.length > 12) return NO;
+	for (NSUInteger i = 0; i < text.length; i++) {
+		unichar c = [text characterAtIndex:i];
+		if (c < '0' || c > '9') return NO;
+	}
+	char *end = NULL;
+	long long value = strtoll(text.UTF8String ?: "", &end, 10);
+	return end != NULL && *end == '\0' && value > 0;
+}
+
++ (NSString *)exportStagingFileNameWithIdentifier:(NSString *)identifier
+								processIdentifier:(long long)processIdentifier
+								 processStartToken:(NSString *)processStartToken {
+	// Compact private sibling: the 36-character publication UUID is gone; the
+	// owner identity (pid + an 8-hex prefix of the boot/start token) remains for
+	// stale-file reclamation, and the 16-hex random identifier keeps concurrent
+	// reservations distinct.  Callers retry with a fresh identifier on EEXIST.
+	if (!MADURLIdentifierValid(identifier) || processIdentifier <= 0 || processStartToken.length == 0) return nil;
+	NSString *tokenPrefix = processStartToken.lowercaseString;
+	if (tokenPrefix.length > 8) tokenPrefix = [tokenPrefix substringToIndex:8];
+	return [NSString stringWithFormat:@".mad-export-%lld-%@-%@.part",
+			processIdentifier, tokenPrefix, identifier.lowercaseString];
+}
+
+static BOOL MADPublicationTokenIsUUIDStringForPolicy(NSString *token);
+
++ (BOOL)parseExportStagingFileName:(NSString *)name
+				 processIdentifier:(long long *)processIdentifier
+				 processStartToken:(NSString **)processStartToken {
+	if (processIdentifier != NULL) *processIdentifier = 0;
+	if (processStartToken != NULL) *processStartToken = nil;
+	NSString *prefix = [self exportStagingFileNamePrefix];
+	NSString *suffix = [self exportStagingFileNameSuffix];
+	if (![name hasPrefix:prefix] || ![name hasSuffix:suffix] ||
+		name.length <= prefix.length + suffix.length) return NO;
+	NSString *middle = [name substringWithRange:NSMakeRange(prefix.length,
+		name.length - prefix.length - suffix.length)];
+	// Historical form: <uuid36>-<pid>-<token16>.
+	if (middle.length >= 36 + 1 + 1 + 1 + 16) {
+		NSString *uuid = [middle substringToIndex:36];
+		if (MADPublicationTokenIsUUIDStringForPolicy(uuid) &&
+			[middle characterAtIndex:36] == '-') {
+			NSString *rest = [middle substringFromIndex:37];
+			NSRange lastDash = [rest rangeOfString:@"-" options:NSBackwardsSearch];
+			if (lastDash.location != NSNotFound && lastDash.location > 0 &&
+				lastDash.location + 1 < rest.length) {
+				NSString *pidText = [rest substringToIndex:lastDash.location];
+				NSString *token = [rest substringFromIndex:lastDash.location + 1];
+				if (MADURLExportPidIsDecimal(pidText) && MADURLExportTokenIsHex(token, 16, 16)) {
+					if (processIdentifier != NULL) {
+						*processIdentifier = strtoll(pidText.UTF8String ?: "", NULL, 10);
+					}
+					if (processStartToken != NULL) *processStartToken = token.lowercaseString;
+					return YES;
+				}
+			}
+		}
+	}
+	// Compact form: <pid>-<token8>-<identifier16>
+	NSRange firstDash = [middle rangeOfString:@"-"];
+	if (firstDash.location == NSNotFound) return NO;
+	NSString *pidText = [middle substringToIndex:firstDash.location];
+	NSString *rest = [middle substringFromIndex:firstDash.location + 1];
+	NSRange secondDash = [rest rangeOfString:@"-"];
+	if (secondDash.location == NSNotFound) return NO;
+	NSString *token = [rest substringToIndex:secondDash.location];
+	NSString *identifier = [rest substringFromIndex:secondDash.location + 1];
+	if (!MADURLExportPidIsDecimal(pidText) ||
+		!MADURLExportTokenIsHex(token, 8, 8) ||
+		!MADURLExportTokenIsHex(identifier, 16, 16)) return NO;
+	if (processIdentifier != NULL) {
+		*processIdentifier = strtoll(pidText.UTF8String ?: "", NULL, 10);
+	}
+	if (processStartToken != NULL) *processStartToken = token.lowercaseString;
+	return YES;
+}
+
+static BOOL MADPublicationTokenIsUUIDStringForPolicy(NSString *token) {
+	if (token.length != 36) return NO;
+	for (NSUInteger index = 0; index < 36; index++) {
+		unichar c = [token characterAtIndex:index];
+		if (index == 8 || index == 13 || index == 18 || index == 23) {
+			if (c != '-') return NO;
+		} else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+			return NO;
+		}
+	}
+	return YES;
+}
+
+#pragma mark Publication and cache names
+
++ (NSString *)publicationManifestFileName { return @"generation.json"; }
++ (NSString *)publicationFormatFileName { return @"publication-format.json"; }
++ (NSString *)publicationLockFileName { return @".publication.lock"; }
++ (NSString *)publicationParameterKeyFileName { return @".publication-param.key"; }
+
++ (NSString *)publicationStageLeasePrefix { return @".mad-stage-"; }
++ (NSString *)publicationStageLeaseFileNameWithGeneration:(NSString *)generation {
+	return [[self publicationStageLeasePrefix] stringByAppendingString:generation ?: @""];
+}
++ (NSString *)publicationPinPrefix { return @".mad-serve-pin-"; }
++ (NSString *)publicationPinFileNameWithGeneration:(NSString *)generation
+								 processIdentifier:(long long)processIdentifier
+											 owner:(NSString *)owner {
+	return [NSString stringWithFormat:@"%@%@-%lld-%@",
+			[self publicationPinPrefix], generation ?: @"", processIdentifier, owner ?: @""];
+}
++ (NSString *)publicationStableStagingFileNameWithGeneration:(NSString *)generation
+												  identifier:(NSString *)identifier {
+	return [[[self publicationStableStagingPrefix] stringByAppendingFormat:@"%@-%@.tmp",
+			 generation ?: @"", identifier ?: @""] copy];
+}
++ (NSString *)publicationReceiptStagingPrefix { return @".mad-receipt-"; }
++ (NSString *)publicationReceiptStagingFileNameWithPublicationIdentifier:(NSString *)publicationIdentifier
+													   processIdentifier:(long long)processIdentifier {
+	return [[self publicationReceiptStagingPrefix] stringByAppendingFormat:@"%@-%lld.tmp",
+			publicationIdentifier ?: @"", processIdentifier];
+}
++ (NSString *)composerScratchRowFileNameWithIdentifier:(NSString *)identifier {
+	return [NSString stringWithFormat:@"%@-composer.maddb", identifier ?: @""];
+}
++ (NSString *)resultRowFileNameWithGeneration:(NSString *)generation {
+	return [(generation ?: @"") stringByAppendingPathExtension:@"maddb"];
+}
++ (NSString *)resultColumnMapFileNameWithGeneration:(NSString *)generation {
+	return [(generation ?: @"") stringByAppendingPathExtension:@"mdcache"];
+}
++ (NSString *)resultTelemetryFileNameWithGeneration:(NSString *)generation {
+	return [(generation ?: @"") stringByAppendingString:@".telemetry.json"];
+}
++ (NSArray<NSString *> *)resultDatabaseSidecarFileNamesWithGeneration:(NSString *)generation {
+	NSString *row = [self resultRowFileNameWithGeneration:generation];
+	return @[[row stringByAppendingString:@"-journal"],
+			 [row stringByAppendingString:@"-wal"],
+			 [row stringByAppendingString:@"-shm"]];
+}
+
++ (NSString *)layoutCacheFileNameWithIdentifier:(NSUInteger)layoutIdentifier
+										   side:(NSString *)side
+									   sizeText:(NSString *)sizeText
+									 generation:(nullable NSString *)generation {
+	NSString *base = [[NSString alloc] initWithFormat:@"%lu%@%@",
+					  (unsigned long)layoutIdentifier, side ?: @"", sizeText ?: @""];
+	if (generation.length > 0) {
+		return [[NSString alloc] initWithFormat:@"%@_%@", base, generation];
+	}
+	return base;
+}
+
++ (NSString *)layoutCacheLegacyFileNameWithBaseIdentifier:(NSString *)baseIdentifier {
+	return [(baseIdentifier ?: @"") stringByAppendingPathExtension:@"madac"];
+}
+
++ (NSString *)layoutCacheVersionedFileNameWithBaseIdentifier:(NSString *)baseIdentifier
+											  identityDigest:(NSString *)digest {
+	NSString *base = [NSString stringWithFormat:@"%@_v2_%@", baseIdentifier ?: @"", digest ?: @""];
+	return [base stringByAppendingPathExtension:@"madac"];
+}
+
++ (NSArray<NSString *> *)sqliteSidecarSuffixes {
+	return @[@"-journal", @"-wal", @"-shm"];
+}
+
++ (NSString *)workingCopyDirectoryName { return @"WorkingCopy"; }
++ (NSString *)headlessDocumentDirectoryName { return @"Document.mada"; }
++ (NSString *)cliDocumentDirectoryName { return @"Contents"; }
++ (NSString *)storeContentDirectoryName { return @"StoreContent"; }
++ (NSString *)portableStoreFileName { return @"store.sqlite"; }
++ (NSString *)documentMetadataFileName { return @"meta.plist"; }
++ (NSString *)cliLegacyStoreFileName { return @"analyitics"; }
++ (NSString *)additionalContentDirectoryName { return @"AdditionalContent"; }
+
+#pragma mark Canonical document identity
+
+#if defined(_WIN32)
+static NSString *MADURLCanonicalWindowsPath(NSString *path) {
+	if (path.length == 0) return path;
+	wchar_t *wide = MADWinLongPathCopy(path);
+	if (wide == NULL) return path;
+	NSString *resolved = nil;
+	HANDLE handle = CreateFileW(wide, FILE_READ_ATTRIBUTES,
+								FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+								NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (handle != INVALID_HANDLE_VALUE) {
+		DWORD needed = GetFinalPathNameByHandleW(handle, NULL, 0,
+			FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+		if (needed > 0) {
+			wchar_t *buffer = calloc((size_t)needed + 2, sizeof(wchar_t));
+			if (buffer != NULL) {
+				DWORD length = GetFinalPathNameByHandleW(handle, buffer, needed + 2,
+					FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+				if (length > 0 && length <= needed + 1) {
+					resolved = MADWinLogicalPathFromWide(buffer, length);
+				}
+				free(buffer);
+			}
+		}
+		CloseHandle(handle);
+	}
+	if (resolved.length == 0) {
+		DWORD needed = GetFullPathNameW(wide, 0, NULL, NULL);
+		if (needed > 0) {
+			size_t capacity = (size_t)needed + 2;
+			wchar_t *buffer = calloc(capacity, sizeof(wchar_t));
+			if (buffer != NULL) {
+				DWORD length = GetFullPathNameW(wide, (DWORD)capacity, buffer, NULL);
+				if (length > 0 && length < capacity) {
+					DWORD longNeeded = GetLongPathNameW(buffer, NULL, 0);
+					if (longNeeded > 0) {
+						wchar_t *longBuffer = calloc((size_t)longNeeded + 2, sizeof(wchar_t));
+						if (longBuffer != NULL) {
+							DWORD longLength = GetLongPathNameW(buffer, longBuffer, longNeeded + 2);
+							if (longLength > 0) {
+								resolved = MADWinLogicalPathFromWide(longBuffer, longLength);
+							}
+							free(longBuffer);
+						}
+					}
+					if (resolved.length == 0) {
+						resolved = MADWinLogicalPathFromWide(buffer, length);
+					}
+				}
+				free(buffer);
+			}
+		}
+	}
+	free(wide);
+	if (resolved.length == 0) return path;
+	return resolved;
+}
+#else
+static NSString *MADURLToggleASCIICase(NSString *component) {
+	const char *bytes = component.UTF8String;
+	if (bytes == NULL) return component;
+	NSMutableData *data = [NSMutableData dataWithBytes: bytes length: strlen(bytes)];
+	uint8_t *mutableBytes = data.mutableBytes;
+	for (NSUInteger index = 0; index < data.length; index++) {
+		uint8_t c = mutableBytes[index];
+		if (c >= 'a' && c <= 'z') {
+			mutableBytes[index] = (uint8_t)(c - 'a' + 'A');
+			return [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding] ?: component;
+		}
+		if (c >= 'A' && c <= 'Z') {
+			mutableBytes[index] = (uint8_t)(c - 'A' + 'a');
+			return [[NSString alloc] initWithData: data encoding: NSUTF8StringEncoding] ?: component;
+		}
+	}
+	return component;
+}
+
+static int MADURLProbeCaseComponent(NSString *existing) {
+	NSString *component = existing.lastPathComponent;
+	NSString *toggled = MADURLToggleASCIICase(component);
+	if ([toggled isEqualToString: component]) return -1;
+	NSString *alternate = [existing.stringByDeletingLastPathComponent
+		stringByAppendingPathComponent: toggled];
+	struct stat originalInfo, alternateInfo;
+	if (stat(existing.fileSystemRepresentation, &originalInfo) == 0 &&
+		stat(alternate.fileSystemRepresentation, &alternateInfo) == 0) {
+		return (originalInfo.st_dev == alternateInfo.st_dev &&
+				originalInfo.st_ino == alternateInfo.st_ino) ? 1 : 0;
+	}
+	return 0;
+}
+
+static BOOL MADURLDeviceForPath(NSString *path, dev_t *outDevice) {
+	struct stat info;
+	if (path.length == 0 || stat(path.fileSystemRepresentation, &info) != 0) return NO;
+	if (outDevice != NULL) *outDevice = info.st_dev;
+	return YES;
+}
+
+static BOOL MADURLVolumeIsCaseInsensitive(NSString *path) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *existing = path;
+	while (existing.length > 1 && ![fileManager fileExistsAtPath: existing]) {
+		NSString *parent = existing.stringByDeletingLastPathComponent;
+		if (parent.length == 0 || [parent isEqualToString: existing]) return NO;
+		existing = parent;
+	}
+	BOOL existingIsDirectory = NO;
+	[fileManager fileExistsAtPath: existing isDirectory: &existingIsDirectory];
+	NSString *directory = existingIsDirectory ? existing : existing.stringByDeletingLastPathComponent;
+	dev_t targetDevice = 0;
+	if (!MADURLDeviceForPath(directory, &targetDevice)) return NO;
+	while (directory.length > 1) {
+		NSString *parent = directory.stringByDeletingLastPathComponent;
+		if (parent.length == 0 || [parent isEqualToString: directory]) break;
+		dev_t parentDevice = 0;
+		if (!MADURLDeviceForPath(parent, &parentDevice) || parentDevice != targetDevice) break;
+		int probe = MADURLProbeCaseComponent(directory);
+		if (probe >= 0) return probe == 1;
+		directory = parent;
+	}
+	if (!existingIsDirectory) {
+		NSString *fileParent = existing.stringByDeletingLastPathComponent;
+		dev_t fileParentDevice = 0;
+		if (MADURLDeviceForPath(fileParent, &fileParentDevice) &&
+			fileParentDevice == targetDevice) {
+			int probe = MADURLProbeCaseComponent(existing);
+			if (probe >= 0) return probe == 1;
+		}
+	}
+	return NO;
+}
+
+static NSString *MADURLCanonicalPosixPath(NSString *path) {
+	if (path.length == 0) return path;
+	char resolved[PATH_MAX];
+	if (realpath(path.fileSystemRepresentation, resolved) != NULL) {
+		NSString *canonical = [NSString stringWithUTF8String: resolved] ?: path;
+		return MADURLVolumeIsCaseInsensitive(canonical) ? canonical.lowercaseString : canonical;
+	}
+	NSMutableArray<NSString *> *tail = [NSMutableArray array];
+	NSString *existing = path;
+	while (existing.length > 1) {
+		NSString *parent = existing.stringByDeletingLastPathComponent;
+		NSString *last = existing.lastPathComponent;
+		if (parent.length == 0 || [parent isEqualToString: existing]) break;
+		if ([[NSFileManager defaultManager] fileExistsAtPath: existing]) break;
+		if (last.length > 0) [tail insertObject: last atIndex: 0];
+		existing = parent;
+	}
+	NSString *canonical = existing;
+	if (realpath(existing.fileSystemRepresentation, resolved) != NULL) {
+		canonical = [NSString stringWithUTF8String: resolved] ?: existing;
+	}
+	for (NSString *component in tail) {
+		canonical = [canonical stringByAppendingPathComponent: component];
+	}
+	return MADURLVolumeIsCaseInsensitive(canonical) ? canonical.lowercaseString : canonical;
+}
+#endif
+
++ (NSString *)canonicalIdentityPathForDocumentURL:(NSURL *)documentURL {
+	if (documentURL == nil) return @"";
+	NSString *path = documentURL.standardizedURL.path;
+	if (path.length == 0) path = documentURL.path;
+	if (path.length == 0) return documentURL.absoluteString ?: @"";
+#if defined(_WIN32)
+	// Windows accepts both separators and compares paths case-insensitively.  The
+	// same file reached as `C:/Reports/Sales.mad`, `C:\Reports\Sales.mad`, a
+	// different case, a short 8.3 path or a link must name one cache and one
+	// publication.
+	path = MADURLCanonicalWindowsPath(path);
+	path = [path stringByReplacingOccurrencesOfString: @"/" withString: @"\\"];
+	path = path.lowercaseString;
+#else
+	path = MADURLCanonicalPosixPath(path);
+#endif
+	return path.length > 0 ? path : (documentURL.absoluteString ?: @"");
 }
 
 #pragma mark - Temporary-root predicate
@@ -835,7 +1622,7 @@ static BOOL MADReservationPOSIXCopy(int sourceFD, const struct stat *sourceStat,
 		attributes.bInheritHandle = FALSE;
 		BOOL created = NO;
 		for (NSUInteger attempt = 0; attempt < 32; attempt++) {
-			NSString *name = [NSString stringWithFormat:@".mad-file-stage-%@.tmp", NSUUID.UUID.UUIDString];
+			NSString *name = [MADURLFactory fileReservationStagingFileNameWithIdentifier:NSUUID.UUID.UUIDString];
 			NSURL *staging = [NSURL fileURLWithPathComponents:@[directoryPath, name]];
 			wchar_t *wide = MADWinWidePath(staging.path);
 			if (wide == NULL) {
@@ -878,7 +1665,7 @@ static BOOL MADReservationPOSIXCopy(int sourceFD, const struct stat *sourceStat,
 #else
 		BOOL created = NO;
 		for (NSUInteger attempt = 0; attempt < 32; attempt++) {
-			NSString *name = [NSString stringWithFormat:@".mad-file-stage-%@.tmp", NSUUID.UUID.UUIDString];
+			NSString *name = [MADURLFactory fileReservationStagingFileNameWithIdentifier:NSUUID.UUID.UUIDString];
 			NSURL *staging = [NSURL fileURLWithPathComponents:@[directoryPath, name]];
 			const char *path = staging.path.fileSystemRepresentation;
 			if (path == NULL) {
