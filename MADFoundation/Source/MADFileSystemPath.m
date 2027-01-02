@@ -772,7 +772,7 @@ BOOL MADFileSystemPublishFileExclusivelyFromPath(NSString *sourcePath,
 	if (sourcePath.length == 0 || destinationPath.length == 0) {
 		if (error) {
 			*error = [NSError errorWithDomain: NSCocoaErrorDomain code: 512
-									 userInfo: @{ NSLocalizedDescriptionKey: @"The publish path is missing.",
+									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The publish path is missing.", @"Exclusive publish error when no path is supplied."),
 												  NSFilePathErrorKey: destinationPath ?: @"" }];
 		}
 		return NO;
@@ -804,7 +804,7 @@ BOOL MADFileSystemPublishFileExclusivelyFromPath(NSString *sourcePath,
 	if (from == NULL || to == NULL) {
 		if (error) {
 			*error = [NSError errorWithDomain: NSCocoaErrorDomain code: 512
-									 userInfo: @{ NSLocalizedDescriptionKey: @"The publish path could not be encoded.",
+									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The publish path could not be encoded.", @"Exclusive publish error when a path cannot be encoded."),
 												  NSFilePathErrorKey: destinationPath }];
 		}
 		return NO;
