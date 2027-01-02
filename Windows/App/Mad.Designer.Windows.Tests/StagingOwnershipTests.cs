@@ -283,4 +283,37 @@ public sealed class StagingOwnershipTests
             BestEffortDelete(root);
         }
     }
+
+    [Fact]
+    public async Task ViewerPdfExport_StaleOperationAfterExternalWriteIsCleanedAndPreservesTarget()
+    {
+        string root = NewRoot();
+        try
+        {
+            await using var engine = new EngineService();
+            var document = new DocumentViewModel(engine);
+            await document.OpenAsync(MadPathResolver.DefaultDocument());
+            await document.RefreshAsync();
+            var viewer = document.Viewer;
+            viewer.SelectedFormatIndex = 0; // PDF written by the engine
+            string destination = Path.Combine(root, "stale-target.pdf");
+            File.WriteAllText(destination, "keep target");
+            viewer.AfterExportStagingForTesting = () =>
+            {
+                viewer.QueryId = 999;
+                return Task.CompletedTask;
+            };
+
+            await viewer.ExportAsync(destination);
+
+            Assert.Equal(ViewerStatusKind.Error, viewer.StatusKind);
+            Assert.Equal(Localizer.Get("Viewer.ExportCancelled"), viewer.StatusText);
+            Assert.Equal("keep target", File.ReadAllText(destination));
+            Assert.Empty(StagingFiles(root));
+        }
+        finally
+        {
+            BestEffortDelete(root);
+        }
+    }
 }
