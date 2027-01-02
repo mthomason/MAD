@@ -457,6 +457,14 @@
 	XCTAssertEqual(stat(existing.fileSystemRepresentation, &st) == 0 ? (st.st_mode & 0777) : 0, 0600);
 	XCTAssertEqual(chmod(existing.fileSystemRepresentation, 0666), 0);
 	umask(0000);
+	// Special mode bits are preserved too: they must be applied after the
+	// content write because an unprivileged write clears set-ID bits.
+	XCTAssertEqual(chmod(existing.fileSystemRepresentation, 07777), 0);
+	umask(0077);
+	XCTAssertTrue(MADFileSystemWriteDataAtomicallyToPath(existing, replacement, &error));
+	XCTAssertEqual(stat(existing.fileSystemRepresentation, &st) == 0 ? (st.st_mode & 07777) : 0, 07777);
+	XCTAssertEqual(chmod(existing.fileSystemRepresentation, 0666), 0);
+	umask(0000);
 	XCTAssertTrue(MADFileSystemWriteDataAtomicallyToPathWithPrivacy(existing, sentinel,
 																 MADFileSystemWritePrivacyOwnerOnly, &error));
 	XCTAssertEqual(stat(existing.fileSystemRepresentation, &st) == 0 ? (st.st_mode & 0777) : 0, 0600);

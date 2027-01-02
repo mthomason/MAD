@@ -1341,6 +1341,8 @@ BOOL MADFileSystemRemoveSingleFileIfIdentityMatches(NSString *path,
 		return NO;
 	}
 	if (privacy == MADFileSystemWritePrivacyOwnerOnly) {
+		// The staging file was already created and checked owner-only before
+		// any bytes were written; confirm the mode still holds after the write.
 		if (fchmod(_descriptor, S_IRUSR | S_IWUSR) != 0) {
 			int code = errno;
 			if (error != NULL) {
@@ -1354,12 +1356,34 @@ BOOL MADFileSystemRemoveSingleFileIfIdentityMatches(NSString *path,
 	struct stat existing;
 	if (lstat(destinationPath.fileSystemRepresentation, &existing) == 0 &&
 		S_ISREG(existing.st_mode)) {
+		// Called before and after the content write: the pre-write call keeps
+		// restrictive/private modes on the staging file while bytes are written;
+		// the post-write call restores set-user-ID/set-group-ID mode bits that
+		// an unprivileged write clears.  The result is verified because the
+		// filesystem may silently drop a special bit the caller cannot set.
 		mode_t existingMode = existing.st_mode & 07777;
 		if (fchmod(_descriptor, existingMode) != 0) {
 			int code = errno;
 			if (error != NULL) {
 				*error = MADFileSystemOwnedFileError(destinationPath, 512,
 					[NSString stringWithFormat: @"The destination permissions could not be preserved: %s.", strerror(code)]);
+			}
+			return NO;
+		}
+		struct stat applied;
+		if (fstat(_descriptor, &applied) != 0) {
+			int code = errno;
+			if (error != NULL) {
+				*error = MADFileSystemOwnedFileError(destinationPath, 512,
+					[NSString stringWithFormat: @"The destination permissions could not be verified: %s.", strerror(code)]);
+			}
+			return NO;
+		}
+		if ((applied.st_mode & 07777) != existingMode) {
+			if (error != NULL) {
+				*error = MADFileSystemOwnedFileError(destinationPath, 512,
+					[NSString stringWithFormat: @"The destination permissions could not be preserved: the filesystem retained mode %04o instead of %04o.",
+						(unsigned)(applied.st_mode & 07777), (unsigned)existingMode]);
 			}
 			return NO;
 		}
@@ -1680,8 +1704,13 @@ BOOL MADFileSystemWriteDataAtomicallyToPathWithPrivacy(NSString *path,
 			return NO;
 		}
 		NSError *failure = nil;
+		// Establish the destination's restrictive/private mode before any bytes
+		// reach the staging file, then apply it again after the content write:
+		// an unprivileged write clears set-user-ID/set-group-ID bits, so only
+		// the post-write application can retain them on the published file.
 		BOOL ok = [staging mad_applyPermissionPolicyForDestination:path privacy:privacy error:&failure] &&
 			[staging mad_writeData:data errorPath:path error:&failure] &&
+			[staging mad_applyPermissionPolicyForDestination:path privacy:privacy error:&failure] &&
 			[staging mad_synchronizeWithErrorPath:path error:&failure];
 #if defined(MAD_TEST_HOOKS) && MAD_TEST_HOOKS
 		if (ok) {
