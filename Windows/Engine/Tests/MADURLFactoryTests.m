@@ -840,11 +840,11 @@ static void testExclusivePublishOwnershipAndConcurrency(void) {
 	NSURL *dir = scratchDirectory();
 	NSData *sentinel = [@"sentinel" dataUsingEncoding:NSUTF8StringEncoding];
 	NSString *dest = [dir.path stringByAppendingPathComponent:@"shared-destination.bin"];
+	NSData *payload = [@"fallback payload" dataUsingEncoding:NSUTF8StringEncoding];
 #if !defined(_WIN32)
 	setEnv(@"MAD_TEST_EXCLUSIVE_FALLBACK", @"1");
 	NSString *fallbackSource = [dir.path stringByAppendingPathComponent:@"fallback-src.bin"];
 	NSString *fallbackDest = [dir.path stringByAppendingPathComponent:@"fallback-dst.bin"];
-	NSData *payload = [@"fallback payload" dataUsingEncoding:NSUTF8StringEncoding];
 	NSError *error = nil;
 	MAD_PASS(MADFileSystemWriteDataToPath(fallbackSource, payload, &error), "write fallback source");
 	MAD_PASS(MADFileSystemPublishFileExclusivelyFromPath(fallbackSource, fallbackDest, &error),
@@ -921,12 +921,6 @@ static void testExclusivePublishOwnershipAndConcurrency(void) {
 	NSData *published = MADFileSystemReadDataAtPath(dest, NULL);
 	MAD_PASS(published != nil && [published isEqualToData:sentinel] == NO,
 			 "published destination contains one complete publisher payload");
-	NSArray<NSString *> *remaining = MADFileSystemContentsOfDirectoryAtPath(dir.path, NULL) ?: @[];
-	for (NSString *name in remaining) {
-		if ([name hasPrefix:@"publisher-"] && [name isEqualToString:@"publisher-0.bin"] == false) {
-			// loser sources remain; the winner source was moved; cleanup below removes all.
-		}
-	}
 	// A failed exclusive publication never deletes the losing source.
 	NSString *secondSource = [dir.path stringByAppendingPathComponent:@"second-publish-src.bin"];
 	NSError *secondError = nil;

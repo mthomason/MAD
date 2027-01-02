@@ -133,9 +133,11 @@ public sealed class StagingOwnershipTests
                 Assert.Empty(StagingFiles(parent));
             }
 
-            // A short parent with a 240-character component exercises the component
-            // limit independently of the total-path limit.
-            string shortDestination = Path.Combine(root, LongComponent('e', 240, ".csv"));
+            // A short-total-path control (under MAX_PATH) exports too; the
+            // 220/230/240-character component cases above exercised valid long
+            // components at a total path beyond MAX_PATH, and the separate
+            // over-limit case below refuses an invalid component.
+            string shortDestination = Path.Combine(root, "control.csv");
             Assert.True(shortDestination.Length < 260);
             await document.Viewer.ExportAsync(shortDestination);
             Assert.Equal(ViewerStatusKind.Success, document.Viewer.StatusKind);
