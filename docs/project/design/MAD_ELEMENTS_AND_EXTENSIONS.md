@@ -1391,26 +1391,35 @@ a real handler rather than `SIG_IGN` and completes synchronously before the
 export reserves or creates any staging object, so a signal delivered once the
 operation's staging file is visible is never discarded by an ignored
 disposition or lost in a libdispatch signal-source registration window; the
-reader never calls `dispatch_source_get_data`. Failed handler installation
-(the opt-in source-failure hook) leaves the previous disposition in place so
-`SIGINT`/`SIGTERM` are never swallowed. Teardown (`finish`) has a single,
-explicit ownership transition: it waits for an in-flight reader handler on the
-serial queue, blocks `SIGINT`/`SIGTERM`, restores the previous dispositions so
-signals arriving from then on take their normal disposition (default signal
-death for the CLI, or a caller handler), drains bytes already captured in the
-pipe (and any reader work merged around the transition) on the serial queue,
-cancels the reader source and waits on its completion group off the signal
-queue (guarded so `finish` never synchronously waits on its own queue), and
-records any signal left pending across the blocked transition before
-unblocking; the reader block retains the operation state, so no handler work
-can touch expired storage. A signal delivered while the capture handlers are
-active is recorded and re-raised after teardown; a signal delivered after the
-disposition restoration terminates directly under the restored disposition;
-either way the process observes signal death and never reports a fake success.
+reader never calls `dispatch_source_get_data`. Pipe setup checks every
+CLOEXEC/non-blocking `fcntl` result; a failure closes the pipe descriptors and
+leaves the monitor inactive, and a failed `sigaction` installation (or the
+opt-in failure hook) restores any already-installed dispositions, cancels the
+reader source, closes the pipe and leaves the original dispositions so
+`SIGINT`/`SIGTERM` are never swallowed or half-installed. Teardown (`finish`)
+has a single, explicit ownership transition: it waits for an in-flight reader
+handler on the serial queue, masks `SIGINT`/`SIGTERM` on the calling thread
+(`pthread_sigmask` is not process-wide), restores the previous dispositions
+process-wide so signals arriving from then on take their normal disposition
+(default signal death for the CLI, or a caller handler), atomically closes
+capture and waits for capture handlers invoked on any thread to finish writing
+their pipe byte before draining captured bytes (and any reader work merged
+around the transition) on the serial queue, cancels the reader source and
+waits on its completion group off the signal queue (guarded so `finish` never
+synchronously waits on its own queue), releases the pipe descriptors only after
+active handlers are quiescent, and records any signal left pending on the
+calling thread across the masked transition before unblocking. A late handler
+invocation that observes the closed capture state re-raises under the default
+disposition without touching the pipe. The reader block retains the operation
+state, so no handler work can touch expired storage. A signal delivered while
+the capture handlers are active is recorded and re-raised after teardown; a
+signal delivered after the disposition restoration terminates directly under
+the restored disposition; either way the process observes signal death and
+never reports a fake success.
 Test-build-only hooks (`-DMAD_TEST_HOOKS`; never compiled into Debug/Release
 production builds) can delay monitor start, handlers or teardown, inject
-handler-installation failure, or write an exclusive-create marker inside the
-test-owned temporary directory; the standard verification lane runs hook-free
+handler-installation or pipe `fcntl` setup failure, or write an
+exclusive-create marker inside the test-owned temporary directory; the standard verification lane runs hook-free
 production tests (including teardown stress and hook-inertness/strings checks)
 and the opt-in instrumented build runs the injection suite through
 `CLI/Tests/run-instrumented-hook-tests.sh` (lifecycle and scratch-failure

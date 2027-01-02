@@ -167,15 +167,44 @@ static void MADCLIReraiseExportInterrupt(int signalNumber) {
 /// self-pipe.  The serial-queue reader performs the Objective-C state update
 /// and cooperative cancellation, so a delivery is never lost between handler
 /// installation and the libdispatch event loop processing it.
-static volatile sig_atomic_t MADCLIExportSignalPipeWriteFD = -1;
-static volatile sig_atomic_t MADCLIExportSignalDelivered = 0;
+///
+/// Teardown restores the previous dispositions process-wide and atomically
+/// closes capture before closing the pipe.  A handler already running or
+/// already delivered on another thread (pthread_sigmask only affects the
+/// calling thread) completes its byte write before the closed flag waits for
+/// active handlers; a late invocation that observes the closed flag restores
+/// the default disposition and re-raises so original signal-death semantics
+/// are preserved without touching the closed pipe.
+static volatile int MADCLIExportSignalPipeWriteFD = -1;
+static volatile int MADCLIExportSignalDelivered = 0;
+static volatile int MADCLIExportSignalCaptureClosed = 0;
+static volatile int MADCLIExportSignalActiveHandlers = 0;
+
+static void MADCLIExportSignalLateDefaultDeath(int signalNumber) {
+	signal(signalNumber, SIG_DFL);
+	if (raise(signalNumber) != 0) {
+		_exit(128 + signalNumber);
+	}
+}
 
 static void MADCLIExportSignalCapture(int signalNumber) {
 	int savedErrno = errno;
-	if (MADCLIExportSignalDelivered == 0) {
-		MADCLIExportSignalDelivered = signalNumber;
+	if (__atomic_load_n(&MADCLIExportSignalCaptureClosed, __ATOMIC_ACQUIRE)) {
+		MADCLIExportSignalLateDefaultDeath(signalNumber);
+		errno = savedErrno;
+		return;
 	}
-	int descriptor = (int)MADCLIExportSignalPipeWriteFD;
+	__atomic_fetch_add(&MADCLIExportSignalActiveHandlers, 1, __ATOMIC_ACQ_REL);
+	if (__atomic_load_n(&MADCLIExportSignalCaptureClosed, __ATOMIC_ACQUIRE)) {
+		__atomic_fetch_sub(&MADCLIExportSignalActiveHandlers, 1, __ATOMIC_ACQ_REL);
+		MADCLIExportSignalLateDefaultDeath(signalNumber);
+		errno = savedErrno;
+		return;
+	}
+	int expected = 0;
+	__atomic_compare_exchange_n(&MADCLIExportSignalDelivered, &expected, signalNumber, 0,
+								__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	int descriptor = __atomic_load_n(&MADCLIExportSignalPipeWriteFD, __ATOMIC_ACQUIRE);
 	if (descriptor >= 0) {
 		unsigned char byte = (unsigned char)signalNumber;
 		ssize_t written;
@@ -183,18 +212,20 @@ static void MADCLIExportSignalCapture(int signalNumber) {
 			written = write(descriptor, &byte, 1);
 		} while (written < 0 && errno == EINTR);
 	}
+	__atomic_fetch_sub(&MADCLIExportSignalActiveHandlers, 1, __ATOMIC_RELEASE);
 	errno = savedErrno;
 }
 
 /// Operation-owned signal state shared by the self-pipe reader.  The reader
 /// retains this object (not a stack pointer), the monitor owns the state and
-/// the reader source, and teardown blocks both signals, restores the previous
-/// dispositions, drains signals already written to the pipe plus in-flight
-/// reader work on the serial target queue, cancels the reader source, and
-/// captures any signal left pending during the transition.
+/// the reader source, and teardown restores the previous dispositions
+/// process-wide, closes capture, waits for active capture handlers, drains
+/// recorded signals plus in-flight reader work on the serial target queue,
+/// cancels the reader source, and captures any signal pending on the calling
+/// thread during the transition.
 ///
-/// A delivery is recorded by the serial-queue reader (never by an arbitrary
-/// thread), and `dispatch_source_get_data` is never called here.
+/// Objective-C delivery handling is recorded by the serial-queue reader (never
+/// in raw signal context), and `dispatch_source_get_data` is never called here.
 @interface MADCLIExportSignalState : NSObject
 @property (nonatomic, strong, readonly) MADReportExportCancellation *cancellation;
 - (instancetype)initWithCancellation:(MADReportExportCancellation *)cancellation;
@@ -275,8 +306,7 @@ static void MADCLIExportSignalCapture(int signalNumber) {
 	return self;
 }
 - (void)dealloc {
-	if (_pipeReadFD >= 0) close(_pipeReadFD);
-	if (_pipeWriteFD >= 0) close(_pipeWriteFD);
+	[self releasePipeDescriptors];
 }
 #if defined(MAD_TEST_HOOKS)
 static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
@@ -287,10 +317,17 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 	if (signalNumber == SIGTERM && strstr(hook, "terminate") != NULL) return YES;
 	return NO;
 }
+static BOOL MADCLISignalPipeFcntlFailureHooked(const char *kind) {
+	const char *hook = getenv("MAD_CLI_TEST_SIGNAL_PIPE_FCNTL_FAIL");
+	if (hook == NULL || hook[0] == '\0') return NO;
+	if (strstr(hook, "all") != NULL) return YES;
+	if (kind != NULL && strstr(hook, kind) != NULL) return YES;
+	return NO;
+}
 #endif
-- (void)installSignal:(int)signalNumber {
+- (BOOL)installSignal:(int)signalNumber {
 #if defined(MAD_TEST_HOOKS)
-	if (MADCLISignalSourceFailureHooked(signalNumber)) return;
+	if (MADCLISignalSourceFailureHooked(signalNumber)) return NO;
 #endif
 	struct sigaction action;
 	memset(&action, 0, sizeof(action));
@@ -298,7 +335,7 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 	sigemptyset(&action.sa_mask);
 	action.sa_flags = SA_RESTART;
 	struct sigaction previous;
-	if (sigaction(signalNumber, &action, &previous) != 0) return;
+	if (sigaction(signalNumber, &action, &previous) != 0) return NO;
 	if (signalNumber == SIGINT) {
 		_previousInterrupt = previous;
 		_hasPreviousInterrupt = YES;
@@ -307,7 +344,52 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		_hasPreviousTerminate = YES;
 	} else {
 		sigaction(signalNumber, &previous, NULL);
+		return NO;
 	}
+	return YES;
+}
+- (void)restoreInstalledDispositions {
+	if (_hasPreviousInterrupt) {
+		sigaction(SIGINT, &_previousInterrupt, NULL);
+		_hasPreviousInterrupt = NO;
+	}
+	if (_hasPreviousTerminate) {
+		sigaction(SIGTERM, &_previousTerminate, NULL);
+		_hasPreviousTerminate = NO;
+	}
+}
+- (void)closeCaptureAndWaitForHandlers {
+	__atomic_store_n(&MADCLIExportSignalCaptureClosed, 1, __ATOMIC_RELEASE);
+	while (__atomic_load_n(&MADCLIExportSignalActiveHandlers, __ATOMIC_ACQUIRE) != 0) {
+		struct timespec pause = { 0, 1000000L };
+		nanosleep(&pause, NULL);
+	}
+}
+- (void)resetCaptureGlobalsForStart {
+	__atomic_store_n(&MADCLIExportSignalDelivered, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&MADCLIExportSignalCaptureClosed, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&MADCLIExportSignalActiveHandlers, 0, __ATOMIC_RELAXED);
+}
+- (void)releasePipeDescriptors {
+	__atomic_store_n(&MADCLIExportSignalPipeWriteFD, -1, __ATOMIC_RELEASE);
+	if (_pipeReadFD >= 0) { close(_pipeReadFD); _pipeReadFD = -1; }
+	if (_pipeWriteFD >= 0) { close(_pipeWriteFD); _pipeWriteFD = -1; }
+}
+- (void)abortFailedStart {
+	[self restoreInstalledDispositions];
+	[self closeCaptureAndWaitForHandlers];
+	dispatch_source_t readerSource = _readerSource;
+	_readerSource = NULL;
+	if (readerSource != NULL) {
+		void (^cancelSource)(void) = ^{
+			dispatch_source_cancel(readerSource);
+		};
+		cancelSource();
+		if (_completionGroup != NULL) {
+			dispatch_group_wait(_completionGroup, DISPATCH_TIME_FOREVER);
+		}
+	}
+	[self releasePipeDescriptors];
 }
 - (void)drainPendingSignalsFromPipe {
 	if (_pipeReadFD < 0) return;
@@ -337,6 +419,7 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		}
 	}
 #endif
+	[self resetCaptureGlobalsForStart];
 	_queue = dispatch_queue_create("com.everydayapps.mad.cli.export-signal", DISPATCH_QUEUE_SERIAL);
 	if (_queue != NULL) {
 		dispatch_queue_set_specific(_queue, MADCLIExportSignalQueueKey, (__bridge void *)self, NULL);
@@ -347,20 +430,36 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 	if (pipe(descriptors) != 0) return;
 	_pipeReadFD = descriptors[0];
 	_pipeWriteFD = descriptors[1];
-	(void)fcntl(_pipeReadFD, F_SETFD, FD_CLOEXEC);
-	(void)fcntl(_pipeWriteFD, F_SETFD, FD_CLOEXEC);
-	int flags = fcntl(_pipeReadFD, F_GETFL, 0);
-	if (flags >= 0) (void)fcntl(_pipeReadFD, F_SETFL, flags | O_NONBLOCK);
-	flags = fcntl(_pipeWriteFD, F_GETFL, 0);
-	if (flags >= 0) (void)fcntl(_pipeWriteFD, F_SETFL, flags | O_NONBLOCK);
-	MADCLIExportSignalDelivered = 0;
-	MADCLIExportSignalPipeWriteFD = _pipeWriteFD;
+	BOOL pipeConfigured = YES;
+	if (fcntl(_pipeReadFD, F_SETFD, FD_CLOEXEC) < 0 ||
+		fcntl(_pipeWriteFD, F_SETFD, FD_CLOEXEC) < 0) {
+		pipeConfigured = NO;
+	}
+#if defined(MAD_TEST_HOOKS)
+	if (pipeConfigured && MADCLISignalPipeFcntlFailureHooked("cloexec")) pipeConfigured = NO;
+#endif
+	if (pipeConfigured) {
+		int readFlags = fcntl(_pipeReadFD, F_GETFL, 0);
+		int writeFlags = fcntl(_pipeWriteFD, F_GETFL, 0);
+		if (readFlags < 0 || writeFlags < 0 ||
+			fcntl(_pipeReadFD, F_SETFL, readFlags | O_NONBLOCK) < 0 ||
+			fcntl(_pipeWriteFD, F_SETFL, writeFlags | O_NONBLOCK) < 0) {
+			pipeConfigured = NO;
+		}
+	}
+#if defined(MAD_TEST_HOOKS)
+	if (pipeConfigured && MADCLISignalPipeFcntlFailureHooked("nonblock")) pipeConfigured = NO;
+#endif
+	if (!pipeConfigured) {
+		close(_pipeReadFD); close(_pipeWriteFD);
+		_pipeReadFD = -1; _pipeWriteFD = -1;
+		return;
+	}
+	__atomic_store_n(&MADCLIExportSignalPipeWriteFD, _pipeWriteFD, __ATOMIC_RELEASE);
 	int readFD = _pipeReadFD;
 	dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)readFD, 0, _queue);
 	if (source == NULL) {
-		MADCLIExportSignalPipeWriteFD = -1;
-		close(_pipeReadFD); close(_pipeWriteFD);
-		_pipeReadFD = -1; _pipeWriteFD = -1;
+		[self releasePipeDescriptors];
 		return;
 	}
 	_readerSource = source;
@@ -388,8 +487,11 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 	});
 	dispatch_group_enter(completion);
 	dispatch_resume(source);
-	[self installSignal: SIGINT];
-	[self installSignal: SIGTERM];
+	BOOL installed = [self installSignal: SIGINT];
+	if (installed) installed = [self installSignal: SIGTERM];
+	if (!installed) {
+		[self abortFailedStart];
+	}
 }
 - (int)finish {
 	if (_finished) return _finalSignal;
@@ -414,26 +516,25 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 	if (_queue != NULL && !onSignalQueue) {
 		dispatch_sync(_queue, ^{ });
 	}
-	// Ownership transition.  Block both signals for the whole transition so a
-	// signal arriving while we restore dispositions and drain captured bytes is
-	// pending rather than lost or acted on by the half-transitioned disposition.
+	// Ownership transition.  pthread_sigmask only masks the calling thread; the
+	// sigaction restoration is process-wide and the closed flag makes any
+	// already-delivered late handler terminate under the default disposition.
+	// Signals directed to this thread while it is masked become pending and are
+	// recorded below before unblocking.
 	sigset_t mask;
 	sigset_t previousMask;
 	sigemptyset(&mask);
 	if (_hasPreviousInterrupt) sigaddset(&mask, SIGINT);
 	if (_hasPreviousTerminate) sigaddset(&mask, SIGTERM);
 	BOOL masked = (pthread_sigmask(SIG_BLOCK, &mask, &previousMask) == 0);
-	// Restore the previous dispositions, so any signal delivered from this point
-	// on takes its normal disposition (the default death for the CLI, or a
-	// caller's handler) instead of the capture handler.
-	if (_hasPreviousInterrupt) {
-		sigaction(SIGINT, &_previousInterrupt, NULL);
-		_hasPreviousInterrupt = NO;
-	}
-	if (_hasPreviousTerminate) {
-		sigaction(SIGTERM, &_previousTerminate, NULL);
-		_hasPreviousTerminate = NO;
-	}
+	// Restore the previous dispositions process-wide, so signals delivered from
+	// this point on take their normal disposition (default death for the CLI, or
+	// a caller's handler) instead of the capture handler.
+	[self restoreInstalledDispositions];
+	// Close capture after the process-wide disposition restoration, then wait for
+	// capture handlers that were invoked on any thread before the restoration to
+	// finish writing their pipe byte before the pipe is drained or closed.
+	[self closeCaptureAndWaitForHandlers];
 	if (_queue != NULL && !onSignalQueue) {
 		// Drain bytes captured before signals were blocked and let any reader work
 		// merged around the transition finish before cancelling the source.
@@ -442,9 +543,9 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		[self drainPendingSignalsFromPipe];
 	}
 #if defined(MAD_TEST_HOOKS)
-	// Test-build-only transition window: signals delivered here are blocked and
-	// become pending; the pending capture/allocation below must still preserve
-	// signal death.  Not compiled into production builds.
+	// Test-build-only transition window: signals delivered here are blocked on
+	// the calling thread and become pending; the pending capture/allocation below
+	// must still preserve signal death.  Not compiled into production builds.
 	const char *transitionDelay = getenv("MAD_CLI_TEST_SIGNAL_TRANSITION_DELAY_MS");
 	if (transitionDelay != NULL && transitionDelay[0] != '\0') {
 		long milliseconds = strtol(transitionDelay, NULL, 10);
@@ -468,18 +569,17 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		if (_completionGroup != NULL) {
 			dispatch_group_wait(_completionGroup, DISPATCH_TIME_FOREVER);
 		}
-		// No capture handler can run after the dispositions were restored and the
-		// reader source was cancelled.  Close the pipe; the process is about to
-		// exit or return to its caller with its own dispositions restored.
-		MADCLIExportSignalPipeWriteFD = -1;
-		if (_pipeReadFD >= 0) { close(_pipeReadFD); _pipeReadFD = -1; }
-		if (_pipeWriteFD >= 0) { close(_pipeWriteFD); _pipeWriteFD = -1; }
+		// Capture is closed and all active handlers finished; no handler can touch
+		// the pipe descriptors again.  Late handler invocations re-raise the
+		// default disposition without writing.
+		[self releasePipeDescriptors];
 	}
 	if (masked) {
-		// Consume any signal that arrived during the blocked transition: if one
-		// was pending, record it so it is re-raised after teardown; unblocking
-		// also delivers it under the restored disposition (default death for the
-		// CLI).  Either path preserves signal-death semantics.
+		// Consume any signal that arrived on the calling thread during the blocked
+		// transition: if one was pending, record it so it is re-raised after
+		// teardown; unblocking also delivers it under the restored disposition
+		// (default death for the CLI).  Either path preserves signal-death
+		// semantics.
 		sigset_t pending;
 		sigemptyset(&pending);
 		if (sigpending(&pending) == 0) {
@@ -491,10 +591,11 @@ static BOOL MADCLISignalSourceFailureHooked(int signalNumber) {
 		}
 		pthread_sigmask(SIG_SETMASK, &previousMask, NULL);
 	}
-	if ([_state receivedSignal] == 0 && MADCLIExportSignalDelivered != 0) {
+	int delivered = __atomic_load_n(&MADCLIExportSignalDelivered, __ATOMIC_ACQUIRE);
+	if ([_state receivedSignal] == 0 && delivered != 0) {
 		// Safety net for a capture whose pipe byte could not be read; the
 		// signal was still delivered while the capture handler was installed.
-		[_state recordSignal: (int)MADCLIExportSignalDelivered];
+		[_state recordSignal: delivered];
 	}
 	_finalSignal = [_state receivedSignal];
 	_readerSource = NULL;
