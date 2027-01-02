@@ -291,7 +291,7 @@ and `TODO.md` is never edited by agents.
   `BUG-102` the fresh Windows profile cache-root creation fix and `BUG-103`
   the 8.3 short-path comparison fix exposed by the refreshed engine; the
   Windows CI engine pin is refreshed to the CI-only prerelease
-  `ci-windows-engine-758ad693` built from `758ad6930` (engine 9.1 r5986,
+  `ci-windows-engine-67cd7981` built from `67cd7981e` (engine 9.1 r6063,
   earlier assets intact). No persistent format, D4 activation or new CI
   infrastructure.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read

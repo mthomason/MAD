@@ -428,8 +428,8 @@ cooperative cancellation/test synchronization).
   private-storage anchor now creates a missing per-user root privately,
   validates existing roots and compares canonical long paths while preserving
   reparse rejection. The Windows CI engine pin is refreshed to the CI-only
-  prerelease `ci-windows-engine-758ad693` built from `758ad6930` (engine 9.1
-  r5986); earlier CI assets remain intact. No
+  prerelease `ci-windows-engine-67cd7981` built from `67cd7981e` (engine 9.1
+  r6063); earlier CI assets remain intact. No
   persistent format, D4 writer/receipt activation, legacy policy change or new
   CI infrastructure is introduced.
 
